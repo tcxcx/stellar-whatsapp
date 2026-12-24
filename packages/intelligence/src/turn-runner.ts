@@ -55,11 +55,20 @@ export interface TurnMemoryBackend {
   }): Promise<TurnMemoryEntry>;
 }
 
+export interface WalletPortfolioSummary {
+  readonly totalDisplayUsdCents: number;
+  readonly balances: ReadonlyArray<{
+    readonly currency: string;
+    readonly formattedAmount: string;
+  }>;
+}
+
 export interface RunAgentTurnInput {
   readonly message: string;
   readonly store: HarnessStore;
   readonly workspaceId: string;
   readonly actorId: string;
+  readonly customerId?: string;
   readonly actorDisplayName?: string;
   readonly actorRole?: string;
   readonly channel: HarnessChannel;
@@ -71,6 +80,11 @@ export interface RunAgentTurnInput {
   readonly trace?: TraceContext;
   readonly modelConfig?: ModelConfig;
   readonly memoryBackend?: TurnMemoryBackend;
+  readonly walletPortfolioProvider?: (input: {
+    readonly workspaceId: string;
+    readonly actorId: string;
+    readonly customerId?: string;
+  }) => Promise<WalletPortfolioSummary | null>;
   readonly history?: ReadonlyArray<{
     readonly role: 'user' | 'assistant';
     readonly content: string;
@@ -178,6 +192,12 @@ const CATALOG_DESCRIPTORS = [
     description: 'Aggregate workspace linked WhatsApp threads, items, and pending approvals.',
   },
   {
+    name: 'whatsapp.get_balance',
+    toolset: 'whatsapp',
+    readOnly: true,
+    description: 'Read customer multicurrency fiat balances (USD, EUR, etc.) in pure fiat format.',
+  },
+  {
     name: 'whatsapp.draft_message',
     toolset: 'whatsapp',
     readOnly: false,
@@ -187,7 +207,13 @@ const CATALOG_DESCRIPTORS = [
     name: 'whatsapp.stage_transfer',
     toolset: 'whatsapp',
     readOnly: false,
-    description: 'Stage a Stellar USDC/XLM payment over WhatsApp for HITL approval.',
+    description: 'Stage a remittance or Stellar payment over WhatsApp for HITL approval.',
+  },
+  {
+    name: 'whatsapp.stage_fx_convert',
+    toolset: 'whatsapp',
+    readOnly: false,
+    description: 'Stage a multicurrency FX conversion (e.g. USD to EUR/MXN) for HITL approval.',
   },
   {
     name: 'whatsapp.stage_outbound',
@@ -243,42 +269,420 @@ const CATALOG_DESCRIPTOR_MAP = new Map<string, (typeof CATALOG_DESCRIPTORS)[numb
   CATALOG_DESCRIPTORS.map((entry) => [entry.name, entry])
 );
 
-function formatCurrency(amountCents: number, currency: string): string {
-  return `$${(amountCents / 100).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })} ${currency}`;
+const SPANISH_HINT_RE =
+  /[¿¡áéíóúñ]|(?:^|[\s,.;:])(?:saldos?|cuanto\s+tengo|mi\s+saldo|mi\s+dinero|quiero|envia|enviar|envio|manda|mandar|convierte|convierta|convertir|cambiar|cambia|cambio|intercambiar|remesa|mama|papa|euros|dolares|hola|gracias|por\s+favor|prepara|pagar|cuenta)(?=$|[\s.,!?;:])/iu;
+
+const BALANCE_INTENT_RE =
+  /(?:^|[\s¿¡,.;:])(?:saldos?|mi\s+saldo|cu[aá]nto\s+tengo|balances?|my\s+money|wallet)(?=$|[\s.,!?;:])/iu;
+
+const FX_CONVERT_INTENT_RE =
+  /(?:^|[\s¿¡,.;:])(?:convert|convierte|convierta|convertir|cambiar|cambia|cambio|swap|intercambiar)(?=$|[\s.,!?;:])/iu;
+
+const TRANSFER_OR_REMITTANCE_INTENT_RE =
+  /(?:^|[\s¿¡,.;:])(?:stage|prepare|prepara|release|payout|transfer|transferir|pay|pagar|pagamento|send|env[ií]a|enviar|env[ií]o|manda|mandar|remesa|usdc|xlm)(?=$|[\s.,!?;:])/iu;
+
+const REMITTANCE_VERB_RE =
+  /(?:^|[\s¿¡,.;:])(?:send|env[ií]a|enviar|env[ií]o|manda|mandar|remesa)(?=$|[\s.,!?;:])/iu;
+
+const EXPLICIT_CRYPTO_ASSET_RE = /(?:^|[\s,.;:])(?:usdc|xlm)(?=$|[\s.,!?;:])/iu;
+
+const STELLAR_ADDRESS_RE = /\b([GC][A-Z2-7]{55})\b/;
+
+const CURRENCY_TOKEN_MAP: Readonly<Record<string, string>> = {
+  $: 'USD',
+  usd: 'USD',
+  usdc: 'USD',
+  dollar: 'USD',
+  dollars: 'USD',
+  dolar: 'USD',
+  dolares: 'USD',
+  dólar: 'USD',
+  dólares: 'USD',
+  '€': 'EUR',
+  eur: 'EUR',
+  eurc: 'EUR',
+  euro: 'EUR',
+  euros: 'EUR',
+  mxn: 'MXN',
+  mxnb: 'MXN',
+  peso: 'MXN',
+  pesos: 'MXN',
+  brl: 'BRL',
+  brla: 'BRL',
+  real: 'BRL',
+  reais: 'BRL',
+  reales: 'BRL',
+  '£': 'GBP',
+  gbp: 'GBP',
+  pound: 'GBP',
+  pounds: 'GBP',
+  libra: 'GBP',
+  libras: 'GBP',
+  jpy: 'JPY',
+  jpyc: 'JPY',
+  yen: 'JPY',
+  yenes: 'JPY',
+  cad: 'CAD',
+  aud: 'AUD',
+  chf: 'CHF',
+  krw: 'KRW',
+  won: 'KRW',
+  cop: 'COP',
+  ars: 'ARS',
+};
+
+const CURRENCY_TOKEN_PATTERN =
+  'usd|usdc|eur|eurc|euros?|mxn|mxnb|pesos?|brl|brla|reais|reales|gbp|pounds?|libras?|jpy|jpyc|yenes|yen|cad|aud|chf|krw|won|cop|ars|dollars?|d[oó]lares?';
+
+const SYMBOL_AMOUNT_RE = new RegExp(
+  `([$€£])\\s*([\\d,]+(?:\\.\\d{1,2})?)(?:\\s*(${CURRENCY_TOKEN_PATTERN})(?=$|[\\s.,!?;:]))?`,
+  'iu'
+);
+
+const SUFFIXED_AMOUNT_RE = new RegExp(
+  `(?:^|[\\s¿¡,.;:])(\\d[\\d,]*(?:\\.\\d{1,2})?)\\s*(${CURRENCY_TOKEN_PATTERN}|xlm)(?=$|[\\s.,!?;:])`,
+  'iu'
+);
+
+const VERB_BARE_AMOUNT_RE =
+  /(?:^|[\s¿¡,.;:])(?:send|env[ií]a|enviar|env[ií]o|manda|mandar|transfer|transferir|pay|pagar|convert|convierte|convierta|convertir|cambiar|cambia|swap|stage|prepare|prepara)\s+(?:a\s+|an\s+|un\s+|unos\s+)?(\d[\d,]*(?:\.\d{1,2})?)(?=$|[\s.,!?;:])/iu;
+
+const TARGET_FX_CURRENCY_RE = new RegExp(
+  `(?:^|[\\s,.;:])(?:to|into|a|en|por)\\s+(${CURRENCY_TOKEN_PATTERN})(?=$|[\\s.,!?;:])`,
+  'iu'
+);
+
+const SOURCE_FX_CURRENCY_RE = new RegExp(
+  `(?:^|[\\s,.;:])(?:from|de)\\s+(${CURRENCY_TOKEN_PATTERN})(?=$|[\\s.,!?;:])`,
+  'iu'
+);
+
+const FAMILY_RECIPIENT_MAP: ReadonlyArray<{
+  readonly pattern: RegExp;
+  readonly displayName: string;
+}> = [
+  { pattern: /(?:^|[\s,.;:])(?:mi\s+)?mam[aá](?=$|[\s.,!?;:])/iu, displayName: 'Mamá' },
+  { pattern: /(?:^|[\s,.;:])(?:my\s+)?mom(?=$|[\s.,!?;:])/iu, displayName: 'Mom' },
+  { pattern: /(?:^|[\s,.;:])(?:mi\s+)?pap[aá](?=$|[\s.,!?;:])/iu, displayName: 'Papá' },
+  { pattern: /(?:^|[\s,.;:])(?:my\s+)?dad(?=$|[\s.,!?;:])/iu, displayName: 'Dad' },
+];
+
+const KNOWN_BANKS: ReadonlyArray<{
+  readonly pattern: RegExp;
+  readonly name: string;
+  readonly defaultCountry?: string;
+}> = [
+  { pattern: /\b(?:banco\s+)?produbanco\b/iu, name: 'Produbanco', defaultCountry: 'Ecuador' },
+  {
+    pattern: /\b(?:banco\s+(?:del\s+)?)?pichincha\b/iu,
+    name: 'Banco Pichincha',
+    defaultCountry: 'Ecuador',
+  },
+  {
+    pattern: /\bbanco\s+(?:de\s+)?guayaquil\b/iu,
+    name: 'Banco Guayaquil',
+    defaultCountry: 'Ecuador',
+  },
+  {
+    pattern: /\b(?:banco\s+(?:del\s+)?)?pac[ií]fico\b/iu,
+    name: 'Banco del Pacífico',
+    defaultCountry: 'Ecuador',
+  },
+  {
+    pattern: /\b(?:banco\s+)?bolivariano\b/iu,
+    name: 'Banco Bolivariano',
+    defaultCountry: 'Ecuador',
+  },
+  {
+    pattern: /\bbanco\s+internacional\b/iu,
+    name: 'Banco Internacional',
+    defaultCountry: 'Ecuador',
+  },
+  {
+    pattern: /\bbanco\s+(?:del\s+)?austro\b/iu,
+    name: 'Banco del Austro',
+    defaultCountry: 'Ecuador',
+  },
+  {
+    pattern: /\bbanco\s+(?:de\s+)?machala\b/iu,
+    name: 'Banco de Machala',
+    defaultCountry: 'Ecuador',
+  },
+  { pattern: /\bbanco\s+solidario\b/iu, name: 'Banco Solidario', defaultCountry: 'Ecuador' },
+  { pattern: /\b(?:cooperativa\s+)?jep\b/iu, name: 'Cooperativa JEP', defaultCountry: 'Ecuador' },
+];
+
+const KNOWN_CITIES: ReadonlyArray<{ readonly pattern: RegExp; readonly label: string }> = [
+  { pattern: /\bquito\b/iu, label: 'Quito, Ecuador' },
+  { pattern: /\bguayaquil\b/iu, label: 'Guayaquil, Ecuador' },
+  { pattern: /\bcuenca\b/iu, label: 'Cuenca, Ecuador' },
+  { pattern: /\bambato\b/iu, label: 'Ambato, Ecuador' },
+  { pattern: /\bmanta\b/iu, label: 'Manta, Ecuador' },
+  { pattern: /\bloja\b/iu, label: 'Loja, Ecuador' },
+  { pattern: /\bmachala\b/iu, label: 'Machala, Ecuador' },
+  { pattern: /\becuador\b/iu, label: 'Ecuador' },
+];
+
+function isSpanishPrompt(text: string, locale?: string): boolean {
+  if (locale?.toLowerCase().startsWith('es')) return true;
+  return SPANISH_HINT_RE.test(text);
 }
 
-function parseAmountCentsFromText(text: string): number {
-  const dollarMatch = /\$\s*([\d,]+(?:\.\d{1,2})?)/.exec(text);
-  const numericRaw =
-    dollarMatch?.[1] ??
-    /\b(\d[\d,]*(?:\.\d{1,2})?)\s*(?:usd|usdc|xlm|eur|dollars?)\b/i.exec(text)?.[1];
-  if (!numericRaw) return 50_000;
-  const parsed = Number.parseFloat(numericRaw.replace(/,/g, ''));
-  if (!Number.isFinite(parsed) || parsed <= 0) return 50_000;
+function normalizeCurrencyToken(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  return CURRENCY_TOKEN_MAP[raw.trim().toLowerCase()];
+}
+
+function sanitizeFiatCurrencyLabel(raw: string): string {
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'USDC') return 'USD';
+  if (upper === 'EURC') return 'EUR';
+  return upper;
+}
+
+function formatCurrency(amountCents: number, currency: string): string {
+  const upper = sanitizeFiatCurrencyLabel(currency);
+  const symbol = upper === 'EUR' ? '€' : upper === 'GBP' ? '£' : '$';
+  return `${symbol}${(amountCents / 100).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ${upper}`;
+}
+
+function parseNumericCents(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const parsed = Number.parseFloat(raw.replace(/,/g, ''));
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
   return Math.round(parsed * 100);
 }
 
-function parseCounterpartyFromText(text: string): string {
-  if (/\bmi\s+mam[aá](?=\s|$|[.,!?])/i.test(text)) {
-    return /\bquito\b/i.test(text) ? 'Tu mamá · Produbanco (Quito, Ecuador)' : 'Tu mamá';
+function parseAmountAndCurrencyFromText(text: string): {
+  readonly amountCents: number;
+  readonly currency?: string;
+} {
+  const symbolMatch = SYMBOL_AMOUNT_RE.exec(text);
+  if (symbolMatch) {
+    const cents = parseNumericCents(symbolMatch[2]);
+    if (cents !== null) {
+      const currency =
+        normalizeCurrencyToken(symbolMatch[3]) ?? normalizeCurrencyToken(symbolMatch[1]);
+      return { amountCents: cents, ...(currency ? { currency } : {}) };
+    }
   }
-  if (/\b(?:convert|convertir|cambiar|swap)\b/i.test(text)) {
-    const targetMatch =
-      /\b(?:to|a|into)\s+(eur|euros?|mxn|brl|gbp|jpy|cad|aud|chf|krw|usd)\b/i.exec(text);
-    const target = targetMatch?.[1]?.toUpperCase().replace(/^EUROS?$/, 'EUR') ?? 'EUR';
-    return `Pasillo Multicurrency FX (USD -> ${target})`;
+
+  const suffixedMatch = SUFFIXED_AMOUNT_RE.exec(text);
+  if (suffixedMatch) {
+    const cents = parseNumericCents(suffixedMatch[1]);
+    if (cents !== null) {
+      const currency = normalizeCurrencyToken(suffixedMatch[2]);
+      return { amountCents: cents, ...(currency ? { currency } : {}) };
+    }
   }
-  const match =
-    /\b(?:to|for|vendor|counterparty|a|para)\s+([A-Z][A-Za-z0-9&.\- ]{1,36}?)(?:\s+(?:for|on|with|via|para|por|regarding|pending|approval)|[.,!?]|$)/.exec(
-      text
+
+  const bareMatch = VERB_BARE_AMOUNT_RE.exec(text);
+  if (bareMatch) {
+    const cents = parseNumericCents(bareMatch[1]);
+    if (cents !== null) {
+      return { amountCents: cents };
+    }
+  }
+
+  return { amountCents: 50_000 };
+}
+
+function parseAmountCentsFromText(text: string): number {
+  return parseAmountAndCurrencyFromText(text).amountCents;
+}
+
+function titleCaseIfLowercase(value: string): string {
+  if (value !== value.toLowerCase()) return value;
+  return value.replace(
+    /(^|\s)([\p{L}])/gu,
+    (_, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`
+  );
+}
+
+function extractBankAndDestination(text: string): {
+  readonly bankDisplayName?: string;
+  readonly bankMatchText?: string;
+  readonly destinationCity?: string;
+} {
+  let bankDisplayName: string | undefined;
+  let bankMatchText: string | undefined;
+  let defaultCountry: string | undefined;
+
+  for (const bank of KNOWN_BANKS) {
+    const match = bank.pattern.exec(text);
+    if (match) {
+      bankDisplayName = bank.name;
+      bankMatchText = match[0];
+      defaultCountry = bank.defaultCountry;
+      break;
+    }
+  }
+
+  if (!bankDisplayName) {
+    const genericBank =
+      /\b(?:banco|bank)\s+([\p{L}][\p{L}\p{N} .'-]{1,28}?)(?=\s+(?:en|in|de|para|for|por|con|with)\b|[.,!?()]|$)/iu.exec(
+        text
+      );
+    if (genericBank?.[1]) {
+      bankMatchText = genericBank[0];
+      bankDisplayName = titleCaseIfLowercase(genericBank[0].trim());
+    }
+  }
+
+  const textWithoutBank = bankMatchText ? text.replace(bankMatchText, ' ') : text;
+  let destinationCity: string | undefined;
+  for (const city of KNOWN_CITIES) {
+    if (city.pattern.test(textWithoutBank)) {
+      destinationCity = city.label;
+      break;
+    }
+  }
+
+  if (!destinationCity && defaultCountry) {
+    destinationCity = defaultCountry;
+  }
+
+  return {
+    ...(bankDisplayName ? { bankDisplayName } : {}),
+    ...(bankMatchText ? { bankMatchText } : {}),
+    ...(destinationCity ? { destinationCity } : {}),
+  };
+}
+
+function extractRecipientDisplayName(text: string, bankMatchText?: string): string {
+  const withoutAddr = text.replace(STELLAR_ADDRESS_RE, ' ');
+  const cleaned = bankMatchText ? withoutAddr.replace(bankMatchText, ' ') : withoutAddr;
+
+  for (const entry of FAMILY_RECIPIENT_MAP) {
+    if (entry.pattern.test(cleaned)) {
+      return entry.displayName;
+    }
+  }
+
+  const primaryMatch =
+    /(?:^|\s)(?:to|vendor|counterparty|para)\s+(?:mi\s+|my\s+)?([\p{L}][\p{L}\p{N}&.'\- ]{0,40}?)(?=\s+(?:en|in|at|via|for|on|with|para|por|regarding|pending|approval|banco|bank)\b|[.,!?()]|$)/iu.exec(
+      cleaned
     );
-  if (match?.[1]) {
-    return match[1].trim();
+  if (primaryMatch?.[1]) {
+    const candidate = primaryMatch[1].trim();
+    if (candidate) return titleCaseIfLowercase(candidate);
   }
+
+  const spanishToMatch =
+    /(?:^|\s)(?:env[ií]a|enviar|env[ií]o|manda|mandar|pagar|transferir)(?=\s)[\s\S]{0,36}?\ba\s+(?:mi\s+)?([\p{L}][\p{L}\p{N}&.'\- ]{0,40}?)(?=\s+(?:en|in|at|via|for|on|with|para|por|regarding|pending|approval|banco|bank)\b|[.,!?()]|$)/iu.exec(
+      cleaned
+    );
+  if (spanishToMatch?.[1]) {
+    const candidate = spanishToMatch[1].trim();
+    if (candidate) return titleCaseIfLowercase(candidate);
+  }
+
+  const forMatch =
+    /(?:^|\s)for\s+(?:my\s+)?([\p{L}][\p{L}\p{N}&.'\- ]{0,40}?)(?=\s+(?:en|in|at|via|on|with|regarding|pending|approval|banco|bank)\b|[.,!?()]|$)/iu.exec(
+      cleaned
+    );
+  if (forMatch?.[1]) {
+    const candidate = forMatch[1].trim();
+    if (candidate) return titleCaseIfLowercase(candidate);
+  }
+
+  const stellarAddress = STELLAR_ADDRESS_RE.exec(text)?.[1];
+  if (stellarAddress) {
+    return stellarAddress;
+  }
+
   return 'Stellar Recipient';
+}
+
+interface ParsedFxConversionIntent {
+  readonly amountCents: number;
+  readonly fromCurrency: string;
+  readonly toCurrency: string;
+  readonly direction: 'stellar_to_arc_fx' | 'arc_fx_to_stellar';
+}
+
+function parseFxConversionIntent(text: string, defaultCurrency: string): ParsedFxConversionIntent {
+  const { amountCents, currency: amountCurrency } = parseAmountAndCurrencyFromText(text);
+  const explicitTarget = normalizeCurrencyToken(TARGET_FX_CURRENCY_RE.exec(text)?.[1]);
+  const explicitSource =
+    amountCurrency ?? normalizeCurrencyToken(SOURCE_FX_CURRENCY_RE.exec(text)?.[1]);
+  const normalizedDefault = sanitizeFiatCurrencyLabel(defaultCurrency || 'USD');
+
+  const fromCurrency = explicitSource ?? (explicitTarget === 'USD' ? 'EUR' : normalizedDefault);
+  const toCurrency = explicitTarget ?? (fromCurrency === 'USD' ? 'EUR' : 'USD');
+  const direction: 'stellar_to_arc_fx' | 'arc_fx_to_stellar' =
+    fromCurrency === 'USD' ? 'stellar_to_arc_fx' : 'arc_fx_to_stellar';
+
+  return {
+    amountCents,
+    fromCurrency,
+    toCurrency,
+    direction,
+  };
+}
+
+interface ParsedTransferIntent {
+  readonly kind: 'remittance_send_usd' | 'whatsapp_stellar_transfer';
+  readonly amountCents: number;
+  readonly currency: string;
+  readonly asset: 'USDC' | 'XLM';
+  readonly counterparty: string;
+  readonly recipientDisplayName: string;
+  readonly bankDisplayName?: string;
+  readonly destinationCity?: string;
+  readonly recipientAddress?: string;
+}
+
+function parseTransferIntent(text: string, defaultCurrency: string): ParsedTransferIntent {
+  const { amountCents, currency: amountCurrency } = parseAmountAndCurrencyFromText(text);
+  const asset = parseStellarAssetFromText(text);
+  const recipientAddress = STELLAR_ADDRESS_RE.exec(text)?.[1];
+  const { bankDisplayName, bankMatchText, destinationCity } = extractBankAndDestination(text);
+  const recipientDisplayName = extractRecipientDisplayName(text, bankMatchText);
+  const isRemittance =
+    !recipientAddress && !EXPLICIT_CRYPTO_ASSET_RE.test(text) && REMITTANCE_VERB_RE.test(text);
+  const kind: 'remittance_send_usd' | 'whatsapp_stellar_transfer' = isRemittance
+    ? 'remittance_send_usd'
+    : 'whatsapp_stellar_transfer';
+
+  const counterparty = bankDisplayName
+    ? `${recipientDisplayName} · ${bankDisplayName}`
+    : recipientDisplayName;
+
+  return {
+    kind,
+    amountCents,
+    currency: amountCurrency ?? sanitizeFiatCurrencyLabel(defaultCurrency || 'USD'),
+    asset,
+    counterparty,
+    recipientDisplayName,
+    ...(bankDisplayName ? { bankDisplayName } : {}),
+    ...(destinationCity ? { destinationCity } : {}),
+    ...(recipientAddress ? { recipientAddress } : {}),
+  };
+}
+
+function parseCounterpartyFromText(text: string): string {
+  const { bankMatchText } = extractBankAndDestination(text);
+  return extractRecipientDisplayName(text, bankMatchText);
+}
+
+function formatPortfolioReply(portfolio: WalletPortfolioSummary, spanish: boolean): string {
+  const totalFormatted = formatCurrency(portfolio.totalDisplayUsdCents, 'USD');
+  if (portfolio.balances.length === 0) {
+    return spanish
+      ? `Tu saldo disponible actualmente es de ${totalFormatted}.`
+      : `Your available balance is currently ${totalFormatted}.`;
+  }
+  const lines = portfolio.balances.map(
+    (entry) => `- ${sanitizeFiatCurrencyLabel(entry.currency)}: ${entry.formattedAmount}`
+  );
+  return spanish
+    ? `Tu saldo total disponible es de ${totalFormatted}:\n${lines.join('\n')}`
+    : `Your total available balance is ${totalFormatted}:\n${lines.join('\n')}`;
 }
 
 function parseRecipientWaIdFromText(text: string): string {
@@ -405,6 +809,17 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             formattedTotal: formatCurrency(totalAmountCents, currency),
           };
         }
+        case 'whatsapp.get_balance': {
+          if (!input.walletPortfolioProvider) {
+            return { available: false, portfolio: null };
+          }
+          const portfolio = await input.walletPortfolioProvider({
+            workspaceId: input.workspaceId,
+            actorId: input.actorId,
+            ...(input.customerId ? { customerId: input.customerId } : {}),
+          });
+          return { available: Boolean(portfolio), portfolio };
+        }
         case 'whatsapp.draft_message': {
           const recipientWaId =
             typeof args['recipientWaId'] === 'string' && args['recipientWaId'].trim()
@@ -465,6 +880,10 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             typeof args['currency'] === 'string' && args['currency'].trim()
               ? args['currency'].trim()
               : currency;
+          const kind: 'remittance_send_usd' | 'whatsapp_stellar_transfer' =
+            args['kind'] === 'remittance_send_usd'
+              ? 'remittance_send_usd'
+              : 'whatsapp_stellar_transfer';
           const asset =
             typeof args['asset'] === 'string' && args['asset'].trim()
               ? args['asset'].trim().toUpperCase()
@@ -477,9 +896,23 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             typeof args['recipientWaId'] === 'string' && args['recipientWaId'].trim()
               ? args['recipientWaId'].trim()
               : undefined;
-          const destinationAddress =
-            typeof args['destinationAddress'] === 'string' && args['destinationAddress'].trim()
-              ? args['destinationAddress'].trim()
+          const recipientAddress =
+            typeof args['recipientAddress'] === 'string' && args['recipientAddress'].trim()
+              ? args['recipientAddress'].trim()
+              : typeof args['destinationAddress'] === 'string' && args['destinationAddress'].trim()
+                ? args['destinationAddress'].trim()
+                : undefined;
+          const recipientDisplayName =
+            typeof args['recipientDisplayName'] === 'string' && args['recipientDisplayName'].trim()
+              ? args['recipientDisplayName'].trim()
+              : counterparty;
+          const bankDisplayName =
+            typeof args['bankDisplayName'] === 'string' && args['bankDisplayName'].trim()
+              ? args['bankDisplayName'].trim()
+              : undefined;
+          const destinationCity =
+            typeof args['destinationCity'] === 'string' && args['destinationCity'].trim()
+              ? args['destinationCity'].trim()
               : undefined;
           const memo =
             typeof args['memo'] === 'string' && args['memo'].trim()
@@ -489,10 +922,15 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             typeof args['reference'] === 'string' && args['reference'].trim()
               ? args['reference'].trim()
               : undefined;
+          const destinationSuffix = destinationCity ? ` (${destinationCity})` : '';
+          const defaultSummary =
+            kind === 'remittance_send_usd'
+              ? `Send ${formatCurrency(amountCents, transferCurrency)} to ${counterparty}${destinationSuffix}`
+              : `Send ${formatCurrency(amountCents, transferCurrency)} (${asset} on ${network}) to ${counterparty} via WhatsApp`;
           const summary =
             typeof args['summary'] === 'string' && args['summary'].trim()
               ? args['summary'].trim()
-              : `Send ${formatCurrency(amountCents, transferCurrency)} (${asset} on ${network}) to ${counterparty} via WhatsApp`;
+              : defaultSummary;
 
           const staged = await input.store.stageApproval({
             workspaceId: input.workspaceId,
@@ -502,11 +940,17 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             amountCents,
             currency: transferCurrency,
             payload: {
+              kind,
               counterparty,
+              recipientDisplayName,
+              ...(bankDisplayName ? { bankDisplayName } : {}),
+              ...(destinationCity ? { destinationCity } : {}),
+              ...(recipientAddress
+                ? { recipientAddress, destinationAddress: recipientAddress }
+                : {}),
               asset,
               network,
               ...(recipientWaId ? { recipientWaId } : {}),
-              ...(destinationAddress ? { destinationAddress } : {}),
               ...(memo ? { memo } : {}),
               ...(reference ? { reference } : {}),
             },
@@ -520,7 +964,63 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             action: 'whatsapp.stage_transfer',
             targetType: 'pending_approval',
             targetId: staged.id,
-            metadata: { channel: input.channel, amountCents, counterparty, asset, network },
+            metadata: { channel: input.channel, amountCents, counterparty, kind, asset, network },
+          });
+          return { approval: staged };
+        }
+        case 'whatsapp.stage_fx_convert': {
+          const amountCents =
+            typeof args['amountCents'] === 'number' && Number.isFinite(args['amountCents'])
+              ? Math.max(1, Math.round(args['amountCents']))
+              : 50_000;
+          const fromCurrency =
+            typeof args['fromCurrency'] === 'string' && args['fromCurrency'].trim()
+              ? sanitizeFiatCurrencyLabel(args['fromCurrency'])
+              : sanitizeFiatCurrencyLabel(currency);
+          const toCurrency =
+            typeof args['toCurrency'] === 'string' && args['toCurrency'].trim()
+              ? sanitizeFiatCurrencyLabel(args['toCurrency'])
+              : fromCurrency === 'USD'
+                ? 'EUR'
+                : 'USD';
+          const direction: 'stellar_to_arc_fx' | 'arc_fx_to_stellar' =
+            fromCurrency === 'USD' ? 'stellar_to_arc_fx' : 'arc_fx_to_stellar';
+          const summary =
+            typeof args['summary'] === 'string' && args['summary'].trim()
+              ? args['summary'].trim()
+              : `Convert ${formatCurrency(amountCents, fromCurrency)} (${fromCurrency} -> ${toCurrency})`;
+
+          const staged = await input.store.stageApproval({
+            workspaceId: input.workspaceId,
+            createdByUserId: input.actorId,
+            actionType: 'multicurrency_fx_convert',
+            summary,
+            amountCents,
+            currency: fromCurrency,
+            payload: {
+              kind: 'multicurrency_fx_convert',
+              fromCurrency,
+              toCurrency,
+              amountCents,
+              direction,
+            },
+            sourceChannel: input.channel,
+          });
+          stagedApprovals.push(staged);
+          await input.store.recordAuditEvent({
+            workspaceId: input.workspaceId,
+            actorUserId: input.actorId,
+            category: 'approval',
+            action: 'whatsapp.stage_fx_convert',
+            targetType: 'pending_approval',
+            targetId: staged.id,
+            metadata: {
+              channel: input.channel,
+              amountCents,
+              fromCurrency,
+              toCurrency,
+              direction,
+            },
           });
           return { approval: staged };
         }
@@ -840,6 +1340,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               }
             });
 
+          const spanish = isSpanishPrompt(input.message, input.locale);
+
           if (/\b(?:recall|what\s+do\s+you\s+remember|search\s+memor|memories)\b/i.test(lower)) {
             const res = (await runMockTool(
               'knowledge_recall',
@@ -884,6 +1386,30 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               text = `Saved memory ${res.entry.id} in "${scope}" scope: "${res.entry.content}".`;
             }
           } else if (
+            input.walletPortfolioProvider &&
+            BALANCE_INTENT_RE.test(input.message) &&
+            !FX_CONVERT_INTENT_RE.test(input.message) &&
+            !TRANSFER_OR_REMITTANCE_INTENT_RE.test(input.message)
+          ) {
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'whatsapp.get_balance', args: {} },
+              () =>
+                backend.execute({
+                  tool: 'whatsapp.get_balance',
+                  args: {},
+                  readOnly: true,
+                })
+            )) as { available: boolean; portfolio: WalletPortfolioSummary | null };
+
+            if (res.portfolio) {
+              text = formatPortfolioReply(res.portfolio, spanish);
+            } else {
+              text = spanish
+                ? 'Todavía no encuentro un saldo activo para tu cuenta. Completa tu activación o inténtalo de nuevo en unos momentos.'
+                : 'I could not find an active balance for your account yet. Complete onboarding or try again shortly.';
+            }
+          } else if (
             /\b(?:outbound|send\s+(?:a\s+)?whatsapp(?:\s+message)?|message\s+\+?\d{10,15}|stage\s+outbound)\b/i.test(
               lower
             ) &&
@@ -924,28 +1450,31 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               text = `Staged pending approval ${res.approval.id} for ${res.approval.summary}. A workspace reviewer must approve it before WhatsApp delivery.`;
             }
           } else if (
-            /\b(?:stage|prepare|prepara|release|payout|transfer|pay|pagar|pagamento|enviar|env[ií]o|mandar|remesa|convert|convertir|cambiar|usdc|xlm)\b/i.test(
-              lower
-            ) &&
+            FX_CONVERT_INTENT_RE.test(input.message) &&
             !/\b(?:list|show|pending|queue|status|draft)\b/i.test(lower)
           ) {
             if (effectiveReadOnly) {
-              text =
-                'This session is read-only, so I cannot stage a Stellar transfer approval. Switch to a read-write session to stage approvals.';
+              text = spanish
+                ? 'Esta sesión es de solo lectura, así que no puedo preparar una conversión ahora.'
+                : 'This session is read-only, so I cannot stage a currency conversion right now.';
             } else {
-              const amountCents = parseAmountCentsFromText(input.message);
-              const counterparty = parseCounterpartyFromText(input.message);
-              const asset = parseStellarAssetFromText(input.message);
+              const fxIntent = parseFxConversionIntent(input.message, currency);
+              const summary = spanish
+                ? `Convertir ${formatCurrency(fxIntent.amountCents, fxIntent.fromCurrency)} (${fxIntent.fromCurrency} -> ${fxIntent.toCurrency})`
+                : `Convert ${formatCurrency(fxIntent.amountCents, fxIntent.fromCurrency)} (${fxIntent.fromCurrency} -> ${fxIntent.toCurrency})`;
+              const fxArgs = {
+                fromCurrency: fxIntent.fromCurrency,
+                toCurrency: fxIntent.toCurrency,
+                amountCents: fxIntent.amountCents,
+                summary,
+              };
               const res = (await runMockTool(
                 'codemode_execute',
-                {
-                  tool: 'whatsapp.stage_transfer',
-                  args: { amountCents, counterparty, currency, asset },
-                },
+                { tool: 'whatsapp.stage_fx_convert', args: fxArgs },
                 () =>
                   backend.execute({
-                    tool: 'whatsapp.stage_transfer',
-                    args: { amountCents, counterparty, currency, asset },
+                    tool: 'whatsapp.stage_fx_convert',
+                    args: fxArgs,
                     readOnly: false,
                   })
               )) as { approval: PendingApprovalRecord };
@@ -954,7 +1483,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               reactionOutcome = 'approval_staged';
               uiSpecs.push({
                 type: 'approval_card',
-                title: 'Staged Stellar Transfer Approval',
+                title: 'Staged Multicurrency Conversion Approval',
                 props: {
                   approvalId: res.approval.id,
                   actionType: res.approval.actionType,
@@ -965,7 +1494,85 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
                   sourceChannel: res.approval.sourceChannel,
                 },
               });
-              text = `Staged pending approval ${res.approval.id} for ${res.approval.summary}. A workspace reviewer must approve it before Stellar settlement.`;
+              text = spanish
+                ? `Preparé tu conversión de ${formatCurrency(fxIntent.amountCents, fxIntent.fromCurrency)} a ${fxIntent.toCurrency}. Revísala y confírmala con tu huella o Face ID para continuar.`
+                : `Prepared your conversion of ${formatCurrency(fxIntent.amountCents, fxIntent.fromCurrency)} to ${fxIntent.toCurrency}. Review and confirm with your passkey to continue.`;
+            }
+          } else if (
+            TRANSFER_OR_REMITTANCE_INTENT_RE.test(input.message) &&
+            !/\b(?:list|show|pending|queue|status|draft)\b/i.test(lower)
+          ) {
+            if (effectiveReadOnly) {
+              text =
+                'This session is read-only, so I cannot stage a transfer approval. Switch to a read-write session to stage approvals.';
+            } else {
+              const transferIntent = parseTransferIntent(input.message, currency);
+              const destinationLabel = transferIntent.destinationCity
+                ? `${transferIntent.counterparty} (${transferIntent.destinationCity})`
+                : transferIntent.counterparty;
+              const summary =
+                transferIntent.kind === 'remittance_send_usd'
+                  ? spanish
+                    ? `Enviar ${formatCurrency(transferIntent.amountCents, transferIntent.currency)} a ${destinationLabel}`
+                    : `Send ${formatCurrency(transferIntent.amountCents, transferIntent.currency)} to ${destinationLabel}`
+                  : undefined;
+              const transferArgs = {
+                kind: transferIntent.kind,
+                amountCents: transferIntent.amountCents,
+                counterparty: transferIntent.counterparty,
+                recipientDisplayName: transferIntent.recipientDisplayName,
+                ...(transferIntent.bankDisplayName
+                  ? { bankDisplayName: transferIntent.bankDisplayName }
+                  : {}),
+                ...(transferIntent.destinationCity
+                  ? { destinationCity: transferIntent.destinationCity }
+                  : {}),
+                ...(transferIntent.recipientAddress
+                  ? {
+                      recipientAddress: transferIntent.recipientAddress,
+                      destinationAddress: transferIntent.recipientAddress,
+                    }
+                  : {}),
+                currency: transferIntent.currency,
+                asset: transferIntent.asset,
+                ...(summary ? { summary } : {}),
+              };
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'whatsapp.stage_transfer', args: transferArgs },
+                () =>
+                  backend.execute({
+                    tool: 'whatsapp.stage_transfer',
+                    args: transferArgs,
+                    readOnly: false,
+                  })
+              )) as { approval: PendingApprovalRecord };
+
+              turnCtx.markHitlRequired(res.approval.id);
+              reactionOutcome = 'approval_staged';
+              uiSpecs.push({
+                type: 'approval_card',
+                title:
+                  transferIntent.kind === 'remittance_send_usd'
+                    ? 'Staged Remittance Approval'
+                    : 'Staged Stellar Transfer Approval',
+                props: {
+                  approvalId: res.approval.id,
+                  actionType: res.approval.actionType,
+                  summary: res.approval.summary,
+                  amountCents: res.approval.amountCents,
+                  currency: res.approval.currency,
+                  status: res.approval.status,
+                  sourceChannel: res.approval.sourceChannel,
+                },
+              });
+              if (transferIntent.kind === 'remittance_send_usd') {
+                text = spanish
+                  ? `Preparé tu envío de ${formatCurrency(transferIntent.amountCents, transferIntent.currency)} para ${destinationLabel}. Revísalo y confírmalo con tu huella o Face ID para continuar.`
+                  : `Prepared your transfer of ${formatCurrency(transferIntent.amountCents, transferIntent.currency)} to ${destinationLabel}. Review and confirm with your passkey to continue.`;
+              } else {
+                text = `Staged pending approval ${res.approval.id} for ${res.approval.summary}. A workspace reviewer must approve it before Stellar settlement.`;
+              }
             }
           } else if (
             /\b(?:create|new|add|draft)\b/i.test(lower) &&

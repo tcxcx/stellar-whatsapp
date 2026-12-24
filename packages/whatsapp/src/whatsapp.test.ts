@@ -2,9 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import {
   sendWhatsAppCloudReply,
+  sendWhatsAppTextReceipt,
   signWhatsAppPayload,
   truncateWhatsAppLabel,
   whatsappAdapter,
+  type WhatsAppInteractiveReplyPayload,
 } from './adapters/whatsapp';
 import { createWhatsAppBot, handleWhatsAppWebhookRequest } from './bot';
 import { formatFiatMinorUnits, parseFiatAmountInput } from './money';
@@ -533,5 +535,380 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
 
     expect(() => assertFiatCustomerCopy('Sending 200 USDC via Soroban')).toThrow();
     expect(() => assertFiatCustomerCopy('To 0x1234567890abcdef1234567890abcdef12345678')).toThrow();
+  });
+
+  test('dispatches live outbound reply via Meta Cloud API when credentials are configured and never fails webhook 200 on send error', async () => {
+    const store = createMemoryHarnessStore();
+    const { user, workspace } = await store.seedDemoWorkspace();
+    await store.linkChannelIdentity({
+      workspaceId: workspace.id,
+      userId: user.id,
+      channel: 'whatsapp',
+      externalUserId: '15551234444',
+      setActive: true,
+    });
+
+    const appSecret = 'wa-live-dispatch-secret';
+    const makeSignedRequest = async (id: string, bodyText: string) => {
+      const body = JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  contacts: [{ wa_id: '15551234444', profile: { name: 'Lucía' } }],
+                  messages: [
+                    {
+                      id,
+                      from: '15551234444',
+                      timestamp: '1750000100',
+                      type: 'text',
+                      text: { body: bodyText },
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const sig = await signWhatsAppPayload(body, appSecret);
+      return new Request('https://api.example/v1/channels/whatsapp/webhook', {
+        method: 'POST',
+        headers: { 'x-hub-signature-256': sig },
+        body,
+      });
+    };
+
+    const dispatchedPayloads: WhatsAppInteractiveReplyPayload[] = [];
+    const botAutoDispatch = createWhatsAppBot({
+      store,
+      adapterConfig: {
+        whatsappAppSecret: appSecret,
+        whatsappAccessToken: 'wa_live_token',
+        whatsappPhoneNumberId: '99887766',
+      },
+      sendReplyImpl: async (payload) => {
+        dispatchedPayloads.push(payload);
+        return {
+          ok: true,
+          status: 200,
+          messageId: 'wamid.out.42',
+          responseBody: { messages: [{ id: 'wamid.out.42' }] },
+        };
+      },
+      runTurn: async () => ({ text: 'Tu saldo disponible es $250.00 USD.' }),
+    });
+
+    const okRes = await botAutoDispatch.handleWebhookRequest(
+      'whatsapp',
+      await makeSignedRequest('wamid.in.1', 'mi saldo')
+    );
+    expect(okRes.status).toBe(200);
+    const okJson = (await okRes.json()) as {
+      ok: boolean;
+      delivery?: { delivered: boolean; messageId?: string; error?: string };
+    };
+    expect(okJson.ok).toBe(true);
+    expect(okJson.delivery).toEqual({ delivered: true, messageId: 'wamid.out.42' });
+    expect(dispatchedPayloads).toHaveLength(1);
+    expect(dispatchedPayloads[0]?.to).toBe('15551234444');
+
+    let suppressedCalls = 0;
+    const botSuppressed = createWhatsAppBot({
+      store,
+      dispatchOutboundReply: false,
+      adapterConfig: {
+        whatsappAppSecret: appSecret,
+        whatsappAccessToken: 'wa_live_token',
+        whatsappPhoneNumberId: '99887766',
+      },
+      sendReplyImpl: async () => {
+        suppressedCalls += 1;
+        return { ok: true, status: 200, responseBody: {} };
+      },
+      runTurn: async () => ({ text: 'ok' }),
+    });
+
+    const suppressedRes = await botSuppressed.handleWebhookRequest(
+      'whatsapp',
+      await makeSignedRequest('wamid.in.2', 'hola')
+    );
+    expect(suppressedRes.status).toBe(200);
+    const suppressedJson = (await suppressedRes.json()) as { delivery?: unknown };
+    expect(suppressedJson.delivery).toBeUndefined();
+    expect(suppressedCalls).toBe(0);
+
+    const botErrorDispatch = createWhatsAppBot({
+      store,
+      dispatchOutboundReply: true,
+      adapterConfig: { whatsappAppSecret: appSecret },
+      sendReplyImpl: async () => ({
+        ok: false,
+        status: 502,
+        error: 'Meta Graph API upstream timeout',
+      }),
+      runTurn: async () => ({ text: 'ok' }),
+    });
+
+    const errRes = await botErrorDispatch.handleWebhookRequest(
+      'whatsapp',
+      await makeSignedRequest('wamid.in.3', 'mi saldo')
+    );
+    expect(errRes.status).toBe(200);
+    const errJson = (await errRes.json()) as {
+      ok: boolean;
+      delivery?: { delivered: boolean; error?: string };
+    };
+    expect(errJson.ok).toBe(true);
+    expect(errJson.delivery).toEqual({
+      delivered: false,
+      error: 'Meta Graph API upstream timeout',
+    });
+
+    const botThrowDispatch = createWhatsAppBot({
+      store,
+      dispatchOutboundReply: true,
+      adapterConfig: { whatsappAppSecret: appSecret },
+      sendReplyImpl: async () => {
+        throw new Error('network_reset');
+      },
+      runTurn: async () => ({ text: 'ok' }),
+    });
+
+    const throwRes = await botThrowDispatch.handleWebhookRequest(
+      'whatsapp',
+      await makeSignedRequest('wamid.in.4', 'mi saldo')
+    );
+    expect(throwRes.status).toBe(200);
+    const throwJson = (await throwRes.json()) as {
+      ok: boolean;
+      delivery?: { delivered: boolean; error?: string };
+    };
+    expect(throwJson.ok).toBe(true);
+    expect(throwJson.delivery).toEqual({ delivered: false, error: 'network_reset' });
+  });
+
+  test('routes unlinked users to Pasillo passkey onboarding CTA and uses mintPasskeyApprovalCard when configured', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+
+    const onboardingBot = createWhatsAppBot({
+      store,
+      pasilloHooks: {
+        ensureCustomerOnboarded: async ({ externalUserId }) => ({
+          kind: 'needs_onboarding',
+          reply: {
+            channel: 'whatsapp',
+            threadId: externalUserId,
+            text: 'Activa tu cuenta Pasillo en segundos con tu huella o Face ID.',
+            outcomeReaction: 'clarify',
+            card: {
+              title: 'Pasillo · Activar cuenta',
+              body: 'Crea tu cuenta en segundos con tu huella o Face ID sin contraseñas.',
+              actions: [
+                {
+                  kind: 'url',
+                  label: 'Activar con Face ID',
+                  url: 'https://approve.pasillo.app/onboard/onb_1?token=tok_onb',
+                },
+              ],
+            },
+          },
+        }),
+      },
+    });
+
+    const onboardedResult = await onboardingBot.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.onb.1',
+      threadId: '593991112233',
+      displayName: 'María',
+      text: 'Hola quiero enviar $50 a mi mamá',
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(onboardedResult.reply.text).not.toContain('work email');
+    expect(onboardedResult.rendered.type).toBe('interactive');
+    expect(onboardedResult.rendered.interactive?.type).toBe('cta_url');
+    if (onboardedResult.rendered.interactive?.type === 'cta_url') {
+      expect(onboardedResult.rendered.interactive.action.parameters.url).toBe(
+        'https://approve.pasillo.app/onboard/onb_1?token=tok_onb'
+      );
+    }
+
+    let capturedCustomerId: string | undefined;
+    let mintedWithCustomerId: string | undefined;
+    const readyBot = createWhatsAppBot({
+      store,
+      appBaseUrl: 'https://desk.example.com',
+      pasilloHooks: {
+        ensureCustomerOnboarded: async () => ({
+          kind: 'ready',
+          workspaceId: workspace.id,
+          userId: user.id,
+          customerId: 'cust_pasillo_99',
+        }),
+        mintPasskeyApprovalCard: async ({ approval, customerId }) => {
+          mintedWithCustomerId = customerId;
+          const approvalUrl = `https://approve.pasillo.app/approve/int_pk_1?token=tok_pk`;
+          return {
+            intentId: 'int_pk_1',
+            token: 'tok_pk',
+            approvalUrl,
+            expiresAt: approval.expiresAt,
+            card: buildRemittanceQuoteCard({
+              locale: 'es',
+              recipientName: 'Mamá',
+              destinationCountry: 'Quito, Ecuador',
+              bankName: 'Produbanco',
+              sendAmountMinor: approval.amountCents,
+              sendCurrency: 'USD',
+              feeAmountMinor: 80,
+              feeCurrency: 'USD',
+              receiveAmountMinor: approval.amountCents - 80,
+              receiveCurrency: 'USD',
+              approvalUrl,
+            }),
+          };
+        },
+      },
+      runTurn: async (input) => {
+        capturedCustomerId = input.customerId;
+        const approval = await input.store.stageApproval({
+          workspaceId: input.workspaceId,
+          createdByUserId: input.actorId,
+          actionType: 'whatsapp.execute_transfer',
+          summary: 'Enviar $200.00 USD a Mamá · Produbanco (Quito, Ecuador)',
+          amountCents: 20_000,
+          currency: 'USD',
+          payload: {
+            kind: 'remittance_send_usd',
+            recipientDisplayName: 'Mamá',
+            bankDisplayName: 'Produbanco',
+            destinationCity: 'Quito, Ecuador',
+          },
+          sourceChannel: input.channel,
+        });
+        return {
+          text: 'Preparé tu envío de $200.00 USD para Mamá.',
+          stagedApprovals: [approval],
+          reactionOutcome: 'approval_staged',
+        };
+      },
+    });
+
+    const stagedRes = await readyBot.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.send.1',
+      threadId: '593991112233',
+      displayName: 'María',
+      text: 'Envía $200 a mamá en Produbanco',
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(capturedCustomerId).toBe('cust_pasillo_99');
+    expect(mintedWithCustomerId).toBe('cust_pasillo_99');
+    expect(stagedRes.reply.approvalUrls).toEqual([
+      'https://approve.pasillo.app/approve/int_pk_1?token=tok_pk',
+    ]);
+    expect(stagedRes.rendered.type).toBe('interactive');
+    expect(stagedRes.rendered.interactive?.type).toBe('cta_url');
+    if (stagedRes.rendered.interactive?.type === 'cta_url') {
+      expect(stagedRes.rendered.interactive.action.parameters.url).toBe(
+        'https://approve.pasillo.app/approve/int_pk_1?token=tok_pk'
+      );
+    }
+
+    const fallbackBot = createWhatsAppBot({
+      store,
+      appBaseUrl: 'https://desk.example.com',
+      pasilloHooks: {
+        ensureCustomerOnboarded: async () => ({
+          kind: 'ready',
+          workspaceId: workspace.id,
+          userId: user.id,
+          customerId: 'cust_pasillo_99',
+        }),
+        mintPasskeyApprovalCard: async () => null,
+      },
+      runTurn: async (input) => {
+        const approval = await input.store.stageApproval({
+          workspaceId: input.workspaceId,
+          createdByUserId: input.actorId,
+          actionType: 'whatsapp.execute_transfer',
+          summary: 'Send $50.00 USD to Mom',
+          amountCents: 5_000,
+          currency: 'USD',
+          payload: { kind: 'remittance_send_usd', recipientDisplayName: 'Mom' },
+          sourceChannel: input.channel,
+        });
+        return {
+          text: 'Prepared your transfer.',
+          stagedApprovals: [approval],
+          reactionOutcome: 'approval_staged',
+        };
+      },
+    });
+
+    const fallbackRes = await fallbackBot.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.send.2',
+      threadId: '593991112233',
+      text: 'send $50 to mom',
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(fallbackRes.reply.approvalUrls?.[0]).toStartWith(
+      'https://desk.example.com/approve/int_'
+    );
+  });
+
+  test('sendWhatsAppTextReceipt pushes pure-fiat settlement confirmations via Meta Graph API', async () => {
+    const emptyRes = await sendWhatsAppTextReceipt({
+      to: '593991112233',
+      body: '   ',
+      config: { whatsappAccessToken: 'tok', whatsappPhoneNumberId: '123' },
+    });
+    expect(emptyRes.ok).toBe(false);
+    expect(emptyRes.status).toBe(400);
+
+    const missingCredsRes = await sendWhatsAppTextReceipt({
+      to: '593991112233',
+      body: 'Liquidación confirmada: $199.20 USD acreditados en Produbanco.',
+      config: {},
+    });
+    expect(missingCredsRes.ok).toBe(false);
+    expect(missingCredsRes.status).toBe(503);
+
+    const postedBodies: Array<Record<string, unknown>> = [];
+    const okRes = await sendWhatsAppTextReceipt({
+      to: '593991112233',
+      body: 'Liquidación confirmada: $199.20 USD acreditados en Produbanco para Mamá.',
+      config: {
+        whatsappAccessToken: 'wa_receipt_token',
+        whatsappPhoneNumberId: '55443322',
+      },
+      fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        postedBodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return Response.json({ messages: [{ id: 'wamid.rcpt.7' }] }, { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    expect(okRes.ok).toBe(true);
+    if (okRes.ok) {
+      expect(okRes.messageId).toBe('wamid.rcpt.7');
+    }
+    expect(postedBodies).toHaveLength(1);
+    expect(postedBodies[0]).toEqual({
+      messaging_product: 'whatsapp',
+      to: '593991112233',
+      type: 'text',
+      text: {
+        body: 'Liquidación confirmada: $199.20 USD acreditados en Produbanco para Mamá.',
+      },
+    });
   });
 });

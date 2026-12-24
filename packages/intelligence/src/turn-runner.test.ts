@@ -3,7 +3,21 @@ import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { stripWriteToolsForUntrustedTurn } from '@stellar-whatsapp/harness';
 import { DEFAULT_MODELS, resolveLanguageModel } from './providers';
 import { createCodeModeTools, isReadOnlyCodemodeExecuteTool } from './tools/codemode-tools';
-import { clearInMemoryTurnMemories, runAgentTurn } from './turn-runner';
+import {
+  clearInMemoryTurnMemories,
+  runAgentTurn,
+  type WalletPortfolioSummary,
+} from './turn-runner';
+
+async function samplePortfolioProvider(): Promise<WalletPortfolioSummary> {
+  return {
+    totalDisplayUsdCents: 31_500,
+    balances: [
+      { currency: 'USD', formattedAmount: '$250.00' },
+      { currency: 'EUR', formattedAmount: '€60.00' },
+    ],
+  };
+}
 
 describe('turn-runner & Code Mode tool branding', () => {
   beforeEach(() => {
@@ -192,5 +206,224 @@ describe('turn-runner & Code Mode tool branding', () => {
     expect(bypass.reactionOutcome).toBe('refused_unsafe');
     expect(bypass.toolCalls).toHaveLength(0);
     expect(bypass.stagedApprovals).toHaveLength(0);
+  });
+
+  test('handles Pasillo pure-fiat balance reads, ES/EN multicurrency FX conversions, and Ecuador remittance vs Stellar transfer staging', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const jargonRe =
+      /\b(?:usdc|eurc|xlm|soroban|arc|evm|0x[a-f0-9]{8,}|C[A-Z2-7]{55}|G[A-Z2-7]{55})\b/i;
+
+    const esBalanceResults = await Promise.all(
+      ['saldo', 'mi saldo', '¿cuánto tengo?', 'cuanto tengo', 'saldos'].map((prompt) =>
+        runAgentTurn({
+          message: prompt,
+          store,
+          workspaceId: workspace.id,
+          actorId: user.id,
+          channel: 'whatsapp',
+          modelConfig: { provider: 'mock' },
+          walletPortfolioProvider: samplePortfolioProvider,
+        })
+      )
+    );
+    for (const res of esBalanceResults) {
+      expect(res.reactionOutcome).toBe('completed');
+      expect(res.text).toContain('USD');
+      expect(res.text).toContain('$250.00');
+      expect(res.text).toContain('EUR');
+      expect(res.text).toContain('€60.00');
+      expect(jargonRe.test(res.text)).toBe(false);
+    }
+
+    const enBalanceResults = await Promise.all(
+      ['balance', 'balances', 'my money', 'wallet'].map((prompt) =>
+        runAgentTurn({
+          message: prompt,
+          store,
+          workspaceId: workspace.id,
+          actorId: user.id,
+          channel: 'whatsapp',
+          modelConfig: { provider: 'mock' },
+          walletPortfolioProvider: samplePortfolioProvider,
+        })
+      )
+    );
+    for (const res of enBalanceResults) {
+      expect(res.reactionOutcome).toBe('completed');
+      expect(res.text).toContain('$315.00 USD');
+      expect(res.text).toContain('USD: $250.00');
+      expect(res.text).toContain('EUR: €60.00');
+      expect(jargonRe.test(res.text)).toBe(false);
+    }
+
+    const fxCases = [
+      {
+        message: 'convert $20 USD to EUR',
+        fromCurrency: 'USD',
+        toCurrency: 'EUR',
+        amountCents: 2_000,
+        direction: 'stellar_to_arc_fx',
+      },
+      {
+        message: 'convierte $20 a euros',
+        fromCurrency: 'USD',
+        toCurrency: 'EUR',
+        amountCents: 2_000,
+        direction: 'stellar_to_arc_fx',
+      },
+      {
+        message: 'cambiar 50 USD a EUR',
+        fromCurrency: 'USD',
+        toCurrency: 'EUR',
+        amountCents: 5_000,
+        direction: 'stellar_to_arc_fx',
+      },
+      {
+        message: 'swap 20 USD to MXN',
+        fromCurrency: 'USD',
+        toCurrency: 'MXN',
+        amountCents: 2_000,
+        direction: 'stellar_to_arc_fx',
+      },
+      {
+        message: 'convert €40 to USD',
+        fromCurrency: 'EUR',
+        toCurrency: 'USD',
+        amountCents: 4_000,
+        direction: 'arc_fx_to_stellar',
+      },
+    ] as const;
+
+    const fxResults = await Promise.all(
+      fxCases.map((fxCase) =>
+        runAgentTurn({
+          message: fxCase.message,
+          store,
+          workspaceId: workspace.id,
+          actorId: user.id,
+          channel: 'whatsapp',
+          modelConfig: { provider: 'mock' },
+        })
+      )
+    );
+    for (let i = 0; i < fxCases.length; i += 1) {
+      const fxCase = fxCases[i]!;
+      const res = fxResults[i]!;
+      expect(res.reactionOutcome).toBe('approval_staged');
+      expect(res.stagedApprovals).toHaveLength(1);
+      const approval = res.stagedApprovals[0]!;
+      expect(approval.actionType).toBe('multicurrency_fx_convert');
+      expect(approval.amountCents).toBe(fxCase.amountCents);
+      expect(approval.payload).toEqual({
+        kind: 'multicurrency_fx_convert',
+        fromCurrency: fxCase.fromCurrency,
+        toCurrency: fxCase.toCurrency,
+        amountCents: fxCase.amountCents,
+        direction: fxCase.direction,
+      });
+      expect(jargonRe.test(res.text)).toBe(false);
+    }
+
+    const sendEn = await runAgentTurn({
+      message: 'send $50 to mom',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+    });
+    expect(sendEn.reactionOutcome).toBe('approval_staged');
+    expect(sendEn.stagedApprovals[0]?.amountCents).toBe(5_000);
+    expect(sendEn.stagedApprovals[0]?.payload['kind']).toBe('remittance_send_usd');
+    expect(sendEn.stagedApprovals[0]?.payload['recipientDisplayName']).toBe('Mom');
+    expect(jargonRe.test(sendEn.text)).toBe(false);
+
+    const sendEs = await runAgentTurn({
+      message: 'envía $50 a mamá',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+    });
+    expect(sendEs.reactionOutcome).toBe('approval_staged');
+    expect(sendEs.stagedApprovals[0]?.amountCents).toBe(5_000);
+    expect(sendEs.stagedApprovals[0]?.payload['kind']).toBe('remittance_send_usd');
+    expect(sendEs.stagedApprovals[0]?.payload['recipientDisplayName']).toBe('Mamá');
+    expect(jargonRe.test(sendEs.text)).toBe(false);
+
+    const sendBankEs = await runAgentTurn({
+      message: 'envia 200 a mama en produbanco',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+    });
+    expect(sendBankEs.reactionOutcome).toBe('approval_staged');
+    expect(sendBankEs.stagedApprovals[0]?.amountCents).toBe(20_000);
+    expect(sendBankEs.stagedApprovals[0]?.payload['kind']).toBe('remittance_send_usd');
+    expect(sendBankEs.stagedApprovals[0]?.payload['recipientDisplayName']).toBe('Mamá');
+    expect(sendBankEs.stagedApprovals[0]?.payload['bankDisplayName']).toBe('Produbanco');
+    expect(sendBankEs.stagedApprovals[0]?.payload['destinationCity']).toBe('Ecuador');
+    expect(jargonRe.test(sendBankEs.text)).toBe(false);
+
+    const stellarDest = 'GDQNY3PBOJOKYZSRMK2S7LHHGWZIUISD4QORETLMXEWXBI7KFZZMKTL3';
+    const stellarTransfer = await runAgentTurn({
+      message: `transfer 250 USDC to ${stellarDest}`,
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+    });
+    expect(stellarTransfer.reactionOutcome).toBe('approval_staged');
+    expect(stellarTransfer.stagedApprovals[0]?.actionType).toBe('whatsapp.execute_transfer');
+    expect(stellarTransfer.stagedApprovals[0]?.amountCents).toBe(25_000);
+    expect(stellarTransfer.stagedApprovals[0]?.payload['kind']).toBe('whatsapp_stellar_transfer');
+    expect(stellarTransfer.stagedApprovals[0]?.payload['recipientAddress']).toBe(stellarDest);
+
+    const bankCityDisambiguation = await runAgentTurn({
+      message: 'envia 100 a Carlos en Banco Guayaquil',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+    });
+    expect(bankCityDisambiguation.stagedApprovals[0]?.payload['recipientDisplayName']).toBe(
+      'Carlos'
+    );
+    expect(bankCityDisambiguation.stagedApprovals[0]?.payload['bankDisplayName']).toBe(
+      'Banco Guayaquil'
+    );
+    expect(bankCityDisambiguation.stagedApprovals[0]?.payload['destinationCity']).toBe('Ecuador');
+
+    const readOnlyBalance = await runAgentTurn({
+      message: 'mi saldo',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      channel: 'whatsapp',
+      readOnly: true,
+      modelConfig: { provider: 'mock' },
+      walletPortfolioProvider: samplePortfolioProvider,
+    });
+    expect(readOnlyBalance.reactionOutcome).toBe('completed');
+    expect(readOnlyBalance.text).toContain('USD: $250.00');
+    expect(jargonRe.test(readOnlyBalance.text)).toBe(false);
+
+    const readOnlyFx = await runAgentTurn({
+      message: 'convierte $20 a euros',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      channel: 'whatsapp',
+      readOnly: true,
+      modelConfig: { provider: 'mock' },
+    });
+    expect(readOnlyFx.stagedApprovals).toHaveLength(0);
+    expect(jargonRe.test(readOnlyFx.text)).toBe(false);
   });
 });

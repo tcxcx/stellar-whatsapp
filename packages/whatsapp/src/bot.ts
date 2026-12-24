@@ -4,8 +4,18 @@ import {
   type RunAgentTurnInput,
   type TurnReactionOutcome,
 } from '@stellar-whatsapp/intelligence';
-import { whatsappAdapter } from './adapters/whatsapp';
-import { ChannelOnboardingCore, type OtpDeliveryPayload } from './onboarding';
+import {
+  extractWhatsAppMessageId,
+  sendWhatsAppCloudReply,
+  type SendWhatsAppCloudReplyOptions,
+  whatsappAdapter,
+  type WhatsAppInteractiveReplyPayload,
+} from './adapters/whatsapp';
+import {
+  ChannelOnboardingCore,
+  type MintedApprovalIntent,
+  type OtpDeliveryPayload,
+} from './onboarding';
 import { classifyInboundReaction, OUTCOME_EMOJI_MAP } from './reactions';
 import { createMemoryWebhookReplayStore, type WebhookReplayStore } from './replay';
 import type {
@@ -16,6 +26,7 @@ import type {
   ChannelUiAdapter,
   InboundChannelMessage,
   OutboundChannelReply,
+  OutboundDeliveryResult,
 } from './types';
 
 export interface ChannelAgentTurnResult {
@@ -30,6 +41,33 @@ export interface ChannelAgentTurnResult {
 
 export type AgentTurnRunner = (input: RunAgentTurnInput) => Promise<ChannelAgentTurnResult>;
 
+export type PasilloOnboardingOutcome =
+  | {
+      readonly kind: 'ready';
+      readonly workspaceId: string;
+      readonly userId: string;
+      readonly customerId: string;
+    }
+  | {
+      readonly kind: 'needs_onboarding';
+      readonly reply: OutboundChannelReply;
+    };
+
+export interface PasilloChannelHooks {
+  readonly ensureCustomerOnboarded?: (input: {
+    readonly externalUserId: string;
+    readonly displayName?: string;
+    readonly messageText: string;
+  }) => Promise<PasilloOnboardingOutcome>;
+  readonly mintPasskeyApprovalCard?: (input: {
+    readonly approval: PendingApprovalRecord;
+    readonly userId: string;
+    readonly customerId: string;
+    readonly channel: ChannelType;
+    readonly threadId: string;
+  }) => Promise<MintedApprovalIntent | null>;
+}
+
 export interface ChannelBotDeps {
   readonly store: HarnessStore;
   readonly appBaseUrl?: string;
@@ -39,13 +77,20 @@ export interface ChannelBotDeps {
   readonly runTurn?: AgentTurnRunner;
   readonly replayStore?: WebhookReplayStore;
   readonly replayTtlSeconds?: number;
+  readonly dispatchOutboundReply?: boolean;
+  readonly sendReplyImpl?: typeof sendWhatsAppCloudReply;
+  readonly pasilloHooks?: PasilloChannelHooks;
 }
 
-export const CHANNEL_ADAPTERS: Readonly<Record<ChannelType, ChannelUiAdapter>> = {
+export const CHANNEL_ADAPTERS: Readonly<
+  Record<ChannelType, ChannelUiAdapter<WhatsAppInteractiveReplyPayload>>
+> = {
   whatsapp: whatsappAdapter,
 };
 
-export function getChannelAdapter(channel: ChannelType): ChannelUiAdapter {
+export function getChannelAdapter(
+  channel: ChannelType
+): ChannelUiAdapter<WhatsAppInteractiveReplyPayload> {
   return CHANNEL_ADAPTERS[channel];
 }
 
@@ -72,11 +117,18 @@ function mapTurnOutcomeToChannelReaction(
   }
 }
 
+interface ResolvedChannelCaller {
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly customerId?: string;
+  readonly displayName?: string;
+}
+
 export interface ChannelBot {
   readonly onboarding: ChannelOnboardingCore;
   handleMessage(message: InboundChannelMessage): Promise<{
     readonly reply: OutboundChannelReply;
-    readonly rendered: unknown;
+    readonly rendered: WhatsAppInteractiveReplyPayload;
   }>;
   handleWebhookRequest(channel: ChannelType, request: Request): Promise<Response>;
 }
@@ -94,10 +146,12 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
   const nowFn = deps.now ?? (() => new Date());
   const replayStore = deps.replayStore ?? createMemoryWebhookReplayStore();
   const replayTtlSeconds = deps.replayTtlSeconds ?? 86_400;
+  const sendReply = deps.sendReplyImpl ?? sendWhatsAppCloudReply;
+  const pasilloHooks = deps.pasilloHooks;
 
   async function handleMessage(message: InboundChannelMessage): Promise<{
     readonly reply: OutboundChannelReply;
-    readonly rendered: unknown;
+    readonly rendered: WhatsAppInteractiveReplyPayload;
   }> {
     const adapter = getChannelAdapter(message.channel);
     const reactionPlan = classifyInboundReaction({
@@ -105,27 +159,62 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       attachments: message.attachments,
     });
 
-    const step = await onboarding.handleInbound(message);
-    if (step.kind === 'handled') {
-      const outcome = step.reply.outcomeReaction ?? 'done';
-      const reply: OutboundChannelReply = {
-        ...step.reply,
-        receiveReactionEmoji: reactionPlan.receiveEmoji,
-        outcomeReaction: outcome,
-        outcomeReactionEmoji: OUTCOME_EMOJI_MAP[outcome],
+    let caller: ResolvedChannelCaller;
+    if (pasilloHooks?.ensureCustomerOnboarded) {
+      const pasilloStep = await pasilloHooks.ensureCustomerOnboarded({
+        externalUserId: message.externalUserId,
+        displayName: message.displayName,
+        messageText: message.text,
+      });
+      if (pasilloStep.kind === 'needs_onboarding') {
+        const outcome = pasilloStep.reply.outcomeReaction ?? 'clarify';
+        const reply: OutboundChannelReply = {
+          ...pasilloStep.reply,
+          receiveReactionEmoji: pasilloStep.reply.receiveReactionEmoji ?? reactionPlan.receiveEmoji,
+          outcomeReaction: outcome,
+          outcomeReactionEmoji:
+            pasilloStep.reply.outcomeReactionEmoji ?? OUTCOME_EMOJI_MAP[outcome],
+        };
+        return {
+          reply,
+          rendered: adapter.renderReply(reply),
+        };
+      }
+      caller = {
+        workspaceId: pasilloStep.workspaceId,
+        userId: pasilloStep.userId,
+        customerId: pasilloStep.customerId,
+        displayName: message.displayName,
       };
-      return {
-        reply,
-        rendered: adapter.renderReply(reply),
+    } else {
+      const step = await onboarding.handleInbound(message);
+      if (step.kind === 'handled') {
+        const outcome = step.reply.outcomeReaction ?? 'done';
+        const reply: OutboundChannelReply = {
+          ...step.reply,
+          receiveReactionEmoji: reactionPlan.receiveEmoji,
+          outcomeReaction: outcome,
+          outcomeReactionEmoji: OUTCOME_EMOJI_MAP[outcome],
+        };
+        return {
+          reply,
+          rendered: adapter.renderReply(reply),
+        };
+      }
+      caller = {
+        workspaceId: step.identity.workspaceId,
+        userId: step.identity.userId,
+        displayName: step.identity.displayName ?? message.displayName,
       };
     }
 
     const turn = await runTurn({
       message: message.text,
       store: deps.store,
-      workspaceId: step.identity.workspaceId,
-      actorId: step.identity.userId,
-      actorDisplayName: step.identity.displayName ?? message.displayName,
+      workspaceId: caller.workspaceId,
+      actorId: caller.userId,
+      ...(caller.customerId ? { customerId: caller.customerId } : {}),
+      actorDisplayName: caller.displayName,
       scope: 'workspace',
       channel: message.channel,
       sessionId: `${message.channel}:${message.threadId}`,
@@ -140,9 +229,19 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
             ? ((await deps.store.getPendingApproval(approval.id)) ?? approval)
             : null;
         if (!resolved) return null;
+        if (pasilloHooks?.mintPasskeyApprovalCard) {
+          const minted = await pasilloHooks.mintPasskeyApprovalCard({
+            approval: resolved,
+            userId: caller.userId,
+            customerId: caller.customerId ?? caller.userId,
+            channel: message.channel,
+            threadId: message.threadId,
+          });
+          if (minted) return minted;
+        }
         return onboarding.createApprovalIntentCard({
           approval: resolved,
-          userId: step.identity.userId,
+          userId: caller.userId,
           channel: message.channel,
           threadId: message.threadId,
         });
@@ -175,6 +274,45 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       reply,
       rendered: adapter.renderReply(reply),
     };
+  }
+
+  async function dispatchReplyIfConfigured(
+    rendered: WhatsAppInteractiveReplyPayload
+  ): Promise<OutboundDeliveryResult | undefined> {
+    const hasCredentials = Boolean(
+      adapterConfig.whatsappAccessToken?.trim() && adapterConfig.whatsappPhoneNumberId?.trim()
+    );
+    const shouldDispatch =
+      deps.dispatchOutboundReply !== undefined ? deps.dispatchOutboundReply : hasCredentials;
+    if (!shouldDispatch) {
+      return undefined;
+    }
+
+    const options: SendWhatsAppCloudReplyOptions = {
+      ...adapterConfig,
+      accessToken: adapterConfig.whatsappAccessToken,
+      phoneNumberId: adapterConfig.whatsappPhoneNumberId,
+    };
+
+    try {
+      const result = await sendReply(rendered, options);
+      if (result.ok) {
+        const messageId = result.messageId ?? extractWhatsAppMessageId(result.responseBody);
+        return {
+          delivered: true,
+          ...(messageId ? { messageId } : {}),
+        };
+      }
+      return {
+        delivered: false,
+        error: result.error,
+      };
+    } catch (err) {
+      return {
+        delivered: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   async function handleWebhookRequest(channel: ChannelType, request: Request): Promise<Response> {
@@ -226,12 +364,14 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     }
 
     const { reply, rendered } = await handleMessage(parsed.message);
+    const delivery = await dispatchReplyIfConfigured(rendered);
     return new Response(
       JSON.stringify({
         ok: true,
         channel,
         reply,
         rendered,
+        ...(delivery ? { delivery } : {}),
       }),
       {
         status: 200,

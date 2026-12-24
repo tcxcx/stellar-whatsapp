@@ -276,19 +276,43 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
 export interface SendWhatsAppCloudReplyOptions {
   readonly accessToken?: string;
   readonly phoneNumberId?: string;
+  readonly whatsappAccessToken?: string;
+  readonly whatsappPhoneNumberId?: string;
   readonly apiVersion?: string;
   readonly fetchImpl?: typeof fetch;
+}
+
+export type SendWhatsAppCloudReplyResult =
+  | {
+      readonly ok: true;
+      readonly status: number;
+      readonly messageId?: string;
+      readonly responseBody: unknown;
+    }
+  | { readonly ok: false; readonly status: number; readonly error: string };
+
+export interface SendWhatsAppTextReceiptInput {
+  readonly to: string;
+  readonly body: string;
+  readonly config: ChannelAdapterConfig;
+  readonly apiVersion?: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export function extractWhatsAppMessageId(responseBody: unknown): string | undefined {
+  if (typeof responseBody !== 'object' || responseBody === null) return undefined;
+  if (!('messages' in responseBody) || !Array.isArray(responseBody.messages)) return undefined;
+  const first: unknown = responseBody.messages[0];
+  if (typeof first !== 'object' || first === null || !('id' in first)) return undefined;
+  return typeof first.id === 'string' && first.id.length > 0 ? first.id : undefined;
 }
 
 export async function sendWhatsAppCloudReply(
   payload: WhatsAppInteractiveReplyPayload,
   options: SendWhatsAppCloudReplyOptions
-): Promise<
-  | { readonly ok: true; readonly status: number; readonly responseBody: unknown }
-  | { readonly ok: false; readonly status: number; readonly error: string }
-> {
-  const accessToken = options.accessToken?.trim();
-  const phoneNumberId = options.phoneNumberId?.trim();
+): Promise<SendWhatsAppCloudReplyResult> {
+  const accessToken = (options.accessToken ?? options.whatsappAccessToken)?.trim();
+  const phoneNumberId = (options.phoneNumberId ?? options.whatsappPhoneNumberId)?.trim();
   if (!accessToken || !phoneNumberId) {
     return {
       ok: false,
@@ -328,5 +352,39 @@ export async function sendWhatsAppCloudReply(
     };
   }
 
-  return { ok: true, status: response.status, responseBody: parsed };
+  const messageId = extractWhatsAppMessageId(parsed);
+  return {
+    ok: true,
+    status: response.status,
+    ...(messageId ? { messageId } : {}),
+    responseBody: parsed,
+  };
+}
+
+export async function sendWhatsAppTextReceipt(
+  input: SendWhatsAppTextReceiptInput
+): Promise<SendWhatsAppCloudReplyResult> {
+  const to = input.to.trim();
+  const body = input.body.trim();
+  if (!to || !body) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Both recipient "to" and message "body" are required for WhatsApp receipt delivery.',
+    };
+  }
+
+  const payload: WhatsAppInteractiveReplyPayload = {
+    messaging_product: 'whatsapp',
+    to,
+    type: 'text',
+    text: { body: body.slice(0, 4096) },
+  };
+
+  return sendWhatsAppCloudReply(payload, {
+    accessToken: input.config.whatsappAccessToken,
+    phoneNumberId: input.config.whatsappPhoneNumberId,
+    apiVersion: input.apiVersion,
+    fetchImpl: input.fetchImpl,
+  });
 }

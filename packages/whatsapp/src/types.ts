@@ -87,6 +87,12 @@ export interface ChannelAdapterConfig {
   readonly replayToleranceSeconds?: number;
 }
 
+export interface OutboundDeliveryResult {
+  readonly delivered: boolean;
+  readonly messageId?: string;
+  readonly error?: string;
+}
+
 export interface ChannelUiAdapter<TPayload = unknown> {
   readonly channel: ChannelType;
   verifyRequest(
