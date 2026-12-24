@@ -1,0 +1,17 @@
+node_modules/
+.turbo/
+.next/
+next-env.d.ts
+.open-next/
+.wrangler/
+*.tsbuildinfo
+dist/
+target/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+.dev.vars
+.DS_Store
+coverage/

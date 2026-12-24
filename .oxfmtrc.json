@@ -1,0 +1,17 @@
+{
+  "semi": true,
+  "singleQuote": true,
+  "trailingComma": "es5",
+  "printWidth": 100,
+  "tabWidth": 2,
+  "ignorePatterns": [
+    "node_modules",
+    ".next",
+    ".open-next",
+    "next-env.d.ts",
+    "dist",
+    "target",
+    "wasm",
+    ".wrangler"
+  ]
+}

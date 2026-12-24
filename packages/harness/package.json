@@ -1,0 +1,26 @@
+{
+  "name": "@stellar-whatsapp/harness",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./trace": "./src/trace.ts",
+    "./hmac": "./src/hmac.ts",
+    "./receipt": "./src/receipt.ts",
+    "./meta-guards": "./src/meta-guards.ts",
+    "./security-guards": "./src/security-guards.ts",
+    "./client": "./src/client.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test src/"
+  },
+  "dependencies": {
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.3"
+  }
+}

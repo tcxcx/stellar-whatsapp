@@ -1,0 +1,27 @@
+{
+  "name": "@stellar-whatsapp/whatsapp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./types": "./src/types.ts",
+    "./reactions": "./src/reactions.ts",
+    "./onboarding": "./src/onboarding.ts",
+    "./bot": "./src/bot.ts",
+    "./adapters/whatsapp": "./src/adapters/whatsapp.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test src/"
+  },
+  "dependencies": {
+    "@stellar-whatsapp/db": "workspace:*",
+    "@stellar-whatsapp/harness": "workspace:*",
+    "@stellar-whatsapp/intelligence": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.3"
+  }
+}

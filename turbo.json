@@ -1,0 +1,40 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "concurrency": "16",
+  "globalDependencies": [
+    ".env",
+    ".env.local",
+    "apps/*/.env",
+    "apps/*/.env.local"
+  ],
+  "globalEnv": [
+    "NODE_ENV",
+    "CI",
+    "AI_PROVIDER",
+    "AI_DEFAULT_MODEL",
+    "POSTHOG_PROJECT_TOKEN",
+    "POSTHOG_HOST",
+    "NEXT_PUBLIC_APP_URL",
+    "NEXT_PUBLIC_MCP_URL",
+    "STELLAR_NETWORK",
+    "STELLAR_HORIZON_URL",
+    "STELLAR_SOROBAN_RPC_URL"
+  ],
+  "tasks": {
+    "build:wasm": {
+      "inputs": ["crates/**/*.rs", "crates/**/Cargo.toml", "crates/**/Cargo.lock"],
+      "outputs": ["wasm/*.wasm"]
+    },
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": [".next/**", "!.next/cache/**", ".open-next/**", "dist/**", "wasm/*.wasm"]
+    },
+    "typecheck": {
+      "dependsOn": ["^typecheck"]
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    }
+  }
+}

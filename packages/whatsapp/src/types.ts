@@ -1,0 +1,103 @@
+export type ChannelType = 'whatsapp';
+
+export type ChannelReactionOutcome =
+  | 'done'
+  | 'pending_approval'
+  | 'celebrate'
+  | 'clarify'
+  | 'error';
+
+export type ChannelAttachmentKind = 'audio' | 'image' | 'pdf' | 'file';
+
+export interface ChannelAttachment {
+  readonly kind: ChannelAttachmentKind;
+  readonly url?: string;
+  readonly mimeType?: string;
+  readonly filename?: string;
+}
+
+export interface InboundChannelMessage {
+  readonly channel: ChannelType;
+  readonly externalUserId: string;
+  readonly externalMessageId: string;
+  readonly threadId: string;
+  readonly displayName?: string;
+  readonly text: string;
+  readonly attachments: readonly ChannelAttachment[];
+  readonly timestamp: string;
+  readonly raw?: unknown;
+}
+
+export type ChannelAction =
+  | {
+      readonly kind: 'url';
+      readonly label: string;
+      readonly url: string;
+      readonly miniApp?: boolean;
+    }
+  | {
+      readonly kind: 'reply';
+      readonly id: string;
+      readonly label: string;
+      readonly value?: string;
+    };
+
+export interface ChannelCardField {
+  readonly label: string;
+  readonly value: string;
+}
+
+export interface ChannelCard {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly body: string;
+  readonly fields?: readonly ChannelCardField[];
+  readonly actions?: readonly ChannelAction[];
+  readonly severity?: 'info' | 'warning' | 'success' | 'danger';
+}
+
+export interface OutboundChannelReply {
+  readonly channel: ChannelType;
+  readonly threadId: string;
+  readonly text: string;
+  readonly card?: ChannelCard;
+  readonly cards?: readonly ChannelCard[];
+  readonly receiveReactionEmoji?: string;
+  readonly outcomeReaction?: ChannelReactionOutcome;
+  readonly outcomeReactionEmoji?: string;
+  readonly traceId?: string;
+  readonly approvalUrls?: readonly string[];
+}
+
+export type ChannelWebhookVerificationResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly status: number; readonly reason: string };
+
+export type ChannelParsedWebhook =
+  | { readonly kind: 'challenge'; readonly response: Response }
+  | { readonly kind: 'message'; readonly message: InboundChannelMessage }
+  | { readonly kind: 'ignored'; readonly reason: string };
+
+export interface ChannelAdapterConfig {
+  readonly whatsappAppSecret?: string;
+  readonly whatsappVerifyToken?: string;
+  readonly whatsappAccessToken?: string;
+  readonly whatsappPhoneNumberId?: string;
+  readonly nowSeconds?: number;
+  readonly replayToleranceSeconds?: number;
+}
+
+export interface ChannelUiAdapter<TPayload = unknown> {
+  readonly channel: ChannelType;
+  verifyRequest(
+    request: Request,
+    rawBody: string,
+    config: ChannelAdapterConfig
+  ): Promise<ChannelWebhookVerificationResult>;
+  parseWebhook(
+    request: Request,
+    rawBody: string,
+    config: ChannelAdapterConfig
+  ): Promise<ChannelParsedWebhook>;
+  renderReply(reply: OutboundChannelReply): TPayload;
+}

@@ -1,0 +1,32 @@
+{
+  "name": "@stellar-whatsapp/intelligence",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./providers": "./src/providers.ts",
+    "./prompts": "./src/prompts/system.ts",
+    "./telemetry/posthog": "./src/telemetry/posthog.ts",
+    "./tools/codemode": "./src/tools/codemode-tools.ts",
+    "./turn-runner": "./src/turn-runner.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test src/"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.23",
+    "@ai-sdk/google": "^4.0.27",
+    "@ai-sdk/openai": "^4.0.23",
+    "@ai-sdk/provider": "^4.0.4",
+    "@stellar-whatsapp/db": "workspace:*",
+    "@stellar-whatsapp/harness": "workspace:*",
+    "ai": "^7.0.41",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.3"
+  }
+}
