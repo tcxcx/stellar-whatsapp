@@ -1,0 +1,31 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "stellar-whatsapp-web",
+  "main": ".open-next/worker.js",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+  },
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+  },
+  "vars": {
+    "AI_PROVIDER": "mock",
+    "NEXT_PUBLIC_MCP_URL": "http://localhost:8788/mcp",
+  },
+  // Optional Cloudflare D1 binding for persistent workspace state (falls back to seeded in-memory store when omitted):
+  // "d1_databases": [
+  //   {
+  //     "binding": "DB",
+  //     "database_name": "stellar-whatsapp",
+  //     "database_id": "REPLACE_WITH_D1_ID"
+  //   }
+  // ],
+  // Optional Cloudflare Service Bindings for zero-hop Worker-to-Worker calls:
+  // "services": [
+  //   { "binding": "API", "service": "stellar-whatsapp-api" },
+  //   { "binding": "MCP", "service": "stellar-whatsapp-mcp" }
+  // ]
+}

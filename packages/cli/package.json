@@ -1,0 +1,23 @@
+{
+  "name": "@stellar-whatsapp/cli",
+  "version": "1.0.0",
+  "private": true,
+  "bin": {
+    "stellar-wa": "./src/bin.ts"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./agents": "./src/agents.ts",
+    "./commands": "./src/commands.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test src/"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^24.10.1",
+    "typescript": "^5.9.3"
+  }
+}

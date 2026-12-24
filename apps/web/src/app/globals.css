@@ -1,0 +1,52 @@
+@import 'tailwindcss';
+
+:root {
+  --bg-canvas: #f7f6f3;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1efe9;
+  --ink-primary: #141413;
+  --ink-secondary: #57554f;
+  --ink-muted: #78766f;
+  --border-hairline: #e6e4df;
+  --tray-bg: #fbf3db;
+  --tray-border: #e5ca78;
+  --tray-ink: #8a5a00;
+  --font-serif: 'Newsreader', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  --font-sans: 'Geist', 'SF Pro Display', 'Helvetica Neue', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Geist Mono', 'SF Mono', 'JetBrains Mono', ui-monospace, Menlo, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  line-height: 1.55;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+  letter-spacing: -0.02em;
+}
+
+.font-code {
+  font-family: var(--font-mono);
+}
+
+button {
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 100ms ease;
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.985);
+}
