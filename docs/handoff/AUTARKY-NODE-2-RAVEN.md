@@ -53,3 +53,49 @@ Use **Stellar Raven** inside `/Users/daniss/orca/workspaces/stellar-whatsapp/mai
    bun run verify:all
    bun scripts/verify-stellar-testnet-slice.ts
    ```
+
+## 3. Completed Autarky Node 2 Verification on Stellar Testnet
+
+All customer-facing demos remain restricted to Testnet and Sandbox networks until an independent external security audit and Ecuador compliance sign-off complete.
+
+### Verified live Testnet contracts and WASM bytecode
+
+Soroban Testnet RPC `https://soroban-testnet.stellar.org` confirmed all six pinned artifacts on ledger `6424131`. Stellar Raven MCP OAuth was not authenticated in this session, so contract and WASM validation ran directly against live Soroban RPC `getLedgerEntries`.
+
+| Artifact | Live Testnet identifier | Status |
+| --- | --- | --- |
+| Audited OpenZeppelin `stellar-accounts@0.8.0` WASM (`preimage-v1`, `GHSA-jpg9-m7w4-c7wc` fix) | `c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1` | Live (`48,273` bytes) |
+| WebAuthn Verifier | `CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F` | Live (`e63a030d0f1a1481e36059a4837c433083b33e704c1f9625b7314795b6d72b76`) |
+| Spending Limit Policy (`v0.8.0`) | `CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5` | Live (`9bc17db0a804d6c82231a268c43bac1413650ea92cac0022e0d0a3b66ddc8189`) |
+| Circle USDC SAC | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` | Live Stellar Asset Contract |
+| Circle `CctpForwarder` | `CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ` | Live (`caa4d100b5d102c07db3ff08d4c53f1f89562e8bbbf45e8bab593b1d99c1dec5`) |
+| Circle `MessageTransmitter` | `CBJ6MTCKKZG73PMDZCJMSFRD7DQEMI4FKDH7CGDSV4W6FHCRBCQAVVJY` | Live (`8927f7389410044b35b1d3d0d7d42ea4ed0677dea18cb1bd89be4a980566c614`) |
+
+### Implemented upgrades
+
+- `packages/wallet-core/src/intent.ts` verifies both browser ASN.1 DER and raw 64-byte P-256 ECDSA WebAuthn signatures and supports explicit `preimage-v1` `authDigest` challenges.
+- `packages/wallet-stellar/src/soroban-xdr.ts`, `packages/wallet-stellar/src/relayer-proxy.ts`, and `packages/wallet-stellar/src/adapter.ts` wire `smart-account-kit@0.11.1` `CreateContractV2` deployment XDR, `AuthDigestPreimage` (`preimage-v1`), low-S `WebAuthnSigData`, CAP-0067 `M...` muxed transfers, `remove_context_rule` session revocation blocking `remove_policy`, `assertApprovedAccountWasmHash`, `assertAdminRuleSurvival`, and fail-closed `createOpenZeppelinChannelsRelayerProxy` (`@openzeppelin/relayer-plugin-channels@^0.21.1`) plus `createSorobanRpcRelayerProxy` enforcing `MAX_RESOURCE_FEE_STROOPS = 1_000_000`.
+- `apps/wallet-approval/src/app.ts` wires browser `navigator.credentials.create` (`residentKey: 'required'`, `userVerification: 'required'`) and `navigator.credentials.get` (`userVerification: 'required'`) against `/v1/approvals/:intentId/prepare` and `/v1/approvals/:intentId/authorize` while enforcing `assertFiatCustomerCopy` over pure-fiat Spanish UX.
+- `packages/wallet-evm/src/cctp.ts` encodes Circle's 88-byte binary `CctpForwarder` `hookData`, decodes `C...` StrKeys with CRC16-XMODEM for `TokenMessengerV2.depositForBurnWithHook` (`0x3de86ac50b47eaf2840fe23e48179551660fd1072fba6f445d4a6bd7af4ab93e`), preserves lossless 6-to-7 decimal scaling, and polls Circle Iris v2 attestations.
+
+### Confirmed live Stellar Testnet slice records
+
+Run command: `bun scripts/verify-stellar-testnet-slice.ts`.
+
+- **Deployed OZ `v0.8.0` smart account (`C...`):** `CAAVNYUCLL2FWEO4QT74ZCM34ILJIUZQJVJHPPSTP6SPTYPAUWJCWENP`
+- **Verified on-chain instance WASM hash:** `c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1`
+- **`CreateContractV2` deployment transaction:** `eaa412d2179ceefb0e534d601f7261039c5d6654a0617b772103d8c3ca9dbefc` on ledger `6424134` (initial context rules count `1`)
+- **Trustline-free SAC USDC funding transaction (`5.0000000 USDC` into `C...`):** `2e8e6e4c7846b908b25e70cac6532a694e083eeab2fd4a7cf405f772c32f4518` on ledger `6424136` (confirmed `USDC_SAC.balance` `50000000` stroops before transfer)
+- **Pasillo treasury classic USDC trustline transaction:** `a57d6441d8c144e7a24f74dd6fd67a038d29b3479a1d7fc5cecf13f2cfa954f8`
+- **On-chain WebAuthn P-256 passkey-verified `USDC_SAC.transfer` (`2.0000000 USDC` to muxed `MA7DBH2GZMSN6CREOS4SSFSQUSHFZK4UXESZO6AYHKWPS3EJGFTZKAAAAAAAAART2RAAU`):** `793fd852dce330b136368337485d3954e9b6203b0e29e733599cb150361837b3` on ledger `6424137` (`SUCCESS`, post-transfer `USDC_SAC.balance` `30000000` stroops)
+- **Explorer link:** `https://stellar.expert/explorer/testnet/tx/793fd852dce330b136368337485d3954e9b6203b0e29e733599cb150361837b3`
+- **Live Arc Testnet and Circle Iris Sandbox checks:** Arc Testnet RPC returned chain ID `0x4cef52` (`5042002`) and Circle Iris Sandbox `/v2/burn/USDC/fees/26/27` returned `0` minimum fee for finality thresholds `1000` and `2000`.
+- **Ecuador off-ramp and pure-fiat Spanish receipt:** `apps/ramp` `/v1/settle/offramp` returned status `paid` (`PB-STL_EC_7A7B0`) and `buildSettlementReceiptCard` passed `assertFiatCustomerCopy` with title `Liquidación confirmada`.
+
+### Credential-gated live integrations
+
+The local environment did not supply external relayer or EVM burn keys, so the script exercised two live fallback paths and supports the external credentials directly via environment variables:
+
+- **OpenZeppelin Channels Testnet relayer:** set `OZ_CHANNELS_URL` and `OZ_CHANNELS_API_KEY` (plus optional `OZ_CHANNELS_PLUGIN_ID`) to route through `createOpenZeppelinChannelsRelayerProxy` instead of `createSorobanRpcRelayerProxy`.
+- **Live Arc Testnet CCTP v2 burn to Stellar `CctpForwarder`:** set `ARC_CCTP_BURN_TX_HASH` from a funded Arc Testnet `TokenMessengerV2.depositForBurnWithHook` transaction targeting the encoded 88-byte `hookData` to poll `https://iris-api-sandbox.circle.com/v2/messages/26` and execute `CctpForwarder.mint_and_forward` on Stellar Testnet.
+
