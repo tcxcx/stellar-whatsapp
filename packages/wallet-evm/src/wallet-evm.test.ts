@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
+import { decodeFunctionData } from 'viem';
 import {
   assertSafeEvmConfiguration,
   buildArcDepositForBurnWithHookArgs,
@@ -7,9 +8,14 @@ import {
   createEvmWalletAdapter,
   decodeStellarCctpForwarderHookData,
   decodeStellarContractStrkeyToBytes32,
+  encodeReceiveMessageCalldata,
   encodeStellarCctpForwarderHookData,
   EVM_PINNED_CONTRACTS,
+  MESSAGE_TRANSMITTER_V2_ABI,
   pollIrisCctpV2Attestation,
+  readArcErc20Balance,
+  readArcMulticurrencyBalances,
+  submitArcReceiveMessage,
 } from './index';
 
 describe('@stellar-whatsapp/wallet-evm', () => {
@@ -260,5 +266,150 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     const sim = await adapter.simulateTransaction({ prepared });
     expect(sim.ok).toBe(true);
     expect(sim.sponsorAbsorbsGas).toBe(true);
+  });
+
+  test('encodes MessageTransmitterV2.receiveMessage calldata with viem and validates sponsor key without leaking it', async () => {
+    const message = '0xdeadbeef01020304' as const;
+    const attestation = '0xcafebabe05060708' as const;
+    const calldata = encodeReceiveMessageCalldata({ message, attestation });
+
+    expect(calldata.startsWith('0x57ecfd28')).toBe(true);
+    const decoded = decodeFunctionData({
+      abi: MESSAGE_TRANSMITTER_V2_ABI,
+      data: calldata,
+    });
+    expect(decoded.functionName).toBe('receiveMessage');
+    expect(decoded.args).toEqual([message, attestation]);
+
+    expect(() =>
+      encodeReceiveMessageCalldata({
+        message: '0x123' as `0x${string}`,
+        attestation,
+      })
+    ).toThrow('Invalid message');
+
+    const bogusKey = '0xdeadbeef_not_a_real_key' as `0x${string}`;
+    let caughtMessage = '';
+    try {
+      await submitArcReceiveMessage({
+        network: 'arc-testnet',
+        message,
+        attestation,
+        sponsorPrivateKey: bogusKey,
+      });
+    } catch (err) {
+      caughtMessage = err instanceof Error ? err.message : String(err);
+    }
+    expect(caughtMessage).toContain('Invalid sponsorPrivateKey');
+    expect(caughtMessage).not.toContain('deadbeef_not_a_real_key');
+  });
+
+  test('reads live Arc ERC-20 balance and multicurrency balances while isolating single-token reverts', async () => {
+    const owner = '0x1111111111111111111111111111111111111111' as const;
+    const usdcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress;
+    const eurcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].eurcAddress;
+    const jpycAddr = '0xE7C3D8C9a439feDe00D2600032D5dB0Be71C3c29' as const;
+    const revertingAddr = '0x9999999999999999999999999999999999999999' as const;
+
+    const observedPayloads: Array<{ to: string; data: string }> = [];
+    const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const rpcReq = JSON.parse(String(init?.body ?? '{}')) as {
+        method?: string;
+        params?: Array<{ to?: string; data?: string } | string>;
+      };
+      expect(rpcReq.method).toBe('eth_call');
+      const callObj = rpcReq.params?.[0] as { to: string; data: string };
+      observedPayloads.push(callObj);
+
+      const target = callObj.to.toLowerCase();
+      if (target === usdcAddr.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: `0x${125_500_000n.toString(16).padStart(64, '0')}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (target === eurcAddr.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: '0x',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (target === jpycAddr.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: `0x${(15_000n * 10n ** 18n).toString(16).padStart(64, '0')}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          error: { code: -32000, message: 'execution reverted' },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const singleUsdc = await readArcErc20Balance({
+      rpcUrl: EVM_PINNED_CONTRACTS.networks['arc-testnet'].rpcUrl,
+      tokenAddress: usdcAddr,
+      ownerAddress: owner,
+      fetchImpl: mockFetch,
+    });
+    expect(singleUsdc).toBe(125_500_000n);
+    expect(observedPayloads[0]?.data).toBe(
+      `0x70a08231${owner.slice(2).toLowerCase().padStart(64, '0')}`
+    );
+
+    const balances = await readArcMulticurrencyBalances({
+      network: 'arc-testnet',
+      ownerAddress: owner,
+      assets: [
+        { symbol: 'USDC', address: usdcAddr, decimals: 6 },
+        { symbol: 'EURC', address: eurcAddr, decimals: 6 },
+        { symbol: 'JPYC', address: jpycAddr, decimals: 18 },
+        { symbol: 'BROKEN', address: revertingAddr, decimals: 6 },
+      ],
+      fetchImpl: mockFetch,
+    });
+
+    expect(balances).toEqual([
+      {
+        symbol: 'USDC',
+        address: usdcAddr,
+        decimals: 6,
+        rawAmount: '125500000',
+        formattedAmount: '125.5',
+        synthetic: false,
+      },
+      {
+        symbol: 'EURC',
+        address: eurcAddr,
+        decimals: 6,
+        rawAmount: '0',
+        formattedAmount: '0',
+        synthetic: false,
+      },
+      {
+        symbol: 'JPYC',
+        address: jpycAddr,
+        decimals: 18,
+        rawAmount: '15000000000000000000000',
+        formattedAmount: '15000',
+        synthetic: false,
+      },
+    ]);
   });
 });

@@ -10,6 +10,8 @@ import {
   createCrossChainConversionOrchestrator,
   createFxProviderRouter,
   createInMemoryConversionStore,
+  createLiveCctpBridgeAdapter,
+  createPersistentConversionStore,
   createSimulatedCctpBridgeAdapter,
   createSimulatedRfqProvider,
   createStableFxClient,
@@ -17,6 +19,8 @@ import {
   type CrossChainBridgeAdapter,
   discoverFxRegistry,
   findSupportedFxPair,
+  type FxConversionPersistenceBackend,
+  type FxConversionPersistenceRecord,
   getCanonicalArcRegistry,
   signMotoraFxRequest,
   STELLAR_CCTP_FORWARDER_BY_CHAIN,
@@ -616,5 +620,248 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     });
     expect(resumed.status).toBe('completed');
     expect(burnCount).toBe(1);
+  });
+
+  test('persists conversions across orchestrator restarts via createPersistentConversionStore', async () => {
+    const rowsById = new Map<string, FxConversionPersistenceRecord>();
+    const idByIdempotency = new Map<string, string>();
+    const backend: FxConversionPersistenceBackend = {
+      async saveFxConversion(input) {
+        const nowIso = new Date().toISOString();
+        const existing = rowsById.get(input.conversionId);
+        const saved: FxConversionPersistenceRecord = {
+          conversionId: input.conversionId,
+          idempotencyKey: input.idempotencyKey,
+          payload: input.payload,
+          createdAt: input.createdAt ?? existing?.createdAt ?? nowIso,
+          updatedAt: input.updatedAt ?? nowIso,
+        };
+        rowsById.set(saved.conversionId, saved);
+        idByIdempotency.set(saved.idempotencyKey, saved.conversionId);
+        return saved;
+      },
+      async getFxConversion(conversionId) {
+        return rowsById.get(conversionId) ?? null;
+      },
+      async getFxConversionByIdempotencyKey(idempotencyKey) {
+        const id = idByIdempotency.get(idempotencyKey);
+        return id ? (rowsById.get(id) ?? null) : null;
+      },
+      async listFxConversions(limit) {
+        const list = Array.from(rowsById.values());
+        return limit !== undefined ? list.slice(0, limit) : list;
+      },
+    };
+
+    const router = createFxProviderRouter({
+      providers: [createSimulatedRfqProvider()],
+      defaultPreference: ['simulated-rfq'],
+    });
+    const orchestratorA = createCrossChainConversionOrchestrator({
+      fxRouter: router,
+      store: createPersistentConversionStore(backend),
+      bridgeAdapter: createSimulatedCctpBridgeAdapter(),
+    });
+
+    const created = await orchestratorA.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '100.00',
+      idempotencyKey: 'persist_conv_1',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+      authorizationRef: 'passkey_persist_1',
+    });
+    const afterBurn = await orchestratorA.advanceConversion({
+      conversionId: created.conversion.conversionId,
+    });
+    expect(afterBurn.status).toBe('source_leg_submitted');
+
+    const orchestratorB = createCrossChainConversionOrchestrator({
+      fxRouter: router,
+      store: createPersistentConversionStore(backend),
+      bridgeAdapter: createSimulatedCctpBridgeAdapter(),
+    });
+    const replay = await orchestratorB.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '100.00',
+      idempotencyKey: 'persist_conv_1',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+    });
+    expect(replay.idempotentReplay).toBe(true);
+    expect(replay.conversion.status).toBe('source_leg_submitted');
+
+    const completed = await orchestratorB.advanceConversion({
+      conversionId: created.conversion.conversionId,
+      runToCompletion: true,
+    });
+    expect(completed.status).toBe('completed');
+    const listed = await orchestratorB.listConversions();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.status).toBe('completed');
+  });
+
+  test('createLiveCctpBridgeAdapter requires real passkey burn hash, polls Iris v2, and handles live vs pending Arc mint', async () => {
+    const router = createFxProviderRouter({
+      providers: [createSimulatedRfqProvider()],
+      defaultPreference: ['simulated-rfq'],
+    });
+    const requestedUrls: string[] = [];
+    const buildIrisFetch = () => {
+      let attempt = 0;
+      return (async (url: string | URL | Request) => {
+        requestedUrls.push(String(url));
+        attempt += 1;
+        if (attempt === 1) {
+          return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+        }
+        if (attempt === 2) {
+          return new Response(
+            JSON.stringify({
+              messages: [
+                { status: 'pending_confirmations', message: '0x1122', attestation: 'PENDING' },
+              ],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            messages: [
+              {
+                status: 'complete',
+                message: '0xdeadbeef',
+                attestation: '0xcafebabe',
+                eventNonce: '0x0000000000000042',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }) as typeof fetch;
+    };
+
+    const liveNoBurnOrchestrator = createCrossChainConversionOrchestrator({
+      fxRouter: router,
+      bridgeAdapter: createLiveCctpBridgeAdapter({
+        irisApiBaseUrl: 'https://iris-api-sandbox.circle.com',
+        fetchImpl: buildIrisFetch(),
+        pollMaxAttempts: 5,
+        pollIntervalMs: 0,
+      }),
+    });
+    const missingBurn = await liveNoBurnOrchestrator.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '75.00',
+      idempotencyKey: 'live_missing_burn',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+      authorizationRef: 'passkey_live_0',
+    });
+    await expect(
+      liveNoBurnOrchestrator.advanceConversion({
+        conversionId: missingBurn.conversion.conversionId,
+        runToCompletion: true,
+      })
+    ).rejects.toThrow('LIVE_BURN_REQUIRES_PASSKEY_TX_HASH');
+
+    const receiveCalls: Array<{
+      message: `0x${string}`;
+      attestation: `0x${string}`;
+      destinationChain: 'arc' | 'stellar';
+      destinationAddress: string;
+      amountUsdc: string;
+    }> = [];
+    const liveTxHash = 'c'.repeat(64);
+    const liveOrchestrator = createCrossChainConversionOrchestrator({
+      fxRouter: router,
+      bridgeAdapter: createLiveCctpBridgeAdapter({
+        irisApiBaseUrl: 'https://iris-api-sandbox.circle.com',
+        fetchImpl: buildIrisFetch(),
+        pollMaxAttempts: 5,
+        pollIntervalMs: 0,
+        async submitArcReceiveMessage(input) {
+          receiveCalls.push(input);
+          return {
+            txHash: `0x${'f'.repeat(64)}`,
+            mode: 'live_onchain',
+          };
+        },
+      }),
+    });
+    const liveCreated = await liveOrchestrator.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '75.00',
+      idempotencyKey: 'live_real_burn_1',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+      authorizationRef: 'passkey_live_1',
+      sourceBurnTxHash: liveTxHash,
+    });
+    const liveDone = await liveOrchestrator.advanceConversion({
+      conversionId: liveCreated.conversion.conversionId,
+      runToCompletion: true,
+    });
+    expect(liveDone.status).toBe('completed');
+    expect(liveDone.sourceTxHash).toBe(liveTxHash);
+    expect(liveDone.sourceBurnTxHash).toBe(liveTxHash);
+    expect(liveDone.cctpMessageHex).toBe('0xdeadbeef');
+    expect(liveDone.cctpAttestationHex).toBe('0xcafebabe');
+    expect(liveDone.destinationMintTxHash).toBe(`0x${'f'.repeat(64)}`);
+    expect(liveDone.destinationMintMode).toBe('live_onchain');
+    expect(requestedUrls[0]).toBe(
+      `https://iris-api-sandbox.circle.com/v2/messages/27?transactionHash=${liveTxHash}`
+    );
+    expect(receiveCalls).toEqual([
+      {
+        message: '0xdeadbeef',
+        attestation: '0xcafebabe',
+        destinationChain: 'arc',
+        destinationAddress: SAMPLE_ARC_WALLET,
+        amountUsdc: '75.00',
+      },
+    ]);
+
+    const pendingGasOrchestrator = createCrossChainConversionOrchestrator({
+      fxRouter: router,
+      bridgeAdapter: createLiveCctpBridgeAdapter({
+        irisApiBaseUrl: 'https://iris-api-sandbox.circle.com',
+        fetchImpl: buildIrisFetch(),
+        pollMaxAttempts: 5,
+        pollIntervalMs: 0,
+      }),
+    });
+    const pendingCreated = await pendingGasOrchestrator.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '75.00',
+      idempotencyKey: 'live_pending_arc_gas',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+      authorizationRef: 'passkey_live_2',
+      sourceBurnTxHash: liveTxHash,
+    });
+    const pendingDone = await pendingGasOrchestrator.advanceConversion({
+      conversionId: pendingCreated.conversion.conversionId,
+      runToCompletion: true,
+    });
+    expect(pendingDone.status).toBe('completed');
+    expect(pendingDone.destinationMintTxHash).toBe('attested_pending_arc_gas:0x0000000000000042');
+    expect(pendingDone.destinationMintMode).toBe('attested_pending_arc_gas');
+    expect(pendingDone.destinationMintTxHash?.startsWith('0x')).toBe(false);
   });
 });

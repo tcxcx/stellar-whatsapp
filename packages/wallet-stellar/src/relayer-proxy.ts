@@ -33,6 +33,16 @@ export interface StellarRelayerProxy {
     readonly authXdrs?: readonly string[];
     readonly estimatedResourceFeeStroops?: bigint;
   }): Promise<{ readonly txHash: string; readonly ledger?: number }>;
+  submitHostFunction?(input: SubmitRelayerHostFunctionInput): Promise<RelayerSubmissionResult>;
+}
+
+export interface StellarRelayerEnv {
+  readonly OZ_CHANNELS_API_KEY?: string;
+  readonly OZ_CHANNELS_BASE_URL?: string;
+  readonly OZ_CHANNELS_PLUGIN_ID?: string;
+  readonly STELLAR_SPONSOR_SECRET?: string;
+  readonly STELLAR_SOROBAN_RPC_URL?: string;
+  readonly STELLAR_ALLOW_CCTP_CONTRACTS?: string;
 }
 
 export interface ValidateRelayerHostFunctionInput {
@@ -605,4 +615,35 @@ export function createSorobanRpcRelayerProxy(
       };
     },
   };
+}
+
+export function createStellarRelayerFromEnv(
+  env: StellarRelayerEnv,
+  options?: { readonly fetchImpl?: typeof fetch }
+): OpenZeppelinChannelsRelayerProxy | SorobanRpcRelayerProxy | undefined {
+  const allowCctpContracts = env.STELLAR_ALLOW_CCTP_CONTRACTS?.trim().toLowerCase() !== 'false';
+  const ozApiKey = env.OZ_CHANNELS_API_KEY?.trim();
+  const ozBaseUrl = env.OZ_CHANNELS_BASE_URL?.trim();
+  if (ozApiKey && ozBaseUrl) {
+    const pluginId = env.OZ_CHANNELS_PLUGIN_ID?.trim();
+    return createOpenZeppelinChannelsRelayerProxy({
+      apiKey: ozApiKey,
+      baseUrl: ozBaseUrl,
+      ...(pluginId ? { pluginId } : {}),
+      allowCctpContracts,
+      ...(options?.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    });
+  }
+
+  const sponsorSecret = env.STELLAR_SPONSOR_SECRET?.trim();
+  if (sponsorSecret) {
+    const rpcUrl = env.STELLAR_SOROBAN_RPC_URL?.trim();
+    return createSorobanRpcRelayerProxy({
+      feePayerSecret: sponsorSecret,
+      ...(rpcUrl ? { rpcUrl } : {}),
+      allowCctpContracts,
+    });
+  }
+
+  return undefined;
 }

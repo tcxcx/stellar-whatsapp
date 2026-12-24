@@ -15,6 +15,9 @@ import {
 } from './registry';
 
 const STELLAR_STRKEY_RE = /^[GMC][A-Z2-7]{55}$/;
+const HEX_BYTES_RE = /^0x(?:[0-9a-fA-F]{2})+$/;
+const STELLAR_CCTP_DOMAIN = 27;
+const ARC_CCTP_DOMAIN = 26;
 
 export const STELLAR_CCTP_FORWARDER_BY_CHAIN: Readonly<Record<ArcChainId, string>> = {
   5042002: 'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
@@ -126,10 +129,14 @@ export interface ConversionRecord {
   readonly institutionalPrincipalAuthorized?: boolean;
   readonly providerPreference: FxProviderPreference;
   readonly authorizationRef?: string;
+  readonly sourceBurnTxHash?: string;
   readonly sourceTxHash?: string;
   readonly attestationHash?: string;
   readonly cctpNonce?: string;
+  readonly cctpMessageHex?: string;
+  readonly cctpAttestationHex?: string;
   readonly destinationMintTxHash?: string;
+  readonly destinationMintMode?: 'live_onchain' | 'attested_pending_arc_gas' | 'simulated';
   readonly fxTradeId?: string;
   readonly fxTxHash?: string;
   readonly actualReceivedAmount?: string;
@@ -148,6 +155,89 @@ export interface ConversionStateStore {
   getByIdempotencyKey(idempotencyKey: string): Promise<ConversionRecord | null>;
   save(record: ConversionRecord): Promise<void>;
   list(): Promise<readonly ConversionRecord[]>;
+}
+
+export interface FxConversionPersistenceRecord {
+  readonly conversionId: string;
+  readonly idempotencyKey: string;
+  readonly payload: Record<string, unknown>;
+  readonly updatedAt: string;
+  readonly createdAt: string;
+}
+
+export interface FxConversionPersistenceSaveInput {
+  readonly conversionId: string;
+  readonly idempotencyKey: string;
+  readonly payload: Record<string, unknown>;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface FxConversionPersistenceBackend {
+  saveFxConversion(input: FxConversionPersistenceSaveInput): Promise<FxConversionPersistenceRecord>;
+  getFxConversion(conversionId: string): Promise<FxConversionPersistenceRecord | null>;
+  getFxConversionByIdempotencyKey(
+    idempotencyKey: string
+  ): Promise<FxConversionPersistenceRecord | null>;
+  listFxConversions(limit?: number): Promise<readonly FxConversionPersistenceRecord[]>;
+}
+
+function parsePersistedConversionRecord(
+  row: FxConversionPersistenceRecord | null
+): ConversionRecord | null {
+  if (!row) return null;
+  const payload = row.payload;
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    typeof payload['conversionId'] !== 'string' ||
+    typeof payload['idempotencyKey'] !== 'string' ||
+    typeof payload['status'] !== 'string' ||
+    typeof payload['direction'] !== 'string' ||
+    !Array.isArray(payload['history'])
+  ) {
+    throw new ConversionError(
+      'CONVERSION_INVALID_REQUEST',
+      `Persisted FX conversion "${row.conversionId}" has a malformed payload.`
+    );
+  }
+  return payload as unknown as ConversionRecord;
+}
+
+export function createPersistentConversionStore(
+  backend: FxConversionPersistenceBackend
+): ConversionStateStore {
+  return {
+    async get(conversionId) {
+      return parsePersistedConversionRecord(await backend.getFxConversion(conversionId));
+    },
+    async getByIdempotencyKey(idempotencyKey) {
+      return parsePersistedConversionRecord(
+        await backend.getFxConversionByIdempotencyKey(idempotencyKey)
+      );
+    },
+    async save(record) {
+      const payload = JSON.parse(JSON.stringify(record)) as Record<string, unknown>;
+      await backend.saveFxConversion({
+        conversionId: record.conversionId,
+        idempotencyKey: record.idempotencyKey,
+        payload,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      });
+    },
+    async list() {
+      const rows = await backend.listFxConversions();
+      const out: ConversionRecord[] = [];
+      for (const row of rows) {
+        const parsed = parsePersistedConversionRecord(row);
+        if (parsed) {
+          out.push(parsed);
+        }
+      }
+      return out;
+    },
+  };
 }
 
 export function createInMemoryConversionStore(): ConversionStateStore {
@@ -181,11 +271,13 @@ export interface BridgeBurnInput {
   readonly destinationAddress: string;
   readonly cctpForwarderAddress: string;
   readonly idempotencyKey: string;
+  readonly existingTxHash?: string;
 }
 
 export interface BridgeBurnResult {
   readonly txHash: string;
   readonly simulated: boolean;
+  readonly submittedAt?: string;
 }
 
 export interface BridgeAttestationInput {
@@ -199,6 +291,8 @@ export interface BridgeAttestationResult {
   readonly attestationHash: string;
   readonly cctpNonce: string;
   readonly simulated: boolean;
+  readonly messageHex?: `0x${string}`;
+  readonly attestationHex?: `0x${string}`;
 }
 
 export interface BridgeMintInput {
@@ -206,6 +300,9 @@ export interface BridgeMintInput {
   readonly direction: ConversionDirection;
   readonly chainId: ArcChainId;
   readonly attestationHash: string;
+  readonly messageHex?: `0x${string}`;
+  readonly attestationHex?: `0x${string}`;
+  readonly cctpNonce?: string;
   readonly destinationAddress: string;
   readonly cctpForwarderAddress: string;
   readonly amountUsdc: string;
@@ -214,6 +311,9 @@ export interface BridgeMintInput {
 export interface BridgeMintResult {
   readonly txHash: string;
   readonly simulated: boolean;
+  readonly liveOnChain?: boolean;
+  readonly mode?: 'live_onchain' | 'attested_pending_arc_gas' | 'simulated';
+  readonly mintedAt?: string;
 }
 
 export interface BridgeUnwindInput {
@@ -248,6 +348,14 @@ function randomHex64(): string {
 export function createSimulatedCctpBridgeAdapter(): CrossChainBridgeAdapter {
   return {
     async submitBurn(input) {
+      const existingTxHash = input.existingTxHash?.trim();
+      if (existingTxHash) {
+        return {
+          txHash: existingTxHash,
+          simulated: false,
+          submittedAt: new Date().toISOString(),
+        };
+      }
       return {
         txHash:
           input.direction === 'stellar_to_arc_fx'
@@ -270,6 +378,7 @@ export function createSimulatedCctpBridgeAdapter(): CrossChainBridgeAdapter {
             ? randomHex64()
             : `xlm_mint_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`,
         simulated: true,
+        mode: 'simulated',
       };
     },
     async unwindToSource(input) {
@@ -280,6 +389,199 @@ export function createSimulatedCctpBridgeAdapter(): CrossChainBridgeAdapter {
             : randomHex64(),
         simulated: true,
       };
+    },
+  };
+}
+
+export interface LiveCctpReceiveMessageInput {
+  readonly message: `0x${string}`;
+  readonly attestation: `0x${string}`;
+  readonly destinationChain: 'arc' | 'stellar';
+  readonly destinationAddress: string;
+  readonly amountUsdc: string;
+}
+
+export interface LiveCctpReceiveMessageResult {
+  readonly txHash: string;
+  readonly mode: 'live_onchain' | 'attested_pending_arc_gas';
+}
+
+export interface LiveCctpBridgeAdapterConfig {
+  readonly irisApiBaseUrl: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly pollMaxAttempts?: number;
+  readonly pollIntervalMs?: number;
+  readonly now?: () => Date;
+  readonly submitArcReceiveMessage?: (
+    input: LiveCctpReceiveMessageInput
+  ) => Promise<LiveCctpReceiveMessageResult>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function parseHexBytes(value: unknown): `0x${string}` | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return HEX_BYTES_RE.test(trimmed) ? (`0x${trimmed.slice(2)}` as `0x${string}`) : undefined;
+}
+
+export function createLiveCctpBridgeAdapter(
+  config: LiveCctpBridgeAdapterConfig
+): CrossChainBridgeAdapter {
+  const baseUrl = config.irisApiBaseUrl.trim().replace(/\/+$/, '');
+  if (!baseUrl) {
+    throw new Error('irisApiBaseUrl is required for createLiveCctpBridgeAdapter.');
+  }
+  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const pollMaxAttempts = config.pollMaxAttempts ?? 30;
+  const pollIntervalMs = config.pollIntervalMs ?? 2_000;
+  const nowFn = config.now ?? (() => new Date());
+
+  if (!Number.isInteger(pollMaxAttempts) || pollMaxAttempts < 1) {
+    throw new Error(`pollMaxAttempts must be a positive integer, got ${pollMaxAttempts}.`);
+  }
+  if (!Number.isInteger(pollIntervalMs) || pollIntervalMs < 0) {
+    throw new Error(`pollIntervalMs must be a non-negative integer, got ${pollIntervalMs}.`);
+  }
+
+  return {
+    async submitBurn(input) {
+      const existingTxHash = input.existingTxHash?.trim();
+      if (!existingTxHash) {
+        throw new Error(
+          'LIVE_BURN_REQUIRES_PASSKEY_TX_HASH: Live CCTP burn requires an on-chain passkey-signed source transaction hash.'
+        );
+      }
+      return {
+        txHash: existingTxHash,
+        simulated: false,
+        submittedAt: nowFn().toISOString(),
+      };
+    },
+
+    async fetchAttestation(input) {
+      const sourceDomain =
+        input.direction === 'stellar_to_arc_fx' ? STELLAR_CCTP_DOMAIN : ARC_CCTP_DOMAIN;
+      const txHash = input.sourceTxHash.trim();
+      if (!txHash) {
+        throw new Error('sourceTxHash is required to poll Circle Iris v2 attestation.');
+      }
+      const url = `${baseUrl}/v2/messages/${sourceDomain}?transactionHash=${encodeURIComponent(txHash)}`;
+
+      async function pollAttempt(
+        attempt: number,
+        lastStatus: string
+      ): Promise<BridgeAttestationResult> {
+        if (attempt > pollMaxAttempts) {
+          throw new Error(
+            `Timed out waiting for Circle Iris v2 attestation after ${pollMaxAttempts} attempt(s) for domain ${sourceDomain} tx ${txHash} (last status: ${lastStatus}).`
+          );
+        }
+
+        const response = await fetchImpl(url, {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+          signal: AbortSignal.timeout(10_000),
+        });
+
+        if (response.status === 404) {
+          if (attempt < pollMaxAttempts && pollIntervalMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+          }
+          return pollAttempt(attempt + 1, 'not_indexed_yet');
+        }
+
+        if (!response.ok) {
+          const body = await response.text().catch(() => '');
+          throw new Error(
+            `Circle Iris v2 attestation request failed with HTTP ${response.status} for domain ${sourceDomain} tx ${txHash}: ${body.slice(0, 200)}`
+          );
+        }
+
+        const payload: unknown = await response.json();
+        const messages =
+          isRecord(payload) && Array.isArray(payload['messages']) ? payload['messages'] : undefined;
+        const first = messages?.[0];
+
+        let nextStatus = 'no_messages';
+        if (isRecord(first)) {
+          const status = typeof first['status'] === 'string' ? first['status'] : 'unknown';
+          nextStatus = status;
+          const messageHex = parseHexBytes(first['message']);
+          const attestationHex = parseHexBytes(first['attestation']);
+          const decoded = isRecord(first['decodedMessage']) ? first['decodedMessage'] : undefined;
+
+          if (status === 'complete' && messageHex && attestationHex) {
+            const eventNonce =
+              typeof first['eventNonce'] === 'string' && first['eventNonce'].trim().length > 0
+                ? first['eventNonce'].trim()
+                : typeof decoded?.['nonce'] === 'string' && decoded['nonce'].trim().length > 0
+                  ? decoded['nonce'].trim()
+                  : attestationHex.slice(0, 18);
+
+            return {
+              attestationHash: attestationHex,
+              cctpNonce: eventNonce,
+              simulated: false,
+              messageHex,
+              attestationHex,
+            };
+          }
+        }
+
+        if (attempt < pollMaxAttempts && pollIntervalMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+        }
+        return pollAttempt(attempt + 1, nextStatus);
+      }
+
+      return pollAttempt(1, 'no_messages');
+    },
+
+    async mintDestination(input) {
+      const destinationChain = input.direction === 'stellar_to_arc_fx' ? 'arc' : 'stellar';
+      const messageHex = parseHexBytes(input.messageHex);
+      const attestationHex =
+        parseHexBytes(input.attestationHex) ?? parseHexBytes(input.attestationHash);
+
+      if (config.submitArcReceiveMessage) {
+        if (!messageHex || !attestationHex) {
+          throw new Error(
+            'LIVE_MINT_MISSING_ATTESTATION_PAYLOAD: Live CCTP mint requires both Circle Iris message and attestation bytes.'
+          );
+        }
+        const submitted = await config.submitArcReceiveMessage({
+          message: messageHex,
+          attestation: attestationHex,
+          destinationChain,
+          destinationAddress: input.destinationAddress,
+          amountUsdc: input.amountUsdc,
+        });
+        return {
+          txHash: submitted.txHash,
+          simulated: false,
+          liveOnChain: submitted.mode === 'live_onchain',
+          mode: submitted.mode,
+          mintedAt: nowFn().toISOString(),
+        };
+      }
+
+      const nonceTag = input.cctpNonce?.trim() || input.conversionId;
+      return {
+        txHash: `attested_pending_arc_gas:${nonceTag}`,
+        simulated: false,
+        liveOnChain: false,
+        mode: 'attested_pending_arc_gas',
+        mintedAt: nowFn().toISOString(),
+      };
+    },
+
+    async unwindToSource(input) {
+      throw new Error(
+        `LIVE_UNWIND_REQUIRES_MANUAL_BRIDGE: Live CCTP unwind for ${input.conversionId} requires an explicit signed reverse transfer back to ${input.returnAddress}.`
+      );
     },
   };
 }
@@ -300,6 +602,7 @@ export interface CreateConversionInput {
   readonly walletMode?: FxWalletMode;
   readonly institutionalPrincipalAuthorized?: boolean;
   readonly authorizationRef?: string;
+  readonly sourceBurnTxHash?: string;
 }
 
 export interface AdvanceConversionInput {
@@ -548,6 +851,7 @@ export function createCrossChainConversionOrchestrator(
               destinationAddress: record.arcWalletAddress,
               cctpForwarderAddress: record.cctpForwarderAddress,
               idempotencyKey: `${record.idempotencyKey}:burn`,
+              ...(record.sourceBurnTxHash ? { existingTxHash: record.sourceBurnTxHash } : {}),
             });
           } catch (err) {
             throw await recordRecoverableFailure({
@@ -563,7 +867,7 @@ export function createCrossChainConversionOrchestrator(
             record,
             'source_leg_submitted',
             'Submitted native Stellar USDC CCTP burn to Arc.',
-            { sourceTxHash: burn.txHash },
+            { sourceTxHash: burn.txHash, sourceBurnTxHash: burn.txHash },
             burn.txHash
           );
           await store.save(next);
@@ -590,6 +894,7 @@ export function createCrossChainConversionOrchestrator(
             destinationAddress: record.stellarWalletAddress,
             cctpForwarderAddress: record.cctpForwarderAddress,
             idempotencyKey: `${record.idempotencyKey}:burn:r${record.recoveryAttempts}`,
+            ...(record.sourceBurnTxHash ? { existingTxHash: record.sourceBurnTxHash } : {}),
           });
         } catch (err) {
           throw await recordRecoverableFailure({
@@ -606,7 +911,7 @@ export function createCrossChainConversionOrchestrator(
           withFx,
           'source_leg_submitted',
           'Settled Arc FX into USDC and submitted Arc CCTP burn to Stellar CctpForwarder.',
-          { sourceTxHash: burn.txHash },
+          { sourceTxHash: burn.txHash, sourceBurnTxHash: burn.txHash },
           burn.txHash
         );
         await store.save(next);
@@ -646,6 +951,10 @@ export function createCrossChainConversionOrchestrator(
           {
             attestationHash: attestation.attestationHash,
             cctpNonce: attestation.cctpNonce,
+            ...(attestation.messageHex ? { cctpMessageHex: attestation.messageHex } : {}),
+            ...(attestation.attestationHex
+              ? { cctpAttestationHex: attestation.attestationHex }
+              : {}),
           },
           attestation.attestationHash
         );
@@ -665,6 +974,8 @@ export function createCrossChainConversionOrchestrator(
           record.direction === 'stellar_to_arc_fx'
             ? record.arcWalletAddress
             : record.stellarWalletAddress;
+        const messageHex = parseHexBytes(record.cctpMessageHex);
+        const attestationHex = parseHexBytes(record.cctpAttestationHex);
         let mint: BridgeMintResult;
         try {
           mint = await bridgeAdapter.mintDestination({
@@ -672,6 +983,9 @@ export function createCrossChainConversionOrchestrator(
             direction: record.direction,
             chainId: record.chainId,
             attestationHash: record.attestationHash,
+            ...(messageHex ? { messageHex } : {}),
+            ...(attestationHex ? { attestationHex } : {}),
+            ...(record.cctpNonce ? { cctpNonce: record.cctpNonce } : {}),
             destinationAddress,
             cctpForwarderAddress: record.cctpForwarderAddress,
             amountUsdc: record.bridgeAmountUsdc,
@@ -686,13 +1000,18 @@ export function createCrossChainConversionOrchestrator(
             strandedAmount: record.bridgeAmountUsdc,
           });
         }
+        const destinationMintMode = mint.mode ?? (mint.simulated ? 'simulated' : 'live_onchain');
+        const mintDetail =
+          destinationMintMode === 'attested_pending_arc_gas'
+            ? 'CCTP attestation ready; destination Arc receiveMessage awaits Arc gas sponsorship.'
+            : record.direction === 'stellar_to_arc_fx'
+              ? 'Minted native USDC into customer Arc wallet.'
+              : 'Minted native USDC into customer Stellar wallet via CctpForwarder.';
         const next = transition(
           record,
           'destination_minted',
-          record.direction === 'stellar_to_arc_fx'
-            ? 'Minted native USDC into customer Arc wallet.'
-            : 'Minted native USDC into customer Stellar wallet via CctpForwarder.',
-          { destinationMintTxHash: mint.txHash },
+          mintDetail,
+          { destinationMintTxHash: mint.txHash, destinationMintMode },
           mint.txHash
         );
         await store.save(next);
@@ -879,6 +1198,7 @@ export function createCrossChainConversionOrchestrator(
 
       const nowIso = nowFn().toISOString();
       const conversionId = `conv_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const sourceBurnTxHash = input.sourceBurnTxHash?.trim() || undefined;
       const baseRecord: ConversionRecord = {
         conversionId,
         idempotencyKey,
@@ -902,6 +1222,7 @@ export function createCrossChainConversionOrchestrator(
         walletMode,
         institutionalPrincipalAuthorized: input.institutionalPrincipalAuthorized,
         providerPreference,
+        ...(sourceBurnTxHash ? { sourceBurnTxHash } : {}),
         recoveryAttempts: 0,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1077,6 +1398,10 @@ export function createCrossChainConversionOrchestrator(
             {
               attestationHash: attestation.attestationHash,
               cctpNonce: attestation.cctpNonce,
+              ...(attestation.messageHex ? { cctpMessageHex: attestation.messageHex } : {}),
+              ...(attestation.attestationHex
+                ? { cctpAttestationHex: attestation.attestationHex }
+                : {}),
               failure: undefined,
             },
             attestation.attestationHash
@@ -1087,20 +1412,26 @@ export function createCrossChainConversionOrchestrator(
             current.direction === 'stellar_to_arc_fx'
               ? current.arcWalletAddress
               : current.stellarWalletAddress;
+          const messageHex = parseHexBytes(current.cctpMessageHex);
+          const attestationHex = parseHexBytes(current.cctpAttestationHex);
           const mint = await bridgeAdapter.mintDestination({
             conversionId: current.conversionId,
             direction: current.direction,
             chainId: current.chainId,
             attestationHash: existingAttestation,
+            ...(messageHex ? { messageHex } : {}),
+            ...(attestationHex ? { attestationHex } : {}),
+            ...(current.cctpNonce ? { cctpNonce: current.cctpNonce } : {}),
             destinationAddress,
             cctpForwarderAddress: current.cctpForwarderAddress,
             amountUsdc: current.bridgeAmountUsdc,
           });
+          const destinationMintMode = mint.mode ?? (mint.simulated ? 'simulated' : 'live_onchain');
           current = transition(
             current,
             'destination_minted',
             `Recovered destination USDC mint on attempt ${nextAttempt}.`,
-            { destinationMintTxHash: mint.txHash, failure: undefined },
+            { destinationMintTxHash: mint.txHash, destinationMintMode, failure: undefined },
             mint.txHash
           );
           await store.save(current);
@@ -1194,12 +1525,13 @@ export function createCrossChainConversionOrchestrator(
         destinationAddress: record.arcWalletAddress,
         cctpForwarderAddress: record.cctpForwarderAddress,
         idempotencyKey: `${record.idempotencyKey}:burn:r${nextAttempt}`,
+        ...(record.sourceBurnTxHash ? { existingTxHash: record.sourceBurnTxHash } : {}),
       });
       const current = transition(
         recoveryBase,
         'source_leg_submitted',
         `Recovered Stellar CCTP burn on attempt ${nextAttempt}.`,
-        { sourceTxHash: burn.txHash, failure: undefined },
+        { sourceTxHash: burn.txHash, sourceBurnTxHash: burn.txHash, failure: undefined },
         burn.txHash
       );
       await store.save(current);

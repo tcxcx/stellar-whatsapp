@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@stellar-whatsapp/wallet-core": "workspace:*",
-    "@stellar-whatsapp/wallet-policy": "workspace:*"
+    "@stellar-whatsapp/wallet-policy": "workspace:*",
+    "viem": "^2.58.15"
   },
   "devDependencies": {
     "@types/bun": "latest",

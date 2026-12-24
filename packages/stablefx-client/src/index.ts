@@ -21,6 +21,8 @@ export {
   ConversionError,
   createCrossChainConversionOrchestrator,
   createInMemoryConversionStore,
+  createLiveCctpBridgeAdapter,
+  createPersistentConversionStore,
   createSimulatedCctpBridgeAdapter,
   STELLAR_CCTP_FORWARDER_BY_CHAIN,
   type AdvanceConversionInput,
@@ -45,6 +47,12 @@ export {
   type CrossChainBridgeAdapter,
   type CrossChainConversionOrchestrator,
   type CrossChainConversionOrchestratorConfig,
+  type FxConversionPersistenceBackend,
+  type FxConversionPersistenceRecord,
+  type FxConversionPersistenceSaveInput,
+  type LiveCctpBridgeAdapterConfig,
+  type LiveCctpReceiveMessageInput,
+  type LiveCctpReceiveMessageResult,
   type RecoverConversionInput,
 } from './conversion-orchestrator';
 export {
