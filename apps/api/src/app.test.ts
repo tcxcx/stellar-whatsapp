@@ -1,10 +1,23 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore, DEMO_USER_EMAIL, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
 import { type OtpDeliveryPayload, signWhatsAppPayload } from '@stellar-whatsapp/whatsapp';
 import { createApiApp } from './app';
 
 describe('stellar-whatsapp-api Hono v5 application', () => {
+  const previousAiProvider = process.env.AI_PROVIDER;
+
+  beforeAll(() => {
+    process.env.AI_PROVIDER = 'mock';
+  });
+
+  afterAll(() => {
+    if (previousAiProvider === undefined) {
+      delete process.env.AI_PROVIDER;
+    } else {
+      process.env.AI_PROVIDER = previousAiProvider;
+    }
+  });
   test('GET /health returns expected service identity and trace headers', async () => {
     const app = createApiApp({ store: createMemoryHarnessStore() });
     const res = await app.request('/health');

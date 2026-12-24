@@ -7,6 +7,7 @@ import {
 import { whatsappAdapter } from './adapters/whatsapp';
 import { ChannelOnboardingCore, type OtpDeliveryPayload } from './onboarding';
 import { classifyInboundReaction, OUTCOME_EMOJI_MAP } from './reactions';
+import { createMemoryWebhookReplayStore, type WebhookReplayStore } from './replay';
 import type {
   ChannelAdapterConfig,
   ChannelCard,
@@ -36,6 +37,8 @@ export interface ChannelBotDeps {
   readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
+  readonly replayStore?: WebhookReplayStore;
+  readonly replayTtlSeconds?: number;
 }
 
 export const CHANNEL_ADAPTERS: Readonly<Record<ChannelType, ChannelUiAdapter>> = {
@@ -88,6 +91,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
   });
   const adapterConfig: ChannelAdapterConfig = deps.adapterConfig ?? {};
   const runTurn: AgentTurnRunner = deps.runTurn ?? ((input) => runAgentTurn(input));
+  const nowFn = deps.now ?? (() => new Date());
+  const replayStore = deps.replayStore ?? createMemoryWebhookReplayStore();
+  const replayTtlSeconds = deps.replayTtlSeconds ?? 86_400;
 
   async function handleMessage(message: InboundChannelMessage): Promise<{
     readonly reply: OutboundChannelReply;
@@ -190,6 +196,28 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     if (parsed.kind === 'ignored') {
       return new Response(
         JSON.stringify({ ok: true, channel, ignored: true, reason: parsed.reason }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }
+      );
+    }
+
+    const isFresh = await replayStore.markIfFresh(
+      parsed.message.externalMessageId,
+      replayTtlSeconds,
+      nowFn().getTime()
+    );
+    if (!isFresh) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          channel,
+          ignored: true,
+          duplicate: true,
+          replayBlocked: true,
+          reason: 'duplicate_message_replay',
+        }),
         {
           status: 200,
           headers: { 'content-type': 'application/json' },

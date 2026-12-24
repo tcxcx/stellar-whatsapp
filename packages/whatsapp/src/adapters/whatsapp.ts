@@ -110,6 +110,26 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
     if (!constantTimeEqualString(header.toLowerCase(), expected.toLowerCase())) {
       return { ok: false, status: 401, reason: 'signature_mismatch' };
     }
+
+    if (config.replayToleranceSeconds !== undefined && config.replayToleranceSeconds > 0) {
+      let parsedBody: WhatsAppWebhookBody;
+      try {
+        parsedBody = JSON.parse(rawBody) as WhatsAppWebhookBody;
+      } catch {
+        return { ok: false, status: 400, reason: 'invalid_json_payload' };
+      }
+      const msg = parsedBody.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
+      if (msg) {
+        const stamped = msg.timestamp ? Number.parseInt(msg.timestamp, 10) : Number.NaN;
+        if (!Number.isFinite(stamped) || stamped <= 0) {
+          return { ok: false, status: 401, reason: 'missing_or_invalid_timestamp' };
+        }
+        const nowSeconds = config.nowSeconds ?? Math.floor(Date.now() / 1000);
+        if (Math.abs(nowSeconds - stamped) > config.replayToleranceSeconds) {
+          return { ok: false, status: 401, reason: 'stale_webhook_timestamp' };
+        }
+      }
+    }
     return { ok: true };
   },
 

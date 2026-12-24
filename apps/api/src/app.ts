@@ -2,8 +2,10 @@ import {
   type AgentTurnRunner,
   type ChannelAdapterConfig,
   ChannelOnboardingCore,
+  createMemoryWebhookReplayStore,
   createWhatsAppBot,
   type OtpDeliveryPayload,
+  type WebhookReplayStore,
 } from '@stellar-whatsapp/whatsapp';
 import {
   createD1HarnessStore,
@@ -61,6 +63,7 @@ export interface CreateApiAppDeps {
   readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
+  readonly replayStore?: WebhookReplayStore;
 }
 
 interface ApiAppVariables {
@@ -251,6 +254,7 @@ const defineApiHandler = apiFactory.defineHandler;
 export function createApiApp(deps?: CreateApiAppDeps) {
   const app = new Hono<ApiAppEnv>();
   const nowFn = deps?.now ?? (() => new Date());
+  const replayStore = deps?.replayStore ?? createMemoryWebhookReplayStore();
 
   const d1StoreCache = new WeakMap<D1DatabaseLike, Promise<HarnessStore>>();
   let defaultMemoryStorePromise: Promise<HarnessStore> | null = null;
@@ -729,6 +733,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       deliverOtp: deps?.deliverOtp,
       now: nowFn,
       runTurn: deps?.runTurn,
+      replayStore,
     });
     return bot.handleWebhookRequest(param.channel, c.req.raw);
   });

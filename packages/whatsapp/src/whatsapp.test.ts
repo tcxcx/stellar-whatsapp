@@ -7,8 +7,15 @@ import {
   whatsappAdapter,
 } from './adapters/whatsapp';
 import { createWhatsAppBot, handleWhatsAppWebhookRequest } from './bot';
+import { formatFiatMinorUnits, parseFiatAmountInput } from './money';
 import { ChannelOnboardingCore, type OtpDeliveryPayload } from './onboarding';
 import { classifyInboundReaction, OUTCOME_EMOJI_MAP } from './reactions';
+import {
+  assertFiatCustomerCopy,
+  buildRemittanceQuoteCard,
+  buildSettlementReceiptCard,
+} from './remittance-card';
+import { createMemoryWebhookReplayStore } from './replay';
 import type { OutboundChannelReply } from './types';
 
 describe('inbound and outcome reaction classification', () => {
@@ -369,5 +376,162 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
       }
     );
     expect(helperRes.status).toBe(200);
+  });
+
+  test('blocks duplicate wamid replays and rejects stale webhook timestamps', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const appSecret = 'wa-replay-secret';
+    const nowSec = 1_750_000_100;
+
+    const freshBody = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                contacts: [{ wa_id: '15550199000', profile: { name: 'Ana' } }],
+                messages: [
+                  {
+                    id: 'wamid.replay_check_1',
+                    from: '15550199000',
+                    timestamp: String(nowSec - 10),
+                    type: 'text',
+                    text: { body: 'Quiero enviar $200 a mi mama en Quito' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const freshSig = await signWhatsAppPayload(freshBody, appSecret);
+
+    let turnCalls = 0;
+    const replayStore = createMemoryWebhookReplayStore();
+    const bot = createWhatsAppBot({
+      store,
+      replayStore,
+      now: () => new Date(nowSec * 1000),
+      adapterConfig: {
+        whatsappAppSecret: appSecret,
+        nowSeconds: nowSec,
+        replayToleranceSeconds: 300,
+      },
+      runTurn: async () => {
+        turnCalls += 1;
+        return { text: 'Listo para revisar tu envío.' };
+      },
+    });
+
+    const first = await bot.handleWebhookRequest(
+      'whatsapp',
+      new Request('https://api.example/v1/channels/whatsapp/webhook', {
+        method: 'POST',
+        headers: { 'x-hub-signature-256': freshSig },
+        body: freshBody,
+      })
+    );
+    expect(first.status).toBe(200);
+    expect(turnCalls).toBe(1);
+
+    const replay = await bot.handleWebhookRequest(
+      'whatsapp',
+      new Request('https://api.example/v1/channels/whatsapp/webhook', {
+        method: 'POST',
+        headers: { 'x-hub-signature-256': freshSig },
+        body: freshBody,
+      })
+    );
+    expect(replay.status).toBe(200);
+    const replayJson = (await replay.json()) as {
+      replayBlocked?: boolean;
+      duplicate?: boolean;
+      reason?: string;
+    };
+    expect(replayJson.replayBlocked).toBe(true);
+    expect(replayJson.duplicate).toBe(true);
+    expect(replayJson.reason).toBe('duplicate_message_replay');
+    expect(turnCalls).toBe(1);
+
+    const staleBody = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                messages: [
+                  {
+                    id: 'wamid.stale_1',
+                    from: '15550199000',
+                    timestamp: String(nowSec - 601),
+                    type: 'text',
+                    text: { body: 'Hola' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const staleSig = await signWhatsAppPayload(staleBody, appSecret);
+    const staleRes = await bot.handleWebhookRequest(
+      'whatsapp',
+      new Request('https://api.example/v1/channels/whatsapp/webhook', {
+        method: 'POST',
+        headers: { 'x-hub-signature-256': staleSig },
+        body: staleBody,
+      })
+    );
+    expect(staleRes.status).toBe(401);
+    const staleJson = (await staleRes.json()) as { error?: string };
+    expect(staleJson.error).toBe('stale_webhook_timestamp');
+    expect(turnCalls).toBe(1);
+  });
+
+  test('formats pure-fiat Pasillo remittance cards and rejects leaked blockchain jargon', () => {
+    const parsed = parseFiatAmountInput({ raw: '$200.00', currency: 'USD' });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.minorUnits).toBe(20_000n as typeof parsed.minorUnits);
+      expect(formatFiatMinorUnits(parsed.minorUnits, 'USD', 'en-US')).toBe('$200.00');
+    }
+
+    const quoteCard = buildRemittanceQuoteCard({
+      locale: 'es',
+      recipientName: 'tu mamá',
+      destinationCountry: 'Quito, Ecuador',
+      bankName: 'Produbanco',
+      sendAmountMinor: 20_000n,
+      sendCurrency: 'USD',
+      feeAmountMinor: 80n,
+      feeCurrency: 'USD',
+      receiveAmountMinor: 19_920n,
+      receiveCurrency: 'USD',
+      approvalUrl: 'https://approve.pasillo.app/approve/int_123?token=abc',
+    });
+    expect(quoteCard.actions?.[0]).toEqual({
+      kind: 'url',
+      label: 'Revisar y confirmar',
+      url: 'https://approve.pasillo.app/approve/int_123?token=abc',
+    });
+    expect(quoteCard.fields?.map((f) => f.label)).toContain('Envías');
+
+    const receiptCard = buildSettlementReceiptCard({
+      locale: 'es',
+      recipientName: 'María',
+      bankName: 'Banco Pichincha',
+      receiveAmountMinor: 19_920n,
+      receiveCurrency: 'USD',
+      referenceCode: 'BP-2026-0091',
+      receiptUrl: 'https://approve.pasillo.app/receipt/rcpt_1',
+      stage: 'processing_bank_deposit',
+    });
+    expect(receiptCard.title).toBe('Liquidación confirmada');
+
+    expect(() => assertFiatCustomerCopy('Sending 200 USDC via Soroban')).toThrow();
+    expect(() => assertFiatCustomerCopy('To 0x1234567890abcdef1234567890abcdef12345678')).toThrow();
   });
 });
