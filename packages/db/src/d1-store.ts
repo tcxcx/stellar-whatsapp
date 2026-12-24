@@ -1,15 +1,24 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
+import {
+  safeJsonParse,
+  toCustomerWalletRecord,
+  toFxConversionStoreRecord,
+  toWalletApprovalSessionRecord,
+} from './row-mappers';
 import * as schema from './schema';
 import {
   approvalIntents,
   auditEvents,
   channelIdentities,
   channelOtps,
+  customerWallets,
+  fxConversions,
   opsItems,
   pendingApprovals,
   SCHEMA_DDL_STATEMENTS,
   users,
+  walletApprovalSessions,
   workspaceMembers,
   workspaces,
 } from './schema';
@@ -25,17 +34,6 @@ export interface D1DatabaseLike {
   };
   batch(statements: unknown[]): Promise<unknown[]>;
   exec(query: string): Promise<unknown>;
-}
-
-function safeJsonParse(raw: string): Record<string, unknown> {
-  try {
-    const parsed = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
 }
 
 export async function ensureD1Schema(d1: D1DatabaseLike): Promise<void> {
@@ -624,6 +622,237 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         metadata: safeJsonParse(row.metadataJson),
         createdAt: row.createdAt,
       }));
+    },
+
+    async upsertCustomerWallet(input) {
+      const now = new Date().toISOString();
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const [row] = await db
+        .insert(customerWallets)
+        .values({
+          customerId: input.customerId,
+          workspaceId: input.workspaceId,
+          whatsappUserId: input.whatsappUserId,
+          displayName: input.displayName,
+          stellarNetwork: input.stellarNetwork,
+          stellarAddress: input.stellarAddress,
+          stellarDeployed: input.stellarDeployed,
+          arcNetwork: input.arcNetwork,
+          arcAddress: input.arcAddress,
+          arcDeployed: input.arcDeployed,
+          passkeyCredentialId: input.passkeyCredentialId,
+          passkeyPublicKeySpki: input.passkeyPublicKeySpki,
+          passkeyRpId: input.passkeyRpId,
+          passkeyCounter: input.passkeyCounter,
+          holdingsJson: JSON.stringify(input.holdings),
+          createdAt,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: customerWallets.customerId,
+          set: {
+            workspaceId: input.workspaceId,
+            whatsappUserId: input.whatsappUserId,
+            displayName: input.displayName,
+            stellarNetwork: input.stellarNetwork,
+            stellarAddress: input.stellarAddress,
+            stellarDeployed: input.stellarDeployed,
+            arcNetwork: input.arcNetwork,
+            arcAddress: input.arcAddress,
+            arcDeployed: input.arcDeployed,
+            passkeyCredentialId: input.passkeyCredentialId,
+            passkeyPublicKeySpki: input.passkeyPublicKeySpki,
+            passkeyRpId: input.passkeyRpId,
+            passkeyCounter: input.passkeyCounter,
+            holdingsJson: JSON.stringify(input.holdings),
+            updatedAt,
+          },
+        })
+        .returning();
+      return toCustomerWalletRecord(row!);
+    },
+
+    async getCustomerWallet(customerId) {
+      const [row] = await db
+        .select()
+        .from(customerWallets)
+        .where(eq(customerWallets.customerId, customerId));
+      return row ? toCustomerWalletRecord(row) : null;
+    },
+
+    async getCustomerWalletByWhatsApp(whatsappUserId) {
+      const [row] = await db
+        .select()
+        .from(customerWallets)
+        .where(eq(customerWallets.whatsappUserId, whatsappUserId));
+      return row ? toCustomerWalletRecord(row) : null;
+    },
+
+    async updateCustomerWalletPasskeyCounter(customerId, counter) {
+      await db
+        .update(customerWallets)
+        .set({
+          passkeyCounter: counter,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(customerWallets.customerId, customerId));
+    },
+
+    async updateCustomerWalletHoldings(customerId, holdings) {
+      const [row] = await db
+        .update(customerWallets)
+        .set({
+          holdingsJson: JSON.stringify(holdings),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(customerWallets.customerId, customerId))
+        .returning();
+      return row ? toCustomerWalletRecord(row) : null;
+    },
+
+    async saveWalletApprovalSession(input) {
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      const executionResultJson =
+        input.executionResult === null ? null : JSON.stringify(input.executionResult);
+      const [row] = await db
+        .insert(walletApprovalSessions)
+        .values({
+          intentId: input.intentId,
+          approvalId: input.approvalId,
+          workspaceId: input.workspaceId,
+          customerId: input.customerId,
+          sessionKind: input.sessionKind,
+          tokenHash: input.tokenHash,
+          channelThreadId: input.channelThreadId,
+          recipientDisplayName: input.recipientDisplayName,
+          bankDisplayName: input.bankDisplayName,
+          destinationCity: input.destinationCity,
+          preparedJson: JSON.stringify(input.prepared),
+          simulationJson: JSON.stringify(input.simulation),
+          stepsJson: JSON.stringify(input.steps),
+          executionResultJson,
+          expiresAt: input.expiresAt,
+          consumedAt: input.consumedAt,
+          createdAt,
+        })
+        .onConflictDoUpdate({
+          target: walletApprovalSessions.intentId,
+          set: {
+            approvalId: input.approvalId,
+            workspaceId: input.workspaceId,
+            customerId: input.customerId,
+            sessionKind: input.sessionKind,
+            tokenHash: input.tokenHash,
+            channelThreadId: input.channelThreadId,
+            recipientDisplayName: input.recipientDisplayName,
+            bankDisplayName: input.bankDisplayName,
+            destinationCity: input.destinationCity,
+            preparedJson: JSON.stringify(input.prepared),
+            simulationJson: JSON.stringify(input.simulation),
+            stepsJson: JSON.stringify(input.steps),
+            executionResultJson,
+            expiresAt: input.expiresAt,
+            consumedAt: input.consumedAt,
+          },
+        })
+        .returning();
+      return toWalletApprovalSessionRecord(row!);
+    },
+
+    async getWalletApprovalSession(intentId) {
+      const [row] = await db
+        .select()
+        .from(walletApprovalSessions)
+        .where(eq(walletApprovalSessions.intentId, intentId));
+      return row ? toWalletApprovalSessionRecord(row) : null;
+    },
+
+    async consumeWalletApprovalSession(input) {
+      const updateValues: {
+        consumedAt: string;
+        executionResultJson?: string | null;
+      } = {
+        consumedAt: input.nowIso,
+      };
+      if (input.executionResult !== undefined) {
+        updateValues.executionResultJson =
+          input.executionResult === null ? null : JSON.stringify(input.executionResult);
+      }
+      const [row] = await db
+        .update(walletApprovalSessions)
+        .set(updateValues)
+        .where(
+          and(
+            eq(walletApprovalSessions.intentId, input.intentId),
+            eq(walletApprovalSessions.tokenHash, input.tokenHash),
+            isNull(walletApprovalSessions.consumedAt),
+            gte(walletApprovalSessions.expiresAt, input.nowIso)
+          )
+        )
+        .returning();
+      return row ? toWalletApprovalSessionRecord(row) : null;
+    },
+
+    async updateWalletApprovalSessionExecution(intentId, executionResult) {
+      const [row] = await db
+        .update(walletApprovalSessions)
+        .set({
+          executionResultJson: JSON.stringify(executionResult),
+        })
+        .where(eq(walletApprovalSessions.intentId, intentId))
+        .returning();
+      return row ? toWalletApprovalSessionRecord(row) : null;
+    },
+
+    async saveFxConversion(input) {
+      const now = new Date().toISOString();
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const [row] = await db
+        .insert(fxConversions)
+        .values({
+          conversionId: input.conversionId,
+          idempotencyKey: input.idempotencyKey,
+          payloadJson: JSON.stringify(input.payload),
+          createdAt,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: fxConversions.conversionId,
+          set: {
+            idempotencyKey: input.idempotencyKey,
+            payloadJson: JSON.stringify(input.payload),
+            updatedAt,
+          },
+        })
+        .returning();
+      return toFxConversionStoreRecord(row!);
+    },
+
+    async getFxConversion(conversionId) {
+      const [row] = await db
+        .select()
+        .from(fxConversions)
+        .where(eq(fxConversions.conversionId, conversionId));
+      return row ? toFxConversionStoreRecord(row) : null;
+    },
+
+    async getFxConversionByIdempotencyKey(idempotencyKey) {
+      const [row] = await db
+        .select()
+        .from(fxConversions)
+        .where(eq(fxConversions.idempotencyKey, idempotencyKey));
+      return row ? toFxConversionStoreRecord(row) : null;
+    },
+
+    async listFxConversions(limit = 50) {
+      const rows = await db
+        .select()
+        .from(fxConversions)
+        .orderBy(desc(fxConversions.updatedAt), desc(fxConversions.createdAt))
+        .limit(limit);
+      return rows.map(toFxConversionStoreRecord);
     },
   };
 

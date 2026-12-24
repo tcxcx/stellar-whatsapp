@@ -1,4 +1,10 @@
-import type { ApprovalStatus, ChannelKind, OpsItemStatus, WorkspaceRole } from './schema';
+import type {
+  ApprovalStatus,
+  ChannelKind,
+  OpsItemStatus,
+  WalletApprovalSessionKind,
+  WorkspaceRole,
+} from './schema';
 
 export interface WorkspaceRecord {
   readonly id: string;
@@ -105,6 +111,78 @@ export interface AuditEventRecord {
   readonly createdAt: string;
 }
 
+export interface CustomerWalletRecord {
+  readonly customerId: string;
+  readonly workspaceId: string;
+  readonly whatsappUserId: string | null;
+  readonly displayName: string | null;
+  readonly stellarNetwork: string;
+  readonly stellarAddress: string;
+  readonly stellarDeployed: boolean;
+  readonly arcNetwork: string;
+  readonly arcAddress: string;
+  readonly arcDeployed: boolean;
+  readonly passkeyCredentialId: string;
+  readonly passkeyPublicKeySpki: string;
+  readonly passkeyRpId: string;
+  readonly passkeyCounter: number;
+  readonly holdings: ReadonlyArray<Record<string, unknown>>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface WalletApprovalSessionRecord {
+  readonly intentId: string;
+  readonly approvalId: string | null;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly sessionKind: WalletApprovalSessionKind;
+  readonly tokenHash: string;
+  readonly channelThreadId: string | null;
+  readonly recipientDisplayName: string;
+  readonly bankDisplayName: string;
+  readonly destinationCity: string;
+  readonly prepared: Record<string, unknown>;
+  readonly simulation: Record<string, unknown>;
+  readonly steps: ReadonlyArray<Record<string, unknown>>;
+  readonly executionResult: Record<string, unknown> | null;
+  readonly expiresAt: string;
+  readonly consumedAt: string | null;
+  readonly createdAt: string;
+}
+
+export interface FxConversionStoreRecord {
+  readonly conversionId: string;
+  readonly idempotencyKey: string;
+  readonly payload: Record<string, unknown>;
+  readonly updatedAt: string;
+  readonly createdAt: string;
+}
+
+export type UpsertCustomerWalletInput = Omit<CustomerWalletRecord, 'createdAt' | 'updatedAt'> & {
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+};
+
+export type SaveWalletApprovalSessionInput = Omit<WalletApprovalSessionRecord, 'createdAt'> & {
+  readonly createdAt?: string;
+};
+
+export interface ConsumeWalletApprovalSessionInput {
+  readonly intentId: string;
+  readonly tokenHash: string;
+  readonly nowIso: string;
+  readonly executionResult?: Record<string, unknown> | null;
+}
+
+export interface SaveFxConversionInput {
+  readonly conversionId: string;
+  readonly idempotencyKey: string;
+  readonly payload: Record<string, unknown>;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
 export interface HarnessStore {
   seedDemoWorkspace(): Promise<{ workspace: WorkspaceRecord; user: UserRecord }>;
   getWorkspace(workspaceId: string): Promise<WorkspaceRecord | null>;
@@ -209,6 +287,29 @@ export interface HarnessStore {
     metadata?: Record<string, unknown>;
   }): Promise<AuditEventRecord>;
   listAuditEvents(workspaceId: string, limit?: number): Promise<AuditEventRecord[]>;
+  upsertCustomerWallet(input: UpsertCustomerWalletInput): Promise<CustomerWalletRecord>;
+  getCustomerWallet(customerId: string): Promise<CustomerWalletRecord | null>;
+  getCustomerWalletByWhatsApp(whatsappUserId: string): Promise<CustomerWalletRecord | null>;
+  updateCustomerWalletPasskeyCounter(customerId: string, counter: number): Promise<void>;
+  updateCustomerWalletHoldings(
+    customerId: string,
+    holdings: ReadonlyArray<Record<string, unknown>>
+  ): Promise<CustomerWalletRecord | null>;
+  saveWalletApprovalSession(
+    input: SaveWalletApprovalSessionInput
+  ): Promise<WalletApprovalSessionRecord>;
+  getWalletApprovalSession(intentId: string): Promise<WalletApprovalSessionRecord | null>;
+  consumeWalletApprovalSession(
+    input: ConsumeWalletApprovalSessionInput
+  ): Promise<WalletApprovalSessionRecord | null>;
+  updateWalletApprovalSessionExecution(
+    intentId: string,
+    executionResult: Record<string, unknown>
+  ): Promise<WalletApprovalSessionRecord | null>;
+  saveFxConversion(input: SaveFxConversionInput): Promise<FxConversionStoreRecord>;
+  getFxConversion(conversionId: string): Promise<FxConversionStoreRecord | null>;
+  getFxConversionByIdempotencyKey(idempotencyKey: string): Promise<FxConversionStoreRecord | null>;
+  listFxConversions(limit?: number): Promise<FxConversionStoreRecord[]>;
 }
 
 export const DEMO_WORKSPACE_ID = 'ws_demo_stellar';

@@ -1,19 +1,80 @@
+import {
+  cloneNullableRecord,
+  cloneRecord,
+  cloneRecordArray,
+  constantTimeEqual,
+} from './row-mappers';
 import type { WorkspaceRole } from './schema';
 import {
   type ApprovalIntentRecord,
   type AuditEventRecord,
   type ChannelIdentityRecord,
   type ChannelOtpRecord,
+  type CustomerWalletRecord,
   DEMO_USER_EMAIL,
   DEMO_USER_ID,
   DEMO_WORKSPACE_ID,
+  type FxConversionStoreRecord,
   type HarnessStore,
   type OpsItemRecord,
   type PendingApprovalRecord,
   type UserRecord,
+  type WalletApprovalSessionRecord,
   type WorkspaceMembershipRecord,
   type WorkspaceRecord,
 } from './store';
+
+function cloneCustomerWallet(record: CustomerWalletRecord): CustomerWalletRecord {
+  return {
+    ...record,
+    holdings: cloneRecordArray(record.holdings),
+  };
+}
+
+function cloneWalletApprovalSession(
+  record: WalletApprovalSessionRecord
+): WalletApprovalSessionRecord {
+  return {
+    ...record,
+    prepared: cloneRecord(record.prepared),
+    simulation: cloneRecord(record.simulation),
+    steps: cloneRecordArray(record.steps),
+    executionResult: cloneNullableRecord(record.executionResult),
+  };
+}
+
+function cloneFxConversion(record: FxConversionStoreRecord): FxConversionStoreRecord {
+  return {
+    ...record,
+    payload: cloneRecord(record.payload),
+  };
+}
+
+function compareFxByUpdatedDesc(a: FxConversionStoreRecord, b: FxConversionStoreRecord): number {
+  return b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt);
+}
+
+function sortFxConversionsDesc(
+  items: readonly FxConversionStoreRecord[]
+): FxConversionStoreRecord[] {
+  if (items.length <= 1) return [...items];
+  const mid = Math.floor(items.length / 2);
+  const left = sortFxConversionsDesc(items.slice(0, mid));
+  const right = sortFxConversionsDesc(items.slice(mid));
+  const merged: FxConversionStoreRecord[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < left.length && j < right.length) {
+    if (compareFxByUpdatedDesc(left[i]!, right[j]!) <= 0) {
+      merged.push(left[i]!);
+      i += 1;
+    } else {
+      merged.push(right[j]!);
+      j += 1;
+    }
+  }
+  return [...merged, ...left.slice(i), ...right.slice(j)];
+}
 
 export function createMemoryHarnessStore(): HarnessStore {
   const workspaces = new Map<string, WorkspaceRecord>();
@@ -25,6 +86,11 @@ export function createMemoryHarnessStore(): HarnessStore {
   const approvals = new Map<string, PendingApprovalRecord>();
   const intents = new Map<string, ApprovalIntentRecord>();
   const audits: AuditEventRecord[] = [];
+  const customerWallets = new Map<string, CustomerWalletRecord>();
+  const customerWalletIdByWhatsApp = new Map<string, string>();
+  const walletApprovalSessions = new Map<string, WalletApprovalSessionRecord>();
+  const fxConversions = new Map<string, FxConversionStoreRecord>();
+  const fxConversionIdByIdempotencyKey = new Map<string, string>();
 
   const store: HarnessStore = {
     async seedDemoWorkspace() {
@@ -391,6 +457,179 @@ export function createMemoryHarnessStore(): HarnessStore {
 
     async listAuditEvents(workspaceId, limit = 50) {
       return audits.filter((e) => e.workspaceId === workspaceId).slice(0, limit);
+    },
+
+    async upsertCustomerWallet(input) {
+      if (input.whatsappUserId !== null) {
+        const ownerId = customerWalletIdByWhatsApp.get(input.whatsappUserId);
+        if (ownerId && ownerId !== input.customerId) {
+          throw new Error('UNIQUE constraint failed: customer_wallets.whatsapp_user_id');
+        }
+      }
+      const existing = customerWallets.get(input.customerId);
+      if (existing?.whatsappUserId && existing.whatsappUserId !== input.whatsappUserId) {
+        customerWalletIdByWhatsApp.delete(existing.whatsappUserId);
+      }
+      const now = new Date().toISOString();
+      const record: CustomerWalletRecord = {
+        customerId: input.customerId,
+        workspaceId: input.workspaceId,
+        whatsappUserId: input.whatsappUserId,
+        displayName: input.displayName,
+        stellarNetwork: input.stellarNetwork,
+        stellarAddress: input.stellarAddress,
+        stellarDeployed: input.stellarDeployed,
+        arcNetwork: input.arcNetwork,
+        arcAddress: input.arcAddress,
+        arcDeployed: input.arcDeployed,
+        passkeyCredentialId: input.passkeyCredentialId,
+        passkeyPublicKeySpki: input.passkeyPublicKeySpki,
+        passkeyRpId: input.passkeyRpId,
+        passkeyCounter: input.passkeyCounter,
+        holdings: cloneRecordArray(input.holdings),
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      customerWallets.set(record.customerId, record);
+      if (record.whatsappUserId !== null) {
+        customerWalletIdByWhatsApp.set(record.whatsappUserId, record.customerId);
+      }
+      return cloneCustomerWallet(record);
+    },
+
+    async getCustomerWallet(customerId) {
+      const existing = customerWallets.get(customerId);
+      return existing ? cloneCustomerWallet(existing) : null;
+    },
+
+    async getCustomerWalletByWhatsApp(whatsappUserId) {
+      const customerId = customerWalletIdByWhatsApp.get(whatsappUserId);
+      if (!customerId) return null;
+      const existing = customerWallets.get(customerId);
+      return existing ? cloneCustomerWallet(existing) : null;
+    },
+
+    async updateCustomerWalletPasskeyCounter(customerId, counter) {
+      const existing = customerWallets.get(customerId);
+      if (!existing) return;
+      customerWallets.set(customerId, {
+        ...existing,
+        passkeyCounter: counter,
+        updatedAt: new Date().toISOString(),
+      });
+    },
+
+    async updateCustomerWalletHoldings(customerId, holdings) {
+      const existing = customerWallets.get(customerId);
+      if (!existing) return null;
+      const updated: CustomerWalletRecord = {
+        ...existing,
+        holdings: cloneRecordArray(holdings),
+        updatedAt: new Date().toISOString(),
+      };
+      customerWallets.set(customerId, updated);
+      return cloneCustomerWallet(updated);
+    },
+
+    async saveWalletApprovalSession(input) {
+      const existing = walletApprovalSessions.get(input.intentId);
+      const record: WalletApprovalSessionRecord = {
+        intentId: input.intentId,
+        approvalId: input.approvalId,
+        workspaceId: input.workspaceId,
+        customerId: input.customerId,
+        sessionKind: input.sessionKind,
+        tokenHash: input.tokenHash,
+        channelThreadId: input.channelThreadId,
+        recipientDisplayName: input.recipientDisplayName,
+        bankDisplayName: input.bankDisplayName,
+        destinationCity: input.destinationCity,
+        prepared: cloneRecord(input.prepared),
+        simulation: cloneRecord(input.simulation),
+        steps: cloneRecordArray(input.steps),
+        executionResult: cloneNullableRecord(input.executionResult),
+        expiresAt: input.expiresAt,
+        consumedAt: input.consumedAt,
+        createdAt: existing?.createdAt ?? input.createdAt ?? new Date().toISOString(),
+      };
+      walletApprovalSessions.set(record.intentId, record);
+      return cloneWalletApprovalSession(record);
+    },
+
+    async getWalletApprovalSession(intentId) {
+      const existing = walletApprovalSessions.get(intentId);
+      return existing ? cloneWalletApprovalSession(existing) : null;
+    },
+
+    async consumeWalletApprovalSession(input) {
+      const session = walletApprovalSessions.get(input.intentId);
+      if (!session || session.consumedAt !== null || session.expiresAt < input.nowIso) {
+        return null;
+      }
+      if (!constantTimeEqual(session.tokenHash, input.tokenHash)) {
+        return null;
+      }
+      const consumed: WalletApprovalSessionRecord = {
+        ...session,
+        consumedAt: input.nowIso,
+        executionResult:
+          input.executionResult !== undefined
+            ? cloneNullableRecord(input.executionResult)
+            : session.executionResult,
+      };
+      walletApprovalSessions.set(input.intentId, consumed);
+      return cloneWalletApprovalSession(consumed);
+    },
+
+    async updateWalletApprovalSessionExecution(intentId, executionResult) {
+      const session = walletApprovalSessions.get(intentId);
+      if (!session) return null;
+      const updated: WalletApprovalSessionRecord = {
+        ...session,
+        executionResult: cloneRecord(executionResult),
+      };
+      walletApprovalSessions.set(intentId, updated);
+      return cloneWalletApprovalSession(updated);
+    },
+
+    async saveFxConversion(input) {
+      const existingOwner = fxConversionIdByIdempotencyKey.get(input.idempotencyKey);
+      if (existingOwner && existingOwner !== input.conversionId) {
+        throw new Error('UNIQUE constraint failed: fx_conversions.idempotency_key');
+      }
+      const existing = fxConversions.get(input.conversionId);
+      if (existing && existing.idempotencyKey !== input.idempotencyKey) {
+        fxConversionIdByIdempotencyKey.delete(existing.idempotencyKey);
+      }
+      const now = new Date().toISOString();
+      const record: FxConversionStoreRecord = {
+        conversionId: input.conversionId,
+        idempotencyKey: input.idempotencyKey,
+        payload: cloneRecord(input.payload),
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      fxConversions.set(record.conversionId, record);
+      fxConversionIdByIdempotencyKey.set(record.idempotencyKey, record.conversionId);
+      return cloneFxConversion(record);
+    },
+
+    async getFxConversion(conversionId) {
+      const existing = fxConversions.get(conversionId);
+      return existing ? cloneFxConversion(existing) : null;
+    },
+
+    async getFxConversionByIdempotencyKey(idempotencyKey) {
+      const conversionId = fxConversionIdByIdempotencyKey.get(idempotencyKey);
+      if (!conversionId) return null;
+      const existing = fxConversions.get(conversionId);
+      return existing ? cloneFxConversion(existing) : null;
+    },
+
+    async listFxConversions(limit = 50) {
+      return sortFxConversionsDesc([...fxConversions.values()])
+        .slice(0, limit)
+        .map(cloneFxConversion);
     },
   };
 

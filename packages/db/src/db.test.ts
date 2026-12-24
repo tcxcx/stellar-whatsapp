@@ -1,96 +1,599 @@
+import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
-import { createMemoryHarnessStore } from './memory-store';
+import {
+  createD1HarnessStore,
+  createMemoryHarnessStore,
+  type CustomerWalletRecord,
+  type D1DatabaseLike,
+  ensureD1Schema,
+  type FxConversionStoreRecord,
+  type HarnessStore,
+  hashSecretToken,
+  type WalletApprovalSessionKind,
+  type WalletApprovalSessionRecord,
+} from './index';
 import { createSqliteHarnessStore } from './sqlite-store';
-import { hashSecretToken } from './store';
 
-describe('@stellar-whatsapp/db stores (memory + sqlite)', () => {
-  for (const [label, create] of [
-    ['memory', () => createMemoryHarnessStore()],
-    ['sqlite', () => createSqliteHarnessStore(':memory:')],
-  ] as const) {
+function toSqliteBindings(values: unknown[]): SQLQueryBindings[] {
+  return values.map((value) => {
+    if (
+      value === null ||
+      typeof value === 'string' ||
+      typeof value === 'number' ||
+      typeof value === 'bigint' ||
+      typeof value === 'boolean' ||
+      value instanceof Uint8Array
+    ) {
+      return value;
+    }
+    return String(value);
+  });
+}
+
+function isRunnableStatement(value: unknown): value is { all(): Promise<unknown> } {
+  return (
+    typeof value === 'object' && value !== null && 'all' in value && typeof value.all === 'function'
+  );
+}
+
+function createSqliteBackedD1Shim(): { d1: D1DatabaseLike; close(): void } {
+  const sqlite = new Database(':memory:');
+
+  const makeStatement = (query: string, params: unknown[] = []) => ({
+    bind(...values: unknown[]) {
+      return makeStatement(query, values);
+    },
+    async all() {
+      const results = sqlite.query(query).all(...toSqliteBindings(params));
+      return { results, success: true, meta: {} };
+    },
+    async first() {
+      const row = sqlite.query(query).get(...toSqliteBindings(params));
+      return row ?? null;
+    },
+    async run() {
+      const info = sqlite.query(query).run(...toSqliteBindings(params));
+      return { results: [], success: true, meta: info };
+    },
+    async raw() {
+      return sqlite.query(query).values(...toSqliteBindings(params));
+    },
+  });
+
+  const d1: D1DatabaseLike = {
+    prepare(query: string) {
+      return makeStatement(query);
+    },
+    async batch(statements: unknown[]) {
+      return Promise.all(
+        statements.map((stmt) => {
+          if (!isRunnableStatement(stmt)) {
+            throw new Error('Expected prepared D1 statement');
+          }
+          return stmt.all();
+        })
+      );
+    },
+    async exec(query: string) {
+      sqlite.exec(query);
+      return { count: 1, duration: 0 };
+    },
+  };
+
+  return {
+    d1,
+    close() {
+      sqlite.close();
+    },
+  };
+}
+
+type TestStoreHandle = HarnessStore & { close?: () => void };
+
+async function createStoreMatrix(): Promise<
+  Array<{ label: string; create: () => Promise<TestStoreHandle> }>
+> {
+  return [
+    {
+      label: 'memory',
+      create: async () => createMemoryHarnessStore(),
+    },
+    {
+      label: 'sqlite',
+      create: async () => createSqliteHarnessStore(':memory:'),
+    },
+    {
+      label: 'd1',
+      create: async () => {
+        const { d1, close } = createSqliteBackedD1Shim();
+        await ensureD1Schema(d1);
+        const store = createD1HarnessStore(d1);
+        return { ...store, close };
+      },
+    },
+  ];
+}
+
+describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
+  const stores = await createStoreMatrix();
+
+  for (const { label, create } of stores) {
     test(`${label}: seeds workspace, runs OTP verification, stages HITL approval, and consumes one-time intent`, async () => {
-      const store = create();
-      const { workspace, user } = await store.seedDemoWorkspace();
-      expect(workspace.name).toBe('Stellar WhatsApp Studio');
-      const identities = await store.listChannelIdentities(workspace.id);
-      expect(identities.length).toBeGreaterThanOrEqual(1);
-      expect(identities[0]?.channel).toBe('whatsapp');
+      const store = await create();
+      try {
+        const { workspace, user } = await store.seedDemoWorkspace();
+        expect(workspace.name).toBe('Stellar WhatsApp Studio');
+        const identities = await store.listChannelIdentities(workspace.id);
+        expect(identities.length).toBeGreaterThanOrEqual(1);
+        expect(identities[0]?.channel).toBe('whatsapp');
 
-      const codeHash = await hashSecretToken('123456', 'otp');
-      const now = new Date();
-      await store.createChannelOtp({
-        channel: 'whatsapp',
-        externalUserId: 'wa_user_1',
-        email: user.email,
-        codeHash,
-        expiresAt: new Date(now.getTime() + 60_000).toISOString(),
-      });
+        const codeHash = await hashSecretToken('123456', 'otp');
+        const now = new Date();
+        await store.createChannelOtp({
+          channel: 'whatsapp',
+          externalUserId: 'wa_user_1',
+          email: user.email,
+          codeHash,
+          expiresAt: new Date(now.getTime() + 60_000).toISOString(),
+        });
 
-      const bad = await store.verifyAndConsumeChannelOtp({
-        channel: 'whatsapp',
-        externalUserId: 'wa_user_1',
-        codeHash: await hashSecretToken('999999', 'otp'),
-        nowIso: now.toISOString(),
-      });
-      expect(bad).toEqual({ ok: false, reason: 'invalid_code' });
+        const bad = await store.verifyAndConsumeChannelOtp({
+          channel: 'whatsapp',
+          externalUserId: 'wa_user_1',
+          codeHash: await hashSecretToken('999999', 'otp'),
+          nowIso: now.toISOString(),
+        });
+        expect(bad).toEqual({ ok: false, reason: 'invalid_code' });
 
-      const good = await store.verifyAndConsumeChannelOtp({
-        channel: 'whatsapp',
-        externalUserId: 'wa_user_1',
-        codeHash,
-        nowIso: now.toISOString(),
-      });
-      expect(good).toEqual({ ok: true, email: user.email });
+        const good = await store.verifyAndConsumeChannelOtp({
+          channel: 'whatsapp',
+          externalUserId: 'wa_user_1',
+          codeHash,
+          nowIso: now.toISOString(),
+        });
+        expect(good).toEqual({ ok: true, email: user.email });
 
-      const replay = await store.verifyAndConsumeChannelOtp({
-        channel: 'whatsapp',
-        externalUserId: 'wa_user_1',
-        codeHash,
-        nowIso: now.toISOString(),
-      });
-      expect(replay.ok).toBe(false);
+        const replay = await store.verifyAndConsumeChannelOtp({
+          channel: 'whatsapp',
+          externalUserId: 'wa_user_1',
+          codeHash,
+          nowIso: now.toISOString(),
+        });
+        expect(replay.ok).toBe(false);
 
-      const staged = await store.stageApproval({
-        workspaceId: workspace.id,
-        createdByUserId: user.id,
-        actionType: 'ops.send_invoice',
-        summary: 'Send Q1 invoice to Northwind',
-        amountCents: 420_000,
-        payload: { invoiceId: 'inv_1' },
-        sourceChannel: 'whatsapp',
-      });
-      const intentTokenHash = await hashSecretToken('secret_one_tap_token', 'intent');
-      const intent = await store.createApprovalIntent({
-        approvalId: staged.id,
-        workspaceId: workspace.id,
-        userId: user.id,
-        tokenHash: intentTokenHash,
-        channel: 'whatsapp',
-      });
+        const staged = await store.stageApproval({
+          workspaceId: workspace.id,
+          createdByUserId: user.id,
+          actionType: 'ops.send_invoice',
+          summary: 'Send Q1 invoice to Northwind',
+          amountCents: 420_000,
+          payload: { invoiceId: 'inv_1' },
+          sourceChannel: 'whatsapp',
+        });
+        const intentTokenHash = await hashSecretToken('secret_one_tap_token', 'intent');
+        const intent = await store.createApprovalIntent({
+          approvalId: staged.id,
+          workspaceId: workspace.id,
+          userId: user.id,
+          tokenHash: intentTokenHash,
+          channel: 'whatsapp',
+        });
 
-      const consumed = await store.consumeApprovalIntent(
-        intent.id,
-        intentTokenHash,
-        now.toISOString()
-      );
-      expect(consumed?.id).toBe(intent.id);
-      const secondConsume = await store.consumeApprovalIntent(
-        intent.id,
-        intentTokenHash,
-        now.toISOString()
-      );
-      expect(secondConsume).toBeNull();
+        const consumed = await store.consumeApprovalIntent(
+          intent.id,
+          intentTokenHash,
+          now.toISOString()
+        );
+        expect(consumed?.id).toBe(intent.id);
+        const secondConsume = await store.consumeApprovalIntent(
+          intent.id,
+          intentTokenHash,
+          now.toISOString()
+        );
+        expect(secondConsume).toBeNull();
 
-      const decided = await store.decideApproval({
-        approvalId: staged.id,
-        workspaceId: workspace.id,
-        actorUserId: user.id,
-        decision: 'approved',
-      });
-      expect(decided?.status).toBe('approved');
+        const decided = await store.decideApproval({
+          approvalId: staged.id,
+          workspaceId: workspace.id,
+          actorUserId: user.id,
+          decision: 'approved',
+        });
+        expect(decided?.status).toBe('approved');
+      } finally {
+        store.close?.();
+      }
+    });
 
-      if ('close' in store && typeof store.close === 'function') {
-        store.close();
+    test(`${label}: persists customer wallets with idempotent upsert, WhatsApp uniqueness, passkey counter, and holdings`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getCustomerWallet('cust_missing')).toBeNull();
+        expect(await store.getCustomerWalletByWhatsApp('15550000000')).toBeNull();
+
+        const initialCreatedAt = '2026-12-24T20:00:00.000Z';
+        const initialUpdatedAt = '2026-12-24T20:00:00.000Z';
+        const created: CustomerWalletRecord = await store.upsertCustomerWallet({
+          customerId: 'cust_ana',
+          workspaceId: 'ws_demo_stellar',
+          whatsappUserId: '15551234567',
+          displayName: 'Ana Morales',
+          stellarNetwork: 'stellar-testnet',
+          stellarAddress: 'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
+          stellarDeployed: false,
+          arcNetwork: 'arc-testnet',
+          arcAddress: '0x1111111111111111111111111111111111111111',
+          arcDeployed: false,
+          passkeyCredentialId: 'cred_ana_1',
+          passkeyPublicKeySpki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtestkey',
+          passkeyRpId: 'approve.pasillo.example',
+          passkeyCounter: 1,
+          holdings: [{ asset: 'USDC', balanceMinor: '125000000', network: 'stellar-testnet' }],
+          createdAt: initialCreatedAt,
+          updatedAt: initialUpdatedAt,
+        });
+
+        expect(created.customerId).toBe('cust_ana');
+        expect(created.whatsappUserId).toBe('15551234567');
+        expect(created.stellarDeployed).toBe(false);
+        expect(created.passkeyCounter).toBe(1);
+        expect(created.holdings).toEqual([
+          { asset: 'USDC', balanceMinor: '125000000', network: 'stellar-testnet' },
+        ]);
+        expect(created.createdAt).toBe(initialCreatedAt);
+
+        const byId = await store.getCustomerWallet('cust_ana');
+        expect(byId).toEqual(created);
+
+        const byWa = await store.getCustomerWalletByWhatsApp('15551234567');
+        expect(byWa).toEqual(created);
+
+        const laterUpdatedAt = '2026-12-24T20:05:00.000Z';
+        const upserted = await store.upsertCustomerWallet({
+          customerId: 'cust_ana',
+          workspaceId: 'ws_demo_stellar',
+          whatsappUserId: '15551234567',
+          displayName: 'Ana M.',
+          stellarNetwork: 'stellar-testnet',
+          stellarAddress: 'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
+          stellarDeployed: true,
+          arcNetwork: 'arc-testnet',
+          arcAddress: '0x1111111111111111111111111111111111111111',
+          arcDeployed: true,
+          passkeyCredentialId: 'cred_ana_1',
+          passkeyPublicKeySpki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtestkey',
+          passkeyRpId: 'approve.pasillo.example',
+          passkeyCounter: 2,
+          holdings: [
+            { asset: 'USDC', balanceMinor: '100000000', network: 'stellar-testnet' },
+            { asset: 'EURC', balanceMinor: '22000000', network: 'arc-testnet' },
+          ],
+          createdAt: '2099-01-01T00:00:00.000Z',
+          updatedAt: laterUpdatedAt,
+        });
+
+        expect(upserted.createdAt).toBe(initialCreatedAt);
+        expect(upserted.updatedAt).toBe(laterUpdatedAt);
+        expect(upserted.displayName).toBe('Ana M.');
+        expect(upserted.stellarDeployed).toBe(true);
+        expect(upserted.arcDeployed).toBe(true);
+        expect(upserted.passkeyCounter).toBe(2);
+        expect(upserted.holdings).toHaveLength(2);
+
+        await store.updateCustomerWalletPasskeyCounter('cust_ana', 7);
+        await store.updateCustomerWalletPasskeyCounter('cust_missing', 9);
+        const afterCounter = await store.getCustomerWallet('cust_ana');
+        expect(afterCounter?.passkeyCounter).toBe(7);
+
+        expect(await store.updateCustomerWalletHoldings('cust_missing', [])).toBeNull();
+        const afterHoldings = await store.updateCustomerWalletHoldings('cust_ana', [
+          { asset: 'EURC', balanceMinor: '95000000', network: 'arc-testnet' },
+        ]);
+        expect(afterHoldings?.holdings).toEqual([
+          { asset: 'EURC', balanceMinor: '95000000', network: 'arc-testnet' },
+        ]);
+        expect((await store.getCustomerWallet('cust_ana'))?.holdings).toEqual([
+          { asset: 'EURC', balanceMinor: '95000000', network: 'arc-testnet' },
+        ]);
+
+        const nullWaFirst = await store.upsertCustomerWallet({
+          customerId: 'cust_web_1',
+          workspaceId: 'ws_demo_stellar',
+          whatsappUserId: null,
+          displayName: null,
+          stellarNetwork: 'stellar-testnet',
+          stellarAddress: 'CB22Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
+          stellarDeployed: false,
+          arcNetwork: 'arc-testnet',
+          arcAddress: '0x2222222222222222222222222222222222222222',
+          arcDeployed: false,
+          passkeyCredentialId: 'cred_web_1',
+          passkeyPublicKeySpki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEweb1',
+          passkeyRpId: 'approve.pasillo.example',
+          passkeyCounter: 0,
+          holdings: [],
+        });
+        const nullWaSecond = await store.upsertCustomerWallet({
+          customerId: 'cust_web_2',
+          workspaceId: 'ws_demo_stellar',
+          whatsappUserId: null,
+          displayName: null,
+          stellarNetwork: 'stellar-testnet',
+          stellarAddress: 'CC33Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
+          stellarDeployed: false,
+          arcNetwork: 'arc-testnet',
+          arcAddress: '0x3333333333333333333333333333333333333333',
+          arcDeployed: false,
+          passkeyCredentialId: 'cred_web_2',
+          passkeyPublicKeySpki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEweb2',
+          passkeyRpId: 'approve.pasillo.example',
+          passkeyCounter: 0,
+          holdings: [],
+        });
+        expect(nullWaFirst.whatsappUserId).toBeNull();
+        expect(nullWaSecond.whatsappUserId).toBeNull();
+
+        await expect(
+          store.upsertCustomerWallet({
+            customerId: 'cust_conflict',
+            workspaceId: 'ws_demo_stellar',
+            whatsappUserId: '15551234567',
+            displayName: 'Duplicate WA',
+            stellarNetwork: 'stellar-testnet',
+            stellarAddress: 'CD44Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
+            stellarDeployed: false,
+            arcNetwork: 'arc-testnet',
+            arcAddress: '0x4444444444444444444444444444444444444444',
+            arcDeployed: false,
+            passkeyCredentialId: 'cred_conflict',
+            passkeyPublicKeySpki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEconflict',
+            passkeyRpId: 'approve.pasillo.example',
+            passkeyCounter: 0,
+            holdings: [],
+          })
+        ).rejects.toThrow();
+
+        await store.upsertCustomerWallet({
+          ...upserted,
+          whatsappUserId: '15559998888',
+        });
+        expect(await store.getCustomerWalletByWhatsApp('15551234567')).toBeNull();
+        expect((await store.getCustomerWalletByWhatsApp('15559998888'))?.customerId).toBe(
+          'cust_ana'
+        );
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: saves wallet approval sessions and enforces atomic consume replay, token, and expiry checks`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getWalletApprovalSession('int_missing')).toBeNull();
+        expect(
+          await store.updateWalletApprovalSessionExecution('int_missing', { txHash: '0x0' })
+        ).toBeNull();
+
+        const tokenHash = await hashSecretToken('passkey_session_secret', 'wallet_approval');
+        const wrongHash = await hashSecretToken('wrong_secret', 'wallet_approval');
+        const createdAt = '2026-12-24T21:00:00.000Z';
+        const expiresAt = '2026-12-24T21:05:00.000Z';
+        const sessionKind: WalletApprovalSessionKind = 'cctp_convert';
+
+        const saved: WalletApprovalSessionRecord = await store.saveWalletApprovalSession({
+          intentId: 'wint_1',
+          approvalId: 'apr_1',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          sessionKind,
+          tokenHash,
+          channelThreadId: 'wa_thread_42',
+          recipientDisplayName: 'Maria Lopez',
+          bankDisplayName: 'Banco Pichincha',
+          destinationCity: 'Quito, Ecuador',
+          prepared: { intentHash: 'abc123', unsignedPayload: 'AAAA', sponsorMode: 'oz-channels' },
+          simulation: { ok: true, estimatedFeeStroopsOrWei: '100' },
+          steps: [
+            { step: 'burn_stellar', status: 'pending' },
+            { step: 'mint_arc', status: 'pending' },
+          ],
+          executionResult: null,
+          expiresAt,
+          consumedAt: null,
+          createdAt,
+        });
+
+        expect(saved.intentId).toBe('wint_1');
+        expect(saved.sessionKind).toBe('cctp_convert');
+        expect(saved.consumedAt).toBeNull();
+        expect(saved.executionResult).toBeNull();
+        expect(saved.steps).toHaveLength(2);
+        expect(await store.getWalletApprovalSession('wint_1')).toEqual(saved);
+
+        const resaved = await store.saveWalletApprovalSession({
+          ...saved,
+          destinationCity: 'Guayaquil, Ecuador',
+          createdAt: '2099-01-01T00:00:00.000Z',
+        });
+        expect(resaved.createdAt).toBe(createdAt);
+        expect(resaved.destinationCity).toBe('Guayaquil, Ecuador');
+
+        expect(
+          await store.consumeWalletApprovalSession({
+            intentId: 'int_missing',
+            tokenHash,
+            nowIso: '2026-12-24T21:01:00.000Z',
+          })
+        ).toBeNull();
+
+        expect(
+          await store.consumeWalletApprovalSession({
+            intentId: 'wint_1',
+            tokenHash: wrongHash,
+            nowIso: '2026-12-24T21:01:00.000Z',
+          })
+        ).toBeNull();
+        expect((await store.getWalletApprovalSession('wint_1'))?.consumedAt).toBeNull();
+
+        expect(
+          await store.consumeWalletApprovalSession({
+            intentId: 'wint_1',
+            tokenHash,
+            nowIso: '2026-12-24T21:05:01.000Z',
+          })
+        ).toBeNull();
+        expect((await store.getWalletApprovalSession('wint_1'))?.consumedAt).toBeNull();
+
+        const consumeAt = '2026-12-24T21:02:00.000Z';
+        const [firstAttempt, secondAttempt] = await Promise.all([
+          store.consumeWalletApprovalSession({
+            intentId: 'wint_1',
+            tokenHash,
+            nowIso: consumeAt,
+            executionResult: { status: 'submitted', txHash: 'stellar_tx_1' },
+          }),
+          store.consumeWalletApprovalSession({
+            intentId: 'wint_1',
+            tokenHash,
+            nowIso: consumeAt,
+            executionResult: { status: 'submitted', txHash: 'stellar_tx_replay' },
+          }),
+        ]);
+
+        const successes = [firstAttempt, secondAttempt].filter((r) => r !== null);
+        expect(successes).toHaveLength(1);
+        expect(successes[0]?.consumedAt).toBe(consumeAt);
+        expect(successes[0]?.executionResult).toEqual({
+          status: 'submitted',
+          txHash: 'stellar_tx_1',
+        });
+
+        const replayAfter = await store.consumeWalletApprovalSession({
+          intentId: 'wint_1',
+          tokenHash,
+          nowIso: '2026-12-24T21:02:05.000Z',
+        });
+        expect(replayAfter).toBeNull();
+
+        const updatedExec = await store.updateWalletApprovalSessionExecution('wint_1', {
+          status: 'settled',
+          txHash: 'stellar_tx_1',
+          arcTxHash: '0xarc999',
+        });
+        expect(updatedExec?.executionResult).toEqual({
+          status: 'settled',
+          txHash: 'stellar_tx_1',
+          arcTxHash: '0xarc999',
+        });
+        expect((await store.getWalletApprovalSession('wint_1'))?.executionResult).toEqual({
+          status: 'settled',
+          txHash: 'stellar_tx_1',
+          arcTxHash: '0xarc999',
+        });
+
+        await store.saveWalletApprovalSession({
+          intentId: 'wint_no_exec',
+          approvalId: null,
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          sessionKind: 'onboarding',
+          tokenHash,
+          channelThreadId: null,
+          recipientDisplayName: 'Ana Morales',
+          bankDisplayName: 'Pasillo Wallet',
+          destinationCity: 'Quito, Ecuador',
+          prepared: { action: 'deploy_wallet' },
+          simulation: { ok: true },
+          steps: [],
+          executionResult: { preExisting: true },
+          expiresAt,
+          consumedAt: null,
+        });
+        const consumedWithoutExec = await store.consumeWalletApprovalSession({
+          intentId: 'wint_no_exec',
+          tokenHash,
+          nowIso: '2026-12-24T21:05:00.000Z',
+        });
+        expect(consumedWithoutExec?.consumedAt).toBe('2026-12-24T21:05:00.000Z');
+        expect(consumedWithoutExec?.executionResult).toEqual({ preExisting: true });
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: persists FX conversions with idempotency lookup, upsert updates, uniqueness, and ordered listing`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getFxConversion('conv_missing')).toBeNull();
+        expect(await store.getFxConversionByIdempotencyKey('idem_missing')).toBeNull();
+
+        const conv1: FxConversionStoreRecord = await store.saveFxConversion({
+          conversionId: 'conv_1',
+          idempotencyKey: 'idem_fx_1',
+          payload: { status: 'quoted', fromAsset: 'USDC', toAsset: 'EURC', fromAmount: '250.00' },
+          createdAt: '2026-12-24T21:00:00.000Z',
+          updatedAt: '2026-12-24T21:00:00.000Z',
+        });
+        expect(conv1.conversionId).toBe('conv_1');
+        expect(conv1.idempotencyKey).toBe('idem_fx_1');
+        expect(await store.getFxConversion('conv_1')).toEqual(conv1);
+        expect(await store.getFxConversionByIdempotencyKey('idem_fx_1')).toEqual(conv1);
+
+        const conv2 = await store.saveFxConversion({
+          conversionId: 'conv_2',
+          idempotencyKey: 'idem_fx_2',
+          payload: { status: 'quoted', fromAsset: 'EURC', toAsset: 'USDC', fromAmount: '100.00' },
+          createdAt: '2026-12-24T21:01:00.000Z',
+          updatedAt: '2026-12-24T21:01:00.000Z',
+        });
+
+        const conv1Updated = await store.saveFxConversion({
+          conversionId: 'conv_1',
+          idempotencyKey: 'idem_fx_1',
+          payload: {
+            status: 'settled',
+            fromAsset: 'USDC',
+            toAsset: 'EURC',
+            fromAmount: '250.00',
+            txHash: '0xsettled1',
+          },
+          createdAt: '2099-01-01T00:00:00.000Z',
+          updatedAt: '2026-12-24T21:03:00.000Z',
+        });
+        expect(conv1Updated.createdAt).toBe('2026-12-24T21:00:00.000Z');
+        expect(conv1Updated.updatedAt).toBe('2026-12-24T21:03:00.000Z');
+        expect(conv1Updated.payload.status).toBe('settled');
+        expect(await store.getFxConversionByIdempotencyKey('idem_fx_1')).toEqual(conv1Updated);
+
+        await expect(
+          store.saveFxConversion({
+            conversionId: 'conv_3',
+            idempotencyKey: 'idem_fx_1',
+            payload: { status: 'quoted' },
+          })
+        ).rejects.toThrow();
+
+        const conv3 = await store.saveFxConversion({
+          conversionId: 'conv_3',
+          idempotencyKey: 'idem_fx_3',
+          payload: { status: 'authorized' },
+          createdAt: '2026-12-24T21:02:00.000Z',
+          updatedAt: '2026-12-24T21:02:00.000Z',
+        });
+
+        const all = await store.listFxConversions();
+        expect(all.map((item) => item.conversionId)).toEqual([
+          conv1Updated.conversionId,
+          conv3.conversionId,
+          conv2.conversionId,
+        ]);
+
+        const topTwo = await store.listFxConversions(2);
+        expect(topTwo.map((item) => item.conversionId)).toEqual([
+          conv1Updated.conversionId,
+          conv3.conversionId,
+        ]);
+      } finally {
+        store.close?.();
       }
     });
   }

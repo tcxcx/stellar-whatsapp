@@ -1,9 +1,11 @@
-import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'viewer';
 export type ChannelKind = 'whatsapp';
 export type OpsItemStatus = 'draft' | 'open' | 'approved' | 'executed' | 'rejected';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled';
+export type WalletApprovalSessionKind = 'transfer' | 'cctp_convert' | 'onboarding';
 
 export const workspaces = sqliteTable('workspaces', {
   id: text('id').primaryKey(),
@@ -128,6 +130,77 @@ export const auditEvents = sqliteTable('audit_events', {
   createdAt: text('created_at').notNull(),
 });
 
+export const customerWallets = sqliteTable(
+  'customer_wallets',
+  {
+    customerId: text('customer_id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    whatsappUserId: text('whatsapp_user_id'),
+    displayName: text('display_name'),
+    stellarNetwork: text('stellar_network').notNull().default('stellar-testnet'),
+    stellarAddress: text('stellar_address').notNull(),
+    stellarDeployed: integer('stellar_deployed', { mode: 'boolean' }).notNull().default(false),
+    arcNetwork: text('arc_network').notNull().default('arc-testnet'),
+    arcAddress: text('arc_address').notNull(),
+    arcDeployed: integer('arc_deployed', { mode: 'boolean' }).notNull().default(false),
+    passkeyCredentialId: text('passkey_credential_id').notNull(),
+    passkeyPublicKeySpki: text('passkey_public_key_spki').notNull(),
+    passkeyRpId: text('passkey_rp_id').notNull(),
+    passkeyCounter: integer('passkey_counter').notNull().default(0),
+    holdingsJson: text('holdings_json').notNull().default('[]'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_customer_wallets_whatsapp_user')
+      .on(table.whatsappUserId)
+      .where(sql`${table.whatsappUserId} IS NOT NULL`),
+    index('idx_customer_wallets_ws').on(table.workspaceId),
+  ]
+);
+
+export const walletApprovalSessions = sqliteTable(
+  'wallet_approval_sessions',
+  {
+    intentId: text('intent_id').primaryKey(),
+    approvalId: text('approval_id'),
+    workspaceId: text('workspace_id').notNull(),
+    customerId: text('customer_id').notNull(),
+    sessionKind: text('session_kind').$type<WalletApprovalSessionKind>().notNull(),
+    tokenHash: text('token_hash').notNull(),
+    channelThreadId: text('channel_thread_id'),
+    recipientDisplayName: text('recipient_display_name').notNull(),
+    bankDisplayName: text('bank_display_name').notNull(),
+    destinationCity: text('destination_city').notNull(),
+    preparedJson: text('prepared_json').notNull(),
+    simulationJson: text('simulation_json').notNull(),
+    stepsJson: text('steps_json').notNull().default('[]'),
+    executionResultJson: text('execution_result_json'),
+    expiresAt: text('expires_at').notNull(),
+    consumedAt: text('consumed_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_wallet_approval_sessions_customer').on(table.customerId, table.createdAt),
+    index('idx_wallet_approval_sessions_approval').on(table.approvalId),
+  ]
+);
+
+export const fxConversions = sqliteTable(
+  'fx_conversions',
+  {
+    conversionId: text('conversion_id').primaryKey(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    payloadJson: text('payload_json').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_fx_conversions_idempotency_key').on(table.idempotencyKey),
+    index('idx_fx_conversions_updated').on(table.updatedAt),
+  ]
+);
+
 export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -230,4 +303,54 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_channel_identities_ws ON channel_identities (workspace_id, channel);`,
   `CREATE INDEX IF NOT EXISTS idx_pending_approvals_ws_status ON pending_approvals (workspace_id, status);`,
   `CREATE INDEX IF NOT EXISTS idx_audit_events_ws_created ON audit_events (workspace_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS customer_wallets (
+    customer_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    whatsapp_user_id TEXT,
+    display_name TEXT,
+    stellar_network TEXT NOT NULL DEFAULT 'stellar-testnet',
+    stellar_address TEXT NOT NULL,
+    stellar_deployed INTEGER NOT NULL DEFAULT 0,
+    arc_network TEXT NOT NULL DEFAULT 'arc-testnet',
+    arc_address TEXT NOT NULL,
+    arc_deployed INTEGER NOT NULL DEFAULT 0,
+    passkey_credential_id TEXT NOT NULL,
+    passkey_public_key_spki TEXT NOT NULL,
+    passkey_rp_id TEXT NOT NULL,
+    passkey_counter INTEGER NOT NULL DEFAULT 0,
+    holdings_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE TABLE IF NOT EXISTS wallet_approval_sessions (
+    intent_id TEXT PRIMARY KEY,
+    approval_id TEXT,
+    workspace_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    session_kind TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    channel_thread_id TEXT,
+    recipient_display_name TEXT NOT NULL,
+    bank_display_name TEXT NOT NULL,
+    destination_city TEXT NOT NULL,
+    prepared_json TEXT NOT NULL,
+    simulation_json TEXT NOT NULL,
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    execution_result_json TEXT,
+    expires_at TEXT NOT NULL,
+    consumed_at TEXT,
+    created_at TEXT NOT NULL
+  );`,
+  `CREATE TABLE IF NOT EXISTS fx_conversions (
+    conversion_id TEXT PRIMARY KEY,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    payload_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_wallets_whatsapp_user ON customer_wallets (whatsapp_user_id) WHERE whatsapp_user_id IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS idx_customer_wallets_ws ON customer_wallets (workspace_id);`,
+  `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_customer ON wallet_approval_sessions (customer_id, created_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_approval ON wallet_approval_sessions (approval_id);`,
+  `CREATE INDEX IF NOT EXISTS idx_fx_conversions_updated ON fx_conversions (updated_at DESC);`,
 ];
