@@ -92,7 +92,7 @@ Every agentic wallet interface required by the engineering handoff is implemente
 ### Active blockers before production mainnet
 
 1. **External relayer credentials (`BLK-01`):** `OZ_CHANNELS_URL` and `OZ_CHANNELS_API_KEY` are required to exercise live hosted or self-hosted OpenZeppelin Channels instead of the fail-closed Soroban RPC proxy.
-2. **Funded Arc Testnet EVM key (`BLK-02`):** `ARC_CCTP_BURN_TX_HASH` (or funded `ARC_TESTNET_PRIVATE_KEY`) is required to broadcast a live Arc Domain 26 burn and redeem through `CctpForwarder.mint_and_forward` on Stellar Testnet.
+2. **Funded Arc Testnet EVM key (`BLK-02`):** `ARC_TESTNET_PRIVATE_KEY` is required to broadcast Arc `MessageTransmitterV2.receiveMessage` and reverse `TokenMessengerV2.depositForBurnWithHook` on Arc Testnet (`5042002`).
 3. **Original SCF proposal export (`BLK-03`):** Not stored in accessible GitHub or local files; see `docs/scf/SCF-ALIGNMENT.md`.
 4. **External security audit and Ecuador regulatory sign-off (`BLK-04`):** Mandatory before any Mainnet deployment or live Ecuador bank production credentials.
-5. **DoraHacks verbatim dual-submission confirmation (`BLK-05`):** Confirm per-team dual-submission eligibility on the live DoraHacks `/rules` tab before submitting both `submissions/omnichannel-harness` and `submissions/pasillo`.
+5. **Arc DEX live liquidity endpoint (`BLK-05`):** Set `ARC_DEX_API_URL` (permissionless Arc DEX router) or institutional `STABLEFX_API_KEY` under an authorized own-account entity to replace `simulated-rfq` on live networks; see `docs/architecture/STABLEFX-ACCESS-AND-FX-ENGINE.md`.
