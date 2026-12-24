@@ -8,28 +8,28 @@
     "enabled": true,
   },
   "vars": {
-    "ENVIRONMENT": "development",
-    "APPROVAL_ORIGIN": "https://approve.pasillo.app",
-    "APPROVAL_RP_ID": "approve.pasillo.app",
+    "ENVIRONMENT": "production",
+    "APPROVAL_ORIGIN": "https://stellar-whatsapp-approval.tomas-cordero-esp.workers.dev",
+    "APPROVAL_RP_ID": "stellar-whatsapp-approval.tomas-cordero-esp.workers.dev",
+    "STELLAR_LIVE_RPC": "true",
+    "STELLAR_SOROBAN_RPC_URL": "https://soroban-testnet.stellar.org",
   },
-  // Optional Cloudflare D1 binding for durable customer wallets and approval sessions (falls back to in-memory store when omitted):
-  // "d1_databases": [
-  //   {
-  //     "binding": "DB",
-  //     "database_name": "stellar-whatsapp",
-  //     "database_id": "REPLACE_WITH_D1_ID",
-  //     "migrations_dir": "../../packages/db/migrations"
-  //   }
-  // ],
-  // Optional Cloudflare Worker Service Bindings to stellar-whatsapp-fx and stellar-whatsapp-ramp:
-  // "services": [
-  //   {
-  //     "binding": "FX",
-  //     "service": "stellar-whatsapp-fx"
-  //   },
-  //   {
-  //     "binding": "RAMP",
-  //     "service": "stellar-whatsapp-ramp"
-  //   }
-  // ]
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "stellar-whatsapp-db",
+      "database_id": "c1d4d869-c7a4-42a9-b35c-77184ca8d49b",
+      "migrations_dir": "../../packages/db/migrations",
+    },
+  ],
+  "services": [
+    {
+      "binding": "FX",
+      "service": "stellar-whatsapp-fx",
+    },
+    {
+      "binding": "RAMP",
+      "service": "stellar-whatsapp-ramp",
+    },
+  ],
 }

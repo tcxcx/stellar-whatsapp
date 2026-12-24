@@ -37,9 +37,10 @@ export interface D1DatabaseLike {
 }
 
 export async function ensureD1Schema(d1: D1DatabaseLike): Promise<void> {
-  for (const ddl of SCHEMA_DDL_STATEMENTS) {
-    await d1.exec(ddl);
-  }
+  const statements = SCHEMA_DDL_STATEMENTS.map((ddl) =>
+    d1.prepare(ddl.replace(/\s+/g, ' ').trim())
+  );
+  await d1.batch(statements);
 }
 
 export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {

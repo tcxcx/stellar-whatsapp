@@ -149,17 +149,27 @@ async function sendSignedWhatsAppWebhook(input: {
 }
 
 describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance flow', () => {
-  const previousAiProvider = process.env.AI_PROVIDER;
+  const previousEnv = {
+    AI_PROVIDER: process.env.AI_PROVIDER,
+    STELLAR_LIVE_RPC: process.env.STELLAR_LIVE_RPC,
+    STELLAR_SPONSOR_SECRET: process.env.STELLAR_SPONSOR_SECRET,
+    CCTP_LIVE: process.env.CCTP_LIVE,
+  };
 
   beforeAll(() => {
     process.env.AI_PROVIDER = 'mock';
+    process.env.STELLAR_LIVE_RPC = 'false';
+    process.env.CCTP_LIVE = 'false';
+    delete process.env.STELLAR_SPONSOR_SECRET;
   });
 
   afterAll(() => {
-    if (previousAiProvider === undefined) {
-      delete process.env.AI_PROVIDER;
-    } else {
-      process.env.AI_PROVIDER = previousAiProvider;
+    for (const [key, val] of Object.entries(previousEnv)) {
+      if (val === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = val;
+      }
     }
   });
 
@@ -189,6 +199,8 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       env: {
         ENVIRONMENT: 'test',
         AI_PROVIDER: 'mock',
+        STELLAR_LIVE_RPC: 'false',
+        CCTP_LIVE: 'false',
         STABLEFX_MOCK: 'true',
         STABLEFX_HMAC_SECRET: 'e2e-stablefx-hmac-secret-32-bytes!',
         WHATSAPP_APP_SECRET: WA_APP_SECRET,

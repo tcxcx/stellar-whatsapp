@@ -75,6 +75,9 @@ function createSqliteBackedD1Shim(): { d1: D1DatabaseLike; close(): void } {
       );
     },
     async exec(query: string) {
+      if (query.includes('\n')) {
+        throw new Error('D1_EXEC_ERROR: multiline SQL is rejected by Cloudflare D1 exec()');
+      }
       sqlite.exec(query);
       return { count: 1, duration: 0 };
     },

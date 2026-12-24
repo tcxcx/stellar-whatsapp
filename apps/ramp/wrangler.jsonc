@@ -8,15 +8,17 @@
     "enabled": true,
   },
   "vars": {
-    "ENVIRONMENT": "development",
+    "ENVIRONMENT": "production",
     "CIRCLE_MINT_API_URL": "https://api-sandbox.circle.com",
     "CIRCLE_MINT_MOCK": "true",
     "BANK_MOCK": "true",
     "DIDIT_MOCK": "true",
     "STABLEFX_MOCK": "true",
   },
-  // Optional Cloudflare Service Binding to stellar-whatsapp-fx:
-  // "services": [
-  //   { "binding": "FX", "service": "stellar-whatsapp-fx" }
-  // ]
+  "services": [
+    {
+      "binding": "FX",
+      "service": "stellar-whatsapp-fx",
+    },
+  ],
 }

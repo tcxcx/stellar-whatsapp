@@ -8,20 +8,20 @@
     "enabled": true,
   },
   "vars": {
-    "ENVIRONMENT": "development",
+    "ENVIRONMENT": "production",
     "STABLEFX_ENVIRONMENT": "sandbox",
     "STABLEFX_CHAIN_ID": "5042002",
     "STABLEFX_BASE_URL": "https://api-sandbox.circle.com",
     "STABLEFX_MOCK": "true",
+    "CCTP_LIVE": "true",
     "ARC_RPC_URL": "https://rpc.testnet.arc.io",
   },
-  // Optional Cloudflare D1 binding for durable FX conversion persistence (falls back to in-memory store when omitted):
-  // "d1_databases": [
-  //   {
-  //     "binding": "DB",
-  //     "database_name": "stellar-whatsapp",
-  //     "database_id": "REPLACE_WITH_D1_ID",
-  //     "migrations_dir": "../../packages/db/migrations"
-  //   }
-  // ]
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "stellar-whatsapp-db",
+      "database_id": "c1d4d869-c7a4-42a9-b35c-77184ca8d49b",
+      "migrations_dir": "../../packages/db/migrations",
+    },
+  ],
 }

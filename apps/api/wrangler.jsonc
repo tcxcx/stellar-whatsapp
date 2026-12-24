@@ -8,36 +8,35 @@
     "enabled": true,
   },
   "vars": {
-    "ENVIRONMENT": "development",
-    "AI_PROVIDER": "mock",
-    "NEXT_PUBLIC_APP_URL": "http://localhost:3000",
+    "ENVIRONMENT": "production",
+    "AI_PROVIDER": "google",
+    "AI_DEFAULT_MODEL": "google/gemini-3.5-flash-lite",
+    "STELLAR_LIVE_RPC": "true",
+    "STELLAR_SOROBAN_RPC_URL": "https://soroban-testnet.stellar.org",
+    "ARC_RPC_URL": "https://rpc.testnet.arc.io",
+    "NEXT_PUBLIC_APP_URL": "https://stellar-whatsapp-approval.tomas-cordero-esp.workers.dev",
+    "APPROVAL_PUBLIC_URL": "https://stellar-whatsapp-approval.tomas-cordero-esp.workers.dev",
   },
-  // Optional Cloudflare D1 binding for persistent storage (falls back to seeded in-memory store when omitted):
-  // "d1_databases": [
-  //   {
-  //     "binding": "DB",
-  //     "database_name": "stellar-whatsapp",
-  //     "database_id": "REPLACE_WITH_D1_ID",
-  //     "migrations_dir": "../../packages/db/migrations"
-  //   }
-  // ],
-  // Optional Cloudflare Worker Service Bindings to stellar-whatsapp-memory, stellar-whatsapp-approval, stellar-whatsapp-fx, and stellar-whatsapp-ramp:
-  // "services": [
-  //   {
-  //     "binding": "MEMORY",
-  //     "service": "stellar-whatsapp-memory"
-  //   },
-  //   {
-  //     "binding": "APPROVAL",
-  //     "service": "stellar-whatsapp-approval"
-  //   },
-  //   {
-  //     "binding": "FX",
-  //     "service": "stellar-whatsapp-fx"
-  //   },
-  //   {
-  //     "binding": "RAMP",
-  //     "service": "stellar-whatsapp-ramp"
-  //   }
-  // ]
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "stellar-whatsapp-db",
+      "database_id": "c1d4d869-c7a4-42a9-b35c-77184ca8d49b",
+      "migrations_dir": "../../packages/db/migrations",
+    },
+  ],
+  "services": [
+    {
+      "binding": "APPROVAL",
+      "service": "stellar-whatsapp-approval",
+    },
+    {
+      "binding": "FX",
+      "service": "stellar-whatsapp-fx",
+    },
+    {
+      "binding": "RAMP",
+      "service": "stellar-whatsapp-ramp",
+    },
+  ],
 }

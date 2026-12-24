@@ -27,7 +27,7 @@ import {
   type TraceContext,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
-import { runAgentTurn } from '@stellar-whatsapp/intelligence';
+import { type ModelConfig, runAgentTurn } from '@stellar-whatsapp/intelligence';
 import {
   createStellarWalletAdapter,
   type StellarWalletAdapter,
@@ -73,6 +73,11 @@ export interface ApiWorkerEnv {
   readonly STELLAR_DEFAULT_TREASURY_ADDRESS?: string;
   readonly ARC_RPC_URL?: string;
   readonly PASILLO_PASSKEY_ONBOARDING?: string;
+  readonly AI_PROVIDER?: string;
+  readonly AI_DEFAULT_MODEL?: string;
+  readonly GOOGLE_GENERATIVE_AI_API_KEY?: string;
+  readonly OPENAI_API_KEY?: string;
+  readonly ANTHROPIC_API_KEY?: string;
 }
 
 export interface CreateApiAppDeps {
@@ -829,21 +834,49 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     })
   );
 
+  function resolveModelConfigFromEnv(env: ApiWorkerEnv | undefined): ModelConfig | undefined {
+    if (!env) return undefined;
+    const hasAny = Boolean(
+      env.AI_PROVIDER ||
+      env.AI_DEFAULT_MODEL ||
+      env.GOOGLE_GENERATIVE_AI_API_KEY ||
+      env.OPENAI_API_KEY ||
+      env.ANTHROPIC_API_KEY
+    );
+    if (!hasAny) return undefined;
+    return {
+      env: {
+        AI_PROVIDER: env.AI_PROVIDER,
+        AI_DEFAULT_MODEL: env.AI_DEFAULT_MODEL,
+        GOOGLE_GENERATIVE_AI_API_KEY: env.GOOGLE_GENERATIVE_AI_API_KEY,
+        OPENAI_API_KEY: env.OPENAI_API_KEY,
+        ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
+      },
+    };
+  }
+
   const handleChannelWebhook = defineApiHandler({ param: ChannelParamSchema })(async (
     c,
     { param }
   ) => {
     const store = await resolveStore(c.env);
     const pasillo = resolvePasilloRuntime(store, c.env);
+    const modelConfig = resolveModelConfigFromEnv(c.env);
     const baseRunner = deps?.runTurn ?? runAgentTurn;
-    const turnRunner: AgentTurnRunner | undefined = pasillo
-      ? (turnInput) =>
-          baseRunner({
-            ...turnInput,
-            walletPortfolioProvider:
-              turnInput.walletPortfolioProvider ?? pasillo.walletPortfolioProvider,
-          })
-      : deps?.runTurn;
+    const turnRunner: AgentTurnRunner | undefined =
+      pasillo || modelConfig
+        ? (turnInput) =>
+            baseRunner({
+              ...turnInput,
+              ...(pasillo
+                ? {
+                    walletPortfolioProvider:
+                      turnInput.walletPortfolioProvider ?? pasillo.walletPortfolioProvider,
+                  }
+                : {}),
+              ...(modelConfig ? { modelConfig: turnInput.modelConfig ?? modelConfig } : {}),
+            })
+        : deps?.runTurn;
     const sendReplyImpl = resolveSendWhatsAppReply();
 
     const bot = createWhatsAppBot({
@@ -877,6 +910,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       const channel: HarnessChannel = json.channel;
       const scope: HarnessScope = json.scope;
       const pasillo = resolvePasilloRuntime(store, c.env);
+      const modelConfig = resolveModelConfigFromEnv(c.env);
 
       const runner = deps?.runTurn ?? runAgentTurn;
       const result = await runner({
@@ -892,6 +926,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         history: json.history,
         trace,
         ...(pasillo ? { walletPortfolioProvider: pasillo.walletPortfolioProvider } : {}),
+        ...(modelConfig ? { modelConfig } : {}),
       });
 
       return c.json(
