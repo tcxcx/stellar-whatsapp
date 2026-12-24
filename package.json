@@ -48,6 +48,8 @@
     "harness:gate": "bun scripts/harness-gate.ts",
     "hono:agent": "bun scripts/hono-agent.ts",
     "scaffold:app": "bun scripts/scaffold-app.ts",
+    "setup:didit": "bun scripts/setup-didit-webhooks.ts",
+    "sync:secrets": "bun scripts/sync-cloudflare-secrets.ts",
     "verify:all": "bun run format:check && bun run lint && bun run typecheck && bun run test:ts && bun run harness:gate && bun run hono:agent verify api && bun run hono:agent verify mcp && bun run hono:agent verify fx && bun run hono:agent verify ramp && bun run hono:agent verify approval && bun run cf:dry-run"
   },
   "devDependencies": {

@@ -9,6 +9,7 @@
     "test": "bun test src/"
   },
   "dependencies": {
+    "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/didit": "workspace:*",
     "@stellar-whatsapp/ramp-core": "workspace:*",
     "@stellar-whatsapp/stablefx-client": "workspace:*",

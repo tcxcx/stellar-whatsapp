@@ -9,6 +9,11 @@ import {
   type WalletApprovalSessionRecord,
 } from '@stellar-whatsapp/db';
 import {
+  createDiditKycClient,
+  type DiditKycClient,
+  type DiditTransactionScreeningResult,
+} from '@stellar-whatsapp/didit';
+import {
   bytesToBase64Url,
   type CanonicalTransferIntent,
   type ForeignCurrencyHolding,
@@ -51,9 +56,14 @@ export interface WalletApprovalEnv {
   readonly STELLAR_LIVE_RPC?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
   readonly STELLAR_SPONSOR_SECRET?: string;
+  readonly CHANNELS_API_KEY?: string;
   readonly OZ_CHANNELS_API_KEY?: string;
   readonly OZ_CHANNELS_BASE_URL?: string;
   readonly OZ_CHANNELS_PLUGIN_ID?: string;
+  readonly DIDIT_API_KEY?: string;
+  readonly DIDIT_WORKFLOW_ID?: string;
+  readonly DIDIT_MOCK?: string;
+  readonly DIDIT_TX_MONITORING?: string;
   readonly FX?: ServiceFetcher;
   readonly FX_BASE_URL?: string;
   readonly RAMP?: ServiceFetcher;
@@ -1057,6 +1067,8 @@ export interface CreateWalletApprovalAppOptions {
   readonly policy?: WalletPolicyConfig;
   readonly now?: () => Date;
   readonly store?: HarnessStore;
+  readonly diditClient?: DiditKycClient;
+  readonly enableTransactionMonitoring?: boolean;
   readonly fxService?: ServiceFetcher;
   readonly rampService?: ServiceFetcher;
   readonly whatsappConfig?: ChannelAdapterConfig;
@@ -1129,7 +1141,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       rpcUrl,
       ozBaseUrl: env?.OZ_CHANNELS_BASE_URL?.trim() ?? '',
       ozPluginId: env?.OZ_CHANNELS_PLUGIN_ID?.trim() ?? '',
-      ozKeySlot: getSecretSlot(env?.OZ_CHANNELS_API_KEY),
+      ozKeySlot: getSecretSlot(env?.OZ_CHANNELS_API_KEY?.trim() || env?.CHANNELS_API_KEY?.trim()),
       sponsorSlot: getSecretSlot(env?.STELLAR_SPONSOR_SECRET),
     });
     const cached = stellarAdapterCache.get(cacheKey);
@@ -1144,6 +1156,34 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     });
     stellarAdapterCache.set(cacheKey, adapter);
     return adapter;
+  }
+
+  function isTransactionMonitoringEnabled(env: WalletApprovalEnv | undefined): boolean {
+    if (options.enableTransactionMonitoring !== undefined) {
+      return options.enableTransactionMonitoring;
+    }
+    if (options.diditClient !== undefined) {
+      return true;
+    }
+    if (env?.DIDIT_TX_MONITORING?.trim().toLowerCase() === 'true') {
+      return true;
+    }
+    const apiKey = env?.DIDIT_API_KEY?.trim();
+    const mockDisabled = env?.DIDIT_MOCK?.trim().toLowerCase() !== 'true';
+    return Boolean(apiKey) && mockDisabled;
+  }
+
+  function resolveDiditClient(env: WalletApprovalEnv | undefined): DiditKycClient {
+    if (options.diditClient) return options.diditClient;
+    const rawMock = env?.DIDIT_MOCK?.trim().toLowerCase();
+    const mock =
+      rawMock === 'true' ? true : rawMock === 'false' ? false : !env?.DIDIT_API_KEY?.trim();
+    return createDiditKycClient({
+      apiKey: env?.DIDIT_API_KEY,
+      workflowId: env?.DIDIT_WORKFLOW_ID,
+      mock,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    });
   }
 
   function resolveOrigin(env?: WalletApprovalEnv): string {
@@ -1886,6 +1926,74 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return c.json({ ok: false, code: policyCheck.code, error: policyCheck.reason }, 403);
     }
 
+    let complianceScreening: DiditTransactionScreeningResult | undefined;
+    if (isTransactionMonitoringEnabled(c.env)) {
+      const compliance = await store.getCustomerCompliance(record.customerId);
+      const didit = resolveDiditClient(c.env);
+      let screening: DiditTransactionScreeningResult;
+      try {
+        screening = await didit.screenTransaction({
+          transactionId: record.intentId,
+          customerId: record.customerId,
+          direction: 'outbound',
+          amount: Number((prepared.intent.displayAmountCents / 100).toFixed(2)),
+          currency: prepared.intent.displayCurrency,
+          category: record.sessionKind === 'cctp_convert' ? 'crypto' : 'finance',
+          ...(compliance?.fullName ? { subjectFullName: compliance.fullName } : {}),
+          counterpartyName: record.recipientDisplayName,
+          counterpartyWalletAddress: prepared.intent.recipientAddress,
+          chain: prepared.intent.network,
+        });
+      } catch {
+        return c.json(
+          {
+            ok: false,
+            code: 'DIDIT_SCREENING_UNAVAILABLE',
+            error: 'Compliance monitoring service is unavailable.',
+          },
+          503
+        );
+      }
+      complianceScreening = screening;
+      await store.upsertCustomerCompliance({
+        customerId: record.customerId,
+        lastTransactionId: screening.transactionId,
+        lastTransactionStatus: screening.status,
+        lastTransactionScore: screening.score,
+        lastTransactionRules: screening.ruleRuns,
+        updatedAt: screening.screenedAt,
+      });
+      await store.recordAuditEvent({
+        workspaceId: record.workspaceId,
+        actorUserId: record.customerId,
+        category: 'compliance',
+        action:
+          screening.status === 'DECLINED'
+            ? 'compliance.transaction_declined'
+            : 'compliance.transaction_screened',
+        targetType: 'wallet_approval_session',
+        targetId: intentId,
+        metadata: {
+          transactionId: screening.transactionId,
+          status: screening.status,
+          score: screening.score,
+          ruleCount: screening.ruleRuns.length,
+          mock: screening.mock,
+        },
+      });
+      if (screening.status === 'DECLINED') {
+        return c.json(
+          {
+            ok: false,
+            code: 'DIDIT_TRANSACTION_DECLINED',
+            error: 'Transaction declined by compliance monitoring.',
+            screening,
+          },
+          403
+        );
+      }
+    }
+
     const expectedOrigin = resolveOrigin(c.env);
     const expectedRpId = resolveRpId(c.env);
     const stellarAdapter = resolveStellarAdapter(c.env);
@@ -2129,6 +2237,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     const baseExecutionResult: Record<string, unknown> = {
       status: 'approved',
       submission: submitted,
+      ...(complianceScreening ? { complianceScreening } : {}),
       ...(stepSubmissions ? { stepSubmissions } : {}),
       ...(fxConversion ? { fxConversion } : {}),
       decidedAt: nowIso,
@@ -2214,6 +2323,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         status: 'approved',
         intentId,
         submission: submitted,
+        ...(complianceScreening ? { complianceScreening } : {}),
         ...(fxConversion ? { fxConversion } : {}),
         ...(stepSubmissions ? { stepSubmissions } : {}),
         ...(whatsappReceipt ? { whatsappReceipt } : {}),

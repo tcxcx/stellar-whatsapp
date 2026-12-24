@@ -13,6 +13,7 @@
     "APPROVAL_RP_ID": "stellar-whatsapp-approval.tomas-cordero-esp.workers.dev",
     "STELLAR_LIVE_RPC": "true",
     "STELLAR_SOROBAN_RPC_URL": "https://soroban-testnet.stellar.org",
+    "OZ_CHANNELS_BASE_URL": "https://channels.openzeppelin.com/testnet",
   },
   "d1_databases": [
     {

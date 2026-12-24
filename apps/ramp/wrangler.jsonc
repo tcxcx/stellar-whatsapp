@@ -15,6 +15,14 @@
     "DIDIT_MOCK": "true",
     "STABLEFX_MOCK": "true",
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "stellar-whatsapp-db",
+      "database_id": "c1d4d869-c7a4-42a9-b35c-77184ca8d49b",
+      "migrations_dir": "../../packages/db/migrations",
+    },
+  ],
   "services": [
     {
       "binding": "FX",

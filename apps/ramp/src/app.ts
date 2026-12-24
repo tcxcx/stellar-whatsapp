@@ -1,4 +1,16 @@
-import { createDiditKycClient, type DiditKycStatus } from '@stellar-whatsapp/didit';
+import {
+  createD1HarnessStore,
+  createMemoryHarnessStore,
+  type CustomerComplianceRecord,
+  type D1DatabaseLike,
+  ensureD1Schema,
+  type HarnessStore,
+} from '@stellar-whatsapp/db';
+import {
+  createDiditKycClient,
+  type DiditKycClient,
+  type DiditTransactionScreeningResult,
+} from '@stellar-whatsapp/didit';
 import {
   createCircleMintProvider,
   createEcuadorBankAdapter,
@@ -17,6 +29,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 
 export interface RampWorkerEnv {
+  readonly DB?: D1DatabaseLike;
   readonly ENVIRONMENT?: string;
   readonly CIRCLE_MINT_API_URL?: string;
   readonly CIRCLE_MINT_API_KEY?: string;
@@ -31,6 +44,7 @@ export interface RampWorkerEnv {
   readonly DIDIT_WORKFLOW_ID?: string;
   readonly DIDIT_WEBHOOK_SECRET?: string;
   readonly DIDIT_MOCK?: string;
+  readonly DIDIT_TX_MONITORING?: string;
   readonly STABLEFX_MOCK?: string;
   readonly FX?: StableFxServiceBinding;
 }
@@ -75,6 +89,9 @@ const SettleOfframpSchema = z.object({
 });
 
 export interface CreateRampAppOptions {
+  readonly store?: HarnessStore;
+  readonly diditClient?: DiditKycClient;
+  readonly enableTransactionMonitoring?: boolean;
   readonly mockCircleMint?: boolean;
   readonly mockBank?: boolean;
   readonly mockDidit?: boolean;
@@ -88,14 +105,72 @@ function resolveBool(override: boolean | undefined, envValue: string | undefined
   return envValue !== 'false';
 }
 
+function resolveDiditMock(override: boolean | undefined, env: RampWorkerEnv | undefined): boolean {
+  if (override !== undefined) return override;
+  const raw = env?.DIDIT_MOCK?.trim().toLowerCase();
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return !env?.DIDIT_API_KEY?.trim();
+}
+
+function extractCustomerId(vendorData: string): string {
+  return vendorData.replace(/^pasillo:/, '').trim();
+}
+
 export function createRampApp(options: CreateRampAppOptions = {}) {
   const app = new Hono<{ Bindings: RampWorkerEnv }>();
   const nowFn = options.now ?? (() => new Date());
+  const defaultMemoryStore = createMemoryHarnessStore();
+  const d1StoreCache = new WeakMap<D1DatabaseLike, Promise<HarnessStore>>();
 
   const quotes = new Map<string, RampQuote>();
   const bankAccounts = new Map<string, EcuadorBankAccount>();
-  const kycByCustomer = new Map<string, { sessionId: string; status: DiditKycStatus }>();
   const settlements = new Map<string, SettlementRecord>();
+
+  async function resolveStore(env: RampWorkerEnv | undefined): Promise<HarnessStore> {
+    if (options.store) return options.store;
+    if (env?.DB) {
+      const dbBinding = env.DB;
+      let cached = d1StoreCache.get(dbBinding);
+      if (!cached) {
+        cached = (async () => {
+          await ensureD1Schema(dbBinding);
+          return createD1HarnessStore(dbBinding);
+        })();
+        cached.catch(() => {
+          d1StoreCache.delete(dbBinding);
+        });
+        d1StoreCache.set(dbBinding, cached);
+      }
+      return cached;
+    }
+    return defaultMemoryStore;
+  }
+
+  function resolveDiditClient(env: RampWorkerEnv | undefined): DiditKycClient {
+    if (options.diditClient) return options.diditClient;
+    return createDiditKycClient({
+      apiKey: env?.DIDIT_API_KEY,
+      workflowId: env?.DIDIT_WORKFLOW_ID,
+      webhookSecret: options.diditWebhookSecret ?? env?.DIDIT_WEBHOOK_SECRET,
+      mock: resolveDiditMock(options.mockDidit, env),
+    });
+  }
+
+  function isTransactionMonitoringEnabled(env: RampWorkerEnv | undefined): boolean {
+    if (options.enableTransactionMonitoring !== undefined) {
+      return options.enableTransactionMonitoring;
+    }
+    if (options.diditClient !== undefined) {
+      return true;
+    }
+    if (env?.DIDIT_TX_MONITORING?.trim().toLowerCase() === 'true') {
+      return true;
+    }
+    const apiKey = env?.DIDIT_API_KEY?.trim();
+    const mockDisabled = env?.DIDIT_MOCK?.trim().toLowerCase() !== 'true';
+    return Boolean(apiKey) && mockDisabled;
+  }
 
   app.get('/health', async (c) => {
     const circle = createCircleMintProvider({
@@ -175,49 +250,115 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
     if (!parsed.success) {
       return c.json({ ok: false, error: parsed.error.message }, 400);
     }
-    const didit = createDiditKycClient({
-      apiKey: c.env?.DIDIT_API_KEY,
-      workflowId: c.env?.DIDIT_WORKFLOW_ID,
-      webhookSecret: options.diditWebhookSecret ?? c.env?.DIDIT_WEBHOOK_SECRET,
-      mock: resolveBool(options.mockDidit, c.env?.DIDIT_MOCK),
-    });
+    const store = await resolveStore(c.env);
+    const didit = resolveDiditClient(c.env);
     const session = await didit.createSession({
       customerId: parsed.data.customerId,
       callbackUrl: parsed.data.callbackUrl,
     });
-    kycByCustomer.set(parsed.data.customerId, {
-      sessionId: session.sessionId,
-      status: session.status,
+    await store.upsertCustomerCompliance({
+      customerId: parsed.data.customerId,
+      diditSessionId: session.sessionId,
+      kycStatus: session.status,
+      updatedAt: nowFn().toISOString(),
     });
     return c.json({ ok: true, session }, 201);
   });
 
   app.post('/v1/kyc/didit/webhook', async (c) => {
-    const body = await c.req.json().catch(() => null);
-    if (!body) {
+    const rawBody = await c.req.text();
+    let body: unknown;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
       return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
     }
-    const didit = createDiditKycClient({
-      webhookSecret: options.diditWebhookSecret ?? c.env?.DIDIT_WEBHOOK_SECRET,
-      mock: resolveBool(options.mockDidit, c.env?.DIDIT_MOCK),
-    });
-    const verified = await didit.verifyWebhook({
+    if (body === null || typeof body !== 'object') {
+      return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const didit = resolveDiditClient(c.env);
+    const verified = await didit.verifyWebhookEvent({
+      rawBody,
       body,
-      signature: c.req.header('x-signature-v2') ?? c.req.header('x-signature') ?? null,
+      signature: c.req.header('x-signature') ?? null,
+      signatureV2: c.req.header('x-signature-v2') ?? null,
       timestamp: c.req.header('x-timestamp') ?? null,
       nowSeconds: Math.floor(nowFn().getTime() / 1000),
     });
     if (!verified.ok) {
       return c.json({ ok: false, error: verified.reason }, 401);
     }
-    const customerId = verified.summary.vendorData.replace(/^pasillo:/, '');
+
+    const store = await resolveStore(c.env);
+    const event = verified.event;
+
+    if (event.kind === 'kyc_session') {
+      const customerId = extractCustomerId(event.summary.vendorData);
+      if (customerId) {
+        await store.upsertCustomerCompliance({
+          customerId,
+          diditSessionId: event.summary.sessionId,
+          kycStatus: event.summary.status,
+          fullName: event.summary.fullName,
+          documentNumber: event.summary.documentNumber,
+          countryCode: event.summary.countryCode,
+          updatedAt: event.summary.updatedAt,
+        });
+      }
+      return c.json({ ok: true, kind: 'kyc_session', summary: event.summary }, 200);
+    }
+
+    if (event.kind === 'transaction_monitoring') {
+      const customerId = extractCustomerId(event.vendorData);
+      if (customerId) {
+        await store.upsertCustomerCompliance({
+          customerId,
+          lastTransactionId: event.transactionId,
+          lastTransactionStatus: event.status,
+          lastTransactionScore: event.score,
+          lastTransactionRules: event.ruleRuns,
+          updatedAt: event.updatedAt,
+        });
+      }
+      return c.json({ ok: true, kind: 'transaction_monitoring', event }, 200);
+    }
+
+    const customerId = extractCustomerId(event.vendorData);
     if (customerId) {
-      kycByCustomer.set(customerId, {
-        sessionId: verified.summary.sessionId,
-        status: verified.summary.status,
+      const existing = await store.getCustomerCompliance(customerId);
+      const alertEntry: Record<string, unknown> = {
+        alertId: event.alertId,
+        severity: event.severity,
+        ...(event.walletAddress ? { walletAddress: event.walletAddress } : {}),
+        updatedAt: event.updatedAt,
+      };
+      const priorAlerts = existing?.walletAlerts ?? [];
+      const walletAlerts = [
+        ...priorAlerts.filter((entry) => entry['alertId'] !== event.alertId),
+        alertEntry,
+      ];
+      await store.upsertCustomerCompliance({
+        customerId,
+        walletAlerts,
+        updatedAt: event.updatedAt,
       });
     }
-    return c.json({ ok: true, summary: verified.summary }, 200);
+    return c.json({ ok: true, kind: 'wallet_alert', event }, 200);
+  });
+
+  app.get('/v1/compliance/:customerId', async (c) => {
+    const customerId = c.req.param('customerId').trim();
+    const store = await resolveStore(c.env);
+    const compliance: CustomerComplianceRecord | null =
+      await store.getCustomerCompliance(customerId);
+    return c.json(
+      {
+        ok: true,
+        compliance: compliance ?? { customerId, kycStatus: 'not_started' },
+      },
+      200
+    );
   });
 
   app.post('/v1/settle/offramp', async (c) => {
@@ -240,16 +381,66 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
       return c.json({ ok: false, error: 'Ecuador bank account not found for customer' }, 404);
     }
 
-    const kyc = kycByCustomer.get(parsed.data.customerId);
-    if (!kyc || kyc.status !== 'approved') {
+    const store = await resolveStore(c.env);
+    const compliance = await store.getCustomerCompliance(parsed.data.customerId);
+    if (!compliance || compliance.kycStatus !== 'approved') {
       return c.json(
         {
           ok: false,
           error: 'Didit KYC approval is required before bank settlement',
-          kycStatus: kyc?.status ?? 'not_started',
+          kycStatus: compliance?.kycStatus ?? 'not_started',
         },
         403
       );
+    }
+
+    let complianceScreening: DiditTransactionScreeningResult | undefined;
+    if (isTransactionMonitoringEnabled(c.env)) {
+      const didit = resolveDiditClient(c.env);
+      let screening: DiditTransactionScreeningResult;
+      try {
+        screening = await didit.screenTransaction({
+          transactionId: parsed.data.idempotencyKey,
+          customerId: parsed.data.customerId,
+          direction: 'outbound',
+          amount: Number((quote.sendAmountCents / 100).toFixed(2)),
+          currency: quote.sendCurrency,
+          category: 'finance',
+          ...(compliance.fullName ? { subjectFullName: compliance.fullName } : {}),
+          counterpartyName: bankAccount.holderName,
+          chain: parsed.data.chain,
+          txHash: parsed.data.walletTxHash,
+        });
+      } catch {
+        return c.json(
+          {
+            ok: false,
+            code: 'DIDIT_SCREENING_UNAVAILABLE',
+            error: 'Compliance monitoring service is unavailable.',
+          },
+          503
+        );
+      }
+      complianceScreening = screening;
+      await store.upsertCustomerCompliance({
+        customerId: parsed.data.customerId,
+        lastTransactionId: screening.transactionId,
+        lastTransactionStatus: screening.status,
+        lastTransactionScore: screening.score,
+        lastTransactionRules: screening.ruleRuns,
+        updatedAt: screening.screenedAt,
+      });
+      if (screening.status === 'DECLINED') {
+        return c.json(
+          {
+            ok: false,
+            code: 'DIDIT_TRANSACTION_DECLINED',
+            error: 'Settlement declined by compliance monitoring.',
+            screening,
+          },
+          403
+        );
+      }
     }
 
     if (quote.requiresStableFx) {
@@ -337,6 +528,7 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
         chain: parsed.data.chain as SettlementChain,
         walletTxHash: parsed.data.walletTxHash,
         circlePayoutId: redemption.payoutId,
+        ...(complianceScreening ? { complianceScreening } : {}),
       },
       201
     );

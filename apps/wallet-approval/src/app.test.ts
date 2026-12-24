@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import {
+  createDiditKycClient,
+  type DiditKycClient,
+  type ScreenTransactionInput,
+} from '@stellar-whatsapp/didit';
+import {
   bytesToBase64Url,
   type CanonicalTransferIntent,
   computeIntentHash,
@@ -1185,5 +1190,534 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(sentReceipts[0]?.to).toBe('593994445566');
     expect(sentReceipts[0]?.body).toContain('EUR');
     expect(() => assertFiatCustomerCopy(sentReceipts[0]?.body ?? '')).not.toThrow();
+  });
+
+  test('fails closed with 403 DIDIT_TRANSACTION_DECLINED before broadcast and persists screening verdict', async () => {
+    const store = createMemoryHarnessStore();
+    await store.upsertCustomerCompliance({
+      customerId: 'cust_compliance_decline',
+      diditSessionId: 'didit_sess_1',
+      kycStatus: 'approved',
+      fullName: 'Elena Quito',
+      countryCode: 'EC',
+    });
+
+    const baseAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    let submitCalls = 0;
+    const spyAdapter = {
+      ...baseAdapter,
+      async submitTransaction(
+        input: Parameters<typeof baseAdapter.submitTransaction>[0]
+      ): Promise<Awaited<ReturnType<typeof baseAdapter.submitTransaction>>> {
+        submitCalls += 1;
+        return baseAdapter.submitTransaction(input);
+      },
+    };
+
+    const capturedInputs: ScreenTransactionInput[] = [];
+    const baseDidit = createDiditKycClient({ mock: true });
+    const decliningDidit: DiditKycClient = {
+      ...baseDidit,
+      async screenTransaction(input) {
+        capturedInputs.push(input);
+        return {
+          transactionId: input.transactionId,
+          status: 'DECLINED',
+          score: 94,
+          ruleRuns: [
+            {
+              ruleId: 'rule_sanctions_block',
+              ruleName: 'Sanctions Watchlist',
+              matched: true,
+              action: 'DECLINE',
+              severity: 'CRITICAL',
+              scoreDelta: 94,
+              reason: 'Counterparty matched sanctions screening.',
+            },
+          ],
+          mock: false,
+          screenedAt: '2026-12-24T23:45:00.000Z',
+        };
+      },
+    };
+
+    const app = createWalletApprovalApp({
+      store,
+      stellarAdapter: spyAdapter,
+      diditClient: decliningDidit,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+
+    const regRes = await app.request('/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_compliance_decline',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        passkey: {
+          credentialId: 'cred_decline_1',
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+          counter: 0,
+        },
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const { account } = (await regRes.json()) as {
+      account: { address: string; codeHashOrWasmHash: string };
+    };
+
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_declined_compliance_1',
+      customerId: 'cust_compliance_decline',
+      lane: 'customer_self_custody',
+      actionKind: 'fiat_remittance_payout',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: account.address,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      beneficiaryId: 'ben_flagged',
+      amountMinor: '2500000000',
+      feeMinor: '8000000',
+      displayCurrency: 'USD',
+      displayAmountCents: 25_000,
+      displayFeeCents: 80,
+      nonce: 'decline_nonce_1',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+
+    const prepared = await baseAdapter.prepareTransaction({
+      account: {
+        accountId: 'swa_decline',
+        customerId: 'cust_compliance_decline',
+        lane: 'customer_self_custody',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        address: account.address,
+        contractVersion: 'oz-stellar-accounts@0.8.0',
+        codeHashOrWasmHash: account.codeHashOrWasmHash,
+        primaryPasskeyId: 'cred_decline_1',
+        recoveryGuardianIds: [],
+        deployed: true,
+        createdAt: new Date().toISOString(),
+      },
+      intent,
+    });
+    const simulation = await baseAdapter.simulateTransaction({ prepared });
+
+    const stageRes = await app.request('/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_compliance_decline',
+        workspaceId: DEMO_WORKSPACE_ID,
+        recipientDisplayName: 'Entidad Bloqueada',
+        bankDisplayName: 'Produbanco',
+        destinationCity: 'Quito, Ecuador',
+        prepared,
+        simulation,
+      }),
+    });
+    expect(stageRes.status).toBe(201);
+    const staged = (await stageRes.json()) as { intentId: string; token: string };
+
+    const prepRes = await app.request(
+      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
+    );
+    const prepJson = (await prepRes.json()) as { webAuthnChallenge: string };
+    const signed = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: prepJson.webAuthnChallenge,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+      format: 'der',
+    });
+
+    const authRes = await app.request(`/v1/approvals/${staged.intentId}/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: staged.token,
+        customerId: 'cust_compliance_decline',
+        decision: 'approved',
+        passkeyProof: {
+          credentialId: 'cred_decline_1',
+          ...signed,
+        },
+      }),
+    });
+    expect(authRes.status).toBe(403);
+    const authJson = (await authRes.json()) as {
+      ok: boolean;
+      code: string;
+      screening: { transactionId: string; status: string; score: number };
+    };
+    expect(authJson.ok).toBe(false);
+    expect(authJson.code).toBe('DIDIT_TRANSACTION_DECLINED');
+    expect(authJson.screening.transactionId).toBe('wint_declined_compliance_1');
+    expect(authJson.screening.status).toBe('DECLINED');
+    expect(authJson.screening.score).toBe(94);
+    expect(submitCalls).toBe(0);
+
+    expect(capturedInputs).toHaveLength(1);
+    expect(capturedInputs[0]).toMatchObject({
+      transactionId: 'wint_declined_compliance_1',
+      customerId: 'cust_compliance_decline',
+      direction: 'outbound',
+      amount: 250,
+      currency: 'USD',
+      category: 'finance',
+      subjectFullName: 'Elena Quito',
+      counterpartyName: 'Entidad Bloqueada',
+      counterpartyWalletAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      chain: 'stellar-testnet',
+    });
+
+    const persistedCompliance = await store.getCustomerCompliance('cust_compliance_decline');
+    expect(persistedCompliance?.lastTransactionId).toBe('wint_declined_compliance_1');
+    expect(persistedCompliance?.lastTransactionStatus).toBe('DECLINED');
+    expect(persistedCompliance?.lastTransactionScore).toBe(94);
+    expect(persistedCompliance?.lastTransactionRules).toHaveLength(1);
+
+    const audits = await store.listAuditEvents(DEMO_WORKSPACE_ID, 10);
+    expect(audits.some((e) => e.action === 'compliance.transaction_declined')).toBe(true);
+  });
+
+  test('attaches complianceScreening and persists score when Didit transaction monitoring approves authorization', async () => {
+    const store = createMemoryHarnessStore();
+    const stellarAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const baseDidit = createDiditKycClient({ mock: true });
+    const approvingDidit: DiditKycClient = {
+      ...baseDidit,
+      async screenTransaction(input) {
+        return {
+          transactionId: input.transactionId,
+          status: 'APPROVED',
+          score: 8,
+          ruleRuns: [
+            {
+              ruleId: 'rule_baseline_aml',
+              ruleName: 'Baseline AML Check',
+              matched: false,
+              action: 'APPROVE',
+              severity: 'LOW',
+              scoreDelta: 8,
+            },
+          ],
+          mock: false,
+          screenedAt: '2026-12-24T23:46:00.000Z',
+        };
+      },
+    };
+
+    const app = createWalletApprovalApp({
+      store,
+      stellarAdapter,
+      diditClient: approvingDidit,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+
+    const regRes = await app.request('/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_compliance_approve',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        passkey: {
+          credentialId: 'cred_approve_1',
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+          counter: 0,
+        },
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const { account } = (await regRes.json()) as {
+      account: { address: string; codeHashOrWasmHash: string };
+    };
+
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_approved_compliance_1',
+      customerId: 'cust_compliance_approve',
+      lane: 'customer_self_custody',
+      actionKind: 'fiat_remittance_payout',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: account.address,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      beneficiaryId: 'ben_clean',
+      amountMinor: '1200000000',
+      feeMinor: '5000000',
+      displayCurrency: 'USD',
+      displayAmountCents: 12_000,
+      displayFeeCents: 50,
+      nonce: 'approve_compliance_nonce_1',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+
+    const prepared = await stellarAdapter.prepareTransaction({
+      account: {
+        accountId: 'swa_approve_comp',
+        customerId: 'cust_compliance_approve',
+        lane: 'customer_self_custody',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        address: account.address,
+        contractVersion: 'oz-stellar-accounts@0.8.0',
+        codeHashOrWasmHash: account.codeHashOrWasmHash,
+        primaryPasskeyId: 'cred_approve_1',
+        recoveryGuardianIds: [],
+        deployed: true,
+        createdAt: new Date().toISOString(),
+      },
+      intent,
+    });
+    const simulation = await stellarAdapter.simulateTransaction({ prepared });
+
+    const stageRes = await app.request('/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_compliance_approve',
+        workspaceId: DEMO_WORKSPACE_ID,
+        recipientDisplayName: 'Rosa Delgado',
+        bankDisplayName: 'Produbanco',
+        destinationCity: 'Quito, Ecuador',
+        prepared,
+        simulation,
+      }),
+    });
+    expect(stageRes.status).toBe(201);
+    const staged = (await stageRes.json()) as { intentId: string; token: string };
+
+    const prepRes = await app.request(
+      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
+    );
+    const prepJson = (await prepRes.json()) as { webAuthnChallenge: string };
+    const signed = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: prepJson.webAuthnChallenge,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+      format: 'der',
+    });
+
+    const authRes = await app.request(`/v1/approvals/${staged.intentId}/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: staged.token,
+        customerId: 'cust_compliance_approve',
+        decision: 'approved',
+        passkeyProof: {
+          credentialId: 'cred_approve_1',
+          ...signed,
+        },
+      }),
+    });
+    expect(authRes.status).toBe(200);
+    const authJson = (await authRes.json()) as {
+      ok: boolean;
+      status: string;
+      submission: { status: string };
+      complianceScreening: { transactionId: string; status: string; score: number };
+    };
+    expect(authJson.ok).toBe(true);
+    expect(authJson.status).toBe('approved');
+    expect(authJson.submission.status).toBe('confirmed');
+    expect(authJson.complianceScreening.transactionId).toBe('wint_approved_compliance_1');
+    expect(authJson.complianceScreening.status).toBe('APPROVED');
+    expect(authJson.complianceScreening.score).toBe(8);
+
+    const persistedCompliance = await store.getCustomerCompliance('cust_compliance_approve');
+    expect(persistedCompliance?.lastTransactionId).toBe('wint_approved_compliance_1');
+    expect(persistedCompliance?.lastTransactionStatus).toBe('APPROVED');
+    expect(persistedCompliance?.lastTransactionScore).toBe(8);
+
+    const audits = await store.listAuditEvents(DEMO_WORKSPACE_ID, 10);
+    expect(audits.some((e) => e.action === 'compliance.transaction_screened')).toBe(true);
+  });
+
+  test('activates hosted OpenZeppelin Testnet Channels relayer when CHANNELS_API_KEY is configured in env', async () => {
+    const store = createMemoryHarnessStore();
+    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const channelsCalls: Array<{ url: string; auth: string | null }> = [];
+    const fetchMock = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      channelsCalls.push({
+        url,
+        auth: new Headers(init?.headers).get('authorization'),
+      });
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { hash: 'f'.repeat(64), latestLedger: 9_123_456, status: 'CONFIRMED' },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const app = createWalletApprovalApp({
+      store,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      fetchImpl: fetchMock,
+    });
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+
+    const regRes = await app.request('/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_channels_env',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        passkey: {
+          credentialId: 'cred_channels_env',
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+          counter: 0,
+        },
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const { account } = (await regRes.json()) as {
+      account: { address: string; codeHashOrWasmHash: string };
+    };
+
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_channels_env_1',
+      customerId: 'cust_channels_env',
+      lane: 'customer_self_custody',
+      actionKind: 'fiat_remittance_payout',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: account.address,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      beneficiaryId: 'ben_channels',
+      amountMinor: '1000000000',
+      feeMinor: '5000000',
+      displayCurrency: 'USD',
+      displayAmountCents: 10_000,
+      displayFeeCents: 50,
+      nonce: 'channels_env_nonce_1',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+    const prepared = await prepAdapter.prepareTransaction({
+      account: {
+        accountId: 'swa_channels_env',
+        customerId: 'cust_channels_env',
+        lane: 'customer_self_custody',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        address: account.address,
+        contractVersion: 'oz-stellar-accounts@0.8.0',
+        codeHashOrWasmHash: account.codeHashOrWasmHash,
+        primaryPasskeyId: 'cred_channels_env',
+        recoveryGuardianIds: [],
+        deployed: true,
+        createdAt: new Date().toISOString(),
+      },
+      intent,
+    });
+    const simulation = await prepAdapter.simulateTransaction({ prepared });
+
+    const stageRes = await app.request('/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_channels_env',
+        recipientDisplayName: 'Luis',
+        bankDisplayName: 'Banco Pichincha',
+        destinationCity: 'Guayaquil, Ecuador',
+        prepared,
+        simulation,
+      }),
+    });
+    expect(stageRes.status).toBe(201);
+    const staged = (await stageRes.json()) as { intentId: string; token: string };
+
+    const prepRes = await app.request(
+      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
+    );
+    const prepJson = (await prepRes.json()) as { webAuthnChallenge: string };
+    const signed = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: prepJson.webAuthnChallenge,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+      format: 'der',
+    });
+
+    const authReq = new Request(`http://localhost/v1/approvals/${staged.intentId}/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: staged.token,
+        customerId: 'cust_channels_env',
+        decision: 'approved',
+        passkeyProof: {
+          credentialId: 'cred_channels_env',
+          ...signed,
+        },
+      }),
+    });
+    const authRes = await app.fetch(authReq, {
+      CHANNELS_API_KEY: 'oz_channels_alias_token',
+    });
+    expect(authRes.status).toBe(200);
+    const authJson = (await authRes.json()) as {
+      ok: boolean;
+      submission: { txHash: string; ledgerOrBlock?: number; status: string };
+    };
+    expect(authJson.ok).toBe(true);
+    expect(authJson.submission.txHash).toBe('f'.repeat(64));
+    expect(authJson.submission.ledgerOrBlock).toBe(9_123_456);
+    expect(channelsCalls).toEqual([
+      {
+        url: 'https://channels.openzeppelin.com/testnet/',
+        auth: 'Bearer oz_channels_alias_token',
+      },
+    ]);
   });
 });
