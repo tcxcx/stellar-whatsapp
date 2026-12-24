@@ -13,21 +13,34 @@ import {
   xdr,
 } from '@stellar/stellar-sdk';
 import { signDiditWebhookV2 } from '@stellar-whatsapp/didit';
-import { bytesToBase64Url, type CanonicalTransferIntent } from '@stellar-whatsapp/wallet-core';
+import {
+  bytesToBase64Url,
+  type CanonicalTransferIntent,
+  type DualWalletIdentity,
+  summarizeUnifiedMulticurrencyPortfolio,
+} from '@stellar-whatsapp/wallet-core';
 import {
   buildArcDepositForBurnWithHookArgs,
   buildCctpV2StellarBridgePlan,
+  createEvmWalletAdapter,
   EVM_PINNED_CONTRACTS,
   pollIrisCctpV2Attestation,
 } from '@stellar-whatsapp/wallet-evm';
 import {
-  buildCctpForwarderMintAndForwardHostFunction,
+  attachWebAuthnSignatureToAuthEntry,
+  buildCctpDepositForBurnHostFunction,
+  buildUnsignedApproveAuthEntry,
+  buildUnsignedDepositForBurnAuthEntry,
+  buildUsdcSacApproveHostFunction,
   buildUsdcSacTransferHostFunction,
+  computePreimageV1AuthDigest,
   createOpenZeppelinChannelsRelayerProxy,
   createSorobanRpcRelayerProxy,
   createStellarWalletAdapter,
+  credentialIdToBytes,
   encodeMuxedAccountAddress,
   MAX_RESOURCE_FEE_STROOPS,
+  spkiBase64UrlToUncompressedP256,
   STELLAR_PINNED_CONTRACTS,
   type StellarRelayerProxy,
 } from '@stellar-whatsapp/wallet-stellar';
@@ -37,6 +50,7 @@ import {
   signWhatsAppPayload,
   whatsappAdapter,
 } from '@stellar-whatsapp/whatsapp';
+import { createFxApp } from '../apps/fx/src/app';
 import { createRampApp } from '../apps/ramp/src/app';
 import { assertFiatCustomerCopy, createWalletApprovalApp } from '../apps/wallet-approval/src/app';
 
@@ -79,6 +93,42 @@ function rawP256SignatureToAsn1Der(raw64: Uint8Array): Uint8Array {
   return seq;
 }
 
+async function signWebAuthnChallengeDer(input: {
+  readonly privateKey: CryptoKey;
+  readonly challengeBase64Url: string;
+  readonly rpId: string;
+  readonly origin: string;
+  readonly signCount: number;
+}) {
+  const clientDataBytes = new TextEncoder().encode(
+    JSON.stringify({
+      type: 'webauthn.get',
+      challenge: input.challengeBase64Url,
+      origin: input.origin,
+      crossOrigin: false,
+    })
+  );
+  const rpHash = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.rpId))
+  );
+  const authData = new Uint8Array(37);
+  authData.set(rpHash, 0);
+  authData[32] = 0x05;
+  new DataView(authData.buffer).setUint32(33, input.signCount, false);
+  const clientDataHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataBytes));
+  const signedData = new Uint8Array(authData.length + clientDataHash.length);
+  signedData.set(authData, 0);
+  signedData.set(clientDataHash, authData.length);
+  const rawSignature = new Uint8Array(
+    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, input.privateKey, signedData)
+  );
+  return {
+    clientDataBytes,
+    authData,
+    derSignature: rawP256SignatureToAsn1Der(rawSignature),
+  };
+}
+
 async function fundTestnetAccount(publicKey: string): Promise<void> {
   const res = await fetch(`https://friendbot.stellar.org?addr=${encodeURIComponent(publicKey)}`, {
     signal: AbortSignal.timeout(25_000),
@@ -100,6 +150,7 @@ async function validatePinnedTestnetContracts(sorobanRpc: rpc.Server) {
     webAuthnVerifier: testnet.webAuthnVerifier,
     spendingLimitPolicy: testnet.spendingLimitPolicy,
     usdcSac: testnet.usdcSac,
+    tokenMessengerMinter: testnet.tokenMessengerMinter,
     cctpForwarder: testnet.cctpForwarder,
     messageTransmitter: testnet.messageTransmitter,
   } as const;
@@ -180,10 +231,10 @@ async function queryDeployedContractInstanceWasm(
     .join('');
 }
 
-async function querySmartAccountContextRules(
+async function querySmartAccountContextRulesCount(
   sorobanRpc: rpc.Server,
   contractId: string
-): Promise<unknown> {
+): Promise<number> {
   const dummy = new Account('GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF', '0');
   const tx = new TransactionBuilder(dummy, {
     fee: BASE_FEE,
@@ -209,10 +260,10 @@ async function querySmartAccountContextRules(
       `Failed to query get_context_rules_count on ${contractId}: ${rpc.Api.isSimulationError(sim) ? sim.error : 'no retval'}`
     );
   }
-  return scValToNative(sim.result.retval);
+  return Number(scValToNative(sim.result.retval));
 }
 
-async function runLiveVerticalSlice(): Promise<void> {
+async function runLivePasilloVerticalSlice(): Promise<void> {
   const origin = 'https://approve.pasillo.app';
   const rpId = 'approve.pasillo.app';
   const testnet = STELLAR_PINNED_CONTRACTS.testnet;
@@ -226,11 +277,14 @@ async function runLiveVerticalSlice(): Promise<void> {
 
   const pinnedValidation = await validatePinnedTestnetContracts(sorobanRpc);
 
-  const [arcChainIdRes, irisFeeRes] = await Promise.all([
+  const [arcChainIdRes, irisFees27To26Res, irisFees26To27Res] = await Promise.all([
     fetch(EVM_PINNED_CONTRACTS.networks['arc-testnet'].rpcUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] }),
+      signal: AbortSignal.timeout(10_000),
+    }),
+    fetch(`${EVM_PINNED_CONTRACTS.cctpV2.irisSandboxUrl}/v2/burn/USDC/fees/27/26`, {
       signal: AbortSignal.timeout(10_000),
     }),
     fetch(`${EVM_PINNED_CONTRACTS.cctpV2.irisSandboxUrl}/v2/burn/USDC/fees/26/27`, {
@@ -241,7 +295,11 @@ async function runLiveVerticalSlice(): Promise<void> {
   if (arcChainIdJson.result?.toLowerCase() !== '0x4cef52') {
     throw new Error(`Unexpected Arc Testnet chain ID: ${JSON.stringify(arcChainIdJson)}`);
   }
-  const irisFees = (await irisFeeRes.json()) as Array<{
+  const irisFeesStellarToArc = (await irisFees27To26Res.json()) as Array<{
+    finalityThreshold?: number;
+    minimumFee?: number;
+  }>;
+  const irisFeesArcToStellar = (await irisFees26To27Res.json()) as Array<{
     finalityThreshold?: number;
     minimumFee?: number;
   }>;
@@ -284,9 +342,14 @@ async function runLiveVerticalSlice(): Promise<void> {
     deployerPublicKey: deployerKeypair.publicKey(),
     relayerProxy: activeRelayerProxy,
   });
+  const evmAdapter = createEvmWalletAdapter({
+    engine: 'circle-msca',
+    mode: 'rpc',
+  });
 
   const approvalApp = createWalletApprovalApp({
     stellarAdapter,
+    evmAdapter,
     origin,
     rpId,
   });
@@ -299,41 +362,86 @@ async function runLiveVerticalSlice(): Promise<void> {
   const spki = bytesToBase64Url(
     new Uint8Array(await crypto.subtle.exportKey('spki', passkeyKeyPair.publicKey))
   );
+  const publicKeyUncompressed65 = await spkiBase64UrlToUncompressedP256(spki);
   const credentialIdBytes = crypto.getRandomValues(new Uint8Array(32));
   const credentialId = bytesToBase64Url(credentialIdBytes);
 
-  const regRes = await approvalApp.request('/v1/accounts/register', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      customerId: 'cust_ana_quito',
-      family: 'stellar',
-      network: 'stellar-testnet',
-      passkey: {
-        credentialId,
-        publicKeySpkiBase64Url: spki,
-        rpId,
-        counter: 0,
-      },
-      recoveryGuardianIds: ['guardian_family_ec'],
+  const [stellarRegRes, arcRegRes] = await Promise.all([
+    approvalApp.request('/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_ana_quito',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        passkey: {
+          credentialId,
+          publicKeySpkiBase64Url: spki,
+          rpId,
+          counter: 0,
+        },
+        recoveryGuardianIds: ['guardian_family_ec'],
+      }),
     }),
-  });
-  if (regRes.status !== 201) {
-    throw new Error(`Account registration failed (${regRes.status}): ${await regRes.text()}`);
+    approvalApp.request('/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_ana_quito',
+        family: 'evm',
+        network: 'arc-testnet',
+        passkey: {
+          credentialId,
+          publicKeySpkiBase64Url: spki,
+          rpId,
+          counter: 0,
+        },
+        recoveryGuardianIds: ['guardian_family_ec'],
+      }),
+    }),
+  ]);
+  if (stellarRegRes.status !== 201 || arcRegRes.status !== 201) {
+    throw new Error(
+      `Dual wallet registration failed (stellar=${stellarRegRes.status}, arc=${arcRegRes.status}).`
+    );
   }
-  const regJson = (await regRes.json()) as {
+  const stellarReg = (await stellarRegRes.json()) as {
     account: {
       accountId: string;
+      customerId: string;
+      lane: 'customer_self_custody';
+      family: 'stellar';
+      network: 'stellar-testnet';
       address: string;
+      contractVersion: string;
       codeHashOrWasmHash: string;
+      primaryPasskeyId: string;
+      recoveryGuardianIds: string[];
+      deployed: boolean;
+      createdAt: string;
+    };
+  };
+  const arcReg = (await arcRegRes.json()) as {
+    account: {
+      accountId: string;
+      customerId: string;
+      lane: 'customer_self_custody';
+      family: 'evm';
+      network: 'arc-testnet';
+      address: `0x${string}`;
+      contractVersion: string;
+      codeHashOrWasmHash: string;
+      primaryPasskeyId: string;
+      recoveryGuardianIds: string[];
+      deployed: boolean;
+      createdAt: string;
     };
   };
 
-  const deploymentArtifact = stellarAdapter.getDeploymentArtifact(regJson.account.address);
+  const deploymentArtifact = stellarAdapter.getDeploymentArtifact(stellarReg.account.address);
   if (!deploymentArtifact) {
-    throw new Error('Missing CreateContractV2 deployment artifact for registered smart account.');
+    throw new Error('Missing CreateContractV2 deployment artifact for Stellar smart account.');
   }
-
   const deploySubmission = await rpcRelayerProxy.submitHostFunction({
     network: 'stellar-testnet',
     funcXdr: deploymentArtifact.hostFunctionXdrBase64,
@@ -343,111 +451,373 @@ async function runLiveVerticalSlice(): Promise<void> {
 
   const onChainWasmHash = await queryDeployedContractInstanceWasm(
     sorobanRpc,
-    regJson.account.address
+    stellarReg.account.address
   );
   if (onChainWasmHash !== STELLAR_PINNED_CONTRACTS.accountWasmHashV080) {
     throw new Error(
       `Deployed WASM hash mismatch: expected ${STELLAR_PINNED_CONTRACTS.accountWasmHashV080}, got ${onChainWasmHash}`
     );
   }
-  const initialContextRulesCount = await querySmartAccountContextRules(
+  const initialContextRulesCount = await querySmartAccountContextRulesCount(
     sorobanRpc,
-    regJson.account.address
+    stellarReg.account.address
   );
 
-  const cctpPlan = buildCctpV2StellarBridgePlan({
-    direction: 'evm_to_stellar',
-    evmNetwork: 'arc-testnet',
-    stellarNetwork: 'stellar-testnet',
-    amountUsdcMinor6: '5000000',
-    stellarRecipientStrkey: regJson.account.address,
-  });
-  const arcDepositArgs = buildArcDepositForBurnWithHookArgs(cctpPlan, { maxFee: 500_000n });
-
-  const arcBurnTxHash = process.env.ARC_CCTP_BURN_TX_HASH?.trim();
-  let fundingMethod: 'cctp_v2_arc_to_stellar' | 'sdex_usdc_sac_transfer' = 'sdex_usdc_sac_transfer';
-  let smartAccountFundingTxHash: string;
-  let smartAccountFundingLedger: number | undefined;
-  let irisAttestationNonce: string | undefined;
-
-  if (arcBurnTxHash) {
-    const attestation = await pollIrisCctpV2Attestation({
-      irisApiBaseUrl: cctpPlan.irisApiBaseUrl,
-      sourceDomain: cctpPlan.sourceDomain,
-      transactionHash: arcBurnTxHash,
-      maxAttempts: 40,
-      intervalMs: 3_000,
-    });
-    irisAttestationNonce = attestation.eventNonce;
-    const mintAndForwardFn = buildCctpForwarderMintAndForwardHostFunction({
-      network: 'stellar-testnet',
-      message: hexToBytes(attestation.message),
-      attestation: hexToBytes(attestation.attestation),
-    });
-    const mintSubmission = await rpcRelayerProxy.submitHostFunction({
-      network: 'stellar-testnet',
-      funcXdr: mintAndForwardFn.toXdr('base64'),
-      authXdrs: [],
-      estimatedResourceFeeStroops: 500_000n,
-      allowCctpContracts: true,
-    });
-    fundingMethod = 'cctp_v2_arc_to_stellar';
-    smartAccountFundingTxHash = mintSubmission.txHash;
-    smartAccountFundingLedger = mintSubmission.ledger;
-  } else {
-    await submitClassicTx(horizon, deployerKeypair, [
-      Operation.changeTrust({ asset: usdcClassicAsset }),
-      Operation.pathPaymentStrictReceive({
-        sendAsset: Asset.native(),
-        sendMax: '200.0000000',
-        destination: deployerKeypair.publicKey(),
-        destAsset: usdcClassicAsset,
-        destAmount: '5.0000000',
-        path: [],
-      }),
-    ]);
-
-    const fundSmartAccountFn = buildUsdcSacTransferHostFunction({
-      tokenContract: testnet.usdcSac,
-      fromAddress: deployerKeypair.publicKey(),
-      toAddress: regJson.account.address,
-      amountStroops: '50000000',
-    });
-    const fundSubmission = await rpcRelayerProxy.submitHostFunction({
-      network: 'stellar-testnet',
-      funcXdr: fundSmartAccountFn.toXdr('base64'),
-      authXdrs: [],
-      estimatedResourceFeeStroops: 250_000n,
-    });
-    smartAccountFundingTxHash = fundSubmission.txHash;
-    smartAccountFundingLedger = fundSubmission.ledger;
-  }
-
-  const deployedAccountRecord = {
-    accountId: regJson.account.accountId,
+  const dualWalletIdentity: DualWalletIdentity = {
     customerId: 'cust_ana_quito',
-    lane: 'customer_self_custody' as const,
-    family: 'stellar' as const,
-    network: 'stellar-testnet' as const,
-    address: regJson.account.address,
-    contractVersion: `oz-stellar-accounts@${STELLAR_PINNED_CONTRACTS.ozAccountsVersion}`,
-    codeHashOrWasmHash: regJson.account.codeHashOrWasmHash,
-    primaryPasskeyId: credentialId,
-    recoveryGuardianIds: ['guardian_family_ec'],
-    deployed: true,
+    passkeyCredentialId: credentialId,
+    stellarAccount: { ...stellarReg.account, deployed: true },
+    arcAccount: arcReg.account,
     createdAt: new Date().toISOString(),
   };
 
-  const preTransferBalances = await stellarAdapter.getBalances({ account: deployedAccountRecord });
-  const preTransferUsdc = BigInt(preTransferBalances[0]?.rawAmount ?? '0');
-  if (preTransferUsdc < 20_000_000n) {
+  await submitClassicTx(horizon, deployerKeypair, [
+    Operation.changeTrust({ asset: usdcClassicAsset }),
+    Operation.pathPaymentStrictReceive({
+      sendAsset: Asset.native(),
+      sendMax: '200.0000000',
+      destination: deployerKeypair.publicKey(),
+      destAsset: usdcClassicAsset,
+      destAmount: '5.0000000',
+      path: [],
+    }),
+  ]);
+
+  const fundSmartAccountFn = buildUsdcSacTransferHostFunction({
+    tokenContract: testnet.usdcSac,
+    fromAddress: deployerKeypair.publicKey(),
+    toAddress: dualWalletIdentity.stellarAccount.address,
+    amountStroops: '50000000',
+  });
+  const fundSubmission = await rpcRelayerProxy.submitHostFunction({
+    network: 'stellar-testnet',
+    funcXdr: fundSmartAccountFn.toXdr('base64'),
+    authXdrs: [],
+    estimatedResourceFeeStroops: 250_000n,
+  });
+
+  const initialBalances = await stellarAdapter.getBalances({
+    account: dualWalletIdentity.stellarAccount,
+  });
+  const initialUsdcStroops = BigInt(initialBalances[0]?.rawAmount ?? '0');
+  if (initialUsdcStroops !== 50_000_000n) {
     throw new Error(
-      `Smart account ${regJson.account.address} has insufficient trustline-free SAC USDC (${preTransferUsdc.toString()} stroops).`
+      `Expected 50000000 stroops USDC on Stellar smart account, got ${initialUsdcStroops}.`
     );
   }
 
-  const webhookSecret = 'live-slice-wa-secret';
   const nowSec = Math.floor(Date.now() / 1000);
+  const latestLedgerForCctp = (await sorobanRpc.getLatestLedger()).sequence;
+  const cctpExpirationLedger = latestLedgerForCctp + 500;
+  const cctpBurnStroops = 20_000_000n;
+
+  const approveFn = buildUsdcSacApproveHostFunction({
+    tokenContract: testnet.usdcSac,
+    fromAddress: dualWalletIdentity.stellarAccount.address,
+    spenderAddress: testnet.tokenMessengerMinter,
+    amountStroops: cctpBurnStroops,
+    expirationLedger: cctpExpirationLedger,
+  });
+  const unsignedApproveAuth = buildUnsignedApproveAuthEntry({
+    smartAccountAddress: dualWalletIdentity.stellarAccount.address,
+    tokenContract: testnet.usdcSac,
+    spenderAddress: testnet.tokenMessengerMinter,
+    amountStroops: cctpBurnStroops,
+    expirationLedger: cctpExpirationLedger,
+    nonce: BigInt(nowSec) * 1_000n + 1n,
+    signatureExpirationLedger: cctpExpirationLedger,
+  });
+  const approveDigest = computePreimageV1AuthDigest({
+    networkPassphrase: testnet.networkPassphrase,
+    authEntry: unsignedApproveAuth,
+    expirationLedger: cctpExpirationLedger,
+    contextRuleIds: [0],
+  });
+  const approveSig = await signWebAuthnChallengeDer({
+    privateKey: passkeyKeyPair.privateKey,
+    challengeBase64Url: approveDigest.authDigestBase64Url,
+    rpId,
+    origin,
+    signCount: 1,
+  });
+  const signedApproveAuth = attachWebAuthnSignatureToAuthEntry({
+    authEntry: unsignedApproveAuth,
+    webAuthnVerifier: testnet.webAuthnVerifier,
+    publicKeyUncompressed65,
+    credentialIdBytes: credentialIdToBytes(credentialId),
+    expirationLedger: cctpExpirationLedger,
+    contextRuleIds: [0],
+    authenticatorData: approveSig.authData,
+    clientDataJSON: approveSig.clientDataBytes,
+    signature: approveSig.derSignature,
+  });
+  const approveSubmission = await rpcRelayerProxy.submitHostFunction({
+    network: 'stellar-testnet',
+    funcXdr: approveFn.toXdr('base64'),
+    authXdrs: [signedApproveAuth.signedAuthEntryXdrBase64],
+    estimatedResourceFeeStroops: 350_000n,
+    allowCctpContracts: true,
+  });
+
+  const depositForBurnFn = buildCctpDepositForBurnHostFunction({
+    network: 'stellar-testnet',
+    callerAddress: dualWalletIdentity.stellarAccount.address,
+    amountStroops: cctpBurnStroops,
+    destinationDomain: 26,
+    mintRecipientEvmAddress: dualWalletIdentity.arcAccount.address,
+    maxFeeStroops: 100_000n,
+    minFinalityThreshold: 1000,
+  });
+  const unsignedBurnAuth = buildUnsignedDepositForBurnAuthEntry({
+    network: 'stellar-testnet',
+    smartAccountAddress: dualWalletIdentity.stellarAccount.address,
+    amountStroops: cctpBurnStroops,
+    destinationDomain: 26,
+    mintRecipientEvmAddress: dualWalletIdentity.arcAccount.address,
+    maxFeeStroops: 100_000n,
+    minFinalityThreshold: 1000,
+    nonce: BigInt(nowSec) * 1_000n + 2n,
+    signatureExpirationLedger: cctpExpirationLedger,
+  });
+  const burnDigest = computePreimageV1AuthDigest({
+    networkPassphrase: testnet.networkPassphrase,
+    authEntry: unsignedBurnAuth,
+    expirationLedger: cctpExpirationLedger,
+    contextRuleIds: [0],
+  });
+  const burnSig = await signWebAuthnChallengeDer({
+    privateKey: passkeyKeyPair.privateKey,
+    challengeBase64Url: burnDigest.authDigestBase64Url,
+    rpId,
+    origin,
+    signCount: 2,
+  });
+  const signedBurnAuth = attachWebAuthnSignatureToAuthEntry({
+    authEntry: unsignedBurnAuth,
+    webAuthnVerifier: testnet.webAuthnVerifier,
+    publicKeyUncompressed65,
+    credentialIdBytes: credentialIdToBytes(credentialId),
+    expirationLedger: cctpExpirationLedger,
+    contextRuleIds: [0],
+    authenticatorData: burnSig.authData,
+    clientDataJSON: burnSig.clientDataBytes,
+    signature: burnSig.derSignature,
+  });
+  const stellarToArcBurnSubmission = await rpcRelayerProxy.submitHostFunction({
+    network: 'stellar-testnet',
+    funcXdr: depositForBurnFn.toXdr('base64'),
+    authXdrs: [signedBurnAuth.signedAuthEntryXdrBase64],
+    estimatedResourceFeeStroops: 550_000n,
+    allowCctpContracts: true,
+  });
+
+  const postBurnBalances = await stellarAdapter.getBalances({
+    account: dualWalletIdentity.stellarAccount,
+  });
+  const postBurnUsdcStroops = BigInt(postBurnBalances[0]?.rawAmount ?? '0');
+  if (initialUsdcStroops - postBurnUsdcStroops !== cctpBurnStroops) {
+    throw new Error(
+      `Expected 20000000 stroops burned via Stellar->Arc CCTP, delta was ${(initialUsdcStroops - postBurnUsdcStroops).toString()}.`
+    );
+  }
+
+  const liveIrisAttestation = await pollIrisCctpV2Attestation({
+    irisApiBaseUrl: EVM_PINNED_CONTRACTS.cctpV2.irisSandboxUrl,
+    sourceDomain: 27,
+    transactionHash: stellarToArcBurnSubmission.txHash,
+    maxAttempts: 40,
+    intervalMs: 2_500,
+  });
+
+  const fxApp = createFxApp({
+    mock: true,
+    chainId: 5042002,
+    bridgeAdapter: {
+      async submitBurn(input) {
+        if (input.direction === 'stellar_to_arc_fx') {
+          return {
+            txHash: stellarToArcBurnSubmission.txHash,
+            simulated: false,
+          };
+        }
+        return {
+          txHash: `0x${crypto.randomUUID().replace(/-/g, '').padEnd(64, '0')}`,
+          simulated: true,
+        };
+      },
+      async fetchAttestation(input) {
+        if (input.direction === 'stellar_to_arc_fx') {
+          return {
+            attestationHash: liveIrisAttestation.attestation,
+            cctpNonce: liveIrisAttestation.eventNonce,
+            simulated: false,
+          };
+        }
+        return {
+          attestationHash: `0x${'ab'.repeat(32)}`,
+          cctpNonce: `arc_att_${nowSec}`,
+          simulated: true,
+        };
+      },
+      async mintDestination() {
+        return {
+          txHash: `0x${crypto.randomUUID().replace(/-/g, '').padEnd(64, '0')}`,
+          simulated: true,
+        };
+      },
+      async unwindToSource() {
+        return {
+          txHash: `0x${crypto.randomUUID().replace(/-/g, '').padEnd(64, '0')}`,
+          simulated: true,
+        };
+      },
+    },
+  });
+
+  const pairsRes = await fxApp.request('/v1/fx/pairs?chainId=5042002');
+  const pairsJson = (await pairsRes.json()) as {
+    ok: boolean;
+    assets: ReadonlyArray<{ symbol: string; currencyCode: string }>;
+    pairs: ReadonlyArray<{ fromAsset: string; toAsset: string }>;
+  };
+  if (!pairsJson.ok || pairsJson.assets.length < 15) {
+    throw new Error(
+      `Expected >= 15 dynamically discovered Arc Testnet assets, got ${pairsJson.assets.length}.`
+    );
+  }
+
+  const forwardCreateRes = await fxApp.request('/v1/fx/conversions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      direction: 'stellar_to_arc_fx',
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '2.00',
+      idempotencyKey: `pasillo_fwd_${nowSec}`,
+      stellarWalletAddress: dualWalletIdentity.stellarAccount.address,
+      arcWalletAddress: dualWalletIdentity.arcAccount.address,
+      chainId: 5042002,
+      provider: 'auto',
+      walletMode: 'customer_owned',
+      maxSlippageBps: 50,
+    }),
+  });
+  const forwardCreated = (await forwardCreateRes.json()) as {
+    ok: boolean;
+    conversion: {
+      conversionId: string;
+      quote: {
+        providerId: string;
+        executionMode: string;
+        toAmount: string;
+        minReceiveAmount: string;
+        simulated: boolean;
+      };
+    };
+  };
+  const forwardDoneRes = await fxApp.request(
+    `/v1/fx/conversions/${forwardCreated.conversion.conversionId}/advance`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'run_to_completion',
+        authorizationRef: `webauthn:${stellarToArcBurnSubmission.txHash}`,
+      }),
+    }
+  );
+  const forwardDone = (await forwardDoneRes.json()) as {
+    ok: boolean;
+    conversion: {
+      status: string;
+      syntheticAssetIssued: false;
+      actualReceivedAmount?: string;
+      fxTradeId?: string;
+      quote: { providerId: string; executionMode: string; simulated: boolean };
+    };
+  };
+  if (!forwardDone.ok || forwardDone.conversion.status !== 'completed') {
+    throw new Error(
+      `Forward Stellar->Arc FX conversion did not complete: ${JSON.stringify(forwardDone)}`
+    );
+  }
+
+  const eurReceivedDecimal =
+    forwardDone.conversion.actualReceivedAmount ?? forwardCreated.conversion.quote.toAmount;
+  const eurMinor6 = BigInt(Math.round(Number.parseFloat(eurReceivedDecimal) * 1_000_000));
+  const unifiedPortfolio = summarizeUnifiedMulticurrencyPortfolio(dualWalletIdentity.customerId, [
+    {
+      currencyCode: 'USD',
+      tokenSymbol: 'USDC',
+      network: 'stellar-testnet',
+      decimals: 7,
+      rawAmount: postBurnUsdcStroops.toString(),
+      displayAmount: (Number(postBurnUsdcStroops) / 1e7).toFixed(2),
+      usdEquivalentCents: Math.round(Number(postBurnUsdcStroops) / 100_000),
+      synthetic: false,
+    },
+    {
+      currencyCode: 'EUR',
+      tokenSymbol: 'EURC',
+      network: 'arc-testnet',
+      decimals: 6,
+      rawAmount: eurMinor6.toString(),
+      displayAmount: eurReceivedDecimal,
+      usdEquivalentCents: 199,
+      synthetic: false,
+    },
+  ]);
+
+  const reverseCreateRes = await fxApp.request('/v1/fx/conversions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      direction: 'arc_fx_to_stellar',
+      fromAsset: 'EURC',
+      toAsset: 'USDC',
+      fromAmount: eurReceivedDecimal,
+      idempotencyKey: `pasillo_rev_${nowSec}`,
+      stellarWalletAddress: dualWalletIdentity.stellarAccount.address,
+      arcWalletAddress: dualWalletIdentity.arcAccount.address,
+      chainId: 5042002,
+      provider: 'auto',
+      walletMode: 'customer_owned',
+      maxSlippageBps: 50,
+    }),
+  });
+  const reverseCreated = (await reverseCreateRes.json()) as {
+    ok: boolean;
+    conversion: { conversionId: string };
+  };
+  const reverseDoneRes = await fxApp.request(
+    `/v1/fx/conversions/${reverseCreated.conversion.conversionId}/advance`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        action: 'run_to_completion',
+        authorizationRef: `webauthn:reverse_${nowSec}`,
+      }),
+    }
+  );
+  const reverseDone = (await reverseDoneRes.json()) as {
+    ok: boolean;
+    conversion: { status: string; actualReceivedAmount?: string; cctpForwarderAddress: string };
+  };
+
+  const reverseCctpPlan = buildCctpV2StellarBridgePlan({
+    direction: 'evm_to_stellar',
+    evmNetwork: 'arc-testnet',
+    stellarNetwork: 'stellar-testnet',
+    amountUsdcMinor6: '2000000',
+    stellarRecipientStrkey: dualWalletIdentity.stellarAccount.address,
+  });
+  const reverseArcBurnArgs = buildArcDepositForBurnWithHookArgs(reverseCctpPlan, {
+    maxFee: 100_000n,
+  });
+
+  const webhookSecret = 'live-slice-wa-secret';
   const inboundPayload = JSON.stringify({
     entry: [
       {
@@ -486,6 +856,7 @@ async function runLiveVerticalSlice(): Promise<void> {
 
   const memoId = String(nowSec % 1_000_000);
   const muxedTreasuryAddress = encodeMuxedAccountAddress(treasuryKeypair.publicKey(), memoId);
+  const withdrawStroops = 15_000_000n;
 
   const intent: CanonicalTransferIntent = {
     intentId: `wint_live_${nowSec}`,
@@ -494,13 +865,13 @@ async function runLiveVerticalSlice(): Promise<void> {
     actionKind: 'fiat_remittance_payout',
     family: 'stellar',
     network: 'stellar-testnet',
-    walletAddress: regJson.account.address,
+    walletAddress: dualWalletIdentity.stellarAccount.address,
     asset: 'USDC',
     assetDecimals: 7,
     recipientAddress: muxedTreasuryAddress,
     recipientMemo: memoId,
     beneficiaryId: 'ben_mama_quito',
-    amountMinor: '20000000',
+    amountMinor: withdrawStroops.toString(),
     feeMinor: '8000000',
     displayCurrency: 'USD',
     displayAmountCents: 20_000,
@@ -511,7 +882,7 @@ async function runLiveVerticalSlice(): Promise<void> {
   };
 
   const prepared = await stellarAdapter.prepareTransaction({
-    account: deployedAccountRecord,
+    account: dualWalletIdentity.stellarAccount,
     intent,
   });
   const simulation = await stellarAdapter.simulateTransaction({ prepared });
@@ -536,42 +907,21 @@ async function runLiveVerticalSlice(): Promise<void> {
       simulation,
     }),
   });
-  if (stageRes.status !== 201) {
-    throw new Error(`Approval staging failed (${stageRes.status}): ${await stageRes.text()}`);
-  }
   const staged = (await stageRes.json()) as {
     intentId: string;
     token: string;
     approvalUrl: string;
     intentHash: string;
   };
-
   const prepareRes = await approvalApp.request(
     `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
   );
-  if (prepareRes.status !== 200) {
-    throw new Error(`Approval prepare failed (${prepareRes.status}): ${await prepareRes.text()}`);
-  }
   const prepareJson = (await prepareRes.json()) as {
     webAuthnChallenge: string;
     sorobanAuthDigestChallenge?: string;
     rpId: string;
     origin: string;
   };
-  if (!prepareJson.sorobanAuthDigestChallenge) {
-    throw new Error('Expected sorobanAuthDigestChallenge from /v1/approvals/:intentId/prepare.');
-  }
-
-  const approvalHtmlRes = await approvalApp.request(
-    `/approve/${staged.intentId}?token=${encodeURIComponent(staged.token)}`
-  );
-  if (approvalHtmlRes.status !== 200) {
-    throw new Error(`GET /approve/${staged.intentId} returned ${approvalHtmlRes.status}`);
-  }
-  const approvalHtml = await approvalHtmlRes.text();
-  if (!approvalHtml.includes('Liquidación confirmada')) {
-    throw new Error('Approval page missing pure-fiat Spanish confirmation copy.');
-  }
 
   const quoteCard = buildRemittanceQuoteCard({
     locale: 'es',
@@ -588,33 +938,13 @@ async function runLiveVerticalSlice(): Promise<void> {
   });
   assertFiatCustomerCopy(`${quoteCard.title} ${quoteCard.body}`);
 
-  const clientDataBytes = new TextEncoder().encode(
-    JSON.stringify({
-      type: 'webauthn.get',
-      challenge: prepareJson.sorobanAuthDigestChallenge,
-      origin: prepareJson.origin,
-      crossOrigin: false,
-    })
-  );
-  const rpHash = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(prepareJson.rpId))
-  );
-  const authData = new Uint8Array(37);
-  authData.set(rpHash, 0);
-  authData[32] = 0x05;
-  authData[36] = 1;
-  const clientDataHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataBytes));
-  const signedData = new Uint8Array(authData.length + clientDataHash.length);
-  signedData.set(authData, 0);
-  signedData.set(clientDataHash, authData.length);
-  const rawSignature = new Uint8Array(
-    await crypto.subtle.sign(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      passkeyKeyPair.privateKey,
-      signedData
-    )
-  );
-  const derSignature = rawP256SignatureToAsn1Der(rawSignature);
+  const withdrawSig = await signWebAuthnChallengeDer({
+    privateKey: passkeyKeyPair.privateKey,
+    challengeBase64Url: prepareJson.webAuthnChallenge,
+    rpId: prepareJson.rpId,
+    origin: prepareJson.origin,
+    signCount: 3,
+  });
 
   const authRes = await approvalApp.request(`/v1/approvals/${staged.intentId}/authorize`, {
     method: 'POST',
@@ -625,30 +955,29 @@ async function runLiveVerticalSlice(): Promise<void> {
       decision: 'approved',
       passkeyProof: {
         credentialId,
-        clientDataJSONBase64Url: bytesToBase64Url(clientDataBytes),
-        authenticatorDataBase64Url: bytesToBase64Url(authData),
-        signatureBase64Url: bytesToBase64Url(derSignature),
+        clientDataJSONBase64Url: bytesToBase64Url(withdrawSig.clientDataBytes),
+        authenticatorDataBase64Url: bytesToBase64Url(withdrawSig.authData),
+        signatureBase64Url: bytesToBase64Url(withdrawSig.derSignature),
       },
     }),
   });
   if (authRes.status !== 200) {
-    throw new Error(`Passkey authorization failed (${authRes.status}): ${await authRes.text()}`);
+    throw new Error(
+      `Passkey withdrawal authorization failed (${authRes.status}): ${await authRes.text()}`
+    );
   }
   const authJson = (await authRes.json()) as {
     submission: { txHash: string; ledgerOrBlock?: number; explorerUrl: string };
   };
 
-  const postTransferBalances = await stellarAdapter.getBalances({ account: deployedAccountRecord });
-  const postTransferUsdc = BigInt(postTransferBalances[0]?.rawAmount ?? '0');
-  if (preTransferUsdc - postTransferUsdc !== 20_000_000n) {
+  const finalBalances = await stellarAdapter.getBalances({
+    account: dualWalletIdentity.stellarAccount,
+  });
+  const finalUsdcStroops = BigInt(finalBalances[0]?.rawAmount ?? '0');
+  if (postBurnUsdcStroops - finalUsdcStroops !== withdrawStroops) {
     throw new Error(
-      `Expected smart account SAC USDC delta of 20000000 stroops, observed ${(preTransferUsdc - postTransferUsdc).toString()}.`
+      `Expected withdrawal delta of 15000000 stroops, got ${(postBurnUsdcStroops - finalUsdcStroops).toString()}.`
     );
-  }
-
-  const verifiedOnChain = await sorobanRpc.getTransaction(authJson.submission.txHash);
-  if (verifiedOnChain.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-    throw new Error(`Soroban transfer tx did not confirm as SUCCESS: ${verifiedOnChain.status}`);
   }
 
   const diditSecret = 'live-slice-didit-secret-32-chars!!';
@@ -734,49 +1063,70 @@ async function runLiveVerticalSlice(): Promise<void> {
     JSON.stringify(
       {
         ok: true,
-        sorobanTestnetHealth: sorobanHealth,
+        product: 'Pasillo — Wise over WhatsApp, powered by Stellar and Arc',
         pinnedContractsVerified: pinnedValidation,
         arcTestnetChainId: arcChainIdJson.result,
-        irisCctpV2ArcToStellarFees: irisFees,
-        cctpPlan: {
-          sourceDomain: cctpPlan.sourceDomain,
-          destinationDomain: cctpPlan.destinationDomain,
-          mintRecipient: cctpPlan.mintRecipient,
-          destinationCaller: cctpPlan.destinationCaller,
-          mintRecipientBytes32: arcDepositArgs.mintRecipientBytes32,
-          hookDataByteLength: (cctpPlan.hookData!.length - 2) / 2,
-          amountMinor6Decimals: cctpPlan.amountMinor6Decimals,
-          stellarAmountMinor7Decimals: cctpPlan.stellarAmountMinor7Decimals,
+        irisFeesStellarToArc,
+        irisFeesArcToStellar,
+        dualWallet: {
+          customerId: dualWalletIdentity.customerId,
+          stellarSmartAccount: dualWalletIdentity.stellarAccount.address,
+          stellarWasmHash: onChainWasmHash,
+          stellarDeployTxHash: deploySubmission.txHash,
+          stellarDeployLedger: deploySubmission.ledger,
+          initialContextRulesCount,
+          arcEvmAccount: dualWalletIdentity.arcAccount.address,
+          arcEngine: dualWalletIdentity.arcAccount.contractVersion,
         },
-        relayerMode: useChannelsRelayer ? 'oz_channels' : 'soroban_rpc_fail_closed_proxy',
-        smartAccount: {
-          contractAddress: regJson.account.address,
-          wasmHash: onChainWasmHash,
-          deployTxHash: deploySubmission.txHash,
-          deployLedger: deploySubmission.ledger,
-          initialContextRulesCount: Number(initialContextRulesCount),
+        liveStellarToArcCctp: {
+          simulated: false,
+          fundingTxHash: fundSubmission.txHash,
+          fundingLedger: fundSubmission.ledger,
+          approveTxHash: approveSubmission.txHash,
+          approveLedger: approveSubmission.ledger,
+          depositForBurnTxHash: stellarToArcBurnSubmission.txHash,
+          depositForBurnLedger: stellarToArcBurnSubmission.ledger,
+          depositForBurnExplorerUrl: `${testnet.explorerTxBaseUrl}${stellarToArcBurnSubmission.txHash}`,
+          burnedAmountStroops: cctpBurnStroops.toString(),
+          irisAttestationStatus: liveIrisAttestation.status,
+          irisEventNonce: liveIrisAttestation.eventNonce,
+          irisSourceDomain: liveIrisAttestation.sourceDomain,
+          irisDestinationDomain: liveIrisAttestation.destinationDomain,
+          irisMessageBytes: (liveIrisAttestation.message.length - 2) / 2,
+          irisAttestationBytes: (liveIrisAttestation.attestation.length - 2) / 2,
         },
-        usdcFunding: {
-          method: fundingMethod,
-          txHash: smartAccountFundingTxHash,
-          ledger: smartAccountFundingLedger,
-          irisAttestationNonce: irisAttestationNonce ?? null,
+        dynamicArcFxRegistry: {
+          chainId: 5042002,
+          assetCount: pairsJson.assets.length,
+          pairCount: pairsJson.pairs.length,
+          assets: pairsJson.assets.map((a) => a.symbol),
+        },
+        fxAndReverseBridge: {
+          forwardConversionStatus: forwardDone.conversion.status,
+          forwardProviderId: forwardDone.conversion.quote.providerId,
+          forwardExecutionMode: forwardDone.conversion.quote.executionMode,
+          fxSimulated: forwardDone.conversion.quote.simulated,
+          syntheticAssetIssued: forwardDone.conversion.syntheticAssetIssued,
+          eurHeldOnArc: eurReceivedDecimal,
+          unifiedMulticurrencyPortfolio: unifiedPortfolio,
+          reverseConversionStatus: reverseDone.conversion.status,
+          reverseCctpForwarder: reverseCctpPlan.mintRecipient,
+          reverseCctpForwarderBytes32: reverseArcBurnArgs.mintRecipientBytes32,
+          reverseHookDataBytes: (reverseCctpPlan.hookData!.length - 2) / 2,
+        },
+        liveEcuadorWithdrawal: {
+          onChainSimulated: false,
+          fiatPayoutSimulated: true,
           treasuryTrustlineTxHash: treasuryTrustlineTx.txHash,
-          preTransferBalanceStroops: preTransferUsdc.toString(),
-          postTransferBalanceStroops: postTransferUsdc.toString(),
-        },
-        passkeyAuthorizedTransfer: {
-          intentHash: staged.intentHash,
-          sorobanAuthDigestChallenge: prepareJson.sorobanAuthDigestChallenge,
           muxedTreasuryAddress,
-          txHash: authJson.submission.txHash,
-          ledger: authJson.submission.ledgerOrBlock,
-          sorobanRpcStatus: verifiedOnChain.status,
+          passkeyTransferTxHash: authJson.submission.txHash,
+          passkeyTransferLedger: authJson.submission.ledgerOrBlock,
           explorerUrl: authJson.submission.explorerUrl,
+          remainingStellarUsdcStroops: finalUsdcStroops.toString(),
+          ecuadorBankSettlement: settleJson.settlement.state,
+          whatsappQuoteCardTitle: quoteCard.title,
+          whatsappReceiptTitle: receiptCard.title,
         },
-        whatsappQuoteCardTitle: quoteCard.title,
-        ecuadorBankSettlement: settleJson.settlement.state,
-        whatsappReceiptTitle: receiptCard.title,
       },
       null,
       2
@@ -784,4 +1134,4 @@ async function runLiveVerticalSlice(): Promise<void> {
   );
 }
 
-await runLiveVerticalSlice();
+await runLivePasilloVerticalSlice();

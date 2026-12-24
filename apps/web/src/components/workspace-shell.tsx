@@ -67,15 +67,21 @@ export interface WorkspaceShellProps {
 }
 
 const PASILLO_TESTNET_PROOF = {
-  smartAccount: 'CAAVNYUCLL2FWEO4QT74ZCM34ILJIUZQJVJHPPSTP6SPTYPAUWJCWENP',
+  stellarSmartAccount: 'CBHJBQFOW7G6KTN4VTDGHAEPZTENFWGGRIXOZGXFA4ZI3YMIQZYHCDFH',
+  arcEvmAccount: '0xffd5a2b49c784341d0e4f083c2f771ce4ddda3e1',
   wasmHash: 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
-  deployTxHash: 'eaa412d2179ceefb0e534d601f7261039c5d6654a0617b772103d8c3ca9dbefc',
-  deployLedger: 6424134,
-  passkeyTransferTxHash: '793fd852dce330b136368337485d3954e9b6203b0e29e733599cb150361837b3',
-  passkeyTransferLedger: 6424137,
+  deployTxHash: 'c48f9adec2fe2958ecf9c65f5c5cbc5b77c697734dbff988e41bb13028e0c8bc',
+  deployLedger: 6424581,
+  cctpBurnTxHash: '70090f48fa965276e47d1ff5a956a29fcaee502bc41b106561249c130e44c7c8',
+  cctpBurnLedger: 6424585,
+  cctpBurnExplorerUrl:
+    'https://stellar.expert/explorer/testnet/tx/70090f48fa965276e47d1ff5a956a29fcaee502bc41b106561249c130e44c7c8',
+  irisEventNonce: '0x63fb0751744d4ca77a088aa5eaff5e58a04f0a1c6c4b5a690b58ce14585a8e34',
+  passkeyTransferTxHash: 'b29a0b7785d8ae49699b4cedc4e33bbf8d7a614e521306596b2ad5400b92e70d',
+  passkeyTransferLedger: 6424588,
   explorerTxUrl:
-    'https://stellar.expert/explorer/testnet/tx/793fd852dce330b136368337485d3954e9b6203b0e29e733599cb150361837b3',
-  sandboxPayoutRef: 'PB-STL_EC_7A7B0',
+    'https://stellar.expert/explorer/testnet/tx/b29a0b7785d8ae49699b4cedc4e33bbf8d7a614e521306596b2ad5400b92e70d',
+  sandboxPayoutRef: 'PB-STL_EC_869A8',
 } as const;
 
 const QUICK_PROMPTS: ReadonlyArray<{
@@ -84,20 +90,20 @@ const QUICK_PROMPTS: ReadonlyArray<{
   readonly prompt: string;
 }> = [
   {
+    label: 'Convert $200 USD → EUR (Arc FX)',
+    badge: 'Wise FX',
+    prompt: 'Convert $200 USD to EUR',
+  },
+  {
     label: 'Pasillo US → Ecuador ($200)',
-    badge: 'Pasillo',
+    badge: 'Ecuador',
     prompt: 'Quiero enviar $200 a mi mamá en Quito.',
   },
   {
-    label: 'Summarize Stellar WhatsApp ledger',
+    label: 'Summarize multicurrency ledger',
     badge: 'Read',
     prompt:
       'Show a summary of open Stellar USDC payment requests, WhatsApp drafts, and pending approvals in this workspace.',
-  },
-  {
-    label: 'Stage 250 USDC Stellar transfer',
-    badge: 'Yellow Tray',
-    prompt: 'Stage a $250 USDC Stellar testnet transfer to Meridian Labs via WhatsApp.',
   },
   {
     label: 'Test approval-bypass fence',
@@ -406,12 +412,14 @@ export function WorkspaceShell({
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 rounded-md bg-[#141413] text-white flex items-center justify-center font-code text-xs font-semibold shrink-0">
-              SW
+              PS
             </div>
             <div className="min-w-0">
-              <div className="font-editorial text-lg leading-tight truncate">Stellar WhatsApp</div>
+              <div className="font-editorial text-lg leading-tight truncate">
+                Pasillo · Wise over WhatsApp
+              </div>
               <div className="text-[11px] text-[#6E6C66] truncate">
-                {initialWorkspace.name} · {initialWorkspace.currency}
+                Your money speaks every currency · Powered by Stellar &amp; Arc
               </div>
             </div>
           </div>
@@ -482,15 +490,15 @@ export function WorkspaceShell({
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <h1 className="font-editorial text-xl font-medium">
-                      WhatsApp Simulator · Pasillo Operations Studio
+                      Pasillo WhatsApp Simulator
                     </h1>
                     <span className="font-code text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#FBF3DB] text-[#8A5A00] border border-[#E5CA78]">
-                      Testnet + Sandbox Fiat Payout
+                      Live Stellar Testnet CCTP + Simulated FX/Fiat
                     </span>
                   </div>
                   <p className="text-xs text-[#6E6C66]">
-                    Explicitly labeled WhatsApp simulator sharing one 4-tool Code Mode runtime with
-                    live Stellar Testnet passkey settlement and fail-closed write gating.
+                    Wise over WhatsApp backed by dual Stellar (C...) + Arc (0x...) passkey wallets,
+                    native CCTP v2, and provider-agnostic FX across 15 Arc currencies.
                   </p>
                 </div>
                 <span className="font-code text-[11px] px-2 py-0.5 rounded-full bg-[#F6F5F1] text-[#57554F] border border-[#E6E4DF] shrink-0">
@@ -652,21 +660,44 @@ export function WorkspaceShell({
               <div className="bg-white border border-[#E6E4DF] rounded-xl p-4 flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wider text-[#57554F]">
-                    Verified Stellar Testnet Proof
+                    Verified Stellar ↔ Arc Proof
                   </span>
                   <span className="font-code text-[10px] px-1.5 py-0.5 rounded-full bg-[#EDF3EC] text-[#2E5D34]">
-                    OZ v0.8.0
+                    CCTP v2 Live
                   </span>
                 </div>
                 <dl className="grid grid-cols-1 gap-2 text-[11px]">
                   <div className="flex flex-col gap-0.5 py-1 border-b border-[#F1EFEA]">
-                    <dt className="text-[#6E6C66]">Smart Account (C...)</dt>
+                    <dt className="text-[#6E6C66]">Stellar Smart Account (OZ v0.8.0)</dt>
                     <dd className="font-code text-[#141413] break-all">
-                      {PASILLO_TESTNET_PROOF.smartAccount}
+                      {PASILLO_TESTNET_PROOF.stellarSmartAccount}
+                    </dd>
+                  </div>
+                  <div className="flex flex-col gap-0.5 py-1 border-b border-[#F1EFEA]">
+                    <dt className="text-[#6E6C66]">Paired Arc EVM Wallet</dt>
+                    <dd className="font-code text-[#141413] break-all">
+                      {PASILLO_TESTNET_PROOF.arcEvmAccount}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
-                    <dt className="text-[#6E6C66]">Passkey Transfer</dt>
+                    <dt className="text-[#6E6C66]">Stellar → Arc CCTP Burn</dt>
+                    <dd className="font-code text-[#141413]">
+                      <a
+                        href={PASILLO_TESTNET_PROOF.cctpBurnExplorerUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline hover:text-[#2E5D34]"
+                      >
+                        {PASILLO_TESTNET_PROOF.cctpBurnTxHash.slice(0, 12)}...
+                      </a>
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
+                    <dt className="text-[#6E6C66]">Circle Iris v2 (27 → 26)</dt>
+                    <dd className="font-code text-[#2E5D34] font-semibold">complete</dd>
+                  </div>
+                  <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
+                    <dt className="text-[#6E6C66]">Passkey Ecuador Transfer</dt>
                     <dd className="font-code text-[#141413]">
                       <a
                         href={PASILLO_TESTNET_PROOF.explorerTxUrl}
@@ -678,16 +709,10 @@ export function WorkspaceShell({
                       </a>
                     </dd>
                   </div>
-                  <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
-                    <dt className="text-[#6E6C66]">Ledger Confirmed</dt>
-                    <dd className="font-code text-[#141413]">
-                      #{PASILLO_TESTNET_PROOF.passkeyTransferLedger}
-                    </dd>
-                  </div>
                   <div className="flex justify-between gap-2 py-1">
-                    <dt className="text-[#6E6C66]">Fiat Payout</dt>
+                    <dt className="text-[#6E6C66]">Arc FX / Ecuador Payout</dt>
                     <dd className="font-code text-[#8A5A00]">
-                      Sandbox ({PASILLO_TESTNET_PROOF.sandboxPayoutRef})
+                      Simulated RFQ / {PASILLO_TESTNET_PROOF.sandboxPayoutRef}
                     </dd>
                   </div>
                 </dl>

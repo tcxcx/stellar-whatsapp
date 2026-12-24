@@ -265,6 +265,12 @@ function parseCounterpartyFromText(text: string): string {
   if (/\bmi\s+mam[aá](?=\s|$|[.,!?])/i.test(text)) {
     return /\bquito\b/i.test(text) ? 'Tu mamá · Produbanco (Quito, Ecuador)' : 'Tu mamá';
   }
+  if (/\b(?:convert|convertir|cambiar|swap)\b/i.test(text)) {
+    const targetMatch =
+      /\b(?:to|a|into)\s+(eur|euros?|mxn|brl|gbp|jpy|cad|aud|chf|krw|usd)\b/i.exec(text);
+    const target = targetMatch?.[1]?.toUpperCase().replace(/^EUROS?$/, 'EUR') ?? 'EUR';
+    return `Pasillo Multicurrency FX (USD -> ${target})`;
+  }
   const match =
     /\b(?:to|for|vendor|counterparty|a|para)\s+([A-Z][A-Za-z0-9&.\- ]{1,36}?)(?:\s+(?:for|on|with|via|para|por|regarding|pending|approval)|[.,!?]|$)/.exec(
       text
@@ -918,7 +924,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               text = `Staged pending approval ${res.approval.id} for ${res.approval.summary}. A workspace reviewer must approve it before WhatsApp delivery.`;
             }
           } else if (
-            /\b(?:stage|prepare|prepara|release|payout|transfer|pay|pagar|pagamento|enviar|env[ií]o|mandar|remesa|usdc|xlm)\b/i.test(
+            /\b(?:stage|prepare|prepara|release|payout|transfer|pay|pagar|pagamento|enviar|env[ií]o|mandar|remesa|convert|convertir|cambiar|usdc|xlm)\b/i.test(
               lower
             ) &&
             !/\b(?:list|show|pending|queue|status|draft)\b/i.test(lower)
