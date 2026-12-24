@@ -3,8 +3,12 @@ import type {
   CanonicalTransferIntent,
   CustomerDisplayCurrency,
   CustomerFiatBalanceSummary,
+  ForeignCurrencyHolding,
+  MulticurrencyWalletNetwork,
   PasskeyAssertionProof,
   UnderlyingStableAsset,
+  UnifiedCurrencyBalance,
+  UnifiedMulticurrencyPortfolio,
 } from './types';
 
 export const WALLET_INTENT_DOMAIN = 'pasillo:wallet-intent:v1';
@@ -149,6 +153,136 @@ export function summarizeBalancesAsFiat(
     primaryCurrency,
     totalAvailableCents,
     currencies,
+    updatedAt: now.toISOString(),
+  };
+}
+
+const ALLOWED_MULTICURRENCY_NETWORKS: ReadonlySet<MulticurrencyWalletNetwork> = new Set([
+  'stellar-testnet',
+  'stellar-mainnet',
+  'arc-testnet',
+  'arc-mainnet',
+]);
+
+const ZERO_DECIMAL_FIAT_CURRENCIES: ReadonlySet<string> = new Set(['JPY', 'KRW']);
+
+const FORBIDDEN_CHAIN_OR_CRYPTO_CODES: ReadonlySet<string> = new Set([
+  'ARC',
+  'EVM',
+  'XLM',
+  'ETH',
+  'SOL',
+  'BTC',
+]);
+
+function formatScaledRawAsFiatDisplay(
+  totalScaledRaw: bigint,
+  rawDecimals: number,
+  currencyCode: string
+): string {
+  const fiatDecimals = ZERO_DECIMAL_FIAT_CURRENCIES.has(currencyCode) ? 0 : 2;
+  const minorUnits =
+    rawDecimals >= fiatDecimals
+      ? totalScaledRaw / 10n ** BigInt(rawDecimals - fiatDecimals)
+      : totalScaledRaw * 10n ** BigInt(fiatDecimals - rawDecimals);
+  if (fiatDecimals === 0) {
+    return minorUnits.toString();
+  }
+  const divisor = 10n ** BigInt(fiatDecimals);
+  const whole = minorUnits / divisor;
+  const frac = (minorUnits % divisor).toString().padStart(fiatDecimals, '0');
+  return `${whole.toString()}.${frac}`;
+}
+
+export function summarizeUnifiedMulticurrencyPortfolio(
+  customerId: string,
+  holdings: readonly ForeignCurrencyHolding[],
+  now = new Date()
+): UnifiedMulticurrencyPortfolio {
+  const grouped = new Map<
+    string,
+    { maxDecimals: number; totalScaledRaw: bigint; usdEquivalentCents: number }
+  >();
+  let totalUsdEquivalentCents = 0;
+
+  for (const holding of holdings) {
+    if (holding.synthetic !== false) {
+      throw new Error(
+        'SECURITY_BLOCK: Synthetic tokens are forbidden in unified multicurrency portfolios.'
+      );
+    }
+    if (!ALLOWED_MULTICURRENCY_NETWORKS.has(holding.network)) {
+      throw new Error(`Unsupported multicurrency holding network "${String(holding.network)}".`);
+    }
+    const currencyCode = holding.currencyCode.trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currencyCode) || FORBIDDEN_CHAIN_OR_CRYPTO_CODES.has(currencyCode)) {
+      throw new Error(`Invalid fiat currencyCode "${holding.currencyCode}".`);
+    }
+    if (!Number.isInteger(holding.decimals) || holding.decimals < 0 || holding.decimals > 18) {
+      throw new Error(`Invalid token decimals "${String(holding.decimals)}" for ${currencyCode}.`);
+    }
+    if (!/^\d+$/.test(holding.rawAmount)) {
+      throw new Error(
+        `Invalid unsigned integer rawAmount "${holding.rawAmount}" for ${currencyCode}.`
+      );
+    }
+    if (!Number.isSafeInteger(holding.usdEquivalentCents) || holding.usdEquivalentCents < 0) {
+      throw new Error(
+        `Invalid usdEquivalentCents "${String(holding.usdEquivalentCents)}" for ${currencyCode}.`
+      );
+    }
+
+    const raw = BigInt(holding.rawAmount);
+    const existing = grouped.get(currencyCode);
+    if (!existing) {
+      grouped.set(currencyCode, {
+        maxDecimals: holding.decimals,
+        totalScaledRaw: raw,
+        usdEquivalentCents: holding.usdEquivalentCents,
+      });
+    } else {
+      if (holding.decimals > existing.maxDecimals) {
+        const factor = 10n ** BigInt(holding.decimals - existing.maxDecimals);
+        existing.totalScaledRaw = existing.totalScaledRaw * factor + raw;
+        existing.maxDecimals = holding.decimals;
+      } else {
+        const factor = 10n ** BigInt(existing.maxDecimals - holding.decimals);
+        existing.totalScaledRaw += raw * factor;
+      }
+      existing.usdEquivalentCents += holding.usdEquivalentCents;
+    }
+    totalUsdEquivalentCents += holding.usdEquivalentCents;
+  }
+
+  const balances: UnifiedCurrencyBalance[] = [...grouped.entries()].map(
+    ([currencyCode, bucket]) => {
+      const displayAmount = formatScaledRawAsFiatDisplay(
+        bucket.totalScaledRaw,
+        bucket.maxDecimals,
+        currencyCode
+      );
+      return {
+        currencyCode,
+        displayAmount,
+        usdEquivalentCents: bucket.usdEquivalentCents,
+        displayLabel: `${displayAmount} ${currencyCode}`,
+      };
+    }
+  );
+
+  balances.sort((a, b) => {
+    if (a.currencyCode === 'USD' && b.currencyCode !== 'USD') return -1;
+    if (b.currencyCode === 'USD' && a.currencyCode !== 'USD') return 1;
+    if (b.usdEquivalentCents !== a.usdEquivalentCents) {
+      return b.usdEquivalentCents - a.usdEquivalentCents;
+    }
+    return a.currencyCode.localeCompare(b.currencyCode);
+  });
+
+  return {
+    customerId,
+    totalUsdEquivalentCents,
+    balances,
     updatedAt: now.toISOString(),
   };
 }

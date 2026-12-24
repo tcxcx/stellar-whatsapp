@@ -27,6 +27,7 @@ const SECP256R1_HALF_ORDER = SECP256R1_ORDER >> 1n;
 const UNCOMPRESSED_P256_LENGTH = 65;
 const UNCOMPRESSED_P256_PREFIX = 0x04;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
+const EVM_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 
 export interface CreateSmartAccountArtifact {
   readonly contractAddress: string;
@@ -58,6 +59,52 @@ export interface BuildUsdcSacTransferInput {
   readonly fromAddress: string;
   readonly toAddress: string;
   readonly amountStroops: bigint | string;
+}
+
+export interface BuildUsdcSacApproveInput {
+  readonly tokenContract: string;
+  readonly fromAddress: string;
+  readonly spenderAddress: string;
+  readonly amountStroops: bigint | string;
+  readonly expirationLedger: number;
+}
+
+export interface BuildUnsignedApproveAuthEntryInput {
+  readonly smartAccountAddress: string;
+  readonly tokenContract: string;
+  readonly spenderAddress: string;
+  readonly amountStroops: bigint | string;
+  readonly expirationLedger: number;
+  readonly nonce: bigint | string;
+  readonly signatureExpirationLedger: number;
+}
+
+export interface BuildCctpDepositForBurnInput {
+  readonly network: StellarNetwork;
+  readonly tokenMessengerMinterAddress?: string;
+  readonly callerAddress: string;
+  readonly amountStroops: bigint | string;
+  readonly destinationDomain: number;
+  readonly mintRecipientEvmAddress: string;
+  readonly burnToken?: string;
+  readonly destinationCallerBytes32?: Uint8Array;
+  readonly maxFeeStroops?: bigint | string;
+  readonly minFinalityThreshold?: 1000 | 2000;
+}
+
+export interface BuildUnsignedDepositForBurnAuthEntryInput {
+  readonly network: StellarNetwork;
+  readonly smartAccountAddress: string;
+  readonly tokenMessengerMinterAddress?: string;
+  readonly amountStroops: bigint | string;
+  readonly destinationDomain: number;
+  readonly mintRecipientEvmAddress: string;
+  readonly burnToken?: string;
+  readonly destinationCallerBytes32?: Uint8Array;
+  readonly maxFeeStroops?: bigint | string;
+  readonly minFinalityThreshold?: 1000 | 2000;
+  readonly nonce: bigint | string;
+  readonly signatureExpirationLedger: number;
 }
 
 export interface BuildRemoveSessionContextRuleInput {
@@ -153,10 +200,32 @@ function compareBytes(a: Uint8Array, b: Uint8Array): number {
   return a.length - b.length;
 }
 
-function parsePositiveAmountStroops(amountStroops: bigint | string): bigint {
-  const value = typeof amountStroops === 'bigint' ? amountStroops : BigInt(amountStroops);
+function parseI128Stroops(value: bigint | string, label: string): bigint {
+  if (typeof value === 'bigint') {
+    return value;
+  }
+  const trimmed = value.trim();
+  if (!/^-?\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${label}: expected integer stroops string.`);
+  }
+  return BigInt(trimmed);
+}
+
+function parsePositiveAmountStroops(
+  amountStroops: bigint | string,
+  label = 'Transfer amountStroops'
+): bigint {
+  const value = parseI128Stroops(amountStroops, label);
   if (value <= 0n) {
-    throw new Error('Transfer amountStroops must be positive.');
+    throw new Error(`${label} must be positive.`);
+  }
+  return value;
+}
+
+function parseNonNegativeAmountStroops(amountStroops: bigint | string, label: string): bigint {
+  const value = parseI128Stroops(amountStroops, label);
+  if (value < 0n) {
+    throw new Error(`${label} must be non-negative.`);
   }
   return value;
 }
@@ -399,6 +468,36 @@ export function buildUsdcSacTransferHostFunction(
   );
 }
 
+export function encodeEvmAddressToBytes32(evmAddress: string): Uint8Array {
+  if (!EVM_ADDRESS_PATTERN.test(evmAddress)) {
+    throw new Error(`Invalid EVM address "${evmAddress}": expected 0x followed by 40 hex chars.`);
+  }
+  const out = new Uint8Array(32);
+  out.set(hexToBytes(evmAddress.slice(2)), 12);
+  return out;
+}
+
+export function buildUsdcSacApproveHostFunction(input: BuildUsdcSacApproveInput): xdr.HostFunction {
+  assertContractAddress(input.tokenContract, 'tokenContract');
+  assertAccountOrContractAddress(input.fromAddress, 'fromAddress');
+  assertAccountOrContractAddress(input.spenderAddress, 'spenderAddress');
+  const amount = parseNonNegativeAmountStroops(input.amountStroops, 'Approve amountStroops');
+  const expirationLedger = assertValidU32(input.expirationLedger, 'expirationLedger');
+
+  return xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: Address.fromString(input.tokenContract).toScAddress(),
+      functionName: 'approve',
+      args: [
+        xdr.ScVal.scvAddress(Address.fromString(input.fromAddress).toScAddress()),
+        xdr.ScVal.scvAddress(Address.fromString(input.spenderAddress).toScAddress()),
+        nativeToScVal(amount, { type: 'i128' }),
+        xdr.ScVal.scvU32(expirationLedger),
+      ],
+    })
+  );
+}
+
 export function buildRemoveSessionContextRuleHostFunction(
   input: BuildRemoveSessionContextRuleInput
 ): xdr.HostFunction {
@@ -485,6 +584,27 @@ export function buildUnsignedTransferAuthEntry(
   });
   if (hostFn.type !== 'hostFunctionTypeInvokeContract') {
     throw new Error('Expected invokeContract host function for USDC SAC transfer.');
+  }
+  return buildUnsignedContractInvokeAuthEntry({
+    smartAccountAddress: input.smartAccountAddress,
+    invokeContractArgs: hostFn.invokeContract,
+    nonce: input.nonce,
+    signatureExpirationLedger: input.signatureExpirationLedger,
+  });
+}
+
+export function buildUnsignedApproveAuthEntry(
+  input: BuildUnsignedApproveAuthEntryInput
+): xdr.SorobanAuthorizationEntry {
+  const hostFn = buildUsdcSacApproveHostFunction({
+    tokenContract: input.tokenContract,
+    fromAddress: input.smartAccountAddress,
+    spenderAddress: input.spenderAddress,
+    amountStroops: input.amountStroops,
+    expirationLedger: input.expirationLedger,
+  });
+  if (hostFn.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error('Expected invokeContract host function for USDC SAC approve.');
   }
   return buildUnsignedContractInvokeAuthEntry({
     smartAccountAddress: input.smartAccountAddress,
@@ -715,6 +835,94 @@ export function attachWebAuthnSignatureToAuthEntry(
     signedAuthEntryXdrBase64: signedAuthEntry.toXdr('base64'),
     lowSSignatureHex: bytesToHex(lowSSignature),
   };
+}
+
+export function buildCctpDepositForBurnHostFunction(
+  input: BuildCctpDepositForBurnInput
+): xdr.HostFunction {
+  const net = getStellarNetworkContracts(input.network);
+  const contractId = input.tokenMessengerMinterAddress ?? net.tokenMessengerMinter;
+  assertContractAddress(contractId, 'tokenMessengerMinterAddress');
+  assertAccountOrContractAddress(input.callerAddress, 'callerAddress');
+
+  const amount = parsePositiveAmountStroops(input.amountStroops, 'CCTP deposit_for_burn amount');
+  const destinationDomain = assertValidU32(input.destinationDomain, 'destinationDomain');
+  const mintRecipientBytes32 = encodeEvmAddressToBytes32(input.mintRecipientEvmAddress);
+  if (mintRecipientBytes32.every((byte) => byte === 0)) {
+    throw new Error('mintRecipientEvmAddress must not be the zero address.');
+  }
+
+  const burnToken = input.burnToken ?? net.usdcSac;
+  assertContractAddress(burnToken, 'burnToken');
+
+  const destinationCallerBytes32 = input.destinationCallerBytes32
+    ? new Uint8Array(input.destinationCallerBytes32)
+    : new Uint8Array(32);
+  if (destinationCallerBytes32.length !== 32) {
+    throw new Error(
+      `destinationCallerBytes32 must be exactly 32 bytes (got ${destinationCallerBytes32.length}).`
+    );
+  }
+
+  const maxFee =
+    input.maxFeeStroops === undefined
+      ? 0n
+      : parseNonNegativeAmountStroops(input.maxFeeStroops, 'CCTP deposit_for_burn maxFeeStroops');
+  if (maxFee >= amount) {
+    throw new Error(
+      'CCTP deposit_for_burn maxFeeStroops must be strictly less than amountStroops.'
+    );
+  }
+
+  const minFinalityThreshold = input.minFinalityThreshold ?? 1000;
+  if (minFinalityThreshold !== 1000 && minFinalityThreshold !== 2000) {
+    throw new Error(
+      `CCTP minFinalityThreshold must be 1000 or 2000 (got ${String(minFinalityThreshold)}).`
+    );
+  }
+
+  return xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: Address.fromString(contractId).toScAddress(),
+      functionName: 'deposit_for_burn',
+      args: [
+        xdr.ScVal.scvAddress(Address.fromString(input.callerAddress).toScAddress()),
+        nativeToScVal(amount, { type: 'i128' }),
+        xdr.ScVal.scvU32(destinationDomain),
+        xdr.ScVal.scvBytes(mintRecipientBytes32),
+        xdr.ScVal.scvAddress(Address.fromString(burnToken).toScAddress()),
+        xdr.ScVal.scvBytes(destinationCallerBytes32),
+        nativeToScVal(maxFee, { type: 'i128' }),
+        xdr.ScVal.scvU32(minFinalityThreshold),
+      ],
+    })
+  );
+}
+
+export function buildUnsignedDepositForBurnAuthEntry(
+  input: BuildUnsignedDepositForBurnAuthEntryInput
+): xdr.SorobanAuthorizationEntry {
+  const hostFn = buildCctpDepositForBurnHostFunction({
+    network: input.network,
+    tokenMessengerMinterAddress: input.tokenMessengerMinterAddress,
+    callerAddress: input.smartAccountAddress,
+    amountStroops: input.amountStroops,
+    destinationDomain: input.destinationDomain,
+    mintRecipientEvmAddress: input.mintRecipientEvmAddress,
+    burnToken: input.burnToken,
+    destinationCallerBytes32: input.destinationCallerBytes32,
+    maxFeeStroops: input.maxFeeStroops,
+    minFinalityThreshold: input.minFinalityThreshold,
+  });
+  if (hostFn.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error('Expected invokeContract host function for CCTP deposit_for_burn.');
+  }
+  return buildUnsignedContractInvokeAuthEntry({
+    smartAccountAddress: input.smartAccountAddress,
+    invokeContractArgs: hostFn.invokeContract,
+    nonce: input.nonce,
+    signatureExpirationLedger: input.signatureExpirationLedger,
+  });
 }
 
 export function buildCctpForwarderMintAndForwardHostFunction(

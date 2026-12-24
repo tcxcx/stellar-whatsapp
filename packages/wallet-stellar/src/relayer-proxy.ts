@@ -224,6 +224,86 @@ export function validateRelayerHostFunction(
     }
 
     if (input.allowCctpContracts === true) {
+      if (contractAddress === net.usdcSac && functionName === 'approve') {
+        if (invoke.args.length !== 4) {
+          throw new Error(
+            `SECURITY_BLOCK: USDC_SAC.approve expects 4 arguments (got ${invoke.args.length}).`
+          );
+        }
+        const fromArg = invoke.args[0];
+        const spenderArg = invoke.args[1];
+        const amountArg = invoke.args[2];
+        const expirationArg = invoke.args[3];
+        if (
+          !fromArg ||
+          fromArg.type !== 'scvAddress' ||
+          !spenderArg ||
+          spenderArg.type !== 'scvAddress' ||
+          spenderArg.address.type !== 'scAddressTypeContract' ||
+          !amountArg ||
+          amountArg.type !== 'scvI128' ||
+          !expirationArg ||
+          expirationArg.type !== 'scvU32'
+        ) {
+          throw new Error(
+            'SECURITY_BLOCK: USDC_SAC.approve arguments do not match SEP-41 approve(Address, Address, i128, u32).'
+          );
+        }
+        const spenderAddress = Address.fromScAddress(spenderArg.address).toString();
+        if (spenderAddress !== net.tokenMessengerMinter) {
+          throw new Error(
+            `SECURITY_BLOCK: USDC_SAC.approve spender "${spenderAddress}" is rejected; only TokenMessengerMinter "${net.tokenMessengerMinter}" is allowed.`
+          );
+        }
+        return { kind: 'invoke_contract', contractAddress, functionName };
+      }
+      if (contractAddress === net.tokenMessengerMinter && functionName === 'deposit_for_burn') {
+        if (invoke.args.length !== 8) {
+          throw new Error(
+            `SECURITY_BLOCK: TokenMessengerMinter.deposit_for_burn expects 8 arguments (got ${invoke.args.length}).`
+          );
+        }
+        const callerArg = invoke.args[0];
+        const amountArg = invoke.args[1];
+        const domainArg = invoke.args[2];
+        const mintRecipientArg = invoke.args[3];
+        const burnTokenArg = invoke.args[4];
+        const destCallerArg = invoke.args[5];
+        const maxFeeArg = invoke.args[6];
+        const finalityArg = invoke.args[7];
+        if (
+          !callerArg ||
+          callerArg.type !== 'scvAddress' ||
+          !amountArg ||
+          amountArg.type !== 'scvI128' ||
+          !domainArg ||
+          domainArg.type !== 'scvU32' ||
+          !mintRecipientArg ||
+          mintRecipientArg.type !== 'scvBytes' ||
+          mintRecipientArg.bytes.toBytes().length !== 32 ||
+          !burnTokenArg ||
+          burnTokenArg.type !== 'scvAddress' ||
+          burnTokenArg.address.type !== 'scAddressTypeContract' ||
+          !destCallerArg ||
+          destCallerArg.type !== 'scvBytes' ||
+          destCallerArg.bytes.toBytes().length !== 32 ||
+          !maxFeeArg ||
+          maxFeeArg.type !== 'scvI128' ||
+          !finalityArg ||
+          finalityArg.type !== 'scvU32'
+        ) {
+          throw new Error(
+            'SECURITY_BLOCK: TokenMessengerMinter.deposit_for_burn arguments do not match CCTP v2 Soroban ABI.'
+          );
+        }
+        const burnTokenAddress = Address.fromScAddress(burnTokenArg.address).toString();
+        if (burnTokenAddress !== net.usdcSac) {
+          throw new Error(
+            `SECURITY_BLOCK: TokenMessengerMinter.deposit_for_burn burn_token "${burnTokenAddress}" is rejected; expected USDC SAC "${net.usdcSac}".`
+          );
+        }
+        return { kind: 'invoke_contract', contractAddress, functionName };
+      }
       if (contractAddress === net.cctpForwarder && functionName === 'mint_and_forward') {
         return { kind: 'invoke_contract', contractAddress, functionName };
       }

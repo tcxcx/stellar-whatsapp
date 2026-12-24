@@ -376,6 +376,12 @@ export async function pollIrisCctpV2Attestation(
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(10_000),
     });
+    if (response.status === 404) {
+      if (attempt < maxAttempts && intervalMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      }
+      return pollAttempt(attempt + 1, 'not_indexed_yet');
+    }
     if (!response.ok) {
       const body = await response.text().catch(() => '');
       throw new Error(

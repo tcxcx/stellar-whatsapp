@@ -112,6 +112,15 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     const mockFetch = (async (url: string | URL | Request) => {
       requestedUrls.push(String(url));
       attempt += 1;
+      if (attempt === 1) {
+        return new Response(
+          JSON.stringify({ error: 'Message not found for provided parameters' }),
+          {
+            status: 404,
+            headers: { 'content-type': 'application/json' },
+          }
+        );
+      }
       if (attempt < 3) {
         return new Response(
           JSON.stringify({

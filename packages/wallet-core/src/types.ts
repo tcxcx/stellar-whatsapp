@@ -8,6 +8,30 @@ export type SupportedWalletNetwork =
   | 'avalanche-fuji'
   | 'avalanche-mainnet';
 
+export type MulticurrencyWalletNetwork =
+  | 'stellar-testnet'
+  | 'stellar-mainnet'
+  | 'arc-testnet'
+  | 'arc-mainnet';
+
+export const SUPPORTED_MULTICURRENCY_CODES = [
+  'USD',
+  'EUR',
+  'MXN',
+  'BRL',
+  'GBP',
+  'JPY',
+  'CAD',
+  'AUD',
+  'CHF',
+  'KRW',
+  'SEK',
+  'ZAR',
+  'PHP',
+] as const;
+
+export type SupportedMulticurrencyCode = (typeof SUPPORTED_MULTICURRENCY_CODES)[number];
+
 export type UnderlyingStableAsset = 'USDC' | 'EURC';
 export type CustomerDisplayCurrency = 'USD' | 'EUR';
 
@@ -80,6 +104,38 @@ export interface CustomerFiatBalanceSummary {
     readonly currency: CustomerDisplayCurrency;
     readonly availableCents: number;
   }>;
+  readonly updatedAt: string;
+}
+
+export interface DualWalletIdentity {
+  readonly customerId: string;
+  readonly passkeyCredentialId: string;
+  readonly stellarAccount: WalletAccountRecord;
+  readonly arcAccount: WalletAccountRecord;
+}
+
+export interface ForeignCurrencyHolding {
+  readonly currencyCode: string;
+  readonly tokenSymbol: string;
+  readonly network: MulticurrencyWalletNetwork;
+  readonly decimals: number;
+  readonly rawAmount: string;
+  readonly displayAmount: string;
+  readonly usdEquivalentCents: number;
+  readonly synthetic: false;
+}
+
+export interface UnifiedCurrencyBalance {
+  readonly currencyCode: string;
+  readonly displayAmount: string;
+  readonly usdEquivalentCents: number;
+  readonly displayLabel: string;
+}
+
+export interface UnifiedMulticurrencyPortfolio {
+  readonly customerId: string;
+  readonly totalUsdEquivalentCents: number;
+  readonly balances: readonly UnifiedCurrencyBalance[];
   readonly updatedAt: string;
 }
 

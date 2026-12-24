@@ -14,11 +14,15 @@ import {
   assertApprovedAccountWasmHash,
   assertSafeSessionRuleRemoval,
   attachWebAuthnSignatureToAuthEntry,
+  buildCctpDepositForBurnHostFunction,
   buildCctpForwarderMintAndForwardHostFunction,
   buildCctpReceiveMessageHostFunction,
   buildCreateContractV2HostFunction,
   buildRemoveSessionContextRuleHostFunction,
+  buildUnsignedApproveAuthEntry,
+  buildUnsignedDepositForBurnAuthEntry,
   buildUnsignedTransferAuthEntry,
+  buildUsdcSacApproveHostFunction,
   buildUsdcSacTransferHostFunction,
   buildWebAuthnKeyData,
   computePreimageV1AuthDigest,
@@ -27,6 +31,7 @@ import {
   createStellarWalletAdapter,
   credentialIdToBytes,
   deriveSmartAccountContractId,
+  encodeEvmAddressToBytes32,
   encodeMuxedAccountAddress,
   MAX_RESOURCE_FEE_STROOPS,
   normalizeP256SignatureLowS,
@@ -861,5 +866,429 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
       reason: 'lost_device',
     });
     expect(recovery.status).toBe('timelocked');
+  });
+
+  test('encodes EVM addresses to bytes32 and builds passkey-signed USDC_SAC.approve and CCTP deposit_for_burn XDR', async () => {
+    const evmRecipient = '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01';
+    const recipientBytes32 = encodeEvmAddressToBytes32(evmRecipient);
+    expect(recipientBytes32.length).toBe(32);
+    expect(Array.from(recipientBytes32.subarray(0, 12))).toEqual(
+      Array.from({ length: 12 }, () => 0)
+    );
+    expect(Buffer.from(recipientBytes32.subarray(12)).toString('hex')).toBe(
+      evmRecipient.slice(2).toLowerCase()
+    );
+
+    expect(() => encodeEvmAddressToBytes32('1234567890abcdef1234567890abcdef12345678')).toThrow();
+    expect(() => encodeEvmAddressToBytes32('0x1234')).toThrow();
+    expect(() => encodeEvmAddressToBytes32('0xzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz')).toThrow();
+    expect(() => encodeEvmAddressToBytes32(` ${evmRecipient}`)).toThrow();
+
+    const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
+    const pub65 = await spkiBase64UrlToUncompressedP256(spkiBase64Url);
+    const credBytes = credentialIdToBytes('cred_cctp_burn_passkey');
+    const smartAccountAddress = deriveSmartAccountContractId({
+      credentialId: credBytes,
+      deployerPublicKey: STELLAR_PINNED_CONTRACTS.sharedDeployerAddress,
+      networkPassphrase: STELLAR_PINNED_CONTRACTS.testnet.networkPassphrase,
+    });
+    const muxedContract = StrKey.encodeMuxedContract(new Uint8Array(40).fill(0x22));
+
+    const approveFn = buildUsdcSacApproveHostFunction({
+      tokenContract: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+      fromAddress: smartAccountAddress,
+      spenderAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+      amountStroops: 2_500_000_000n,
+      expirationLedger: 6_505_000,
+    });
+    expect(approveFn.type).toBe('hostFunctionTypeInvokeContract');
+    if (approveFn.type !== 'hostFunctionTypeInvokeContract') {
+      throw new Error('Expected invokeContract for approveFn');
+    }
+    expect(Address.fromScAddress(approveFn.invokeContract.contractAddress).toString()).toBe(
+      STELLAR_PINNED_CONTRACTS.testnet.usdcSac
+    );
+    expect(approveFn.invokeContract.functionName.toString()).toBe('approve');
+    expect(approveFn.invokeContract.args.length).toBe(4);
+    expect(
+      approveFn.invokeContract.args[0]?.type === 'scvAddress'
+        ? Address.fromScAddress(approveFn.invokeContract.args[0].address).toString()
+        : ''
+    ).toBe(smartAccountAddress);
+    expect(
+      approveFn.invokeContract.args[1]?.type === 'scvAddress'
+        ? Address.fromScAddress(approveFn.invokeContract.args[1].address).toString()
+        : ''
+    ).toBe(STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter);
+    const approveAmountArg = approveFn.invokeContract.args[2];
+    if (!approveAmountArg) {
+      throw new Error('Expected amount arg in approve host function.');
+    }
+    expect(scValToNative(approveAmountArg)).toBe(2_500_000_000n);
+    expect(
+      approveFn.invokeContract.args[3]?.type === 'scvU32'
+        ? approveFn.invokeContract.args[3].u32
+        : -1
+    ).toBe(6_505_000);
+
+    expect(() =>
+      buildUsdcSacApproveHostFunction({
+        tokenContract: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+        fromAddress: smartAccountAddress,
+        spenderAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+        amountStroops: -1n,
+        expirationLedger: 6_505_000,
+      })
+    ).toThrow();
+    expect(() =>
+      buildUsdcSacApproveHostFunction({
+        tokenContract: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+        fromAddress: muxedContract,
+        spenderAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+        amountStroops: 100n,
+        expirationLedger: 6_505_000,
+      })
+    ).toThrow('SECURITY_BLOCK');
+
+    const approveAuthEntry = buildUnsignedApproveAuthEntry({
+      smartAccountAddress,
+      tokenContract: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+      spenderAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+      amountStroops: 2_500_000_000n,
+      expirationLedger: 6_505_000,
+      nonce: 101n,
+      signatureExpirationLedger: 6_500_720,
+    });
+    const approveDigest = computePreimageV1AuthDigest({
+      networkPassphrase: STELLAR_PINNED_CONTRACTS.testnet.networkPassphrase,
+      authEntry: approveAuthEntry,
+      expirationLedger: 6_500_720,
+      contextRuleIds: [0],
+    });
+    const approveAssertion = await signWebAuthnChallenge({
+      privateKey: keyPair.privateKey,
+      challengeBase64Url: approveDigest.authDigestBase64Url,
+      rpId: 'approve.pasillo.app',
+      origin: 'https://approve.pasillo.app',
+      asDer: true,
+    });
+    const signedApprove = attachWebAuthnSignatureToAuthEntry({
+      authEntry: approveAuthEntry,
+      webAuthnVerifier: STELLAR_PINNED_CONTRACTS.testnet.webAuthnVerifier,
+      publicKeyUncompressed65: pub65,
+      credentialIdBytes: credBytes,
+      expirationLedger: 6_500_720,
+      contextRuleIds: [0],
+      authenticatorData: approveAssertion.authData,
+      clientDataJSON: approveAssertion.clientDataBytes,
+      signature: approveAssertion.sig,
+    });
+    const decodedSignedApprove = xdr.SorobanAuthorizationEntry.fromXdr(
+      signedApprove.signedAuthEntryXdrBase64,
+      'base64'
+    );
+    expect(
+      decodedSignedApprove.rootInvocation.function.type ===
+        'sorobanAuthorizedFunctionTypeContractFn'
+        ? decodedSignedApprove.rootInvocation.function.contractFn.functionName.toString()
+        : ''
+    ).toBe('approve');
+    expect(
+      decodedSignedApprove.credentials.type === 'sorobanCredentialsAddress'
+        ? decodedSignedApprove.credentials.address.signature.type
+        : ''
+    ).toBe('scvMap');
+
+    const burnFn = buildCctpDepositForBurnHostFunction({
+      network: 'stellar-testnet',
+      callerAddress: smartAccountAddress,
+      amountStroops: 2_500_000_000n,
+      destinationDomain: 26,
+      mintRecipientEvmAddress: evmRecipient,
+    });
+    expect(burnFn.type).toBe('hostFunctionTypeInvokeContract');
+    if (burnFn.type !== 'hostFunctionTypeInvokeContract') {
+      throw new Error('Expected invokeContract for burnFn');
+    }
+    expect(Address.fromScAddress(burnFn.invokeContract.contractAddress).toString()).toBe(
+      STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter
+    );
+    expect(burnFn.invokeContract.functionName.toString()).toBe('deposit_for_burn');
+    expect(burnFn.invokeContract.args.length).toBe(8);
+    expect(
+      burnFn.invokeContract.args[0]?.type === 'scvAddress'
+        ? Address.fromScAddress(burnFn.invokeContract.args[0].address).toString()
+        : ''
+    ).toBe(smartAccountAddress);
+    const burnAmountArg = burnFn.invokeContract.args[1];
+    const burnMaxFeeArg = burnFn.invokeContract.args[6];
+    if (!burnAmountArg || !burnMaxFeeArg) {
+      throw new Error('Expected amount and max_fee args in deposit_for_burn host function.');
+    }
+    expect(scValToNative(burnAmountArg)).toBe(2_500_000_000n);
+    expect(
+      burnFn.invokeContract.args[2]?.type === 'scvU32' ? burnFn.invokeContract.args[2].u32 : -1
+    ).toBe(26);
+    expect(
+      burnFn.invokeContract.args[3]?.type === 'scvBytes'
+        ? Buffer.from(burnFn.invokeContract.args[3].bytes.toBytes()).toString('hex')
+        : ''
+    ).toBe(Buffer.from(recipientBytes32).toString('hex'));
+    expect(
+      burnFn.invokeContract.args[4]?.type === 'scvAddress'
+        ? Address.fromScAddress(burnFn.invokeContract.args[4].address).toString()
+        : ''
+    ).toBe(STELLAR_PINNED_CONTRACTS.testnet.usdcSac);
+    expect(
+      burnFn.invokeContract.args[5]?.type === 'scvBytes'
+        ? Buffer.from(burnFn.invokeContract.args[5].bytes.toBytes()).toString('hex')
+        : ''
+    ).toBe('00'.repeat(32));
+    expect(scValToNative(burnMaxFeeArg)).toBe(0n);
+    expect(
+      burnFn.invokeContract.args[7]?.type === 'scvU32' ? burnFn.invokeContract.args[7].u32 : -1
+    ).toBe(1000);
+
+    const customDestCaller = encodeEvmAddressToBytes32(
+      '0x1111111111111111111111111111111111111111'
+    );
+    const burnAuthEntry = buildUnsignedDepositForBurnAuthEntry({
+      network: 'stellar-testnet',
+      smartAccountAddress,
+      amountStroops: '2500000000',
+      destinationDomain: 26,
+      mintRecipientEvmAddress: evmRecipient,
+      destinationCallerBytes32: customDestCaller,
+      maxFeeStroops: '500000',
+      minFinalityThreshold: 2000,
+      nonce: 102n,
+      signatureExpirationLedger: 6_500_720,
+    });
+    const burnDigest = computePreimageV1AuthDigest({
+      networkPassphrase: STELLAR_PINNED_CONTRACTS.testnet.networkPassphrase,
+      authEntry: burnAuthEntry,
+      expirationLedger: 6_500_720,
+      contextRuleIds: [0],
+    });
+    const burnAssertion = await signWebAuthnChallenge({
+      privateKey: keyPair.privateKey,
+      challengeBase64Url: burnDigest.authDigestBase64Url,
+      rpId: 'approve.pasillo.app',
+      origin: 'https://approve.pasillo.app',
+      signCount: 2,
+      asDer: true,
+    });
+    const signedBurn = attachWebAuthnSignatureToAuthEntry({
+      authEntry: burnAuthEntry,
+      webAuthnVerifier: STELLAR_PINNED_CONTRACTS.testnet.webAuthnVerifier,
+      publicKeyUncompressed65: pub65,
+      credentialIdBytes: credBytes,
+      expirationLedger: 6_500_720,
+      contextRuleIds: [0],
+      authenticatorData: burnAssertion.authData,
+      clientDataJSON: burnAssertion.clientDataBytes,
+      signature: burnAssertion.sig,
+    });
+    const decodedSignedBurn = xdr.SorobanAuthorizationEntry.fromXdr(
+      signedBurn.signedAuthEntryXdrBase64,
+      'base64'
+    );
+    expect(
+      decodedSignedBurn.rootInvocation.function.type === 'sorobanAuthorizedFunctionTypeContractFn'
+        ? decodedSignedBurn.rootInvocation.function.contractFn.functionName.toString()
+        : ''
+    ).toBe('deposit_for_burn');
+    expect(
+      decodedSignedBurn.credentials.type === 'sorobanCredentialsAddress'
+        ? decodedSignedBurn.credentials.address.signature.type
+        : ''
+    ).toBe('scvMap');
+
+    expect(() =>
+      buildCctpDepositForBurnHostFunction({
+        network: 'stellar-testnet',
+        callerAddress: smartAccountAddress,
+        amountStroops: 0n,
+        destinationDomain: 26,
+        mintRecipientEvmAddress: evmRecipient,
+      })
+    ).toThrow();
+    expect(() =>
+      buildCctpDepositForBurnHostFunction({
+        network: 'stellar-testnet',
+        callerAddress: smartAccountAddress,
+        amountStroops: 1_000n,
+        destinationDomain: 26,
+        mintRecipientEvmAddress: evmRecipient,
+        maxFeeStroops: -1n,
+      })
+    ).toThrow();
+    expect(() =>
+      buildCctpDepositForBurnHostFunction({
+        network: 'stellar-testnet',
+        callerAddress: smartAccountAddress,
+        amountStroops: 1_000n,
+        destinationDomain: 26,
+        mintRecipientEvmAddress: evmRecipient,
+        maxFeeStroops: 1_000n,
+      })
+    ).toThrow();
+    expect(() =>
+      buildCctpDepositForBurnHostFunction({
+        network: 'stellar-testnet',
+        callerAddress: smartAccountAddress,
+        amountStroops: 1_000n,
+        destinationDomain: 26,
+        mintRecipientEvmAddress: '0x0000000000000000000000000000000000000000',
+      })
+    ).toThrow();
+    expect(() =>
+      buildCctpDepositForBurnHostFunction({
+        network: 'stellar-testnet',
+        callerAddress: muxedContract,
+        amountStroops: 1_000n,
+        destinationDomain: 26,
+        mintRecipientEvmAddress: evmRecipient,
+      })
+    ).toThrow('SECURITY_BLOCK');
+    expect(() =>
+      buildCctpDepositForBurnHostFunction({
+        network: 'stellar-testnet',
+        callerAddress: smartAccountAddress,
+        amountStroops: 1_000n,
+        destinationDomain: 26,
+        mintRecipientEvmAddress: evmRecipient,
+        burnToken: muxedContract,
+      })
+    ).toThrow('SECURITY_BLOCK');
+  });
+
+  test('validateRelayerHostFunction gates USDC_SAC.approve by TokenMessengerMinter spender and allowCctpContracts', () => {
+    const smartAccountAddress = deriveSmartAccountContractId({
+      credentialId: 'cred_relayer_cctp_gate',
+      deployerPublicKey: STELLAR_PINNED_CONTRACTS.sharedDeployerAddress,
+      networkPassphrase: STELLAR_PINNED_CONTRACTS.testnet.networkPassphrase,
+    });
+    const evmRecipient = '0x1234567890abcdef1234567890abcdef12345678';
+
+    const validApproveXdr = buildUsdcSacApproveHostFunction({
+      tokenContract: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+      fromAddress: smartAccountAddress,
+      spenderAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+      amountStroops: 1_000_000_000n,
+      expirationLedger: 6_510_000,
+    }).toXdr('base64');
+
+    const rogueContractSpender = StrKey.encodeContract(new Uint8Array(32).fill(0x99));
+    const rogueApproveXdr = buildUsdcSacApproveHostFunction({
+      tokenContract: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+      fromAddress: smartAccountAddress,
+      spenderAddress: rogueContractSpender,
+      amountStroops: 1_000_000_000n,
+      expirationLedger: 6_510_000,
+    }).toXdr('base64');
+
+    const rogueAccountApproveXdr = buildUsdcSacApproveHostFunction({
+      tokenContract: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+      fromAddress: smartAccountAddress,
+      spenderAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      amountStroops: 1_000_000_000n,
+      expirationLedger: 6_510_000,
+    }).toXdr('base64');
+
+    const validBurnXdr = buildCctpDepositForBurnHostFunction({
+      network: 'stellar-testnet',
+      callerAddress: smartAccountAddress,
+      amountStroops: 1_000_000_000n,
+      destinationDomain: 26,
+      mintRecipientEvmAddress: evmRecipient,
+    }).toXdr('base64');
+
+    const rogueBurnTokenXdr = buildCctpDepositForBurnHostFunction({
+      network: 'stellar-testnet',
+      callerAddress: smartAccountAddress,
+      amountStroops: 1_000_000_000n,
+      destinationDomain: 26,
+      mintRecipientEvmAddress: evmRecipient,
+      burnToken: rogueContractSpender,
+    }).toXdr('base64');
+
+    expect(() =>
+      validateRelayerHostFunction({
+        network: 'stellar-testnet',
+        funcXdrBase64: validApproveXdr,
+        estimatedResourceFeeStroops: 100_000n,
+      })
+    ).toThrow('SECURITY_BLOCK');
+
+    expect(() =>
+      validateRelayerHostFunction({
+        network: 'stellar-testnet',
+        funcXdrBase64: validBurnXdr,
+        estimatedResourceFeeStroops: 100_000n,
+      })
+    ).toThrow('SECURITY_BLOCK');
+
+    expect(
+      validateRelayerHostFunction({
+        network: 'stellar-testnet',
+        funcXdrBase64: validApproveXdr,
+        estimatedResourceFeeStroops: 100_000n,
+        allowCctpContracts: true,
+      })
+    ).toEqual({
+      kind: 'invoke_contract',
+      contractAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+      functionName: 'approve',
+    });
+
+    expect(
+      validateRelayerHostFunction({
+        network: 'stellar-testnet',
+        funcXdrBase64: validBurnXdr,
+        estimatedResourceFeeStroops: 100_000n,
+        allowCctpContracts: true,
+      })
+    ).toEqual({
+      kind: 'invoke_contract',
+      contractAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+      functionName: 'deposit_for_burn',
+    });
+
+    expect(() =>
+      validateRelayerHostFunction({
+        network: 'stellar-testnet',
+        funcXdrBase64: rogueApproveXdr,
+        estimatedResourceFeeStroops: 100_000n,
+        allowCctpContracts: true,
+      })
+    ).toThrow('SECURITY_BLOCK');
+
+    expect(() =>
+      validateRelayerHostFunction({
+        network: 'stellar-testnet',
+        funcXdrBase64: rogueAccountApproveXdr,
+        estimatedResourceFeeStroops: 100_000n,
+        allowCctpContracts: true,
+      })
+    ).toThrow('SECURITY_BLOCK');
+
+    expect(() =>
+      validateRelayerHostFunction({
+        network: 'stellar-testnet',
+        funcXdrBase64: rogueBurnTokenXdr,
+        estimatedResourceFeeStroops: 100_000n,
+        allowCctpContracts: true,
+      })
+    ).toThrow('SECURITY_BLOCK');
+
+    expect(() =>
+      validateRelayerHostFunction({
+        network: 'stellar-testnet',
+        funcXdrBase64: validBurnXdr,
+        estimatedResourceFeeStroops: MAX_RESOURCE_FEE_STROOPS + 1n,
+        allowCctpContracts: true,
+      })
+    ).toThrow('SECURITY_BLOCK');
   });
 });

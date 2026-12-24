@@ -4,8 +4,11 @@ import {
   bytesToBase64Url,
   type CanonicalTransferIntent,
   computeIntentHash,
+  type DualWalletIdentity,
+  type ForeignCurrencyHolding,
   scaleStablecoinDecimals,
   summarizeBalancesAsFiat,
+  summarizeUnifiedMulticurrencyPortfolio,
   verifyIntentIntegrity,
   verifyPasskeyAssertionForIntent,
 } from './index';
@@ -190,5 +193,182 @@ describe('@stellar-whatsapp/wallet-core', () => {
     expect(() =>
       assertNoRawPrivateKeys({ seed: 'SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' })
     ).toThrow('SECURITY_VIOLATION');
+  });
+
+  test('binds dual Stellar + Arc wallet identity and summarizes unified multicurrency portfolio without chain names', () => {
+    const dualIdentity: DualWalletIdentity = {
+      customerId: 'cust_ana',
+      passkeyCredentialId: 'cred_ana_passkey_1',
+      stellarAccount: {
+        accountId: 'swa_stellar_1',
+        customerId: 'cust_ana',
+        lane: 'customer_self_custody',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        address: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+        contractVersion: 'oz-stellar-accounts@0.8.0',
+        codeHashOrWasmHash: 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
+        primaryPasskeyId: 'cred_ana_passkey_1',
+        recoveryGuardianIds: ['guardian_1'],
+        deployed: true,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+      arcAccount: {
+        accountId: 'ewa_arc_1',
+        customerId: 'cust_ana',
+        lane: 'customer_self_custody',
+        family: 'evm',
+        network: 'arc-testnet',
+        address: '0x1234567890abcdef1234567890abcdef12345678',
+        contractVersion: 'erc4337-p256@0.7.0',
+        codeHashOrWasmHash: '0xarcaccountcodehash',
+        primaryPasskeyId: 'cred_ana_passkey_1',
+        recoveryGuardianIds: ['guardian_1'],
+        deployed: true,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+    };
+    expect(dualIdentity.stellarAccount.primaryPasskeyId).toBe(dualIdentity.passkeyCredentialId);
+    expect(dualIdentity.arcAccount.primaryPasskeyId).toBe(dualIdentity.passkeyCredentialId);
+
+    const holdings: readonly ForeignCurrencyHolding[] = [
+      {
+        currencyCode: 'EUR',
+        tokenSymbol: 'EURC',
+        network: 'arc-testnet',
+        decimals: 6,
+        rawAmount: '100000000',
+        displayAmount: '100.00',
+        usdEquivalentCents: 10_800,
+        synthetic: false,
+      },
+      {
+        currencyCode: 'USD',
+        tokenSymbol: 'USDC',
+        network: 'stellar-testnet',
+        decimals: 7,
+        rawAmount: '2500000000',
+        displayAmount: '250.00',
+        usdEquivalentCents: 25_000,
+        synthetic: false,
+      },
+      {
+        currencyCode: 'USD',
+        tokenSymbol: 'USDC',
+        network: 'arc-testnet',
+        decimals: 6,
+        rawAmount: '150500000',
+        displayAmount: '150.50',
+        usdEquivalentCents: 15_050,
+        synthetic: false,
+      },
+      {
+        currencyCode: 'MXN',
+        tokenSymbol: 'MXNB',
+        network: 'arc-testnet',
+        decimals: 6,
+        rawAmount: '3450000000',
+        displayAmount: '3450.00',
+        usdEquivalentCents: 17_250,
+        synthetic: false,
+      },
+      {
+        currencyCode: 'JPY',
+        tokenSymbol: 'JPYC',
+        network: 'arc-testnet',
+        decimals: 6,
+        rawAmount: '15000000000',
+        displayAmount: '15000',
+        usdEquivalentCents: 10_000,
+        synthetic: false,
+      },
+    ];
+
+    const fixedNow = new Date('2026-12-24T21:00:00.000Z');
+    const portfolio = summarizeUnifiedMulticurrencyPortfolio(
+      dualIdentity.customerId,
+      holdings,
+      fixedNow
+    );
+
+    expect(portfolio).toEqual({
+      customerId: 'cust_ana',
+      totalUsdEquivalentCents: 78_100,
+      balances: [
+        {
+          currencyCode: 'USD',
+          displayAmount: '400.50',
+          usdEquivalentCents: 40_050,
+          displayLabel: '400.50 USD',
+        },
+        {
+          currencyCode: 'MXN',
+          displayAmount: '3450.00',
+          usdEquivalentCents: 17_250,
+          displayLabel: '3450.00 MXN',
+        },
+        {
+          currencyCode: 'EUR',
+          displayAmount: '100.00',
+          usdEquivalentCents: 10_800,
+          displayLabel: '100.00 EUR',
+        },
+        {
+          currencyCode: 'JPY',
+          displayAmount: '15000',
+          usdEquivalentCents: 10_000,
+          displayLabel: '15000 JPY',
+        },
+      ],
+      updatedAt: '2026-12-24T21:00:00.000Z',
+    });
+
+    const serialized = JSON.stringify(portfolio).toLowerCase();
+    for (const leakedTerm of [
+      'stellar',
+      'arc',
+      'evm',
+      'testnet',
+      'mainnet',
+      'usdc',
+      'eurc',
+      'mxnb',
+      'jpyc',
+    ]) {
+      expect(serialized).not.toContain(leakedTerm);
+    }
+
+    const emptyPortfolio = summarizeUnifiedMulticurrencyPortfolio('cust_ana', [], fixedNow);
+    expect(emptyPortfolio.totalUsdEquivalentCents).toBe(0);
+    expect(emptyPortfolio.balances).toEqual([]);
+
+    const sampleHolding = holdings[0];
+    if (!sampleHolding) {
+      throw new Error('Expected sample holding fixture.');
+    }
+
+    const syntheticHolding = {
+      ...sampleHolding,
+      synthetic: true,
+    } as unknown as ForeignCurrencyHolding;
+    expect(() => summarizeUnifiedMulticurrencyPortfolio('cust_ana', [syntheticHolding])).toThrow(
+      'SECURITY_BLOCK'
+    );
+
+    const badNetworkHolding = {
+      ...sampleHolding,
+      network: 'avalanche-fuji',
+    } as unknown as ForeignCurrencyHolding;
+    expect(() => summarizeUnifiedMulticurrencyPortfolio('cust_ana', [badNetworkHolding])).toThrow();
+
+    expect(() =>
+      summarizeUnifiedMulticurrencyPortfolio('cust_ana', [
+        { ...sampleHolding, currencyCode: 'ARC' },
+      ])
+    ).toThrow();
+
+    expect(() =>
+      summarizeUnifiedMulticurrencyPortfolio('cust_ana', [{ ...sampleHolding, rawAmount: '-100' }])
+    ).toThrow();
   });
 });
