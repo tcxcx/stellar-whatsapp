@@ -49,13 +49,25 @@ flowchart LR
 | `packages/db` | `@stellar-whatsapp/db` | Drizzle D1 and SQLite schema, `migrations/0001_initial.sql`, and `HarnessStore` adapters (`memory`, `sqlite`, `d1`) |
 | `packages/harness` | `@stellar-whatsapp/harness` | Approval-bypass fence, decoded-arg validation, JSON arg repair, `RepetitionLoopGuard`, HMAC, and W3C traceparent |
 | `packages/intelligence` | `@stellar-whatsapp/intelligence` | 3-zone cached system prompt, `createCodeModeTools`, `runAgentTurn`, and zero-PII PostHog telemetry with Stellar seed scrubbing |
-| `packages/whatsapp` | `@stellar-whatsapp/whatsapp` | WhatsApp Cloud API HMAC-SHA256 webhook verification, OTP workspace onboarding, interactive CTA rendering, and Graph API sender |
+| `packages/whatsapp` | `@stellar-whatsapp/whatsapp` | WhatsApp Cloud API HMAC-SHA256 webhook verification, `wamid` replay protection, OTP workspace onboarding, pure-fiat Pasillo remittance cards (`assertFiatCustomerCopy`), and Graph API sender |
+| `packages/wallet-core` | `@stellar-whatsapp/wallet-core` | Chain-agnostic `WalletAdapter`, canonical intent hashing, WebAuthn P-256 (`UP`+`UV`) verification, 6 <-> 7 decimal scaling, and pure-fiat balance summaries |
+| `packages/wallet-policy` | `@stellar-whatsapp/wallet-policy` | LLM-independent policy engine blocking phone-only auth, arbitrary contract calls, treasury lane mixing, and unbounded session keys |
+| `packages/wallet-stellar` | `@stellar-whatsapp/wallet-stellar` | Pinned OpenZeppelin `stellar-accounts@0.8.0` (`c514d35e...`) smart-account adapter, admin-rule survival guard, and Soroban RPC/Horizon integration |
+| `packages/wallet-evm` | `@stellar-whatsapp/wallet-evm` | Arc (`5042002`/`5042`) and Avalanche (`43113`/`43114`) Circle MSCA / Safe adapter plus USDC CCTP v2 Domain `26 <-> 27 <-> 1` planner |
+| `packages/wallet-mcp` | `@stellar-whatsapp/wallet-mcp` | Fixed-schema fiat-first financial MCP tools (`wallet.*`) wired into `apps/mcp`'s 4-tool Code Mode contract |
+| `packages/didit` | `@stellar-whatsapp/didit` | Didit v3 KYC session client and v2 HMAC-SHA256 webhook verifier |
+| `packages/ramp-core` | `@stellar-whatsapp/ramp-core` | Pasillo Ecuador corridor quoting, Circle Mint (`XLM`/`EUR`/`addressTag`), and Produbanco/Banco Pichincha bank adapters |
+| `packages/stablefx-client` | `@stellar-whatsapp/stablefx-client` | HMAC-signed Circle StableFX client for Arc `5042002`/`5042` |
 | `packages/ui` | `@stellar-whatsapp/ui` | Inline SVG logos for 9 MCP clients plus WhatsApp, connector snippet catalog, and `@json-render` `UiSpecRenderer` |
 | `packages/cli` | `@stellar-whatsapp/cli` | `stellar-wa` CLI (`agents connect`, `agents disconnect`, `agents status`, `mcp --stdio`) |
 | `apps/web` | `@stellar-whatsapp/web` | Next.js 16 Desk UI on `@opennextjs/cloudflare`, Yellow Tray approvals, Connect Hub, and non-framed `/approve/:intentId` sheet |
+| `apps/wallet-approval` | `@stellar-whatsapp/wallet-approval` | Isolated non-framed Cloudflare Worker serving WebAuthn passkey approval ceremonies and timelocked recovery |
+| `apps/fx` | `@stellar-whatsapp/fx` | Hono v5 Cloudflare Worker for Circle StableFX quotes and execution on Arc `5042002`/`5042` |
+| `apps/ramp` | `@stellar-whatsapp/ramp` | Hono v5 Cloudflare Worker for Pasillo Ecuador off-ramp (Didit KYC + Circle Mint + Produbanco/Banco Pichincha) |
 | `apps/api` | `@stellar-whatsapp/api` | Hono v5 Cloudflare Worker for WhatsApp webhooks, approvals, chat, and signed internal Code Mode dispatch |
-| `apps/mcp` | `@stellar-whatsapp/mcp` | Hono v5 Cloudflare Worker for the WhatsApp-only 4-tool Code Mode MCP gateway with RFC 9728 metadata and `API` Service Binding |
+| `apps/mcp` | `@stellar-whatsapp/mcp` | Hono v5 Cloudflare Worker for the WhatsApp-only 4-tool Code Mode MCP gateway (`whatsapp`, `wallet`, `approvals`, `memory`, `session`) |
 | `apps/memory` | `@stellar-whatsapp/memory` | Prebuilt Rust/WASM (`#![forbid(unsafe_code)]`) and Cloudflare Durable Object SQLite memory brain |
+| `docs/security/` & `docs/architecture/` | Security & Architecture Docs | Comparative audit of 17 wallet repos (`WALLET-COMPARISON.md`), `THREAT-MODEL.md`, `CUSTODY-MODEL.md`, `RECOVERY.md`, `MULTICHAIN-WALLETS.md`, and Autarky Node 2 Raven handoff |
 | `crates/worker-wasm-kit` | `worker-wasm-kit` | Zeroizing linear-memory WASM slab, RFC 8439 ChaCha20 CSPRNG, and constant-time HMAC auth |
 | `scripts/` | Tooling | `harness-gate.ts`, `hono-agent.ts`, and `scaffold-app.ts` |
 
