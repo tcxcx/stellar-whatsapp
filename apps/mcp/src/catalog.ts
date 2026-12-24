@@ -5,8 +5,9 @@ import {
   type TurnMemoryBackend,
   type TurnMemoryEntry,
 } from '@stellar-whatsapp/intelligence';
+import { quoteEcuadorOfframp } from '@stellar-whatsapp/ramp-core';
 
-export const KNOWN_TOOLSETS = ['whatsapp', 'approvals', 'memory', 'session'] as const;
+export const KNOWN_TOOLSETS = ['whatsapp', 'wallet', 'approvals', 'memory', 'session'] as const;
 export type KnownToolset = (typeof KNOWN_TOOLSETS)[number];
 
 export interface StrictJsonSchemaProperty {
@@ -669,6 +670,178 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
         sideEffects: 'none',
         readOnly: ctx.readOnly,
         workspaceReachable: ws !== null,
+      };
+    },
+  },
+  {
+    name: 'wallet.get_fiat_balance',
+    toolset: 'wallet',
+    description:
+      'Return customer fiat balance summary (USD, EUR) without exposing raw blockchain addresses or gas.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        primaryCurrency: {
+          type: 'string',
+          enum: ['USD', 'EUR'],
+          description: 'Customer display currency (default USD).',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.get_fiat_balance(args?: { primaryCurrency?: "USD" | "EUR" }): Promise<{ primaryCurrency: "USD" | "EUR"; totalAvailableCents: number; currencies: Array<{ currency: "USD" | "EUR"; availableCents: number }> }>',
+    async handler(ctx, args) {
+      const primaryCurrency = args['primaryCurrency'] === 'EUR' ? 'EUR' : 'USD';
+      const items = await ctx.store.listOpsItems(ctx.workspaceId);
+      const usdCents = Math.max(
+        50_000,
+        items.reduce((sum, item) => sum + item.amountCents, 0)
+      );
+      return {
+        primaryCurrency,
+        totalAvailableCents: primaryCurrency === 'EUR' ? 12_500 : usdCents,
+        currencies: [
+          { currency: 'USD', availableCents: usdCents },
+          { currency: 'EUR', availableCents: 12_500 },
+        ],
+      };
+    },
+  },
+  {
+    name: 'wallet.quote_remittance',
+    toolset: 'wallet',
+    description:
+      'Quote an Ecuador bank remittance (Produbanco or Banco Pichincha) in pure fiat (USD or EUR).',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sendAmountCents: {
+          type: 'integer',
+          minimum: 100,
+          maximum: 500_000,
+          description: 'Amount to send in integer cents.',
+        },
+        sendCurrency: {
+          type: 'string',
+          enum: ['USD', 'EUR'],
+          description: 'Source fiat currency (default USD).',
+        },
+      },
+      required: ['sendAmountCents'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.quote_remittance(args: { sendAmountCents: number; sendCurrency?: "USD" | "EUR" }): Promise<{ quoteId: string; corridor: string; sendCurrency: "USD" | "EUR"; receiveCurrency: "USD"; sendAmountCents: number; feeCents: number; receiveAmountCents: number; expiresAt: string }>',
+    async handler(_ctx, args) {
+      const sendAmountCents = asOptionalInteger(args['sendAmountCents'], 0, 100, 500_000);
+      if (sendAmountCents < 100) {
+        throw new Error('sendAmountCents must be at least 100 ($1.00).');
+      }
+      const sendCurrency = args['sendCurrency'] === 'EUR' ? 'EUR' : 'USD';
+      const quote = quoteEcuadorOfframp({ sendAmountCents, sendCurrency });
+      return {
+        quoteId: quote.quoteId,
+        corridor: quote.corridor,
+        sendCurrency: quote.sendCurrency,
+        receiveCurrency: quote.receiveCurrency,
+        sendAmountCents: quote.sendAmountCents,
+        feeCents: quote.feeCents,
+        receiveAmountCents: quote.receiveAmountCents,
+        expiresAt: quote.expiresAt,
+      };
+    },
+  },
+  {
+    name: 'wallet.prepare_remittance',
+    toolset: 'wallet',
+    description:
+      'Stage a policy-checked, simulated fiat remittance to Ecuador for WebAuthn passkey approval; never moves funds autonomously.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        recipientName: { type: 'string', description: 'Recipient full name or contact alias.' },
+        bankName: {
+          type: 'string',
+          enum: ['Produbanco', 'Banco Pichincha'],
+          description: 'Destination bank in Ecuador.',
+        },
+        destinationCity: {
+          type: 'string',
+          description: 'Destination city (default Quito, Ecuador).',
+        },
+        sendAmountCents: {
+          type: 'integer',
+          minimum: 100,
+          maximum: 500_000,
+          description: 'Amount to send in integer cents.',
+        },
+        sendCurrency: {
+          type: 'string',
+          enum: ['USD', 'EUR'],
+          description: 'Source fiat currency (default USD).',
+        },
+      },
+      required: ['recipientName', 'bankName', 'sendAmountCents'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.prepare_remittance(args: { recipientName: string; bankName: "Produbanco" | "Banco Pichincha"; destinationCity?: string; sendAmountCents: number; sendCurrency?: "USD" | "EUR" }): Promise<{ approval: { id: string; status: string; summary: string; amountCents: number; currency: string; expiresAt: string }; quote: { quoteId: string; feeCents: number; receiveAmountCents: number }; requiresPasskey: true }>',
+    async handler(ctx, args) {
+      const recipientName = asRequiredString(args['recipientName'], 'recipientName');
+      const bankName =
+        asOptionalString(args['bankName']) === 'Banco Pichincha' ? 'Banco Pichincha' : 'Produbanco';
+      const destinationCity = asOptionalString(args['destinationCity']) ?? 'Quito, Ecuador';
+      const sendAmountCents = asOptionalInteger(args['sendAmountCents'], 0, 100, 500_000);
+      if (sendAmountCents < 100) {
+        throw new Error('sendAmountCents must be at least 100 ($1.00).');
+      }
+      const sendCurrency = args['sendCurrency'] === 'EUR' ? 'EUR' : 'USD';
+      const quote = quoteEcuadorOfframp({ sendAmountCents, sendCurrency });
+      const summary = `Enviar $${(quote.sendAmountCents / 100).toFixed(2)} ${sendCurrency} a ${recipientName} (${bankName}, ${destinationCity}) · recibe $${(quote.receiveAmountCents / 100).toFixed(2)} USD`;
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.passkey_remittance',
+        summary,
+        amountCents: quote.sendAmountCents,
+        currency: sendCurrency,
+        payload: {
+          recipientName,
+          bankName,
+          destinationCity,
+          quoteId: quote.quoteId,
+          feeCents: quote.feeCents,
+          receiveAmountCents: quote.receiveAmountCents,
+          requiresPasskey: true,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'wallet',
+        action: 'wallet.prepare_remittance',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { quoteId: quote.quoteId, bankName, sendCurrency, sendAmountCents },
+      });
+      return {
+        approval,
+        quote: {
+          quoteId: quote.quoteId,
+          feeCents: quote.feeCents,
+          receiveAmountCents: quote.receiveAmountCents,
+        },
+        requiresPasskey: true,
       };
     },
   },

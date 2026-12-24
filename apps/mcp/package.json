@@ -21,6 +21,7 @@
     "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/harness": "workspace:*",
     "@stellar-whatsapp/intelligence": "workspace:*",
+    "@stellar-whatsapp/ramp-core": "workspace:*",
     "hono": "^5.0.0",
     "zod": "^4.0.0"
   },

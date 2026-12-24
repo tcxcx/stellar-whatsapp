@@ -1,0 +1,21 @@
+{
+  "name": "@stellar-whatsapp/wallet-stellar",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test src/"
+  },
+  "dependencies": {
+    "@stellar-whatsapp/wallet-core": "workspace:*",
+    "@stellar-whatsapp/wallet-policy": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.3"
+  }
+}

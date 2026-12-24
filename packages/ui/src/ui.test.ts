@@ -28,7 +28,7 @@ describe('@stellar-whatsapp/ui catalog', () => {
       'windsurf',
     ]);
     expect(CHANNEL_TARGETS.map((item) => item.id)).toEqual(['whatsapp']);
-    expect(AVAILABLE_TOOLSETS).toEqual(['whatsapp', 'approvals', 'memory', 'session']);
+    expect(AVAILABLE_TOOLSETS).toEqual(['whatsapp', 'wallet', 'approvals', 'memory', 'session']);
     expect(isChannelConnectorId('whatsapp')).toBe(true);
     expect(isChannelConnectorId('slack')).toBe(false);
     expect(isChannelConnectorId('telegram')).toBe(false);

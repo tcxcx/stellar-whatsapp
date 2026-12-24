@@ -1,0 +1,22 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "stellar-whatsapp-ramp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+  },
+  "vars": {
+    "ENVIRONMENT": "development",
+    "CIRCLE_MINT_API_URL": "https://api-sandbox.circle.com",
+    "CIRCLE_MINT_MOCK": "true",
+    "BANK_MOCK": "true",
+    "DIDIT_MOCK": "true",
+    "STABLEFX_MOCK": "true",
+  },
+  // Optional Cloudflare Service Binding to stellar-whatsapp-fx:
+  // "services": [
+  //   { "binding": "FX", "service": "stellar-whatsapp-fx" }
+  // ]
+}

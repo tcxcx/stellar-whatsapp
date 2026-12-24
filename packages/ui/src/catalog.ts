@@ -4,7 +4,7 @@ export type ConnectorCategory = 'mcp-client' | 'channel';
 export type ConnectorTransport = 'streamable-http' | 'oauth-mcp' | 'webhook';
 
 export const DEFAULT_MCP_SERVER_NAME = 'stellar-whatsapp';
-export const AVAILABLE_TOOLSETS = ['whatsapp', 'approvals', 'memory', 'session'] as const;
+export const AVAILABLE_TOOLSETS = ['whatsapp', 'wallet', 'approvals', 'memory', 'session'] as const;
 export type ToolsetName = (typeof AVAILABLE_TOOLSETS)[number];
 
 export interface McpConnectionOptions {

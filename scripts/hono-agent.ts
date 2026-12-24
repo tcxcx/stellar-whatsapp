@@ -1,8 +1,11 @@
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { createApiApp } from '../apps/api/src/app';
+import { createFxApp } from '../apps/fx/src/app';
 import { createMcpApp } from '../apps/mcp/src/app';
+import { createRampApp } from '../apps/ramp/src/app';
+import { createWalletApprovalApp } from '../apps/wallet-approval/src/app';
 
-type ServiceId = 'api' | 'mcp';
+type ServiceId = 'api' | 'mcp' | 'fx' | 'ramp' | 'approval';
 
 interface ServiceDescriptor {
   readonly id: ServiceId;
@@ -39,6 +42,34 @@ const SERVICES: Record<ServiceId, ServiceDescriptor> = {
       const store = createMemoryHarnessStore();
       await store.seedDemoWorkspace();
       return createMcpApp({ store });
+    },
+  },
+  fx: {
+    id: 'fx',
+    description: 'Hono v5 Circle StableFX Arc sandbox/mainnet worker (@stellar-whatsapp/fx)',
+    async createApp() {
+      return createFxApp({ mock: true, chainId: 5042002 });
+    },
+  },
+  ramp: {
+    id: 'ramp',
+    description:
+      'Hono v5 Pasillo Ecuador off-ramp (Circle Mint + Produbanco/Pichincha + Didit KYC)',
+    async createApp() {
+      return createRampApp({
+        mockCircleMint: true,
+        mockBank: true,
+        mockDidit: true,
+        mockStableFx: true,
+      });
+    },
+  },
+  approval: {
+    id: 'approval',
+    description:
+      'Hono v5 isolated non-framed WebAuthn passkey approval worker (@stellar-whatsapp/wallet-approval)',
+    async createApp() {
+      return createWalletApprovalApp();
     },
   },
 };
@@ -301,11 +332,101 @@ const MCP_SMOKE_PROBES: readonly SmokeProbe[] = [
   },
 ];
 
+const FX_SMOKE_PROBES: readonly SmokeProbe[] = [
+  {
+    name: 'GET /health returns Arc Testnet 5042002 StableFX status',
+    async run(fetchFn) {
+      const res = await fetchFn(new Request('http://localhost/health'));
+      const body = (await res.json()) as { ok?: boolean; chainId?: number };
+      return {
+        ok: res.status === 200 && body.ok === true && body.chainId === 5042002,
+        detail: `status=${res.status} chainId=${body.chainId ?? 0}`,
+      };
+    },
+  },
+  {
+    name: 'POST /v1/fx/quote quotes EURC -> USDC on Arc Testnet',
+    async run(fetchFn) {
+      const res = await fetchFn(
+        new Request('http://localhost/v1/fx/quote', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ fromAsset: 'EURC', toAsset: 'USDC', fromAmount: '200.00' }),
+        })
+      );
+      const body = (await res.json()) as { ok?: boolean; quote?: { quoteId?: string } };
+      return {
+        ok: res.status === 200 && body.ok === true && Boolean(body.quote?.quoteId),
+        detail: `status=${res.status} quoteId=${body.quote?.quoteId ?? 'none'}`,
+      };
+    },
+  },
+];
+
+const RAMP_SMOKE_PROBES: readonly SmokeProbe[] = [
+  {
+    name: 'GET /health returns Ecuador bank corridors (Produbanco, Pichincha)',
+    async run(fetchFn) {
+      const res = await fetchFn(new Request('http://localhost/health'));
+      const body = (await res.json()) as { ok?: boolean; banks?: string[] };
+      return {
+        ok: res.status === 200 && body.ok === true && (body.banks?.length ?? 0) === 2,
+        detail: `status=${res.status} banks=${(body.banks ?? []).join(',')}`,
+      };
+    },
+  },
+  {
+    name: 'POST /v1/ramp/quote quotes $200 USD -> $199.20 USD to Ecuador',
+    async run(fetchFn) {
+      const res = await fetchFn(
+        new Request('http://localhost/v1/ramp/quote', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sendAmountCents: 20_000, sendCurrency: 'USD' }),
+        })
+      );
+      const body = (await res.json()) as {
+        ok?: boolean;
+        quote?: { feeCents?: number; receiveAmountCents?: number };
+      };
+      return {
+        ok:
+          res.status === 200 &&
+          body.ok === true &&
+          body.quote?.feeCents === 80 &&
+          body.quote?.receiveAmountCents === 19_920,
+        detail: `status=${res.status} fee=${body.quote?.feeCents} recv=${body.quote?.receiveAmountCents}`,
+      };
+    },
+  },
+];
+
+const APPROVAL_SMOKE_PROBES: readonly SmokeProbe[] = [
+  {
+    name: 'GET /health returns passkey-required status and frame-ancestors none headers',
+    async run(fetchFn) {
+      const res = await fetchFn(new Request('http://localhost/health'));
+      const body = (await res.json()) as { ok?: boolean; passkeyRequired?: boolean };
+      const csp = res.headers.get('content-security-policy') ?? '';
+      const xfo = res.headers.get('x-frame-options') ?? '';
+      return {
+        ok:
+          res.status === 200 &&
+          body.ok === true &&
+          body.passkeyRequired === true &&
+          xfo === 'DENY' &&
+          csp.includes("frame-ancestors 'none'"),
+        detail: `status=${res.status} xfo=${xfo}`,
+      };
+    },
+  },
+];
+
 function resolveService(raw: string | undefined): ServiceDescriptor {
-  if (raw === 'api' || raw === 'mcp') {
+  if (raw === 'api' || raw === 'mcp' || raw === 'fx' || raw === 'ramp' || raw === 'approval') {
     return SERVICES[raw];
   }
-  console.error(`Unknown service "${raw ?? ''}". Available services: api, mcp`);
+  console.error(`Unknown service "${raw ?? ''}". Available services: api, mcp, fx, ramp, approval`);
   process.exit(1);
 }
 
@@ -328,7 +449,16 @@ function getUniqueRoutes(
 
 async function runSmokeSuite(service: ServiceDescriptor): Promise<boolean> {
   const app = await service.createApp();
-  const probes = service.id === 'api' ? API_SMOKE_PROBES : MCP_SMOKE_PROBES;
+  const probes =
+    service.id === 'api'
+      ? API_SMOKE_PROBES
+      : service.id === 'mcp'
+        ? MCP_SMOKE_PROBES
+        : service.id === 'fx'
+          ? FX_SMOKE_PROBES
+          : service.id === 'ramp'
+            ? RAMP_SMOKE_PROBES
+            : APPROVAL_SMOKE_PROBES;
 
   console.log(`\nZero-server Hono smoke (${service.id} · ${probes.length} probes)\n`);
   const outcomes = await Promise.all(
