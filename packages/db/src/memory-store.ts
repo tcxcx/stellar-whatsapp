@@ -10,6 +10,7 @@ import {
   type AuditEventRecord,
   type ChannelIdentityRecord,
   type ChannelOtpRecord,
+  type CustomerComplianceRecord,
   type CustomerWalletRecord,
   DEMO_USER_EMAIL,
   DEMO_USER_ID,
@@ -47,6 +48,14 @@ function cloneFxConversion(record: FxConversionStoreRecord): FxConversionStoreRe
   return {
     ...record,
     payload: cloneRecord(record.payload),
+  };
+}
+
+function cloneCustomerCompliance(record: CustomerComplianceRecord): CustomerComplianceRecord {
+  return {
+    ...record,
+    lastTransactionRules: cloneRecordArray(record.lastTransactionRules),
+    walletAlerts: cloneRecordArray(record.walletAlerts),
   };
 }
 
@@ -91,6 +100,7 @@ export function createMemoryHarnessStore(): HarnessStore {
   const walletApprovalSessions = new Map<string, WalletApprovalSessionRecord>();
   const fxConversions = new Map<string, FxConversionStoreRecord>();
   const fxConversionIdByIdempotencyKey = new Map<string, string>();
+  const customerComplianceRecords = new Map<string, CustomerComplianceRecord>();
 
   const store: HarnessStore = {
     async seedDemoWorkspace() {
@@ -630,6 +640,40 @@ export function createMemoryHarnessStore(): HarnessStore {
       return sortFxConversionsDesc([...fxConversions.values()])
         .slice(0, limit)
         .map(cloneFxConversion);
+    },
+
+    async upsertCustomerCompliance(input) {
+      const existing = customerComplianceRecords.get(input.customerId);
+      const now = new Date().toISOString();
+      const record: CustomerComplianceRecord = {
+        customerId: input.customerId,
+        diditSessionId: input.diditSessionId ?? existing?.diditSessionId ?? null,
+        kycStatus: input.kycStatus ?? existing?.kycStatus ?? 'not_started',
+        fullName: input.fullName ?? existing?.fullName ?? null,
+        documentNumber: input.documentNumber ?? existing?.documentNumber ?? null,
+        countryCode: input.countryCode ?? existing?.countryCode ?? null,
+        lastTransactionId: input.lastTransactionId ?? existing?.lastTransactionId ?? null,
+        lastTransactionStatus:
+          input.lastTransactionStatus ?? existing?.lastTransactionStatus ?? null,
+        lastTransactionScore: input.lastTransactionScore ?? existing?.lastTransactionScore ?? null,
+        lastTransactionRules:
+          input.lastTransactionRules !== undefined
+            ? cloneRecordArray(input.lastTransactionRules)
+            : cloneRecordArray(existing?.lastTransactionRules ?? []),
+        walletAlerts:
+          input.walletAlerts !== undefined
+            ? cloneRecordArray(input.walletAlerts)
+            : cloneRecordArray(existing?.walletAlerts ?? []),
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      customerComplianceRecords.set(record.customerId, record);
+      return cloneCustomerCompliance(record);
+    },
+
+    async getCustomerCompliance(customerId) {
+      const existing = customerComplianceRecords.get(customerId);
+      return existing ? cloneCustomerCompliance(existing) : null;
     },
   };
 

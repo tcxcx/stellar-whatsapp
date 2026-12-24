@@ -1,8 +1,9 @@
 import { Database } from 'bun:sqlite';
-import { and, desc, eq, gte, isNull } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
 import {
   safeJsonParse,
+  toCustomerComplianceRecord,
   toCustomerWalletRecord,
   toFxConversionStoreRecord,
   toWalletApprovalSessionRecord,
@@ -13,6 +14,7 @@ import {
   auditEvents,
   channelIdentities,
   channelOtps,
+  customerCompliance,
   customerWallets,
   fxConversions,
   opsItems,
@@ -880,6 +882,64 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
         .limit(limit)
         .all();
       return rows.map(toFxConversionStoreRecord);
+    },
+
+    async upsertCustomerCompliance(input) {
+      const now = new Date().toISOString();
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const updateSet: Record<string, unknown> = {
+        diditSessionId: sql`COALESCE(excluded.didit_session_id, ${customerCompliance.diditSessionId})`,
+        fullName: sql`COALESCE(excluded.full_name, ${customerCompliance.fullName})`,
+        documentNumber: sql`COALESCE(excluded.document_number, ${customerCompliance.documentNumber})`,
+        countryCode: sql`COALESCE(excluded.country_code, ${customerCompliance.countryCode})`,
+        lastTransactionId: sql`COALESCE(excluded.last_transaction_id, ${customerCompliance.lastTransactionId})`,
+        lastTransactionStatus: sql`COALESCE(excluded.last_transaction_status, ${customerCompliance.lastTransactionStatus})`,
+        lastTransactionScore: sql`COALESCE(excluded.last_transaction_score, ${customerCompliance.lastTransactionScore})`,
+        updatedAt,
+      };
+      if (input.kycStatus !== undefined) {
+        updateSet.kycStatus = input.kycStatus;
+      }
+      if (input.lastTransactionRules !== undefined) {
+        updateSet.lastTransactionRulesJson = JSON.stringify(input.lastTransactionRules);
+      }
+      if (input.walletAlerts !== undefined) {
+        updateSet.walletAlertsJson = JSON.stringify(input.walletAlerts);
+      }
+      const row = db
+        .insert(customerCompliance)
+        .values({
+          customerId: input.customerId,
+          diditSessionId: input.diditSessionId ?? null,
+          kycStatus: input.kycStatus ?? 'not_started',
+          fullName: input.fullName ?? null,
+          documentNumber: input.documentNumber ?? null,
+          countryCode: input.countryCode ?? null,
+          lastTransactionId: input.lastTransactionId ?? null,
+          lastTransactionStatus: input.lastTransactionStatus ?? null,
+          lastTransactionScore: input.lastTransactionScore ?? null,
+          lastTransactionRulesJson: JSON.stringify(input.lastTransactionRules ?? []),
+          walletAlertsJson: JSON.stringify(input.walletAlerts ?? []),
+          createdAt,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: customerCompliance.customerId,
+          set: updateSet,
+        })
+        .returning()
+        .get();
+      return toCustomerComplianceRecord(row);
+    },
+
+    async getCustomerCompliance(customerId) {
+      const row = db
+        .select()
+        .from(customerCompliance)
+        .where(eq(customerCompliance.customerId, customerId))
+        .get();
+      return row ? toCustomerComplianceRecord(row) : null;
     },
   };
 

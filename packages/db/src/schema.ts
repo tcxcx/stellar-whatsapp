@@ -201,6 +201,29 @@ export const fxConversions = sqliteTable(
   ]
 );
 
+export const customerCompliance = sqliteTable(
+  'customer_compliance',
+  {
+    customerId: text('customer_id').primaryKey(),
+    diditSessionId: text('didit_session_id'),
+    kycStatus: text('kyc_status').notNull().default('not_started'),
+    fullName: text('full_name'),
+    documentNumber: text('document_number'),
+    countryCode: text('country_code'),
+    lastTransactionId: text('last_transaction_id'),
+    lastTransactionStatus: text('last_transaction_status'),
+    lastTransactionScore: integer('last_transaction_score'),
+    lastTransactionRulesJson: text('last_transaction_rules_json').notNull().default('[]'),
+    walletAlertsJson: text('wallet_alerts_json').notNull().default('[]'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_customer_compliance_didit_session').on(table.diditSessionId),
+    index('idx_customer_compliance_kyc_status').on(table.kycStatus),
+  ]
+);
+
 export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -353,4 +376,21 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_customer ON wallet_approval_sessions (customer_id, created_at DESC);`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_approval ON wallet_approval_sessions (approval_id);`,
   `CREATE INDEX IF NOT EXISTS idx_fx_conversions_updated ON fx_conversions (updated_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS customer_compliance (
+    customer_id TEXT PRIMARY KEY,
+    didit_session_id TEXT,
+    kyc_status TEXT NOT NULL DEFAULT 'not_started',
+    full_name TEXT,
+    document_number TEXT,
+    country_code TEXT,
+    last_transaction_id TEXT,
+    last_transaction_status TEXT,
+    last_transaction_score INTEGER,
+    last_transaction_rules_json TEXT NOT NULL DEFAULT '[]',
+    wallet_alerts_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_customer_compliance_didit_session ON customer_compliance (didit_session_id);`,
+  `CREATE INDEX IF NOT EXISTS idx_customer_compliance_kyc_status ON customer_compliance (kyc_status);`,
 ];

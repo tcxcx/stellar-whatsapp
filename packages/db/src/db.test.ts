@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   createD1HarnessStore,
   createMemoryHarnessStore,
+  type CustomerComplianceRecord,
   type CustomerWalletRecord,
   type D1DatabaseLike,
   ensureD1Schema,
@@ -599,5 +600,155 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
         store.close?.();
       }
     });
+
+    test(`${label}: persists customer compliance with idempotent partial upserts and preserves non-null fields`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getCustomerCompliance('cust_missing')).toBeNull();
+
+        const t1 = '2026-12-24T22:00:00.000Z';
+        const initial: CustomerComplianceRecord = await store.upsertCustomerCompliance({
+          customerId: 'cust_ana',
+          diditSessionId: 'sess_didit_001',
+          kycStatus: 'in_progress',
+          createdAt: t1,
+          updatedAt: t1,
+        });
+        expect(initial).toEqual({
+          customerId: 'cust_ana',
+          diditSessionId: 'sess_didit_001',
+          kycStatus: 'in_progress',
+          fullName: null,
+          documentNumber: null,
+          countryCode: null,
+          lastTransactionId: null,
+          lastTransactionStatus: null,
+          lastTransactionScore: null,
+          lastTransactionRules: [],
+          walletAlerts: [],
+          createdAt: t1,
+          updatedAt: t1,
+        });
+        expect(await store.getCustomerCompliance('cust_ana')).toEqual(initial);
+
+        const t2 = '2026-12-24T22:05:00.000Z';
+        const kycApproved = await store.upsertCustomerCompliance({
+          customerId: 'cust_ana',
+          kycStatus: 'approved',
+          fullName: 'Ana Lucia Paredes',
+          documentNumber: '1719843210',
+          countryCode: 'EC',
+          createdAt: '2099-01-01T00:00:00.000Z',
+          updatedAt: t2,
+        });
+        expect(kycApproved.createdAt).toBe(t1);
+        expect(kycApproved.updatedAt).toBe(t2);
+        expect(kycApproved.diditSessionId).toBe('sess_didit_001');
+        expect(kycApproved.kycStatus).toBe('approved');
+        expect(kycApproved.fullName).toBe('Ana Lucia Paredes');
+        expect(kycApproved.documentNumber).toBe('1719843210');
+        expect(kycApproved.countryCode).toBe('EC');
+
+        const t3 = '2026-12-24T22:10:00.000Z';
+        const txScreened = await store.upsertCustomerCompliance({
+          customerId: 'cust_ana',
+          lastTransactionId: 'tx_pasillo_100',
+          lastTransactionStatus: 'IN_REVIEW',
+          lastTransactionScore: 55,
+          lastTransactionRules: [
+            { ruleId: 'rule_vel_1', ruleName: 'Velocity Threshold', matched: true },
+          ],
+          updatedAt: t3,
+        });
+        expect(txScreened.createdAt).toBe(t1);
+        expect(txScreened.updatedAt).toBe(t3);
+        expect(txScreened.diditSessionId).toBe('sess_didit_001');
+        expect(txScreened.kycStatus).toBe('approved');
+        expect(txScreened.fullName).toBe('Ana Lucia Paredes');
+        expect(txScreened.documentNumber).toBe('1719843210');
+        expect(txScreened.countryCode).toBe('EC');
+        expect(txScreened.lastTransactionId).toBe('tx_pasillo_100');
+        expect(txScreened.lastTransactionStatus).toBe('IN_REVIEW');
+        expect(txScreened.lastTransactionScore).toBe(55);
+        expect(txScreened.lastTransactionRules).toEqual([
+          { ruleId: 'rule_vel_1', ruleName: 'Velocity Threshold', matched: true },
+        ]);
+        expect(txScreened.walletAlerts).toEqual([]);
+
+        const t4 = '2026-12-24T22:15:00.000Z';
+        const alertRecorded = await store.upsertCustomerCompliance({
+          customerId: 'cust_ana',
+          fullName: null,
+          walletAlerts: [{ alertId: 'alert_001', severity: 'HIGH', walletAddress: '0xdeadbeef' }],
+          updatedAt: t4,
+        });
+        expect(alertRecorded.fullName).toBe('Ana Lucia Paredes');
+        expect(alertRecorded.lastTransactionId).toBe('tx_pasillo_100');
+        expect(alertRecorded.lastTransactionRules).toEqual([
+          { ruleId: 'rule_vel_1', ruleName: 'Velocity Threshold', matched: true },
+        ]);
+        expect(alertRecorded.walletAlerts).toEqual([
+          { alertId: 'alert_001', severity: 'HIGH', walletAddress: '0xdeadbeef' },
+        ]);
+
+        const t5 = '2026-12-24T22:20:00.000Z';
+        const cleanTx = await store.upsertCustomerCompliance({
+          customerId: 'cust_ana',
+          lastTransactionId: 'tx_pasillo_101',
+          lastTransactionStatus: 'APPROVED',
+          lastTransactionScore: 0,
+          lastTransactionRules: [],
+          updatedAt: t5,
+        });
+        expect(cleanTx.lastTransactionScore).toBe(0);
+        expect(cleanTx.lastTransactionRules).toEqual([]);
+        expect(cleanTx.walletAlerts).toEqual([
+          { alertId: 'alert_001', severity: 'HIGH', walletAddress: '0xdeadbeef' },
+        ]);
+
+        const idempotentReplay = await store.upsertCustomerCompliance({
+          customerId: 'cust_ana',
+          lastTransactionId: 'tx_pasillo_101',
+          lastTransactionStatus: 'APPROVED',
+          lastTransactionScore: 0,
+          lastTransactionRules: [],
+          updatedAt: t5,
+        });
+        expect(idempotentReplay).toEqual(cleanTx);
+        expect(await store.getCustomerCompliance('cust_ana')).toEqual(cleanTx);
+      } finally {
+        store.close?.();
+      }
+    });
   }
+
+  test('0003_didit_compliance.sql migration applies cleanly to SQLite', async () => {
+    const migrationSql = await Bun.file(
+      new URL('../migrations/0003_didit_compliance.sql', import.meta.url)
+    ).text();
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(migrationSql);
+      const columns = sqlite.query('PRAGMA table_info(customer_compliance)').all() as Array<{
+        name: string;
+      }>;
+      expect(columns.map((c) => c.name)).toEqual([
+        'customer_id',
+        'didit_session_id',
+        'kyc_status',
+        'full_name',
+        'document_number',
+        'country_code',
+        'last_transaction_id',
+        'last_transaction_status',
+        'last_transaction_score',
+        'last_transaction_rules_json',
+        'wallet_alerts_json',
+        'created_at',
+        'updated_at',
+      ]);
+    } finally {
+      sqlite.close();
+    }
+  });
 });

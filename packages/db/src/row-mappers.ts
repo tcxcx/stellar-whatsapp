@@ -1,5 +1,11 @@
-import type { customerWallets, fxConversions, walletApprovalSessions } from './schema';
 import type {
+  customerCompliance,
+  customerWallets,
+  fxConversions,
+  walletApprovalSessions,
+} from './schema';
+import type {
+  CustomerComplianceRecord,
   CustomerWalletRecord,
   FxConversionStoreRecord,
   WalletApprovalSessionRecord,
@@ -121,5 +127,25 @@ export function toFxConversionStoreRecord(
     payload: safeJsonParse(row.payloadJson),
     updatedAt: row.updatedAt,
     createdAt: row.createdAt,
+  };
+}
+
+export function toCustomerComplianceRecord(
+  row: typeof customerCompliance.$inferSelect
+): CustomerComplianceRecord {
+  return {
+    customerId: row.customerId,
+    diditSessionId: row.diditSessionId,
+    kycStatus: row.kycStatus,
+    fullName: row.fullName,
+    documentNumber: row.documentNumber,
+    countryCode: row.countryCode,
+    lastTransactionId: row.lastTransactionId,
+    lastTransactionStatus: row.lastTransactionStatus,
+    lastTransactionScore: row.lastTransactionScore,
+    lastTransactionRules: safeJsonParseRecordArray(row.lastTransactionRulesJson),
+    walletAlerts: safeJsonParseRecordArray(row.walletAlertsJson),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   };
 }

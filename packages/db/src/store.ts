@@ -159,6 +159,38 @@ export interface FxConversionStoreRecord {
   readonly createdAt: string;
 }
 
+export interface CustomerComplianceRecord {
+  readonly customerId: string;
+  readonly diditSessionId: string | null;
+  readonly kycStatus: string;
+  readonly fullName: string | null;
+  readonly documentNumber: string | null;
+  readonly countryCode: string | null;
+  readonly lastTransactionId: string | null;
+  readonly lastTransactionStatus: string | null;
+  readonly lastTransactionScore: number | null;
+  readonly lastTransactionRules: ReadonlyArray<Record<string, unknown>>;
+  readonly walletAlerts: ReadonlyArray<Record<string, unknown>>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface UpsertCustomerComplianceInput {
+  readonly customerId: string;
+  readonly diditSessionId?: string | null;
+  readonly kycStatus?: string;
+  readonly fullName?: string | null;
+  readonly documentNumber?: string | null;
+  readonly countryCode?: string | null;
+  readonly lastTransactionId?: string | null;
+  readonly lastTransactionStatus?: string | null;
+  readonly lastTransactionScore?: number | null;
+  readonly lastTransactionRules?: ReadonlyArray<Record<string, unknown>>;
+  readonly walletAlerts?: ReadonlyArray<Record<string, unknown>>;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
 export type UpsertCustomerWalletInput = Omit<CustomerWalletRecord, 'createdAt' | 'updatedAt'> & {
   readonly createdAt?: string;
   readonly updatedAt?: string;
@@ -310,6 +342,8 @@ export interface HarnessStore {
   getFxConversion(conversionId: string): Promise<FxConversionStoreRecord | null>;
   getFxConversionByIdempotencyKey(idempotencyKey: string): Promise<FxConversionStoreRecord | null>;
   listFxConversions(limit?: number): Promise<FxConversionStoreRecord[]>;
+  upsertCustomerCompliance(input: UpsertCustomerComplianceInput): Promise<CustomerComplianceRecord>;
+  getCustomerCompliance(customerId: string): Promise<CustomerComplianceRecord | null>;
 }
 
 export const DEMO_WORKSPACE_ID = 'ws_demo_stellar';
