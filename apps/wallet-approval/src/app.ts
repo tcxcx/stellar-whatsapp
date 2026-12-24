@@ -157,7 +157,348 @@ function escapeHtml(text: string): string {
 }
 
 function formatCents(cents: number, currency: string): string {
-  return `$${(cents / 100).toFixed(2)} ${currency}`;
+  const symbol = currency === 'EUR' ? '€' : '$';
+  return `${symbol}${(cents / 100).toFixed(2)} ${currency}`;
+}
+
+const CRYPTO_JARGON_RE =
+  /\b(usdc|eurc|xlm|soroban|evm|gas|wei|gwei|cctp|passkey_hash|0x[a-f0-9]{16,}|G[A-Z2-7]{55}|C[A-Z2-7]{55})\b/i;
+
+export function assertFiatCustomerCopy(text: string): void {
+  if (CRYPTO_JARGON_RE.test(text)) {
+    throw new Error(
+      `Customer-facing approval copy leaked blockchain jargon or raw address: "${text.slice(0, 120)}"`
+    );
+  }
+}
+
+function extractVisibleHtmlText(html: string): string {
+  return html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function safeJsonForInlineScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function extractSorobanAuthDigestChallenge(unsignedPayload: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(unsignedPayload);
+    if (typeof parsed !== 'object' || parsed === null) return undefined;
+    const scheme = 'scheme' in parsed ? parsed.scheme : undefined;
+    const authDigestHex = 'authDigestHex' in parsed ? parsed.authDigestHex : undefined;
+    if (scheme !== 'preimage-v1' || typeof authDigestHex !== 'string') return undefined;
+    if (!/^[0-9a-fA-F]{64}$/.test(authDigestHex)) return undefined;
+    const digestBytes = new Uint8Array(32);
+    for (let i = 0; i < 32; i += 1) {
+      digestBytes[i] = Number.parseInt(authDigestHex.slice(i * 2, i * 2 + 2), 16);
+    }
+    return bytesToBase64Url(digestBytes);
+  } catch {
+    return undefined;
+  }
+}
+
+function renderApprovalPageHtml(session: StoredApprovalSession): string {
+  const receiveCents = Math.max(
+    0,
+    session.prepared.intent.displayAmountCents - session.prepared.intent.displayFeeCents
+  );
+  const currency = session.prepared.intent.displayCurrency;
+  const sendFormatted = formatCents(session.prepared.intent.displayAmountCents, currency);
+  const feeFormatted = formatCents(session.prepared.intent.displayFeeCents, currency);
+  const receiveFormatted = formatCents(receiveCents, 'USD');
+  const destinationLabel = `${session.bankDisplayName} · ${session.destinationCity}`;
+  const intentIdJson = safeJsonForInlineScript(session.intentId);
+
+  const html = `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pasillo · Confirmar envío</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background:#F5F5F2; color:#171717; margin:0; padding:24px; display:flex; justify-content:center; }
+    .card { width:100%; max-width:420px; background:#fff; border:1px solid #E5E5E0; border-radius:16px; padding:24px; }
+    .badge { display:inline-block; font-size:12px; font-weight:600; color:#0B5D3B; background:#E7F6EE; padding:4px 10px; border-radius:999px; }
+    h1 { font-size:20px; margin:12px 0 8px; }
+    h2 { font-size:18px; margin:0 0 8px; }
+    .row { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid #F0EFEA; font-size:15px; }
+    .row strong { font-weight:600; text-align:right; }
+    .actions { margin-top:20px; display:flex; flex-direction:column; gap:10px; }
+    .cta { width:100%; padding:14px; border:0; border-radius:12px; background:#0B5D3B; color:#fff; font-size:16px; font-weight:600; cursor:pointer; }
+    .cta:disabled, .secondary:disabled { opacity:0.55; cursor:not-allowed; }
+    .secondary { width:100%; padding:12px; border:1px solid #D4D4CE; border-radius:12px; background:#fff; color:#333; font-size:15px; font-weight:600; cursor:pointer; }
+    .sub { font-size:12px; color:#666; margin-top:12px; line-height:1.45; }
+    .error { color:#9B1C1C; background:#FEF2F2; border:1px solid #FECACA; border-radius:10px; padding:10px 12px; font-size:13px; margin-top:12px; }
+    .receipt { margin-top:16px; background:#E7F6EE; border:1px solid #B7E4CC; border-radius:12px; padding:14px; color:#0B5D3B; }
+    .cancelled { margin-top:16px; background:#F5F5F2; border:1px solid #D4D4CE; border-radius:12px; padding:14px; color:#333; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <span class="badge">Simulación verificada · Passkey</span>
+    <h1>Confirmar envío a ${escapeHtml(session.recipientDisplayName)}</h1>
+    <div class="row"><span>Envías</span><strong>${escapeHtml(sendFormatted)}</strong></div>
+    <div class="row"><span>Comisión estimada</span><strong>${escapeHtml(feeFormatted)}</strong></div>
+    <div class="row"><span>${escapeHtml(session.recipientDisplayName)} recibe</span><strong>${escapeHtml(receiveFormatted)}</strong></div>
+    <div class="row"><span>Banco destino</span><strong>${escapeHtml(destinationLabel)}</strong></div>
+    <div class="actions">
+      <button id="approve-btn" class="cta" type="button">Confirmar con huella o Face ID</button>
+      <button id="cancel-btn" class="secondary" type="button">Cancelar envío</button>
+    </div>
+    <p id="error-box" class="error" hidden role="alert"></p>
+    <section id="receipt-box" class="receipt" hidden aria-live="polite">
+      <h2>Liquidación confirmada</h2>
+      <p id="receipt-summary">Tu envío de ${escapeHtml(receiveFormatted)} para ${escapeHtml(session.recipientDisplayName)} en ${escapeHtml(destinationLabel)} fue confirmado. Estamos acreditando el depósito bancario.</p>
+    </section>
+    <section id="cancelled-box" class="cancelled" hidden aria-live="polite">
+      <h2>Envío cancelado</h2>
+      <p>No se realizó ningún cargo. Puedes cerrar esta ventana y volver a WhatsApp.</p>
+    </section>
+    <p class="sub">Tu número de WhatsApp nunca autoriza envíos por sí solo. Esta confirmación es de un solo uso.</p>
+  </main>
+  <script>
+    (function () {
+      const intentId = ${intentIdJson};
+      const approveBtn = document.getElementById('approve-btn');
+      const cancelBtn = document.getElementById('cancel-btn');
+      const errorBox = document.getElementById('error-box');
+      const receiptBox = document.getElementById('receipt-box');
+      const receiptSummary = document.getElementById('receipt-summary');
+      const cancelledBox = document.getElementById('cancelled-box');
+
+      function base64UrlToUint8Array(value) {
+        const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
+        const padLen = (4 - (normalized.length % 4)) % 4;
+        const binary = atob(normalized + '='.repeat(padLen));
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        return bytes;
+      }
+
+      function uint8ArrayToBase64Url(bytes) {
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 1) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
+      }
+
+      function formatFiatAmount(cents, currency) {
+        const symbol = currency === 'EUR' ? '€' : '$';
+        return symbol + (cents / 100).toFixed(2) + ' ' + currency;
+      }
+
+      function setBusy(busy) {
+        approveBtn.disabled = busy;
+        cancelBtn.disabled = busy;
+      }
+
+      function showError(message) {
+        errorBox.textContent = message;
+        errorBox.hidden = false;
+      }
+
+      function clearError() {
+        errorBox.textContent = '';
+        errorBox.hidden = true;
+      }
+
+      function getToken() {
+        return new URLSearchParams(window.location.search).get('token') || '';
+      }
+
+      async function loadPrepared(token) {
+        const res = await fetch(
+          '/v1/approvals/' + encodeURIComponent(intentId) + '/prepare?token=' + encodeURIComponent(token),
+          { method: 'GET', headers: { accept: 'application/json' } }
+        );
+        const data = await res.json().catch(function () { return null; });
+        if (!res.ok || !data || !data.ok) {
+          throw new Error('Este enlace ya fue usado, expiró o no es válido.');
+        }
+        return data;
+      }
+
+      approveBtn.addEventListener('click', async function () {
+        clearError();
+        if (!window.PublicKeyCredential || !navigator.credentials) {
+          showError('Tu dispositivo o navegador no soporta huella o Face ID.');
+          return;
+        }
+        const token = getToken();
+        if (!token) {
+          showError('Falta el código de seguridad del enlace.');
+          return;
+        }
+        setBusy(true);
+        try {
+          const prepared = await loadPrepared(token);
+          const challenge = base64UrlToUint8Array(prepared.webAuthnChallenge);
+          let allowCredentials = Array.isArray(prepared.allowCredentials)
+            ? prepared.allowCredentials.map(function (cred) {
+                return { id: base64UrlToUint8Array(cred.id), type: 'public-key' };
+              })
+            : [];
+
+          if (!prepared.hasRegisteredPasskey || allowCredentials.length === 0) {
+            const created = await navigator.credentials.create({
+              publicKey: {
+                challenge: challenge,
+                rp: { id: prepared.rpId, name: 'Pasillo' },
+                user: {
+                  id: new TextEncoder().encode(prepared.customerId),
+                  name: prepared.customerId,
+                  displayName: 'Cliente Pasillo',
+                },
+                pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+                authenticatorSelection: {
+                  residentKey: 'required',
+                  requireResidentKey: true,
+                  userVerification: 'required',
+                },
+                timeout: 60000,
+              },
+            });
+            if (!created || !created.response || typeof created.response.getPublicKey !== 'function') {
+              throw new Error('No pudimos activar tu acceso biométrico.');
+            }
+            const spkiBuffer = created.response.getPublicKey();
+            if (!spkiBuffer) {
+              throw new Error('Tu navegador no devolvió la llave de acceso.');
+            }
+            const newCredentialId = uint8ArrayToBase64Url(new Uint8Array(created.rawId));
+            const regRes = await fetch('/v1/accounts/register', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                customerId: prepared.customerId,
+                family: prepared.family,
+                network: prepared.network,
+                passkey: {
+                  credentialId: newCredentialId,
+                  publicKeySpkiBase64Url: uint8ArrayToBase64Url(new Uint8Array(spkiBuffer)),
+                  rpId: prepared.rpId,
+                  counter: 0,
+                },
+              }),
+            });
+            if (!regRes.ok) {
+              throw new Error('No pudimos registrar tu huella o Face ID.');
+            }
+            allowCredentials = [{ id: new Uint8Array(created.rawId), type: 'public-key' }];
+          }
+
+          const assertion = await navigator.credentials.get({
+            publicKey: {
+              challenge: challenge,
+              rpId: prepared.rpId,
+              userVerification: 'required',
+              allowCredentials: allowCredentials,
+              timeout: 60000,
+            },
+          });
+          if (!assertion || !assertion.response) {
+            throw new Error('No se completó la verificación biométrica.');
+          }
+
+          const passkeyProof = {
+            credentialId: uint8ArrayToBase64Url(new Uint8Array(assertion.rawId)),
+            clientDataJSONBase64Url: uint8ArrayToBase64Url(new Uint8Array(assertion.response.clientDataJSON)),
+            authenticatorDataBase64Url: uint8ArrayToBase64Url(new Uint8Array(assertion.response.authenticatorData)),
+            signatureBase64Url: uint8ArrayToBase64Url(new Uint8Array(assertion.response.signature)),
+          };
+
+          const authRes = await fetch(
+            '/v1/approvals/' + encodeURIComponent(intentId) + '/authorize',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                token: token,
+                customerId: prepared.customerId,
+                decision: 'approved',
+                passkeyProof: passkeyProof,
+              }),
+            }
+          );
+          const authData = await authRes.json().catch(function () { return null; });
+          if (!authRes.ok || !authData || !authData.ok) {
+            throw new Error('No pudimos confirmar el envío. Intenta de nuevo.');
+          }
+
+          const view = prepared.customerView;
+          const netFormatted = formatFiatAmount(view.receiveAmountCents, 'USD');
+          receiptSummary.textContent =
+            'Tu envío de ' +
+            netFormatted +
+            ' para ' +
+            view.recipientName +
+            ' en ' +
+            view.bankName +
+            ' · ' +
+            view.destinationCity +
+            ' fue confirmado. Estamos acreditando el depósito bancario.';
+          receiptBox.hidden = false;
+          setBusy(true);
+        } catch (err) {
+          showError(err instanceof Error ? err.message : 'No pudimos completar la confirmación.');
+          setBusy(false);
+        }
+      });
+
+      cancelBtn.addEventListener('click', async function () {
+        clearError();
+        const token = getToken();
+        if (!token) {
+          showError('Falta el código de seguridad del enlace.');
+          return;
+        }
+        setBusy(true);
+        try {
+          const prepared = await loadPrepared(token);
+          const rejectRes = await fetch(
+            '/v1/approvals/' + encodeURIComponent(intentId) + '/authorize',
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                token: token,
+                customerId: prepared.customerId,
+                decision: 'rejected',
+              }),
+            }
+          );
+          const rejectData = await rejectRes.json().catch(function () { return null; });
+          if (!rejectRes.ok || !rejectData || !rejectData.ok) {
+            throw new Error('No pudimos cancelar el envío.');
+          }
+          cancelledBox.hidden = false;
+          setBusy(true);
+        } catch (err) {
+          showError(err instanceof Error ? err.message : 'No pudimos cancelar el envío.');
+          setBusy(false);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+  assertFiatCustomerCopy(extractVisibleHtmlText(html));
+  return html;
 }
 
 export interface CreateWalletApprovalAppOptions {
@@ -186,7 +527,19 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
   const nowFn = options.now ?? (() => new Date());
 
   const sessions = new Map<string, StoredApprovalSession>();
+  const registeredCredentialsByCustomer = new Map<string, Set<string>>();
   const consumedNonces = new Set<string>();
+
+  function resolveOrigin(env?: WalletApprovalEnv): string {
+    return (options.origin ?? env?.APPROVAL_ORIGIN ?? 'https://approve.pasillo.app').replace(
+      /\/+$/,
+      ''
+    );
+  }
+
+  function resolveRpId(env?: WalletApprovalEnv): string {
+    return options.rpId ?? env?.APPROVAL_RP_ID ?? 'approve.pasillo.app';
+  }
 
   app.use('*', async (c, next) => {
     await next();
@@ -225,6 +578,12 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       passkey,
       recoveryGuardianIds: parsed.data.recoveryGuardianIds,
     });
+    let customerCreds = registeredCredentialsByCustomer.get(parsed.data.customerId);
+    if (!customerCreds) {
+      customerCreds = new Set<string>();
+      registeredCredentialsByCustomer.set(parsed.data.customerId, customerCreds);
+    }
+    customerCreds.add(passkey.credentialId);
     return c.json({ ok: true, account }, 201);
   });
 
@@ -233,6 +592,17 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     const parsed = StageApprovalSessionSchema.safeParse(body);
     if (!parsed.success) {
       return c.json({ ok: false, error: parsed.error.message }, 400);
+    }
+
+    try {
+      assertFiatCustomerCopy(
+        `${parsed.data.recipientDisplayName} ${parsed.data.bankDisplayName} ${parsed.data.destinationCity}`
+      );
+    } catch (err) {
+      return c.json(
+        { ok: false, error: err instanceof Error ? err.message : 'Invalid customer-facing copy.' },
+        400
+      );
     }
 
     const { prepared, simulation } = parsed.data;
@@ -276,11 +646,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     };
     sessions.set(session.intentId, session);
 
-    const origin = (
-      options.origin ??
-      c.env?.APPROVAL_ORIGIN ??
-      'https://approve.pasillo.app'
-    ).replace(/\/+$/, '');
+    const origin = resolveOrigin(c.env);
     return c.json(
       {
         ok: true,
@@ -309,7 +675,16 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return c.json({ ok: false, error: 'Approval link expired or already consumed' }, 409);
     }
 
-    const challenge = bytesToBase64Url(new TextEncoder().encode(session.prepared.intentHash));
+    const sorobanAuthDigestChallenge = extractSorobanAuthDigestChallenge(
+      session.prepared.unsignedPayload
+    );
+    const challenge =
+      sorobanAuthDigestChallenge ??
+      bytesToBase64Url(new TextEncoder().encode(session.prepared.intentHash));
+    const registeredCreds = registeredCredentialsByCustomer.get(session.customerId);
+    const allowCredentials = registeredCreds
+      ? [...registeredCreds].map((id) => ({ id, type: 'public-key' as const }))
+      : [];
     const receiveCents = Math.max(
       0,
       session.prepared.intent.displayAmountCents - session.prepared.intent.displayFeeCents
@@ -319,8 +694,14 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       ok: true,
       intentId: session.intentId,
       customerId: session.customerId,
+      family: session.prepared.intent.family,
+      network: session.prepared.intent.network,
       webAuthnChallenge: challenge,
-      rpId: options.rpId ?? c.env?.APPROVAL_RP_ID ?? 'approve.pasillo.app',
+      ...(sorobanAuthDigestChallenge ? { sorobanAuthDigestChallenge } : {}),
+      rpId: resolveRpId(c.env),
+      origin: resolveOrigin(c.env),
+      allowCredentials,
+      hasRegisteredPasskey: allowCredentials.length > 0,
       expiresAt: session.expiresAt,
       simulationVerified: session.simulation.ok,
       customerView: {
@@ -350,42 +731,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return c.html('<h1>Este enlace ya fue usado o expiró</h1>', 409);
     }
 
-    const receiveCents = Math.max(
-      0,
-      session.prepared.intent.displayAmountCents - session.prepared.intent.displayFeeCents
-    );
-    const currency = session.prepared.intent.displayCurrency;
-    const html = `<!doctype html>
-<html lang="es">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Pasillo · Confirmar envío</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background:#F5F5F2; color:#171717; margin:0; padding:24px; display:flex; justify-content:center; }
-    .card { width:100%; max-width:420px; background:#fff; border:1px solid #E5E5E0; border-radius:16px; padding:24px; }
-    .badge { display:inline-block; font-size:12px; font-weight:600; color:#0B5D3B; background:#E7F6EE; padding:4px 10px; border-radius:999px; }
-    h1 { font-size:20px; margin:12px 0 8px; }
-    .row { display:flex; justify-content:space-between; padding:10px 0; border-bottom:1px solid #F0EFEA; font-size:15px; }
-    .row strong { font-weight:600; }
-    .cta { margin-top:20px; width:100%; padding:14px; border:0; border-radius:12px; background:#0B5D3B; color:#fff; font-size:16px; font-weight:600; cursor:pointer; }
-    .sub { font-size:12px; color:#666; margin-top:12px; }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <span class="badge">Simulación verificada · Passkey</span>
-    <h1>Confirmar envío a ${escapeHtml(session.recipientDisplayName)}</h1>
-    <div class="row"><span>Envías</span><strong>${escapeHtml(formatCents(session.prepared.intent.displayAmountCents, currency))}</strong></div>
-    <div class="row"><span>Comisión estimada</span><strong>${escapeHtml(formatCents(session.prepared.intent.displayFeeCents, currency))}</strong></div>
-    <div class="row"><span>${escapeHtml(session.recipientDisplayName)} recibe</span><strong>${escapeHtml(formatCents(receiveCents, 'USD'))}</strong></div>
-    <div class="row"><span>Banco destino</span><strong>${escapeHtml(session.bankDisplayName)} · ${escapeHtml(session.destinationCity)}</strong></div>
-    <button class="cta" type="button">Confirmar con huella o Face ID</button>
-    <p class="sub">Tu número de WhatsApp nunca autoriza envíos por sí solo. Esta confirmación es de un solo uso.</p>
-  </main>
-</body>
-</html>`;
-    return c.html(html, 200);
+    return c.html(renderApprovalPageHtml(session), 200);
   });
 
   app.post('/v1/approvals/:intentId/authorize', async (c) => {
@@ -434,9 +780,8 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return c.json({ ok: false, code: policyCheck.code, error: policyCheck.reason }, 403);
     }
 
-    const expectedOrigin =
-      options.origin ?? c.env?.APPROVAL_ORIGIN ?? 'https://approve.pasillo.app';
-    const expectedRpId = options.rpId ?? c.env?.APPROVAL_RP_ID ?? 'approve.pasillo.app';
+    const expectedOrigin = resolveOrigin(c.env);
+    const expectedRpId = resolveRpId(c.env);
     const proof: PasskeyAssertionProof = {
       ...parsed.data.passkeyProof,
       expectedOrigin,
