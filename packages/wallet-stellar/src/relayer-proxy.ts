@@ -1,0 +1,528 @@
+import type {
+  ChannelsFuncAuthRequest,
+  ChannelsTransactionResponse,
+  ChannelsXdrRequest,
+} from '@openzeppelin/relayer-plugin-channels/dist/client';
+import {
+  Address,
+  BASE_FEE,
+  Keypair,
+  Operation,
+  rpc,
+  TransactionBuilder,
+  xdr,
+} from '@stellar/stellar-sdk';
+import {
+  ALLOWED_TOKEN_CONTRACT_IDS,
+  assertApprovedAccountWasmHash,
+  assertSafeSessionRuleRemoval,
+  getStellarNetworkContracts,
+  MAX_RESOURCE_FEE_STROOPS,
+  STELLAR_PINNED_CONTRACTS,
+  type StellarNetwork,
+} from './constants';
+
+export interface StellarRelayerProxy {
+  submitSorobanAuth(input: {
+    readonly network: StellarNetwork;
+    readonly contractAddress: string;
+    readonly intentHash: string;
+    readonly unsignedPayload: string;
+    readonly authMethod: 'passkey_webauthn' | 'scoped_session_key';
+    readonly funcXdr?: string;
+    readonly authXdrs?: readonly string[];
+    readonly estimatedResourceFeeStroops?: bigint;
+  }): Promise<{ readonly txHash: string; readonly ledger?: number }>;
+}
+
+export interface ValidateRelayerHostFunctionInput {
+  readonly network: StellarNetwork;
+  readonly funcXdrBase64: string;
+  readonly estimatedResourceFeeStroops: bigint;
+  readonly allowedSmartAccountAddress?: string;
+  readonly allowCctpContracts?: boolean;
+}
+
+export type ValidatedRelayerHostFunction =
+  | { readonly kind: 'create_contract_v2'; readonly wasmHash: string }
+  | {
+      readonly kind: 'invoke_contract';
+      readonly contractAddress: string;
+      readonly functionName: string;
+    };
+
+export interface ChannelsClientLike {
+  submitSorobanTransaction(request: ChannelsFuncAuthRequest): Promise<ChannelsTransactionResponse>;
+  submitTransaction?(request: ChannelsXdrRequest): Promise<ChannelsTransactionResponse>;
+}
+
+export interface SubmitRelayerHostFunctionInput {
+  readonly network: StellarNetwork;
+  readonly funcXdr: string;
+  readonly authXdrs: readonly string[];
+  readonly estimatedResourceFeeStroops: bigint;
+  readonly allowedSmartAccountAddress?: string;
+  readonly allowCctpContracts?: boolean;
+  readonly skipWait?: boolean;
+  readonly fundRelayerId?: string;
+}
+
+export interface RelayerSubmissionResult {
+  readonly txHash: string;
+  readonly ledger?: number;
+  readonly transactionId?: string;
+  readonly status?: string;
+}
+
+export interface OpenZeppelinChannelsRelayerProxyConfig {
+  readonly baseUrl?: string;
+  readonly apiKey?: string;
+  readonly pluginId?: string;
+  readonly apiKeyHeader?: string;
+  readonly timeoutMs?: number;
+  readonly allowCctpContracts?: boolean;
+  readonly fetchImpl?: typeof fetch;
+  readonly channelsClient?: ChannelsClientLike;
+}
+
+export interface OpenZeppelinChannelsRelayerProxy extends StellarRelayerProxy {
+  submitHostFunction(input: SubmitRelayerHostFunctionInput): Promise<RelayerSubmissionResult>;
+}
+
+export interface SorobanRpcRelayerProxyConfig {
+  readonly feePayerSecret: string;
+  readonly rpcUrl?: string;
+  readonly allowCctpContracts?: boolean;
+  readonly pollAttempts?: number;
+  readonly pollIntervalMs?: number;
+  readonly timeoutSeconds?: number;
+  readonly rpcServer?: Pick<
+    rpc.Server,
+    'getAccount' | 'simulateTransaction' | 'sendTransaction' | 'getTransaction'
+  >;
+}
+
+export interface SorobanRpcRelayerProxy extends StellarRelayerProxy {
+  readonly feePayerPublicKey: string;
+  submitHostFunction(input: SubmitRelayerHostFunctionInput): Promise<RelayerSubmissionResult>;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function trimTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  return url.slice(0, end);
+}
+
+function assertNoMuxedContractScVal(val: xdr.ScVal): void {
+  if (val.type === 'scvAddress') {
+    if (val.address.type === 'scAddressTypeMuxedContract') {
+      throw new Error(
+        'SECURITY_BLOCK: CAP-84 muxed contract (W...) addresses are rejected by relayer policy.'
+      );
+    }
+    return;
+  }
+  if (val.type === 'scvVec') {
+    for (const item of val.vec ?? []) {
+      assertNoMuxedContractScVal(item);
+    }
+    return;
+  }
+  if (val.type === 'scvMap') {
+    for (const entry of val.map ?? []) {
+      assertNoMuxedContractScVal(entry.key);
+      assertNoMuxedContractScVal(entry.val);
+    }
+  }
+}
+
+export function validateRelayerHostFunction(
+  input: ValidateRelayerHostFunctionInput
+): ValidatedRelayerHostFunction {
+  if (
+    input.estimatedResourceFeeStroops < 0n ||
+    input.estimatedResourceFeeStroops > MAX_RESOURCE_FEE_STROOPS
+  ) {
+    throw new Error(
+      `SECURITY_BLOCK: Estimated resource fee ${input.estimatedResourceFeeStroops.toString()} stroops exceeds MAX_RESOURCE_FEE_STROOPS (${MAX_RESOURCE_FEE_STROOPS.toString()}).`
+    );
+  }
+
+  let hostFunction: xdr.HostFunction;
+  try {
+    hostFunction = xdr.HostFunction.fromXdr(input.funcXdrBase64, 'base64');
+  } catch {
+    throw new Error('SECURITY_BLOCK: Invalid Soroban HostFunction base64 XDR.');
+  }
+
+  if (hostFunction.type === 'hostFunctionTypeCreateContractV2') {
+    const create = hostFunction.createContractV2;
+    if (create.contractIdPreimage.type !== 'contractIdPreimageFromAddress') {
+      throw new Error(
+        'SECURITY_BLOCK: Relayer only allows CreateContractV2 with contractIdPreimageFromAddress.'
+      );
+    }
+    if (create.contractIdPreimage.fromAddress.address.type === 'scAddressTypeMuxedContract') {
+      throw new Error('SECURITY_BLOCK: CAP-84 muxed contract (W...) deployer address is rejected.');
+    }
+    const executable = create.executable;
+    if (executable.type !== 'contractExecutableWasm') {
+      throw new Error(
+        'SECURITY_BLOCK: Relayer only permits CreateContractV2 with a pinned WASM executable.'
+      );
+    }
+    const wasmHash = bytesToHex(executable.wasmHash.toBytes());
+    assertApprovedAccountWasmHash(wasmHash);
+    for (const arg of create.constructorArgs) {
+      assertNoMuxedContractScVal(arg);
+    }
+    return { kind: 'create_contract_v2', wasmHash };
+  }
+
+  if (hostFunction.type === 'hostFunctionTypeInvokeContract') {
+    const invoke = hostFunction.invokeContract;
+    const functionName = invoke.functionName.toString();
+    assertSafeSessionRuleRemoval(functionName);
+
+    if (invoke.contractAddress.type === 'scAddressTypeMuxedContract') {
+      throw new Error(
+        'SECURITY_BLOCK: CAP-84 muxed contract (W...) targets are rejected by relayer policy.'
+      );
+    }
+    if (invoke.contractAddress.type !== 'scAddressTypeContract') {
+      throw new Error(
+        `SECURITY_BLOCK: Contract invocation target must be a C... contract address (got "${invoke.contractAddress.type}").`
+      );
+    }
+
+    for (const arg of invoke.args) {
+      assertNoMuxedContractScVal(arg);
+    }
+
+    const contractAddress = Address.fromScAddress(invoke.contractAddress).toString();
+    const net = getStellarNetworkContracts(input.network);
+    const allowedTokens = ALLOWED_TOKEN_CONTRACT_IDS[input.network] as readonly string[];
+
+    if (allowedTokens.includes(contractAddress) && functionName === 'transfer') {
+      return { kind: 'invoke_contract', contractAddress, functionName };
+    }
+
+    if (
+      input.allowedSmartAccountAddress &&
+      contractAddress === input.allowedSmartAccountAddress &&
+      (functionName === 'remove_context_rule' || functionName === 'add_context_rule')
+    ) {
+      return { kind: 'invoke_contract', contractAddress, functionName };
+    }
+
+    if (input.allowCctpContracts === true) {
+      if (contractAddress === net.cctpForwarder && functionName === 'mint_and_forward') {
+        return { kind: 'invoke_contract', contractAddress, functionName };
+      }
+      if (contractAddress === net.messageTransmitter && functionName === 'receive_message') {
+        return { kind: 'invoke_contract', contractAddress, functionName };
+      }
+    }
+
+    throw new Error(
+      `SECURITY_BLOCK: Soroban invocation "${contractAddress}.${functionName}" is not on the relayer allowlist for ${input.network}.`
+    );
+  }
+
+  throw new Error(
+    `SECURITY_BLOCK: Soroban host function type "${hostFunction.type}" is rejected by fail-closed relayer policy.`
+  );
+}
+
+function resolveFuncAndAuthFromPayload(input: {
+  readonly unsignedPayload: string;
+  readonly funcXdr?: string;
+  readonly authXdrs?: readonly string[];
+}): { readonly funcXdr: string; readonly authXdrs: readonly string[] } {
+  if (input.funcXdr) {
+    return {
+      funcXdr: input.funcXdr,
+      authXdrs: input.authXdrs ?? [],
+    };
+  }
+  let parsed: { hostFunctionXdr?: unknown; authEntryXdr?: unknown } | null = null;
+  try {
+    parsed = JSON.parse(input.unsignedPayload) as {
+      hostFunctionXdr?: unknown;
+      authEntryXdr?: unknown;
+    };
+  } catch {
+    parsed = null;
+  }
+  if (
+    !parsed ||
+    typeof parsed.hostFunctionXdr !== 'string' ||
+    parsed.hostFunctionXdr.length === 0
+  ) {
+    throw new Error(
+      'SECURITY_BLOCK: Missing Soroban HostFunction XDR for relayer allowlist validation.'
+    );
+  }
+  const authXdrs =
+    input.authXdrs ??
+    (typeof parsed.authEntryXdr === 'string' && parsed.authEntryXdr.length > 0
+      ? [parsed.authEntryXdr]
+      : []);
+  return { funcXdr: parsed.hostFunctionXdr, authXdrs };
+}
+
+type ChannelsPluginResponse<T> =
+  | { readonly success: true; readonly data: T }
+  | { readonly success: false; readonly error?: string; readonly data?: unknown };
+
+// Worker-safe Channels HTTP transport avoids importing the plugin root barrel (@actions/exec, axios).
+async function postChannelsRequest(
+  config: {
+    readonly baseUrl: string;
+    readonly apiKey: string;
+    readonly pluginId?: string;
+    readonly apiKeyHeader?: string;
+    readonly timeoutMs: number;
+    readonly fetchImpl: typeof fetch;
+  },
+  request: ChannelsFuncAuthRequest
+): Promise<ChannelsTransactionResponse> {
+  const base = trimTrailingSlashes(config.baseUrl);
+  const endpoint = config.pluginId
+    ? `${base}/api/v1/plugins/${encodeURIComponent(config.pluginId)}/call`
+    : `${base}/`;
+
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    authorization: `Bearer ${config.apiKey}`,
+  };
+  if (config.pluginId) {
+    headers[config.apiKeyHeader ?? 'x-api-key'] = config.apiKey;
+  }
+
+  const response = await config.fetchImpl(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ params: request }),
+    signal: AbortSignal.timeout(config.timeoutMs),
+  });
+
+  const body = (await response
+    .json()
+    .catch(() => null)) as ChannelsPluginResponse<ChannelsTransactionResponse> | null;
+
+  if (!body || typeof body !== 'object' || typeof body.success !== 'boolean') {
+    throw new Error(
+      `OpenZeppelin Channels relayer returned malformed response (HTTP ${response.status}).`
+    );
+  }
+
+  if (!response.ok || !body.success) {
+    const errMsg = !body.success && body.error ? body.error : `HTTP ${response.status}`;
+    throw new Error(`OpenZeppelin Channels relayer rejected transaction: ${errMsg}`);
+  }
+
+  return body.data;
+}
+
+export function createOpenZeppelinChannelsRelayerProxy(
+  config: OpenZeppelinChannelsRelayerProxyConfig
+): OpenZeppelinChannelsRelayerProxy {
+  if (!config.channelsClient && (!config.baseUrl || !config.apiKey)) {
+    throw new Error(
+      'createOpenZeppelinChannelsRelayerProxy requires either channelsClient or both baseUrl and apiKey.'
+    );
+  }
+  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const timeoutMs = config.timeoutMs ?? 30_000;
+
+  async function submitHostFunction(
+    input: SubmitRelayerHostFunctionInput
+  ): Promise<RelayerSubmissionResult> {
+    validateRelayerHostFunction({
+      network: input.network,
+      funcXdrBase64: input.funcXdr,
+      estimatedResourceFeeStroops: input.estimatedResourceFeeStroops,
+      allowedSmartAccountAddress: input.allowedSmartAccountAddress,
+      allowCctpContracts: input.allowCctpContracts ?? config.allowCctpContracts,
+    });
+
+    const request: ChannelsFuncAuthRequest = {
+      func: input.funcXdr,
+      auth: [...input.authXdrs],
+      ...(input.skipWait !== undefined ? { skipWait: input.skipWait } : {}),
+      ...(input.fundRelayerId !== undefined ? { fundRelayerId: input.fundRelayerId } : {}),
+    };
+
+    const data = config.channelsClient
+      ? await config.channelsClient.submitSorobanTransaction(request)
+      : await postChannelsRequest(
+          {
+            baseUrl: config.baseUrl as string,
+            apiKey: config.apiKey as string,
+            pluginId: config.pluginId,
+            apiKeyHeader: config.apiKeyHeader,
+            timeoutMs,
+            fetchImpl,
+          },
+          request
+        );
+
+    const txHash = data.hash?.trim();
+    if (!txHash) {
+      throw new Error('OpenZeppelin Channels relayer response did not include a transaction hash.');
+    }
+
+    return {
+      txHash,
+      ledger: data.latestLedger,
+      transactionId: data.transactionId ?? undefined,
+      status: data.status ?? undefined,
+    };
+  }
+
+  return {
+    submitHostFunction,
+    async submitSorobanAuth(input) {
+      const { funcXdr, authXdrs } = resolveFuncAndAuthFromPayload(input);
+      const result = await submitHostFunction({
+        network: input.network,
+        funcXdr,
+        authXdrs,
+        estimatedResourceFeeStroops: input.estimatedResourceFeeStroops ?? 0n,
+        allowedSmartAccountAddress: input.contractAddress,
+      });
+      return {
+        txHash: result.txHash,
+        ledger: result.ledger,
+      };
+    },
+  };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export function createSorobanRpcRelayerProxy(
+  config: SorobanRpcRelayerProxyConfig
+): SorobanRpcRelayerProxy {
+  const feePayer = Keypair.fromSecret(config.feePayerSecret);
+  const feePayerPublicKey = feePayer.publicKey();
+  if (feePayerPublicKey === STELLAR_PINNED_CONTRACTS.sharedDeployerAddress) {
+    throw new Error(
+      `SECURITY_BLOCK: Shared default deployer "${feePayerPublicKey}" must never be used as a fee-paying Soroban RPC source account.`
+    );
+  }
+
+  const pollAttempts = config.pollAttempts ?? 20;
+  const pollIntervalMs = config.pollIntervalMs ?? 1_500;
+  const timeoutSeconds = config.timeoutSeconds ?? 60;
+
+  async function submitHostFunction(
+    input: SubmitRelayerHostFunctionInput
+  ): Promise<RelayerSubmissionResult> {
+    validateRelayerHostFunction({
+      network: input.network,
+      funcXdrBase64: input.funcXdr,
+      estimatedResourceFeeStroops: input.estimatedResourceFeeStroops,
+      allowedSmartAccountAddress: input.allowedSmartAccountAddress,
+      allowCctpContracts: input.allowCctpContracts ?? config.allowCctpContracts,
+    });
+
+    const net = getStellarNetworkContracts(input.network);
+    const server = config.rpcServer ?? new rpc.Server(config.rpcUrl ?? net.sorobanRpcUrl);
+
+    const func = xdr.HostFunction.fromXdr(input.funcXdr, 'base64');
+    const auth = input.authXdrs.map((entryXdr) =>
+      xdr.SorobanAuthorizationEntry.fromXdr(entryXdr, 'base64')
+    );
+
+    const sourceAccount = await server.getAccount(feePayerPublicKey);
+    const tx = new TransactionBuilder(sourceAccount, {
+      fee: BASE_FEE,
+      networkPassphrase: net.networkPassphrase,
+    })
+      .addOperation(Operation.invokeHostFunction({ func, auth }))
+      .setTimeout(timeoutSeconds)
+      .build();
+
+    const sim = await server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) {
+      throw new Error(`Soroban RPC simulation failed: ${sim.error}`);
+    }
+
+    const minResourceFee = BigInt(sim.minResourceFee);
+    if (minResourceFee > MAX_RESOURCE_FEE_STROOPS) {
+      throw new Error(
+        `SECURITY_BLOCK: Live Soroban simulation fee ${minResourceFee.toString()} stroops exceeds MAX_RESOURCE_FEE_STROOPS (${MAX_RESOURCE_FEE_STROOPS.toString()}).`
+      );
+    }
+
+    const assembled = rpc.assembleTransaction(tx, sim).build();
+    assembled.sign(feePayer);
+
+    const sendRes = await server.sendTransaction(assembled);
+    if (sendRes.status === 'ERROR') {
+      throw new Error(
+        `Soroban RPC sendTransaction failed: ${sendRes.errorResult?.toXdr('base64') ?? 'unknown error'}`
+      );
+    }
+
+    async function pollUntilSettled(attempt: number): Promise<RelayerSubmissionResult> {
+      const txRes = await server.getTransaction(sendRes.hash);
+      if (txRes.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+        return {
+          txHash: sendRes.hash,
+          ledger: txRes.ledger,
+          status: txRes.status,
+        };
+      }
+      if (txRes.status === rpc.Api.GetTransactionStatus.FAILED) {
+        throw new Error(
+          `Soroban transaction "${sendRes.hash}" failed on-chain: ${txRes.resultXdr?.toXdr('base64') ?? 'FAILED'}`
+        );
+      }
+      if (attempt + 1 >= pollAttempts) {
+        throw new Error(
+          `Soroban transaction "${sendRes.hash}" timed out waiting for confirmation.`
+        );
+      }
+      if (pollIntervalMs > 0) {
+        await sleep(pollIntervalMs);
+      }
+      return pollUntilSettled(attempt + 1);
+    }
+
+    return pollUntilSettled(0);
+  }
+
+  return {
+    feePayerPublicKey,
+    submitHostFunction,
+    async submitSorobanAuth(input) {
+      const { funcXdr, authXdrs } = resolveFuncAndAuthFromPayload(input);
+      const result = await submitHostFunction({
+        network: input.network,
+        funcXdr,
+        authXdrs,
+        estimatedResourceFeeStroops: input.estimatedResourceFeeStroops ?? 0n,
+        allowedSmartAccountAddress: input.contractAddress,
+      });
+      return {
+        txHash: result.txHash,
+        ledger: result.ledger,
+      };
+    },
+  };
+}

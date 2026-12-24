@@ -159,9 +159,49 @@ export interface PasskeyVerificationResult {
   readonly signCount?: number;
 }
 
+function trimLeadingZeroAndPad32(intBytes: Uint8Array): Uint8Array | null {
+  let start = 0;
+  while (start < intBytes.length - 1 && intBytes[start] === 0x00) {
+    start += 1;
+  }
+  const stripped = intBytes.subarray(start);
+  if (stripped.length > 32) return null;
+  const out = new Uint8Array(32);
+  out.set(stripped, 32 - stripped.length);
+  return out;
+}
+
+export function normalizeEcdsaP256SignatureToRaw(sig: Uint8Array): Uint8Array<ArrayBuffer> | null {
+  if (sig.length === 64) {
+    const copy = new Uint8Array(new ArrayBuffer(64));
+    copy.set(sig);
+    return copy;
+  }
+  if (sig.length < 8 || sig[0] !== 0x30) return null;
+  const seqLen = sig[1] ?? 0;
+  if (seqLen >= 0x80 || seqLen !== sig.length - 2) return null;
+  if (sig[2] !== 0x02) return null;
+  const rLen = sig[3] ?? 0;
+  if (rLen < 1 || rLen > 33 || 4 + rLen + 2 > sig.length) return null;
+  const rBytes = sig.subarray(4, 4 + rLen);
+  const sTagOffset = 4 + rLen;
+  if (sig[sTagOffset] !== 0x02) return null;
+  const sLen = sig[sTagOffset + 1] ?? 0;
+  if (sLen < 1 || sLen > 33 || sTagOffset + 2 + sLen !== sig.length) return null;
+  const sBytes = sig.subarray(sTagOffset + 2);
+  const r32 = trimLeadingZeroAndPad32(rBytes);
+  const s32 = trimLeadingZeroAndPad32(sBytes);
+  if (!r32 || !s32) return null;
+  const raw = new Uint8Array(new ArrayBuffer(64));
+  raw.set(r32, 0);
+  raw.set(s32, 32);
+  return raw;
+}
+
 export async function verifyPasskeyAssertionForIntent(input: {
   readonly proof: PasskeyAssertionProof;
   readonly expectedIntentHash: string;
+  readonly expectedChallengeBase64Url?: string;
   readonly publicKeySpkiBase64Url: string;
   readonly previousCounter: number;
 }): Promise<PasskeyVerificationResult> {
@@ -177,7 +217,9 @@ export async function verifyPasskeyAssertionForIntent(input: {
     if (clientData.type !== 'webauthn.get') {
       return { ok: false, reason: 'invalid_webauthn_type' };
     }
-    const expectedChallenge = bytesToBase64Url(new TextEncoder().encode(input.expectedIntentHash));
+    const expectedChallenge =
+      input.expectedChallengeBase64Url ??
+      bytesToBase64Url(new TextEncoder().encode(input.expectedIntentHash));
     if (clientData.challenge !== expectedChallenge) {
       return { ok: false, reason: 'challenge_intent_mismatch' };
     }
@@ -232,7 +274,11 @@ export async function verifyPasskeyAssertionForIntent(input: {
       ['verify']
     );
 
-    const rawSig = base64UrlToBytes(input.proof.signatureBase64Url);
+    const decodedSig = base64UrlToBytes(input.proof.signatureBase64Url);
+    const rawSig = normalizeEcdsaP256SignatureToRaw(decodedSig);
+    if (!rawSig) {
+      return { ok: false, reason: 'invalid_p256_signature_encoding' };
+    }
     const verified = await crypto.subtle.verify(
       { name: 'ECDSA', hash: 'SHA-256' },
       cryptoKey,

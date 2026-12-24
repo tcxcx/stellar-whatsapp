@@ -10,6 +10,18 @@ import {
   verifyPasskeyAssertionForIntent,
 } from './index';
 
+function encodeDerInt(part: Uint8Array): Uint8Array {
+  let i = 0;
+  while (i < part.length - 1 && part[i] === 0) i += 1;
+  const trimmed = part.subarray(i);
+  const needsPad = (trimmed[0] ?? 0) >= 0x80;
+  const out = new Uint8Array(2 + trimmed.length + (needsPad ? 1 : 0));
+  out[0] = 0x02;
+  out[1] = trimmed.length + (needsPad ? 1 : 0);
+  out.set(trimmed, needsPad ? 3 : 2);
+  return out;
+}
+
 function makeSampleIntent(overrides?: Partial<CanonicalTransferIntent>): CanonicalTransferIntent {
   return {
     intentId: 'wint_quito_200',
@@ -68,8 +80,8 @@ describe('@stellar-whatsapp/wallet-core', () => {
     );
     const authData = new Uint8Array(37);
     authData.set(rpHash, 0);
-    authData[32] = 0x05; // UP | UV
-    authData[36] = 2; // counter = 2
+    authData[32] = 0x05;
+    authData[36] = 2;
 
     const clientDataHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataBytes));
     const signedData = new Uint8Array(authData.length + clientDataHash.length);
@@ -94,6 +106,29 @@ describe('@stellar-whatsapp/wallet-core', () => {
       previousCounter: 1,
     });
     expect(ok).toEqual({ ok: true, signCount: 2 });
+
+    const rDer = encodeDerInt(sig.subarray(0, 32));
+    const sDer = encodeDerInt(sig.subarray(32, 64));
+    const derSig = new Uint8Array(2 + rDer.length + sDer.length);
+    derSig[0] = 0x30;
+    derSig[1] = rDer.length + sDer.length;
+    derSig.set(rDer, 2);
+    derSig.set(sDer, 2 + rDer.length);
+
+    const okDer = await verifyPasskeyAssertionForIntent({
+      proof: {
+        credentialId: 'cred_ana_1',
+        clientDataJSONBase64Url: bytesToBase64Url(clientDataBytes),
+        authenticatorDataBase64Url: bytesToBase64Url(authData),
+        signatureBase64Url: bytesToBase64Url(derSig),
+        expectedOrigin: origin,
+        expectedRpId: rpId,
+      },
+      expectedIntentHash: intentHash,
+      publicKeySpkiBase64Url,
+      previousCounter: 1,
+    });
+    expect(okDer).toEqual({ ok: true, signCount: 2 });
 
     const wrongOrigin = await verifyPasskeyAssertionForIntent({
       proof: {

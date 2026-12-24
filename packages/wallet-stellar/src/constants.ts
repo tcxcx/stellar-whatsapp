@@ -1,3 +1,5 @@
+export type StellarNetwork = 'stellar-testnet' | 'stellar-mainnet';
+
 export const STELLAR_PINNED_CONTRACTS = {
   ozAccountsVersion: '0.8.0',
   smartAccountKitVersion: '0.11.1',
@@ -25,9 +27,14 @@ export const STELLAR_PINNED_CONTRACTS = {
     thresholdPolicy: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
     weightedPolicy: 'CDBYLFLUNPAYGE3AHZSMB4TFWECFCCHX6CJFMFO6HRPKK2W5PFU2LCKE',
     spendingLimitPolicy: 'CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5',
+    spendingLimitPolicyWasmHash: '9bc17db0a804d6c82231a268c43bac1413650ea92cac0022e0d0a3b66ddc8189',
     usdcSac: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
     usdcClassicIssuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
     xlmSac: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+    cctpDomain: 27,
+    tokenMessengerMinter: 'CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP',
+    messageTransmitter: 'CBJ6MTCKKZG73PMDZCJMSFRD7DQEMI4FKDH7CGDSV4W6FHCRBCQAVVJY',
+    cctpForwarder: 'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
   },
   mainnet: {
     networkPassphrase: 'Public Global Stellar Network ; September 2015',
@@ -41,11 +48,29 @@ export const STELLAR_PINNED_CONTRACTS = {
     spendingLimitPolicy: 'CDB2CVES2QMAL73US4EEAM43B4V3MBEP4K6I2UM7XZ25O4GGQE5CY3UG',
     usdcSac: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
     usdcClassicIssuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+    cctpDomain: 27,
+    tokenMessengerMinter: 'CAE2G5Z77UP7GYPYGFOWFGW7C7J6I4YP2AFGSADRKQY62SYUFLPNFTXL',
+    messageTransmitter: 'CACMENFFJPJMSDAJQLX4R7K3SFZIW2LJSE3R2UMLGSWHFHS353FVXAZV',
+    cctpForwarder: 'CBZL2IH7F6BIDAA3WBNXYKIXSATJGMSW7K5P5MJ6STX5RXN47TZJDF5T',
   },
 } as const;
 
-export const MAX_REL_RESOURCE_FEE_STROOPS = 1_000_000n;
+export const MAX_RESOURCE_FEE_STROOPS = 1_000_000n;
+export const MAX_REL_RESOURCE_FEE_STROOPS = MAX_RESOURCE_FEE_STROOPS;
 export const STELLAR_USDC_DECIMALS = 7 as const;
+
+export const ALLOWED_ACCOUNT_WASM_HASHES = [STELLAR_PINNED_CONTRACTS.accountWasmHashV080] as const;
+
+export const ALLOWED_TOKEN_CONTRACT_IDS = {
+  'stellar-testnet': [STELLAR_PINNED_CONTRACTS.testnet.usdcSac] as const,
+  'stellar-mainnet': [STELLAR_PINNED_CONTRACTS.mainnet.usdcSac] as const,
+} as const;
+
+export function getStellarNetworkContracts(network: StellarNetwork) {
+  return network === 'stellar-testnet'
+    ? STELLAR_PINNED_CONTRACTS.testnet
+    : STELLAR_PINNED_CONTRACTS.mainnet;
+}
 
 export function assertApprovedAccountWasmHash(wasmHash: string): void {
   const normalized = wasmHash.trim().toLowerCase();
@@ -58,7 +83,7 @@ export function assertApprovedAccountWasmHash(wasmHash: string): void {
       `SECURITY_BLOCK: Stellar smart account WASM hash "${normalized}" is known-vulnerable (GHSA-jpg9-m7w4-c7wc or legacy passkey-kit).`
     );
   }
-  if (normalized !== STELLAR_PINNED_CONTRACTS.accountWasmHashV080) {
+  if (!(ALLOWED_ACCOUNT_WASM_HASHES as readonly string[]).includes(normalized)) {
     throw new Error(
       `SECURITY_BLOCK: Unapproved Stellar smart account WASM hash "${normalized}". Expected OZ v0.8.0 "${STELLAR_PINNED_CONTRACTS.accountWasmHashV080}".`
     );
@@ -72,6 +97,14 @@ export function assertAdminRuleSurvival(input: {
   if (input.remainingDefaultAdminRules < 1 || input.remainingActiveAdminSigners < 1) {
     throw new Error(
       'LOCKOUT_BLOCKED: OpenZeppelin stellar-accounts v0.8.0 does not prevent deleting the last admin rule on-chain; at least 1 active Default admin rule and signer must survive.'
+    );
+  }
+}
+
+export function assertSafeSessionRuleRemoval(functionName: string): void {
+  if (functionName.trim() === 'remove_policy') {
+    throw new Error(
+      'SECURITY_BLOCK: Scoped session rule revocation must call remove_context_rule, never remove_policy.'
     );
   }
 }
