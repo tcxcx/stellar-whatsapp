@@ -15,6 +15,7 @@ import {
   createCrossChainConversionOrchestrator,
   createFxProviderRouter,
   createInMemoryConversionStore,
+  createLiFiFxProvider,
   createLiveCctpBridgeAdapter,
   createPersistentConversionStore,
   createSimulatedCctpBridgeAdapter,
@@ -28,6 +29,7 @@ import {
   type FxProviderErrorCode,
   type FxProviderId,
   type FxProviderRouter,
+  type LiFiFxProviderConfig,
   MOTORA_FX_SIGNATURE_HEADER,
   parseArcChainId,
   type StableFxChainId,
@@ -53,6 +55,9 @@ export interface FxWorkerEnv {
   readonly ARC_FX_PAIRS_URL?: string;
   readonly ARC_DEX_API_URL?: string;
   readonly ARC_DEX_API_KEY?: string;
+  readonly LIFI_API_URL?: string;
+  readonly LIFI_API_KEY?: string;
+  readonly LIFI_ENABLED?: string;
   readonly ARC_RPC_URL?: string;
   readonly ARC_SPONSOR_PRIVATE_KEY?: string;
   readonly CCTP_LIVE?: string;
@@ -60,7 +65,7 @@ export interface FxWorkerEnv {
   readonly MOTORA_FX?: StableFxServiceBinding;
 }
 
-const ProviderSelectionSchema = z.enum(['auto', 'stablefx', 'arc-dex', 'simulated-rfq']);
+const ProviderSelectionSchema = z.enum(['auto', 'lifi', 'stablefx', 'arc-dex', 'simulated-rfq']);
 const WalletModeSchema = z.enum(['customer_owned', 'institutional_principal']);
 const ChainIdSchema = z.union([z.literal(5042002), z.literal(5042)]);
 const DecimalAmountSchema = z.string().regex(/^\d+(?:\.\d{1,18})?$/);
@@ -129,6 +134,11 @@ export interface CreateFxAppOptions {
   readonly registryOverlay?: ArcFxRegistryOverlay;
   readonly dexApiUrl?: string;
   readonly dexApiKey?: string;
+  readonly lifiApiUrl?: string;
+  readonly lifiApiKey?: string;
+  readonly lifiEnabled?: boolean;
+  readonly lifiIntegrator?: string;
+  readonly lifiSubmitTransaction?: LiFiFxProviderConfig['submitTransaction'];
   readonly institutionalKybApproved?: boolean;
   readonly allowInstitutionalPrincipalFlow?: boolean;
   readonly defaultProviderPreference?: readonly FxProviderId[];
@@ -213,8 +223,10 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
   const d1ConversionStoreCache = new WeakMap<D1DatabaseLike, Promise<ConversionStateStore>>();
   const d1IdMap = new WeakMap<D1DatabaseLike, number>();
   const sponsorKeyIdMap = new Map<string, number>();
+  const lifiKeyIdMap = new Map<string, number>();
   let nextD1Id = 1;
   let nextSponsorKeyId = 1;
+  let nextLiFiKeyId = 1;
   const defaultSimulatedBridgeAdapter = createSimulatedCctpBridgeAdapter();
   const registryCache = new Map<string, ArcFxChainRegistry>();
   const runtimeCache = new Map<
@@ -259,6 +271,16 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     const assigned = nextSponsorKeyId;
     nextSponsorKeyId += 1;
     sponsorKeyIdMap.set(key, assigned);
+    return assigned;
+  }
+
+  function getLiFiKeyId(key: string | undefined): number {
+    if (!key) return 0;
+    const existing = lifiKeyIdMap.get(key);
+    if (existing !== undefined) return existing;
+    const assigned = nextLiFiKeyId;
+    nextLiFiKeyId += 1;
+    lifiKeyIdMap.set(key, assigned);
     return assigned;
   }
 
@@ -366,6 +388,16 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     const arcRpcUrl = options.arcRpcUrl?.trim() || env?.ARC_RPC_URL?.trim() || '';
     const dexApiUrl = options.dexApiUrl ?? env?.ARC_DEX_API_URL;
     const dexApiKey = options.dexApiKey ?? env?.ARC_DEX_API_KEY;
+    const lifiApiUrl = options.lifiApiUrl?.trim() || env?.LIFI_API_URL?.trim() || undefined;
+    const lifiApiKey = options.lifiApiKey?.trim() || env?.LIFI_API_KEY?.trim() || undefined;
+    const lifiKeyId = getLiFiKeyId(lifiApiKey);
+    const lifiExplicitlyDisabled =
+      options.lifiEnabled === false || env?.LIFI_ENABLED?.trim().toLowerCase() === 'false';
+    const lifiAutoEnabled =
+      !lifiExplicitlyDisabled &&
+      (options.lifiEnabled === true ||
+        env?.LIFI_ENABLED?.trim().toLowerCase() === 'true' ||
+        Boolean(lifiApiKey));
     const kybApproved = resolveBoolFlag(
       options.institutionalKybApproved,
       env?.STABLEFX_INSTITUTIONAL_KYB_APPROVED
@@ -386,6 +418,10 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
       irisApiBaseUrl,
       arcRpcUrl,
       dexApiUrl: dexApiUrl ?? '',
+      lifiApiUrl: lifiApiUrl ?? '',
+      lifiKeyId,
+      lifiExplicitlyDisabled,
+      lifiAutoEnabled,
       baseUrl: env?.STABLEFX_BASE_URL ?? '',
       kybApproved,
       allowPrincipal,
@@ -417,6 +453,17 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     });
 
     const providers = [
+      createLiFiFxProvider({
+        apiUrl: lifiApiUrl,
+        apiKey: lifiApiKey,
+        integrator: options.lifiIntegrator,
+        enabled: !lifiExplicitlyDisabled,
+        fetchImpl: options.fetchImpl,
+        registries,
+        defaultChainId,
+        now: nowFn,
+        submitTransaction: options.lifiSubmitTransaction,
+      }),
       createArcDexProvider({
         dexApiUrl,
         apiKey: dexApiKey,
@@ -443,7 +490,13 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
 
     const defaultPreference: readonly FxProviderId[] =
       options.defaultProviderPreference ??
-      (mock ? ['arc-dex', 'stablefx', 'simulated-rfq'] : ['arc-dex', 'stablefx']);
+      (lifiAutoEnabled
+        ? mock
+          ? ['lifi', 'arc-dex', 'stablefx', 'simulated-rfq']
+          : ['lifi', 'arc-dex', 'stablefx']
+        : mock
+          ? ['arc-dex', 'stablefx', 'simulated-rfq']
+          : ['arc-dex', 'stablefx']);
 
     const router = createFxProviderRouter({
       providers,
@@ -496,7 +549,7 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
       network: chainId === 5042 ? 'arc-mainnet' : 'arc-testnet',
       supportedAssets: registry.assetList.map((asset) => asset.symbol),
       pairCount: registry.pairs.length,
-      providers: ['arc-dex', 'stablefx', 'simulated-rfq'],
+      providers: ['lifi', 'arc-dex', 'stablefx', 'simulated-rfq'],
       mock: resolveMock(c.env),
     });
   });

@@ -10,6 +10,7 @@ import {
   createCrossChainConversionOrchestrator,
   createFxProviderRouter,
   createInMemoryConversionStore,
+  createLiFiFxProvider,
   createLiveCctpBridgeAdapter,
   createPersistentConversionStore,
   createSimulatedCctpBridgeAdapter,
@@ -17,11 +18,13 @@ import {
   createStableFxClient,
   createStableFxProvider,
   type CrossChainBridgeAdapter,
+  DEFAULT_LIFI_FROM_ADDRESS,
   discoverFxRegistry,
   findSupportedFxPair,
   type FxConversionPersistenceBackend,
   type FxConversionPersistenceRecord,
   getCanonicalArcRegistry,
+  type LiFiTransactionRequest,
   signMotoraFxRequest,
   STELLAR_CCTP_FORWARDER_BY_CHAIN,
   verifyMotoraFxSignature,
@@ -863,5 +866,224 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     expect(pendingDone.destinationMintTxHash).toBe('attested_pending_arc_gas:0x0000000000000042');
     expect(pendingDone.destinationMintMode).toBe('attested_pending_arc_gas');
     expect(pendingDone.destinationMintTxHash?.startsWith('0x')).toBe(false);
+  });
+
+  test('createLiFiFxProvider parses Arc Testnet quote JSON, sends API key, enforces slippage/expiry, and falls back on 404', async () => {
+    let nowMs = 1_760_200_000_000;
+    const now = () => new Date(nowMs);
+    const seenRequests: Array<{ readonly url: string; readonly apiKey: string | null }> = [];
+    let quoteBehavior: 'ok' | 'excess_slippage' | 'no_route' = 'ok';
+
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      seenRequests.push({
+        url,
+        apiKey: new Headers(init?.headers).get('x-lifi-api-key'),
+      });
+      if (quoteBehavior === 'no_route') {
+        return new Response(
+          JSON.stringify({ message: 'No available quotes for the requested transfer' }),
+          { status: 404, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      const toAmountMin = quoteBehavior === 'excess_slippage' ? '95000000' : '100624478';
+      return new Response(
+        JSON.stringify({
+          type: 'lifi',
+          id: '01a2aa69-a150-7307-8485-ebe429e52f35:0',
+          tool: 'fly',
+          action: {
+            fromAmount: '100000000',
+            fromChainId: 5042002,
+            toChainId: 5042002,
+            slippage: 0.005,
+          },
+          estimate: {
+            tool: 'fly',
+            approvalAddress: '0xFf70F4A1d11995621854F3692acF286d8aCd04b2',
+            toAmount: '101130129',
+            toAmountMin,
+            feeCosts: [
+              {
+                name: 'LIFI Fixed Fee',
+                amount: '250000',
+                amountUSD: '0.2499',
+                token: {
+                  address: '0x3600000000000000000000000000000000000000',
+                  symbol: 'USDC',
+                  decimals: 6,
+                },
+              },
+            ],
+          },
+          transactionRequest: {
+            to: '0xFf70F4A1d11995621854F3692acF286d8aCd04b2',
+            from: DEFAULT_LIFI_FROM_ADDRESS,
+            data: '0x5fd9ae2e',
+            value: '0x0',
+            chainId: 5042002,
+            gasLimit: '0x8f3e5',
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const submittedTxs: LiFiTransactionRequest[] = [];
+    const signedProvider = createLiFiFxProvider({
+      apiKey: 'lifi_live_key_123',
+      fetchImpl: mockFetch,
+      now,
+      quoteTtlMs: 30_000,
+      async submitTransaction(txRequest) {
+        submittedTxs.push(txRequest);
+        return {
+          txHash: `0x${'ab'.repeat(32)}`,
+          status: 'settled',
+        };
+      },
+    });
+
+    const quoteOutcome = await signedProvider.quote({
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '100.00',
+      chainId: 5042002,
+      maxSlippageBps: 50,
+    });
+    expect(quoteOutcome.ok).toBe(true);
+    if (!quoteOutcome.ok) {
+      throw new Error('Expected LI.FI quote to succeed');
+    }
+    expect(quoteOutcome.quote.providerId).toBe('lifi');
+    expect(quoteOutcome.quote.executionMode).toBe('permissionless_dex');
+    expect(quoteOutcome.quote.simulated).toBe(false);
+    expect(quoteOutcome.quote.fromAmount).toBe('100.00');
+    expect(quoteOutcome.quote.toAmount).toBe('101.130129');
+    expect(quoteOutcome.quote.minReceiveAmount).toBe('100.624478');
+    expect(quoteOutcome.quote.executionFeeAmount).toBe('0.25');
+    expect(quoteOutcome.quote.rate).toBe('1.011301');
+    expect(quoteOutcome.quote.metadata).toEqual({
+      tool: 'fly',
+      transactionRequestPresent: true,
+      approvalAddress: '0xFf70F4A1d11995621854F3692acF286d8aCd04b2',
+    });
+
+    expect(seenRequests).toHaveLength(1);
+    const parsedUrl = new URL(seenRequests[0]!.url);
+    expect(`${parsedUrl.origin}${parsedUrl.pathname}`).toBe('https://li.quest/v1/quote');
+    expect(parsedUrl.searchParams.get('fromChain')).toBe('5042002');
+    expect(parsedUrl.searchParams.get('toChain')).toBe('5042002');
+    expect(parsedUrl.searchParams.get('fromToken')).toBe(
+      '0x3600000000000000000000000000000000000000'
+    );
+    expect(parsedUrl.searchParams.get('toToken')).toBe(
+      '0x89B50855Aa3bE2F677cD6303Cec089B5F319D72a'
+    );
+    expect(parsedUrl.searchParams.get('fromAmount')).toBe('100000000');
+    expect(parsedUrl.searchParams.get('fromAddress')).toBe(DEFAULT_LIFI_FROM_ADDRESS);
+    expect(parsedUrl.searchParams.get('slippage')).toBe('0.005');
+    expect(parsedUrl.searchParams.get('integrator')).toBe('pasillo-stellar-arc');
+    expect(seenRequests[0]?.apiKey).toBe('lifi_live_key_123');
+
+    const liveExec = await signedProvider.execute({
+      quoteId: quoteOutcome.quote.quoteId,
+      idempotencyKey: 'lifi_live_exec_1',
+    });
+    expect(liveExec.ok).toBe(true);
+    if (liveExec.ok) {
+      expect(liveExec.trade.simulated).toBe(false);
+      expect(liveExec.trade.executionMode).toBe('permissionless_dex');
+      expect(liveExec.trade.status).toBe('settled');
+      expect(liveExec.trade.settlementTxHash).toBe(`0x${'ab'.repeat(32)}`);
+    }
+    expect(submittedTxs).toHaveLength(1);
+    expect(submittedTxs[0]?.to).toBe('0xFf70F4A1d11995621854F3692acF286d8aCd04b2');
+
+    nowMs += 31_000;
+    const expiredExec = await signedProvider.execute({
+      quoteId: quoteOutcome.quote.quoteId,
+      idempotencyKey: 'lifi_live_exec_expired',
+    });
+    expect(expiredExec.ok).toBe(false);
+    if (!expiredExec.ok) {
+      expect(expiredExec.code).toBe('QUOTE_EXPIRED');
+    }
+
+    const unsignedProvider = createLiFiFxProvider({
+      fetchImpl: mockFetch,
+      now,
+      quoteTtlMs: 30_000,
+    });
+    const unsignedQuote = await unsignedProvider.quote({
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '100.00',
+      chainId: 5042002,
+      maxSlippageBps: 50,
+    });
+    expect(unsignedQuote.ok).toBe(true);
+    if (unsignedQuote.ok) {
+      const slippageBlocked = await unsignedProvider.execute({
+        quoteId: unsignedQuote.quote.quoteId,
+        idempotencyKey: 'lifi_unsigned_slip_fail',
+        minReceiveAmount: '105.00',
+      });
+      expect(slippageBlocked.ok).toBe(false);
+      if (!slippageBlocked.ok) {
+        expect(slippageBlocked.code).toBe('SLIPPAGE_EXCEEDED');
+      }
+
+      const fallbackExec = await unsignedProvider.execute({
+        quoteId: unsignedQuote.quote.quoteId,
+        idempotencyKey: 'lifi_unsigned_exec_1',
+      });
+      expect(fallbackExec.ok).toBe(true);
+      if (fallbackExec.ok) {
+        expect(fallbackExec.trade.providerId).toBe('lifi');
+        expect(fallbackExec.trade.status).toBe('settled');
+        expect(fallbackExec.trade.simulated).toBe(true);
+        expect(fallbackExec.trade.executionMode).toBe('simulated_rfq');
+        expect(fallbackExec.trade.settlementTxHash).toBeUndefined();
+      }
+    }
+
+    quoteBehavior = 'excess_slippage';
+    const quoteSlippage = await unsignedProvider.quote({
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '100.00',
+      chainId: 5042002,
+      maxSlippageBps: 50,
+    });
+    expect(quoteSlippage.ok).toBe(false);
+    if (!quoteSlippage.ok) {
+      expect(quoteSlippage.code).toBe('SLIPPAGE_EXCEEDED');
+    }
+
+    quoteBehavior = 'no_route';
+    const router = createFxProviderRouter({
+      providers: [unsignedProvider, createSimulatedRfqProvider({ now })],
+      defaultPreference: ['lifi', 'simulated-rfq'],
+      now,
+    });
+    const fallbackRouted = await router.quote({
+      fromAsset: 'USDC',
+      toAsset: 'PHPC',
+      fromAmount: '100.00',
+      chainId: 5042002,
+    });
+    expect(fallbackRouted.ok).toBe(true);
+    if (fallbackRouted.ok) {
+      expect(fallbackRouted.providerId).toBe('simulated-rfq');
+      expect(fallbackRouted.attempts).toHaveLength(2);
+      expect(fallbackRouted.attempts[0]).toMatchObject({
+        providerId: 'lifi',
+        ok: false,
+        code: 'PROVIDER_UNAVAILABLE',
+        providerUnavailable: true,
+      });
+    }
   });
 });

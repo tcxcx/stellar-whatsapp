@@ -31,6 +31,7 @@ import {
   createStellarRelayerFromEnv,
   createStellarWalletAdapter,
   credentialIdToBytes,
+  DEFAULT_OZ_CHANNELS_TESTNET_URL,
   deriveSmartAccountContractId,
   encodeEvmAddressToBytes32,
   encodeMuxedAccountAddress,
@@ -1700,5 +1701,80 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
         allowedSmartAccountAddress: smartAccountAddress,
       })
     ).rejects.toThrow('SECURITY_BLOCK');
+  });
+
+  test('createStellarRelayerFromEnv activates hosted OpenZeppelin Testnet Channels from CHANNELS_API_KEY alone', async () => {
+    const requests: Array<{
+      readonly url: string;
+      readonly authorization: string | null;
+      readonly body: unknown;
+    }> = [];
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      requests.push({
+        url: String(input),
+        authorization: new Headers(init?.headers).get('authorization'),
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      });
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { hash: 'd'.repeat(64), latestLedger: 7_000_099, status: 'CONFIRMED' },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const relayer = createStellarRelayerFromEnv(
+      { CHANNELS_API_KEY: 'test-key' },
+      { fetchImpl: mockFetch }
+    );
+    expect(relayer).toBeDefined();
+    expect(relayer && 'feePayerPublicKey' in relayer).toBe(false);
+
+    const smartAccountAddress = deriveSmartAccountContractId({
+      credentialId: 'cred_channels_alias',
+      deployerPublicKey: STELLAR_PINNED_CONTRACTS.sharedDeployerAddress,
+      networkPassphrase: STELLAR_PINNED_CONTRACTS.testnet.networkPassphrase,
+    });
+    const transferXdr = buildUsdcSacTransferHostFunction({
+      tokenContract: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+      fromAddress: smartAccountAddress,
+      toAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      amountStroops: 250_000_000n,
+    }).toXdr('base64');
+
+    const res = await relayer!.submitHostFunction({
+      network: 'stellar-testnet',
+      funcXdr: transferXdr,
+      authXdrs: [],
+      estimatedResourceFeeStroops: 120_000n,
+      allowedSmartAccountAddress: smartAccountAddress,
+    });
+    expect(res.txHash).toBe('d'.repeat(64));
+    expect(res.ledger).toBe(7_000_099);
+    expect(DEFAULT_OZ_CHANNELS_TESTNET_URL).toBe('https://channels.openzeppelin.com/testnet');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toEqual({
+      url: 'https://channels.openzeppelin.com/testnet/',
+      authorization: 'Bearer test-key',
+      body: { params: { func: transferXdr, auth: [] } },
+    });
+
+    const ozPrecedence = createStellarRelayerFromEnv(
+      {
+        OZ_CHANNELS_API_KEY: 'primary-oz-key',
+        CHANNELS_API_KEY: 'fallback-channels-key',
+      },
+      { fetchImpl: mockFetch }
+    );
+    await ozPrecedence!.submitHostFunction({
+      network: 'stellar-testnet',
+      funcXdr: transferXdr,
+      authXdrs: [],
+      estimatedResourceFeeStroops: 120_000n,
+      allowedSmartAccountAddress: smartAccountAddress,
+    });
+    expect(requests[1]?.url).toBe('https://channels.openzeppelin.com/testnet/');
+    expect(requests[1]?.authorization).toBe('Bearer primary-oz-key');
   });
 });

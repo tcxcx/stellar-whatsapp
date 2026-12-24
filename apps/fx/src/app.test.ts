@@ -25,10 +25,16 @@ describe('stellar-whatsapp-fx Worker', () => {
 
     const health = await app.request('/health');
     expect(health.status).toBe(200);
-    const healthJson = (await health.json()) as { ok: boolean; chainId: number; network: string };
+    const healthJson = (await health.json()) as {
+      ok: boolean;
+      chainId: number;
+      network: string;
+      providers: string[];
+    };
     expect(healthJson.ok).toBe(true);
     expect(healthJson.chainId).toBe(5042002);
     expect(healthJson.network).toBe('arc-testnet');
+    expect(healthJson.providers).toContain('lifi');
 
     const quoteBody = JSON.stringify({
       fromAsset: 'EURC',
@@ -635,5 +641,161 @@ describe('stellar-whatsapp-fx Worker', () => {
     expect(envCompleted.conversion.destinationMintTxHash).toBe(
       'attested_pending_arc_gas:987654321'
     );
+  });
+
+  test('routes explicit provider=lifi and LIFI_ENABLED auto-routing with fallback to simulated-rfq', async () => {
+    const seenUrls: string[] = [];
+    const seenApiKeys: Array<string | null> = [];
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      seenApiKeys.push(new Headers(init?.headers).get('x-lifi-api-key'));
+      if (url.includes('0x5048504300000000000000000000000005042002')) {
+        return new Response(
+          JSON.stringify({ message: 'No available quotes for the requested transfer' }),
+          { status: 404, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: 'lifi-arc-quote-1',
+          tool: 'fly',
+          action: {
+            fromAmount: '100000000',
+            fromChainId: 5042002,
+            toChainId: 5042002,
+          },
+          estimate: {
+            toAmount: '101130129',
+            toAmountMin: '100624478',
+            approvalAddress: '0xFf70F4A1d11995621854F3692acF286d8aCd04b2',
+          },
+          transactionRequest: {
+            to: '0xFf70F4A1d11995621854F3692acF286d8aCd04b2',
+            data: '0x5fd9ae2e',
+            value: '0x0',
+            chainId: 5042002,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const app = createFxApp({
+      mock: true,
+      chainId: 5042002,
+      fetchImpl: mockFetch,
+    });
+
+    const offlineAuto = await app.request('/v1/fx/quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fromAsset: 'USDC',
+        toAsset: 'EURC',
+        fromAmount: '100.00',
+      }),
+    });
+    expect(offlineAuto.status).toBe(200);
+    const offlineJson = (await offlineAuto.json()) as { providerId: string };
+    expect(offlineJson.providerId).toBe('simulated-rfq');
+    expect(seenUrls).toHaveLength(0);
+
+    const explicitLiFi = await app.request('/v1/fx/quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fromAsset: 'USDC',
+        toAsset: 'EURC',
+        fromAmount: '100.00',
+        provider: 'lifi',
+      }),
+    });
+    expect(explicitLiFi.status).toBe(200);
+    const lifiJson = (await explicitLiFi.json()) as {
+      ok: boolean;
+      providerId: string;
+      executionMode: string;
+      simulated: boolean;
+      quote: { quoteId: string; toAmount: string; metadata?: { tool?: string } };
+    };
+    expect(lifiJson.ok).toBe(true);
+    expect(lifiJson.providerId).toBe('lifi');
+    expect(lifiJson.executionMode).toBe('permissionless_dex');
+    expect(lifiJson.simulated).toBe(false);
+    expect(lifiJson.quote.toAmount).toBe('101.130129');
+    expect(lifiJson.quote.metadata?.tool).toBe('fly');
+    expect(seenUrls).toHaveLength(1);
+
+    const lifiExec = await app.request('/v1/fx/execute', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        quoteId: lifiJson.quote.quoteId,
+        idempotencyKey: 'lifi_worker_exec_1',
+      }),
+    });
+    expect(lifiExec.status).toBe(200);
+    const lifiExecJson = (await lifiExec.json()) as {
+      ok: boolean;
+      providerId: string;
+      simulated: boolean;
+      trade: { status: string; settlementTxHash?: string };
+    };
+    expect(lifiExecJson.ok).toBe(true);
+    expect(lifiExecJson.providerId).toBe('lifi');
+    expect(lifiExecJson.simulated).toBe(true);
+    expect(lifiExecJson.trade.status).toBe('settled');
+    expect(lifiExecJson.trade.settlementTxHash).toBeUndefined();
+
+    const envAutoRes = await app.fetch(
+      new Request('http://localhost/v1/fx/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          fromAsset: 'USDC',
+          toAsset: 'EURC',
+          fromAmount: '100.00',
+        }),
+      }),
+      {
+        LIFI_ENABLED: 'true',
+        LIFI_API_URL: 'https://li.quest/v1',
+        LIFI_API_KEY: 'worker-lifi-secret',
+      }
+    );
+    expect(envAutoRes.status).toBe(200);
+    const envAutoJson = (await envAutoRes.json()) as { providerId: string; simulated: boolean };
+    expect(envAutoJson.providerId).toBe('lifi');
+    expect(envAutoJson.simulated).toBe(false);
+    expect(seenApiKeys[1]).toBe('worker-lifi-secret');
+
+    const envFallbackRes = await app.fetch(
+      new Request('http://localhost/v1/fx/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          fromAsset: 'USDC',
+          toAsset: 'PHPC',
+          fromAmount: '100.00',
+        }),
+      }),
+      {
+        LIFI_ENABLED: 'true',
+        LIFI_API_URL: 'https://li.quest/v1',
+      }
+    );
+    expect(envFallbackRes.status).toBe(200);
+    const envFallbackJson = (await envFallbackRes.json()) as {
+      providerId: string;
+      attempts: Array<{ providerId: string; ok: boolean; code?: string }>;
+    };
+    expect(envFallbackJson.providerId).toBe('simulated-rfq');
+    expect(envFallbackJson.attempts[0]).toMatchObject({
+      providerId: 'lifi',
+      ok: false,
+      code: 'PROVIDER_UNAVAILABLE',
+    });
   });
 });

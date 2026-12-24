@@ -16,10 +16,11 @@ import {
   validateArcContractAddress,
 } from './registry';
 
-export type FxProviderId = 'stablefx' | 'arc-dex' | 'simulated-rfq';
+export type FxProviderId = 'lifi' | 'arc-dex' | 'stablefx' | 'simulated-rfq';
 export type FxProviderPreference = FxProviderId | 'auto';
 export type FxExecutionMode = 'institutional_rfq' | 'permissionless_dex' | 'simulated_rfq';
 export type FxWalletMode = 'customer_owned' | 'institutional_principal';
+export type FxQuoteMetadata = Readonly<Record<string, string | number | boolean>>;
 
 export type FxProviderErrorCode =
   | 'UNSUPPORTED_PAIR'
@@ -37,6 +38,7 @@ export interface FxQuoteRequest {
   readonly toAsset: string;
   readonly fromAmount: string;
   readonly chainId?: ArcChainId;
+  readonly fromAddress?: EvmAddress;
   readonly tenor?: 'instant' | 'hourly' | 'daily';
   readonly spreadBps?: number;
   readonly maxSlippageBps?: number;
@@ -67,6 +69,7 @@ export interface FxQuoteResult {
   readonly feeAmount: string;
   readonly feeAsset: string;
   readonly expiresAt: string;
+  readonly metadata?: FxQuoteMetadata;
 }
 
 export interface FxExecuteRequest {
@@ -764,6 +767,597 @@ export function createArcDexProvider(config: ArcDexProviderConfig = {}): FxExecu
   };
 }
 
+export const DEFAULT_LIFI_API_URL = 'https://li.quest/v1';
+export const DEFAULT_LIFI_INTEGRATOR = 'pasillo-stellar-arc';
+export const DEFAULT_LIFI_FROM_ADDRESS: EvmAddress = '0xffd5a2b49c784341d0e4f083c2f771ce4ddda3e1';
+
+const DIGITS_RE = /^\d+$/;
+const EVM_HEX_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+const HEX_DATA_RE = /^0x[0-9a-fA-F]*$/;
+
+const LiFiTransactionRequestSchema = z.object({
+  to: z.string().regex(EVM_HEX_ADDRESS_RE),
+  data: z.string().regex(HEX_DATA_RE),
+  value: z.string().min(1).optional(),
+  from: z.string().regex(EVM_HEX_ADDRESS_RE).optional(),
+  chainId: z.number().int().positive().optional(),
+  gasPrice: z.string().min(1).optional(),
+  gasLimit: z.string().min(1).optional(),
+});
+
+const LiFiFeeCostSchema = z.object({
+  name: z.string().optional(),
+  amount: z.string().regex(DIGITS_RE).optional(),
+  amountUSD: z.string().optional(),
+  token: z
+    .object({
+      address: z.string().optional(),
+      symbol: z.string().optional(),
+      decimals: z.number().int().min(0).max(36).optional(),
+    })
+    .optional(),
+});
+
+const LiFiQuoteResponseSchema = z.object({
+  id: z.string().min(1),
+  tool: z.string().min(1),
+  action: z.object({
+    fromAmount: z.string().regex(DIGITS_RE),
+    fromChainId: z.number().int().positive().optional(),
+    toChainId: z.number().int().positive().optional(),
+  }),
+  estimate: z.object({
+    toAmount: z.string().regex(DIGITS_RE),
+    toAmountMin: z.string().regex(DIGITS_RE),
+    approvalAddress: z.string().regex(EVM_HEX_ADDRESS_RE).optional(),
+    feeCosts: z.array(LiFiFeeCostSchema).optional(),
+  }),
+  transactionRequest: LiFiTransactionRequestSchema.optional(),
+});
+
+export interface LiFiTransactionRequest {
+  readonly to: EvmAddress;
+  readonly data: `0x${string}`;
+  readonly value?: string;
+  readonly from?: EvmAddress;
+  readonly chainId?: number;
+  readonly gasPrice?: string;
+  readonly gasLimit?: string;
+}
+
+export interface LiFiExecutionContext {
+  readonly quote: FxQuoteResult;
+  readonly idempotencyKey: string;
+  readonly recipientAddress?: EvmAddress;
+}
+
+export interface LiFiSubmitTransactionResult {
+  readonly txHash: string;
+  readonly status?: 'pending' | 'settled' | 'failed';
+  readonly receivedAmount?: string;
+}
+
+export interface LiFiFxProviderConfig {
+  readonly apiUrl?: string;
+  readonly apiKey?: string;
+  readonly integrator?: string;
+  readonly enabled?: boolean;
+  readonly registries?: Partial<Record<ArcChainId, ArcFxChainRegistry>>;
+  readonly defaultChainId?: ArcChainId;
+  readonly defaultFromAddress?: EvmAddress;
+  readonly quoteTtlMs?: number;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => Date;
+  readonly submitTransaction?: (
+    transactionRequest: LiFiTransactionRequest,
+    context: LiFiExecutionContext
+  ) => Promise<LiFiSubmitTransactionResult>;
+  readonly allowQuotedExecutionFallback?: boolean;
+}
+
+function pow10BigInt(exponent: number): bigint {
+  return 10n ** BigInt(exponent);
+}
+
+function decimalToMinorUnits(raw: string, decimals: number): bigint | null {
+  const trimmed = raw.trim();
+  if (!POSITIVE_DECIMAL_RE.test(trimmed)) return null;
+  const [wholePart = '0', rawFrac = ''] = trimmed.split('.');
+  const trimmedFrac = rawFrac.replace(/0+$/, '');
+  if (trimmedFrac.length > decimals) return null;
+  const paddedFrac = trimmedFrac.padEnd(decimals, '0');
+  const scaled = BigInt(wholePart) * pow10BigInt(decimals) + BigInt(paddedFrac || '0');
+  return scaled > 0n ? scaled : null;
+}
+
+function minorUnitsToDecimal(rawMinor: string, decimals: number): string {
+  const value = BigInt(rawMinor);
+  if (decimals <= 0) return value.toString();
+  const factor = pow10BigInt(decimals);
+  const whole = value / factor;
+  const remainder = value % factor;
+  const fullFrac = remainder.toString().padStart(decimals, '0').slice(0, 18);
+  const stripped = fullFrac.replace(/0+$/, '');
+  const minDigits = Math.min(2, decimals);
+  const frac = stripped.length >= minDigits ? stripped : fullFrac.slice(0, minDigits);
+  return `${whole.toString()}.${frac}`;
+}
+
+function computeRateDecimal(
+  fromMinor: bigint,
+  fromDecimals: number,
+  toMinor: bigint,
+  toDecimals: number
+): string {
+  const numerator = toMinor * pow10BigInt(fromDecimals + 6);
+  const denominator = fromMinor * pow10BigInt(toDecimals);
+  const scaled = denominator > 0n ? numerator / denominator : 0n;
+  const whole = scaled / 1_000_000n;
+  const frac = (scaled % 1_000_000n).toString().padStart(6, '0');
+  return `${whole.toString()}.${frac}`;
+}
+
+function extractErrorMessageFromBody(body: unknown, fallback: string): string {
+  if (
+    body &&
+    typeof body === 'object' &&
+    'message' in body &&
+    typeof body.message === 'string' &&
+    body.message.trim().length > 0
+  ) {
+    return body.message.trim();
+  }
+  return fallback;
+}
+
+interface CachedLiFiQuote {
+  readonly quote: FxQuoteResult;
+  readonly transactionRequest?: LiFiTransactionRequest;
+}
+
+export function createLiFiFxProvider(config: LiFiFxProviderConfig = {}): FxExecutionProvider {
+  const defaultChainId: ArcChainId = config.defaultChainId ?? 5042002;
+  const nowFn = config.now ?? (() => new Date());
+  const fetchFn = config.fetchImpl ?? globalThis.fetch;
+  const apiUrl = (config.apiUrl?.trim() || DEFAULT_LIFI_API_URL).replace(/\/+$/, '');
+  const integrator = config.integrator?.trim() || DEFAULT_LIFI_INTEGRATOR;
+  const defaultFromAddress = config.defaultFromAddress ?? DEFAULT_LIFI_FROM_ADDRESS;
+  const quoteTtlMs = config.quoteTtlMs ?? 60_000;
+  const quoteCache = new Map<string, CachedLiFiQuote>();
+  const idempotentTrades = new Map<string, FxTradeResult>();
+
+  return {
+    id: 'lifi',
+    label: 'LI.FI Arc DEX Aggregator',
+    executionMode: 'permissionless_dex',
+    requiresInstitutionalKyb: false,
+    supportsCustomerOwnedWallet: true,
+
+    async listPairs(chainId) {
+      const registry = resolveRegistryForChain(chainId, config.registries, nowFn);
+      return registry.pairs;
+    },
+
+    async quote(req) {
+      if (config.enabled === false) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'PROVIDER_UNAVAILABLE',
+          providerUnavailable: true,
+          message: 'LI.FI provider is disabled by configuration.',
+        };
+      }
+
+      const chainId = req.chainId ?? defaultChainId;
+      const registry = resolveRegistryForChain(chainId, config.registries, nowFn);
+      const fromSymbol = req.fromAsset.trim().toUpperCase();
+      const toSymbol = req.toAsset.trim().toUpperCase();
+      const pair = findSupportedFxPair(registry, fromSymbol, toSymbol);
+      const fromAssetEntry = registry.assets[fromSymbol];
+      const toAssetEntry = registry.assets[toSymbol];
+      if (!pair || !fromAssetEntry || !toAssetEntry) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'UNSUPPORTED_PAIR',
+          providerUnavailable: false,
+          message: `LI.FI does not support pair ${fromSymbol}/${toSymbol} on chain ${chainId}.`,
+        };
+      }
+
+      const rawFromAmount = decimalToMinorUnits(req.fromAmount, fromAssetEntry.decimals);
+      if (rawFromAmount === null) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'INVALID_AMOUNT',
+          providerUnavailable: false,
+          message: `Invalid fromAmount "${req.fromAmount}" for ${fromSymbol} (${fromAssetEntry.decimals} decimals).`,
+        };
+      }
+
+      const maxSlippageBps = req.maxSlippageBps ?? 50;
+      if (maxSlippageBps < 0 || maxSlippageBps > 10_000) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'INVALID_AMOUNT',
+          providerUnavailable: false,
+          message: `Invalid maxSlippageBps "${maxSlippageBps}".`,
+        };
+      }
+
+      const fromAddressCandidate = req.fromAddress ?? defaultFromAddress;
+      const validFromAddress = validateArcContractAddress(fromAddressCandidate);
+      if (!validFromAddress.ok) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'INVALID_AMOUNT',
+          providerUnavailable: false,
+          message: validFromAddress.reason,
+        };
+      }
+
+      const slippageDecimal = (maxSlippageBps / 10_000).toString();
+      const query = new URLSearchParams({
+        fromChain: String(chainId),
+        toChain: String(chainId),
+        fromToken: fromAssetEntry.address,
+        toToken: toAssetEntry.address,
+        fromAmount: rawFromAmount.toString(),
+        fromAddress: validFromAddress.address,
+        slippage: slippageDecimal,
+        integrator,
+      });
+
+      const headers: Record<string, string> = {
+        accept: 'application/json',
+      };
+      const apiKey = config.apiKey?.trim();
+      if (apiKey) {
+        headers['x-lifi-api-key'] = apiKey;
+      }
+
+      try {
+        const response = await fetchFn(`${apiUrl}/quote?${query.toString()}`, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(10_000),
+        });
+
+        if (response.status === 400 || response.status === 404) {
+          const errBody: unknown = await response.json().catch(() => null);
+          return {
+            ok: false,
+            providerId: 'lifi',
+            code: 'PROVIDER_UNAVAILABLE',
+            providerUnavailable: true,
+            message: extractErrorMessageFromBody(
+              errBody,
+              `LI.FI has no available quote for ${fromSymbol}/${toSymbol} on chain ${chainId} (HTTP ${response.status}).`
+            ),
+          };
+        }
+
+        if (!response.ok) {
+          const errBody: unknown = await response.json().catch(() => null);
+          return {
+            ok: false,
+            providerId: 'lifi',
+            code: 'UPSTREAM_ERROR',
+            providerUnavailable: true,
+            message: extractErrorMessageFromBody(
+              errBody,
+              `LI.FI quote failed with HTTP ${response.status}.`
+            ),
+          };
+        }
+
+        const rawJson: unknown = await response.json();
+        const parsed = LiFiQuoteResponseSchema.safeParse(rawJson);
+        if (!parsed.success) {
+          return {
+            ok: false,
+            providerId: 'lifi',
+            code: 'UPSTREAM_ERROR',
+            providerUnavailable: true,
+            message: `Invalid LI.FI quote payload: ${parsed.error.message}`,
+          };
+        }
+
+        if (
+          (parsed.data.action.fromChainId !== undefined &&
+            parsed.data.action.fromChainId !== chainId) ||
+          (parsed.data.action.toChainId !== undefined && parsed.data.action.toChainId !== chainId)
+        ) {
+          return {
+            ok: false,
+            providerId: 'lifi',
+            code: 'UPSTREAM_ERROR',
+            providerUnavailable: true,
+            message: `LI.FI returned mismatched chain IDs for requested chain ${chainId}.`,
+          };
+        }
+
+        const toAmountRaw = BigInt(parsed.data.estimate.toAmount);
+        const toAmountMinRaw = BigInt(parsed.data.estimate.toAmountMin);
+        if (toAmountRaw <= 0n || toAmountMinRaw <= 0n || toAmountMinRaw > toAmountRaw) {
+          return {
+            ok: false,
+            providerId: 'lifi',
+            code: 'UPSTREAM_ERROR',
+            providerUnavailable: true,
+            message: 'LI.FI returned invalid zero or inconsistent output amounts.',
+          };
+        }
+
+        const enforcedMinRaw = (toAmountRaw * BigInt(10_000 - maxSlippageBps)) / 10_000n;
+        const toAmount = minorUnitsToDecimal(toAmountRaw.toString(), toAssetEntry.decimals);
+        const minReceiveAmount = minorUnitsToDecimal(
+          toAmountMinRaw.toString(),
+          toAssetEntry.decimals
+        );
+        if (toAmountMinRaw < enforcedMinRaw) {
+          const enforcedDecimal = minorUnitsToDecimal(
+            enforcedMinRaw.toString(),
+            toAssetEntry.decimals
+          );
+          return {
+            ok: false,
+            providerId: 'lifi',
+            code: 'SLIPPAGE_EXCEEDED',
+            providerUnavailable: false,
+            message: `LI.FI minReceiveAmount ${minReceiveAmount} ${toSymbol} falls below maxSlippageBps floor ${enforcedDecimal}.`,
+          };
+        }
+
+        let transactionRequest: LiFiTransactionRequest | undefined;
+        if (parsed.data.transactionRequest) {
+          const validTo = validateArcContractAddress(parsed.data.transactionRequest.to);
+          if (!validTo.ok) {
+            return {
+              ok: false,
+              providerId: 'lifi',
+              code: 'UPSTREAM_ERROR',
+              providerUnavailable: true,
+              message: `LI.FI transactionRequest.to rejected: ${validTo.reason}`,
+            };
+          }
+          transactionRequest = {
+            to: validTo.address,
+            data: parsed.data.transactionRequest.data as `0x${string}`,
+            ...(parsed.data.transactionRequest.value !== undefined
+              ? { value: parsed.data.transactionRequest.value }
+              : {}),
+            ...(parsed.data.transactionRequest.from !== undefined
+              ? { from: parsed.data.transactionRequest.from as EvmAddress }
+              : {}),
+            ...(parsed.data.transactionRequest.chainId !== undefined
+              ? { chainId: parsed.data.transactionRequest.chainId }
+              : {}),
+            ...(parsed.data.transactionRequest.gasPrice !== undefined
+              ? { gasPrice: parsed.data.transactionRequest.gasPrice }
+              : {}),
+            ...(parsed.data.transactionRequest.gasLimit !== undefined
+              ? { gasLimit: parsed.data.transactionRequest.gasLimit }
+              : {}),
+          };
+        }
+
+        let totalFeeRaw = 0n;
+        for (const fee of parsed.data.estimate.feeCosts ?? []) {
+          if (!fee.amount) continue;
+          const feeSymbol = fee.token?.symbol?.trim().toUpperCase();
+          const feeAddress = fee.token?.address?.trim().toLowerCase();
+          if (feeSymbol === fromSymbol || feeAddress === fromAssetEntry.address.toLowerCase()) {
+            totalFeeRaw += BigInt(fee.amount);
+          }
+        }
+        const executionFeeAmount =
+          totalFeeRaw > 0n
+            ? minorUnitsToDecimal(totalFeeRaw.toString(), fromAssetEntry.decimals)
+            : '0.00';
+
+        const effectiveFromRaw = BigInt(parsed.data.action.fromAmount);
+        const normalizedFromRaw = effectiveFromRaw > 0n ? effectiveFromRaw : rawFromAmount;
+        const rate = computeRateDecimal(
+          normalizedFromRaw,
+          fromAssetEntry.decimals,
+          toAmountRaw,
+          toAssetEntry.decimals
+        );
+
+        const quoteId = parsed.data.id.startsWith('sfx_q_')
+          ? parsed.data.id.slice(0, 120)
+          : `sfx_q_lifi_${parsed.data.id.slice(0, 100)}`;
+
+        const quote: FxQuoteResult = {
+          quoteId,
+          providerId: 'lifi',
+          executionMode: 'permissionless_dex',
+          simulated: false,
+          mock: false,
+          chainId,
+          settlementNetwork: chainId === 5042 ? 'arc-mainnet' : 'arc-testnet',
+          fromAsset: fromSymbol,
+          toAsset: toSymbol,
+          fromAssetAddress: fromAssetEntry.address,
+          toAssetAddress: toAssetEntry.address,
+          fromAmount: minorUnitsToDecimal(normalizedFromRaw.toString(), fromAssetEntry.decimals),
+          toAmount,
+          minReceiveAmount,
+          maxSlippageBps,
+          rate,
+          executionFeeAmount,
+          bridgeFeeAmount: '0.00',
+          feeAmount: executionFeeAmount,
+          feeAsset: fromSymbol,
+          expiresAt: new Date(nowFn().getTime() + quoteTtlMs).toISOString(),
+          metadata: {
+            tool: parsed.data.tool,
+            transactionRequestPresent: Boolean(transactionRequest),
+            ...(parsed.data.estimate.approvalAddress
+              ? { approvalAddress: parsed.data.estimate.approvalAddress }
+              : {}),
+          },
+        };
+        quoteCache.set(quote.quoteId, { quote, transactionRequest });
+        return { ok: true, quote };
+      } catch (err) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'UPSTREAM_ERROR',
+          providerUnavailable: true,
+          message: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+
+    async execute(req) {
+      const cachedTrade = idempotentTrades.get(req.idempotencyKey);
+      if (cachedTrade) {
+        return { ok: true, trade: cachedTrade };
+      }
+
+      const cachedEntry = quoteCache.get(req.quoteId);
+      const knownQuote = cachedEntry?.quote ?? req.expectedQuote;
+      if (!knownQuote) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'QUOTE_NOT_FOUND',
+          providerUnavailable: false,
+          message: `LI.FI quote "${req.quoteId}" was not found.`,
+        };
+      }
+
+      if (nowFn().getTime() > Date.parse(knownQuote.expiresAt)) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'QUOTE_EXPIRED',
+          providerUnavailable: false,
+          message: `LI.FI quote ${req.quoteId} expired at ${knownQuote.expiresAt}.`,
+        };
+      }
+
+      if (req.recipientAddress) {
+        const validRecipient = validateArcContractAddress(req.recipientAddress);
+        if (!validRecipient.ok) {
+          return {
+            ok: false,
+            providerId: 'lifi',
+            code: 'INVALID_AMOUNT',
+            providerUnavailable: false,
+            message: validRecipient.reason,
+          };
+        }
+      }
+
+      const effectiveMin = req.minReceiveAmount ?? knownQuote.minReceiveAmount;
+      if (compareDecimalStrings(knownQuote.toAmount, effectiveMin) < 0) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'SLIPPAGE_EXCEEDED',
+          providerUnavailable: false,
+          message: `LI.FI quoted output ${knownQuote.toAmount} ${knownQuote.toAsset} is below minReceiveAmount ${effectiveMin}.`,
+        };
+      }
+
+      if (config.submitTransaction && cachedEntry?.transactionRequest) {
+        try {
+          const submitted = await config.submitTransaction(cachedEntry.transactionRequest, {
+            quote: knownQuote,
+            idempotencyKey: req.idempotencyKey,
+            recipientAddress: req.recipientAddress,
+          });
+          const txHash = submitted.txHash.trim();
+          if (!txHash) {
+            return {
+              ok: false,
+              providerId: 'lifi',
+              code: 'UPSTREAM_ERROR',
+              providerUnavailable: true,
+              message: 'LI.FI submitTransaction returned an empty txHash.',
+            };
+          }
+          const receivedAmount = submitted.receivedAmount ?? knownQuote.toAmount;
+          if (compareDecimalStrings(receivedAmount, effectiveMin) < 0) {
+            return {
+              ok: false,
+              providerId: 'lifi',
+              code: 'SLIPPAGE_EXCEEDED',
+              providerUnavailable: false,
+              message: `LI.FI executed output ${receivedAmount} ${knownQuote.toAsset} fell below minReceiveAmount ${effectiveMin}.`,
+            };
+          }
+          const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 14);
+          const trade: FxTradeResult = {
+            tradeId: `sfx_t_lifi_${suffix}`,
+            quoteId: req.quoteId,
+            providerId: 'lifi',
+            executionMode: 'permissionless_dex',
+            simulated: false,
+            mock: false,
+            status: submitted.status ?? 'settled',
+            chainId: knownQuote.chainId,
+            fromAsset: knownQuote.fromAsset,
+            toAsset: knownQuote.toAsset,
+            fromAmount: knownQuote.fromAmount,
+            receivedAmount,
+            minReceiveAmount: effectiveMin,
+            settlementTxHash: txHash,
+          };
+          idempotentTrades.set(req.idempotencyKey, trade);
+          return { ok: true, trade };
+        } catch (err) {
+          return {
+            ok: false,
+            providerId: 'lifi',
+            code: 'UPSTREAM_ERROR',
+            providerUnavailable: true,
+            message: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+
+      if (config.allowQuotedExecutionFallback === false) {
+        return {
+          ok: false,
+          providerId: 'lifi',
+          code: 'PROVIDER_UNAVAILABLE',
+          providerUnavailable: true,
+          message:
+            'LI.FI on-chain execution requires a configured submitTransaction signer and cached transactionRequest.',
+        };
+      }
+
+      const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 14);
+      const trade: FxTradeResult = {
+        tradeId: `sfx_t_lifi_${suffix}`,
+        quoteId: req.quoteId,
+        providerId: 'lifi',
+        executionMode: 'simulated_rfq',
+        simulated: true,
+        mock: false,
+        status: 'settled',
+        chainId: knownQuote.chainId,
+        fromAsset: knownQuote.fromAsset,
+        toAsset: knownQuote.toAsset,
+        fromAmount: knownQuote.fromAmount,
+        receivedAmount: knownQuote.toAmount,
+        minReceiveAmount: effectiveMin,
+      };
+      idempotentTrades.set(req.idempotencyKey, trade);
+      return { ok: true, trade };
+    },
+  };
+}
+
 export interface SimulatedRfqProviderConfig {
   readonly registries?: Partial<Record<ArcChainId, ArcFxChainRegistry>>;
   readonly defaultChainId?: ArcChainId;
@@ -978,6 +1572,7 @@ export interface FxProviderRouter {
 }
 
 const DEFAULT_PROVIDER_PREFERENCE: readonly FxProviderId[] = [
+  'lifi',
   'arc-dex',
   'stablefx',
   'simulated-rfq',
