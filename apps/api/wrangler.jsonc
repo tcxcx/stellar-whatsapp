@@ -21,11 +21,23 @@
   //     "migrations_dir": "../../packages/db/migrations"
   //   }
   // ],
-  // Optional Cloudflare Worker Service Binding to stellar-whatsapp-memory:
+  // Optional Cloudflare Worker Service Bindings to stellar-whatsapp-memory, stellar-whatsapp-approval, stellar-whatsapp-fx, and stellar-whatsapp-ramp:
   // "services": [
   //   {
   //     "binding": "MEMORY",
   //     "service": "stellar-whatsapp-memory"
+  //   },
+  //   {
+  //     "binding": "APPROVAL",
+  //     "service": "stellar-whatsapp-approval"
+  //   },
+  //   {
+  //     "binding": "FX",
+  //     "service": "stellar-whatsapp-fx"
+  //   },
+  //   {
+  //     "binding": "RAMP",
+  //     "service": "stellar-whatsapp-ramp"
   //   }
   // ]
 }

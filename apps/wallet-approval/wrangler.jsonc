@@ -12,4 +12,24 @@
     "APPROVAL_ORIGIN": "https://approve.pasillo.app",
     "APPROVAL_RP_ID": "approve.pasillo.app",
   },
+  // Optional Cloudflare D1 binding for durable customer wallets and approval sessions (falls back to in-memory store when omitted):
+  // "d1_databases": [
+  //   {
+  //     "binding": "DB",
+  //     "database_name": "stellar-whatsapp",
+  //     "database_id": "REPLACE_WITH_D1_ID",
+  //     "migrations_dir": "../../packages/db/migrations"
+  //   }
+  // ],
+  // Optional Cloudflare Worker Service Bindings to stellar-whatsapp-fx and stellar-whatsapp-ramp:
+  // "services": [
+  //   {
+  //     "binding": "FX",
+  //     "service": "stellar-whatsapp-fx"
+  //   },
+  //   {
+  //     "binding": "RAMP",
+  //     "service": "stellar-whatsapp-ramp"
+  //   }
+  // ]
 }

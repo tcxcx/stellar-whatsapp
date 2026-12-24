@@ -9,10 +9,12 @@
     "test": "bun test src/"
   },
   "dependencies": {
+    "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/wallet-core": "workspace:*",
     "@stellar-whatsapp/wallet-evm": "workspace:*",
     "@stellar-whatsapp/wallet-policy": "workspace:*",
     "@stellar-whatsapp/wallet-stellar": "workspace:*",
+    "@stellar-whatsapp/whatsapp": "workspace:*",
     "hono": "^5.0.0",
     "zod": "^4.0.0"
   },

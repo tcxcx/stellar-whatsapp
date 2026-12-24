@@ -1,13 +1,17 @@
 import { describe, expect, test } from 'bun:test';
+import { createMemoryHarnessStore, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import {
   bytesToBase64Url,
   type CanonicalTransferIntent,
   computeIntentHash,
+  type ForeignCurrencyHolding,
+  summarizeUnifiedMulticurrencyPortfolio,
 } from '@stellar-whatsapp/wallet-core';
 import {
   createStellarWalletAdapter,
   STELLAR_PINNED_CONTRACTS,
 } from '@stellar-whatsapp/wallet-stellar';
+import { createFxApp } from '../../fx/src/app';
 import { assertFiatCustomerCopy, createWalletApprovalApp } from './app';
 
 function stripTagsAndAssets(html: string): string {
@@ -589,5 +593,597 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(derAuthJson.ok).toBe(true);
     expect(derAuthJson.status).toBe('approved');
     expect(derAuthJson.submission.status).toBe('confirmed');
+  });
+
+  test('completes one-tap passkey onboarding, persists dual wallet in HarnessStore, and sends pure-fiat Spanish WhatsApp welcome', async () => {
+    const store = createMemoryHarnessStore();
+    const sentReceipts: Array<{ to: string; body: string }> = [];
+    const app = createWalletApprovalApp({
+      store,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      whatsappConfig: {
+        whatsappAccessToken: 'wa_test_token',
+        whatsappPhoneNumberId: '100200300',
+      },
+      sendWhatsAppReceiptImpl: async (input) => {
+        sentReceipts.push({ to: input.to, body: input.body });
+        return {
+          ok: true,
+          status: 200,
+          messageId: 'wamid.welcome.1',
+          responseBody: { messages: [{ id: 'wamid.welcome.1' }] },
+        };
+      },
+    });
+
+    const createSessionRes = await app.request('/v1/onboarding/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_onboard_1',
+        workspaceId: DEMO_WORKSPACE_ID,
+        whatsappUserId: '593991112233',
+        displayName: 'Sofía',
+        ttlSeconds: 600,
+      }),
+    });
+    expect(createSessionRes.status).toBe(201);
+    const sessionJson = (await createSessionRes.json()) as {
+      ok: boolean;
+      sessionId: string;
+      token: string;
+      onboardingUrl: string;
+      expiresAt: string;
+    };
+    expect(sessionJson.ok).toBe(true);
+    expect(sessionJson.onboardingUrl).toBe(
+      `https://approve.pasillo.app/onboard/${sessionJson.sessionId}?token=${encodeURIComponent(sessionJson.token)}`
+    );
+
+    const pageRes = await app.request(
+      `/onboard/${sessionJson.sessionId}?token=${encodeURIComponent(sessionJson.token)}`
+    );
+    expect(pageRes.status).toBe(200);
+    expect(pageRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(pageRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const html = await pageRes.text();
+    expect(html).toContain('Pasillo · Crear cuenta');
+    expect(html).toContain('navigator.credentials.create');
+    expect(html).toContain("userVerification: 'required'");
+    expect(html).toContain("residentKey: 'required'");
+    expect(html).toContain('alg: -7');
+    expect(html).toContain('/complete');
+    expect(() => assertFiatCustomerCopy(stripTagsAndAssets(html))).not.toThrow();
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeDefined();
+    expect(() => new Function(scriptMatch?.[1] ?? '')).not.toThrow();
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+
+    const completeRes = await app.request(`/v1/onboarding/${sessionJson.sessionId}/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: sessionJson.token,
+        passkey: {
+          credentialId: 'cred_sofia_onboard',
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+        },
+      }),
+    });
+    expect(completeRes.status).toBe(200);
+    const completed = (await completeRes.json()) as {
+      ok: boolean;
+      wallet: {
+        customerId: string;
+        whatsappUserId: string | null;
+        stellarAddress: string;
+        arcAddress: string;
+        passkeyCredentialId: string;
+      };
+      deployment: { deployed: boolean };
+    };
+    expect(completed.ok).toBe(true);
+    expect(completed.wallet.customerId).toBe('cust_onboard_1');
+    expect(completed.wallet.whatsappUserId).toBe('593991112233');
+    expect(completed.wallet.stellarAddress).toStartWith('C');
+    expect(completed.wallet.arcAddress).toStartWith('0x');
+    expect(completed.wallet.passkeyCredentialId).toBe('cred_sofia_onboard');
+
+    const persisted = await store.getCustomerWallet('cust_onboard_1');
+    expect(persisted).not.toBeNull();
+    expect(persisted?.stellarAddress).toBe(completed.wallet.stellarAddress);
+    expect(persisted?.arcAddress).toBe(completed.wallet.arcAddress);
+    expect(await store.getCustomerWalletByWhatsApp('593991112233')).not.toBeNull();
+
+    expect(sentReceipts).toHaveLength(1);
+    expect(sentReceipts[0]?.to).toBe('593991112233');
+    expect(sentReceipts[0]?.body).toContain('Sofía');
+    expect(() => assertFiatCustomerCopy(sentReceipts[0]?.body ?? '')).not.toThrow();
+
+    const replayRes = await app.request(`/v1/onboarding/${sessionJson.sessionId}/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: sessionJson.token,
+        passkey: {
+          credentialId: 'cred_sofia_onboard',
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+        },
+      }),
+    });
+    expect(replayRes.status).toBe(409);
+  });
+
+  test('survives Worker restart across two createWalletApprovalApp instances sharing HarnessStore', async () => {
+    const store = createMemoryHarnessStore();
+    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const appBeforeRestart = createWalletApprovalApp({
+      store,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+
+    const regRes = await appBeforeRestart.request('/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_restart_1',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        passkey: {
+          credentialId: 'cred_restart_1',
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+          counter: 0,
+        },
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const { account } = (await regRes.json()) as {
+      account: { address: string; codeHashOrWasmHash: string };
+    };
+
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_restart_survive_1',
+      customerId: 'cust_restart_1',
+      lane: 'customer_self_custody',
+      actionKind: 'fiat_remittance_payout',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: account.address,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      beneficiaryId: 'ben_restart',
+      amountMinor: '1500000000',
+      feeMinor: '5000000',
+      displayCurrency: 'USD',
+      displayAmountCents: 15_000,
+      displayFeeCents: 50,
+      nonce: 'restart_nonce_1',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+    const prepared = await prepAdapter.prepareTransaction({
+      account: {
+        accountId: 'swa_restart',
+        customerId: 'cust_restart_1',
+        lane: 'customer_self_custody',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        address: account.address,
+        contractVersion: 'oz-stellar-accounts@0.8.0',
+        codeHashOrWasmHash: account.codeHashOrWasmHash,
+        primaryPasskeyId: 'cred_restart_1',
+        recoveryGuardianIds: [],
+        deployed: true,
+        createdAt: new Date().toISOString(),
+      },
+      intent,
+    });
+    const simulation = await prepAdapter.simulateTransaction({ prepared });
+
+    const stageRes = await appBeforeRestart.request('/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_restart_1',
+        recipientDisplayName: 'Lucía',
+        bankDisplayName: 'Produbanco',
+        destinationCity: 'Quito, Ecuador',
+        prepared,
+        simulation,
+      }),
+    });
+    expect(stageRes.status).toBe(201);
+    const staged = (await stageRes.json()) as { intentId: string; token: string };
+
+    const appAfterRestart = createWalletApprovalApp({
+      store,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const prepRes = await appAfterRestart.request(
+      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
+    );
+    expect(prepRes.status).toBe(200);
+    const prepJson = (await prepRes.json()) as {
+      webAuthnChallenge: string;
+      hasRegisteredPasskey: boolean;
+      allowCredentials: Array<{ id: string }>;
+    };
+    expect(prepJson.hasRegisteredPasskey).toBe(true);
+    expect(prepJson.allowCredentials[0]?.id).toBe('cred_restart_1');
+
+    const signed = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: prepJson.webAuthnChallenge,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 3,
+      format: 'der',
+    });
+
+    const authRes = await appAfterRestart.request(`/v1/approvals/${staged.intentId}/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: staged.token,
+        customerId: 'cust_restart_1',
+        decision: 'approved',
+        passkeyProof: {
+          credentialId: 'cred_restart_1',
+          ...signed,
+        },
+      }),
+    });
+    expect(authRes.status).toBe(200);
+    const authJson = (await authRes.json()) as {
+      ok: boolean;
+      status: string;
+      submission: { status: string };
+    };
+    expect(authJson.ok).toBe(true);
+    expect(authJson.status).toBe('approved');
+    expect(authJson.submission.status).toBe('confirmed');
+
+    const updatedWallet = await store.getCustomerWallet('cust_restart_1');
+    expect(updatedWallet?.passkeyCounter).toBe(3);
+
+    const replayBeforeRestart = await appBeforeRestart.request(
+      `/v1/approvals/${staged.intentId}/authorize`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          token: staged.token,
+          customerId: 'cust_restart_1',
+          decision: 'approved',
+          passkeyProof: {
+            credentialId: 'cred_restart_1',
+            ...signed,
+          },
+        }),
+      }
+    );
+    expect(replayBeforeRestart.status).toBe(409);
+  });
+
+  test('runs 2-step passkey-signed Stellar -> Arc CCTP conversion through fxApp, persists non-synthetic EUR holding, approves Yellow Tray item, and sends Spanish WhatsApp receipt', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const hmacSecret = 'pasillo-fx-approval-hmac-secret-32-chars!!';
+    const fxApp = createFxApp({
+      store,
+      mock: true,
+      chainId: 5042002,
+      hmacSecret,
+    });
+    const sentReceipts: Array<{ to: string; body: string }> = [];
+
+    const appStage = createWalletApprovalApp({
+      store,
+      fxService: {
+        fetch: (input, init) => {
+          const req = input instanceof Request ? input : new Request(input, init);
+          return Promise.resolve(fxApp.fetch(req));
+        },
+      },
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+
+    const onboardSessionRes = await appStage.request('/v1/onboarding/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_cctp_eur',
+        workspaceId: DEMO_WORKSPACE_ID,
+        whatsappUserId: '593994445566',
+        displayName: 'Mateo',
+      }),
+    });
+    const onboardSession = (await onboardSessionRes.json()) as {
+      sessionId: string;
+      token: string;
+    };
+    const onboardCompleteRes = await appStage.request(
+      `/v1/onboarding/${onboardSession.sessionId}/complete`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          token: onboardSession.token,
+          passkey: {
+            credentialId: 'cred_mateo_cctp',
+            publicKeySpkiBase64Url: spki,
+            rpId: 'approve.pasillo.app',
+          },
+        }),
+      }
+    );
+    expect(onboardCompleteRes.status).toBe(200);
+    const { wallet } = (await onboardCompleteRes.json()) as {
+      wallet: { stellarAddress: string; arcAddress: string };
+    };
+
+    const pendingApproval = await store.stageApproval({
+      workspaceId: DEMO_WORKSPACE_ID,
+      createdByUserId: DEMO_USER_ID,
+      actionType: 'wallet.cctp_convert',
+      summary: 'Cambiar $200.00 USD a euros en tu cuenta Pasillo',
+      amountCents: 20_000,
+      currency: 'USD',
+      payload: { fromCurrency: 'USD', toCurrency: 'EUR', amountCents: 20_000 },
+      sourceChannel: 'whatsapp',
+    });
+
+    const prepStellar = createStellarWalletAdapter({ mode: 'deterministic' });
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_cctp_eur_200',
+      customerId: 'cust_cctp_eur',
+      lane: 'customer_self_custody',
+      actionKind: 'cross_chain_cctp_rebalance',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: wallet.stellarAddress,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+      beneficiaryId: 'ben_self_eur',
+      amountMinor: '2000000000',
+      feeMinor: '8000000',
+      displayCurrency: 'USD',
+      displayAmountCents: 20_000,
+      displayFeeCents: 80,
+      nonce: 'cctp_eur_nonce_1',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+
+    const preparedCctp = await prepStellar.prepareCctpBurnSteps({
+      account: {
+        accountId: 'swa_mateo',
+        customerId: 'cust_cctp_eur',
+        lane: 'customer_self_custody',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        address: wallet.stellarAddress,
+        contractVersion: 'oz-stellar-accounts@0.8.0',
+        codeHashOrWasmHash: STELLAR_PINNED_CONTRACTS.accountWasmHashV080,
+        primaryPasskeyId: 'cred_mateo_cctp',
+        recoveryGuardianIds: [],
+        deployed: true,
+        createdAt: new Date().toISOString(),
+      },
+      intent,
+      arcRecipientAddress: wallet.arcAddress,
+    });
+    const simulation = await prepStellar.simulateTransaction({ prepared: preparedCctp });
+
+    const stageRes = await appStage.request('/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_cctp_eur',
+        approvalId: pendingApproval.id,
+        workspaceId: DEMO_WORKSPACE_ID,
+        channelThreadId: '593994445566',
+        sessionKind: 'cctp_convert',
+        recipientDisplayName: 'tu saldo en euros',
+        bankDisplayName: 'Cuenta multimoneda Pasillo',
+        destinationCity: 'Zona Euro',
+        prepared: {
+          intent: preparedCctp.intent,
+          intentHash: preparedCctp.intentHash,
+          unsignedPayload: preparedCctp.unsignedPayload,
+          payloadEncoding: preparedCctp.payloadEncoding,
+          sponsorMode: preparedCctp.sponsorMode,
+        },
+        simulation,
+        steps: preparedCctp.steps,
+        conversionMetadata: {
+          fromAsset: 'USDC',
+          toAsset: 'EURC',
+          fromAmount: '200.00',
+          arcWalletAddress: wallet.arcAddress,
+          chainId: 5042002,
+        },
+      }),
+    });
+    expect(stageRes.status).toBe(201);
+    const staged = (await stageRes.json()) as { intentId: string; token: string };
+
+    const appAuthorize = createWalletApprovalApp({
+      store,
+      fxService: {
+        fetch: (input, init) => {
+          const req = input instanceof Request ? input : new Request(input, init);
+          return Promise.resolve(fxApp.fetch(req));
+        },
+      },
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      whatsappConfig: {
+        whatsappAccessToken: 'wa_test_token',
+        whatsappPhoneNumberId: '100200300',
+      },
+      sendWhatsAppReceiptImpl: async (input) => {
+        sentReceipts.push({ to: input.to, body: input.body });
+        return {
+          ok: true,
+          status: 200,
+          messageId: 'wamid.cctp.receipt.1',
+          responseBody: { messages: [{ id: 'wamid.cctp.receipt.1' }] },
+        };
+      },
+    });
+
+    const prepareRes = await appAuthorize.request(
+      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
+    );
+    expect(prepareRes.status).toBe(200);
+    const preparedPayload = (await prepareRes.json()) as {
+      ok: boolean;
+      sessionKind: string;
+      steps: Array<{ stepIndex: number; kind: string; challengeBase64Url: string }>;
+      hasRegisteredPasskey: boolean;
+    };
+    expect(preparedPayload.ok).toBe(true);
+    expect(preparedPayload.sessionKind).toBe('cctp_convert');
+    expect(preparedPayload.hasRegisteredPasskey).toBe(true);
+    expect(preparedPayload.steps).toHaveLength(2);
+    expect(preparedPayload.steps[0]?.kind).toBe('usdc_approve');
+    expect(preparedPayload.steps[1]?.kind).toBe('cctp_deposit_for_burn');
+
+    const htmlRes = await appAuthorize.request(
+      `/approve/${staged.intentId}?token=${encodeURIComponent(staged.token)}`
+    );
+    expect(htmlRes.status).toBe(200);
+    const html = await htmlRes.text();
+    expect(html).toContain('Confirmar cambio de divisa');
+    expect(html).toContain('stepProofs');
+    expect(() => assertFiatCustomerCopy(stripTagsAndAssets(html))).not.toThrow();
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeDefined();
+    expect(() => new Function(scriptMatch?.[1] ?? '')).not.toThrow();
+
+    const step0Signed = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: preparedPayload.steps[0]!.challengeBase64Url,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+      format: 'der',
+    });
+    const step1Signed = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: preparedPayload.steps[1]!.challengeBase64Url,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 2,
+      format: 'der',
+    });
+
+    const authReq = new Request(`http://localhost/v1/approvals/${staged.intentId}/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: staged.token,
+        customerId: 'cust_cctp_eur',
+        decision: 'approved',
+        passkeyProof: {
+          credentialId: 'cred_mateo_cctp',
+          ...step0Signed,
+        },
+        stepProofs: [
+          { credentialId: 'cred_mateo_cctp', ...step0Signed },
+          { credentialId: 'cred_mateo_cctp', ...step1Signed },
+        ],
+      }),
+    });
+    const authRes = await appAuthorize.fetch(authReq, {
+      STABLEFX_HMAC_SECRET: hmacSecret,
+    });
+    expect(authRes.status).toBe(200);
+    const authJson = (await authRes.json()) as {
+      ok: boolean;
+      status: string;
+      submission: { txHash: string; status: string };
+      stepSubmissions: Array<{ kind: string; txHash: string; status: string }>;
+      fxConversion: {
+        conversionId: string;
+        status: string;
+        sourceBurnTxHash?: string;
+        toAsset: string;
+        actualReceivedAmount?: string;
+        syntheticAssetIssued: boolean;
+      };
+      whatsappReceipt: { ok: boolean; messageId?: string };
+    };
+    expect(authJson.ok).toBe(true);
+    expect(authJson.status).toBe('approved');
+    expect(authJson.stepSubmissions).toHaveLength(2);
+    expect(authJson.stepSubmissions[0]?.kind).toBe('usdc_approve');
+    expect(authJson.stepSubmissions[1]?.kind).toBe('cctp_deposit_for_burn');
+    expect(authJson.submission.txHash).toBe(authJson.stepSubmissions[1]?.txHash ?? '');
+    expect(authJson.fxConversion.status).toBe('completed');
+    expect(authJson.fxConversion.sourceBurnTxHash).toBe(authJson.stepSubmissions[1]?.txHash);
+    expect(authJson.fxConversion.toAsset).toBe('EURC');
+    expect(authJson.fxConversion.syntheticAssetIssued).toBe(false);
+    expect(authJson.whatsappReceipt.ok).toBe(true);
+    expect(authJson.whatsappReceipt.messageId).toBe('wamid.cctp.receipt.1');
+
+    const persistedWallet = await store.getCustomerWallet('cust_cctp_eur');
+    expect(persistedWallet).not.toBeNull();
+    expect(persistedWallet?.passkeyCounter).toBe(2);
+    expect(persistedWallet?.holdings).toHaveLength(1);
+    const eurHolding = persistedWallet?.holdings[0] as unknown as ForeignCurrencyHolding;
+    expect(eurHolding.currencyCode).toBe('EUR');
+    expect(eurHolding.tokenSymbol).toBe('EURC');
+    expect(eurHolding.network).toBe('arc-testnet');
+    expect(eurHolding.synthetic).toBe(false);
+    expect(BigInt(eurHolding.rawAmount)).toBeGreaterThan(0n);
+
+    const portfolio = summarizeUnifiedMulticurrencyPortfolio('cust_cctp_eur', [eurHolding]);
+    expect(portfolio.balances[0]?.currencyCode).toBe('EUR');
+
+    const updatedApproval = await store.getPendingApproval(pendingApproval.id);
+    expect(updatedApproval?.status).toBe('approved');
+
+    const audits = await store.listAuditEvents(DEMO_WORKSPACE_ID, 10);
+    expect(audits.some((e) => e.action === 'approval.cctp_convert.approved')).toBe(true);
+
+    expect(sentReceipts).toHaveLength(1);
+    expect(sentReceipts[0]?.to).toBe('593994445566');
+    expect(sentReceipts[0]?.body).toContain('EUR');
+    expect(() => assertFiatCustomerCopy(sentReceipts[0]?.body ?? '')).not.toThrow();
   });
 });

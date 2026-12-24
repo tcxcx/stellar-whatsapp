@@ -10,6 +10,7 @@
   ],
   "scripts": {
     "dev": "turbo run dev --parallel",
+    "dev:pasillo": "bun scripts/dev-pasillo.ts",
     "dev:api": "bun --filter @stellar-whatsapp/api dev",
     "dev:mcp": "bun --filter @stellar-whatsapp/mcp dev",
     "dev:memory": "bun --filter @stellar-whatsapp/memory dev",

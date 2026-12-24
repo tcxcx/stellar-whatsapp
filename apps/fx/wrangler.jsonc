@@ -15,4 +15,13 @@
     "STABLEFX_MOCK": "true",
     "ARC_RPC_URL": "https://rpc.testnet.arc.io",
   },
+  // Optional Cloudflare D1 binding for durable FX conversion persistence (falls back to in-memory store when omitted):
+  // "d1_databases": [
+  //   {
+  //     "binding": "DB",
+  //     "database_name": "stellar-whatsapp",
+  //     "database_id": "REPLACE_WITH_D1_ID",
+  //     "migrations_dir": "../../packages/db/migrations"
+  //   }
+  // ]
 }

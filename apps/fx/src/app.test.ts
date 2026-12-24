@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import {
   ARC_MAINNET_FX_ESCROW,
   ARC_NATIVE_GAS_PRECOMPILE,
@@ -368,5 +369,271 @@ describe('stellar-whatsapp-fx Worker', () => {
     };
     expect(unwound.conversion.status).toBe('unwound_to_source');
     expect(unwound.conversion.unwindTxHash).toStartWith('xlm_unwind_');
+  });
+
+  test('persists conversions durably across separate createFxApp instances sharing one HarnessStore', async () => {
+    const sharedStore = createMemoryHarnessStore();
+    const appBeforeRestart = createFxApp({ mock: true, chainId: 5042002, store: sharedStore });
+
+    const payload = {
+      direction: 'stellar_to_arc_fx',
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '150.00',
+      idempotencyKey: 'durable_conv_restart_1',
+      stellarWalletAddress: SAMPLE_STELLAR_WALLET,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+      authorizationRef: 'passkey_durable_1',
+    };
+
+    const createRes = await appBeforeRestart.request('/v1/fx/conversions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      ok: boolean;
+      idempotentReplay: boolean;
+      conversion: { conversionId: string; status: string };
+    };
+    expect(created.idempotentReplay).toBe(false);
+    expect(created.conversion.status).toBe('authorized');
+
+    const appAfterRestart = createFxApp({ mock: true, chainId: 5042002, store: sharedStore });
+
+    const getRes = await appAfterRestart.request(
+      `/v1/fx/conversions/${created.conversion.conversionId}`
+    );
+    expect(getRes.status).toBe(200);
+    const fetched = (await getRes.json()) as {
+      ok: boolean;
+      conversion: { conversionId: string; status: string };
+    };
+    expect(fetched.conversion.conversionId).toBe(created.conversion.conversionId);
+    expect(fetched.conversion.status).toBe('authorized');
+
+    const replayRes = await appAfterRestart.request('/v1/fx/conversions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    expect(replayRes.status).toBe(200);
+    const replayed = (await replayRes.json()) as {
+      idempotentReplay: boolean;
+      conversion: { conversionId: string };
+    };
+    expect(replayed.idempotentReplay).toBe(true);
+    expect(replayed.conversion.conversionId).toBe(created.conversion.conversionId);
+
+    const advanceRes = await appAfterRestart.request(
+      `/v1/fx/conversions/${created.conversion.conversionId}/advance`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'run_to_completion' }),
+      }
+    );
+    expect(advanceRes.status).toBe(200);
+    const completed = (await advanceRes.json()) as {
+      ok: boolean;
+      conversion: { status: string; actualReceivedAmount?: string };
+    };
+    expect(completed.conversion.status).toBe('completed');
+    expect(completed.conversion.actualReceivedAmount).toBeTruthy();
+
+    const readBackRes = await appBeforeRestart.request(
+      `/v1/fx/conversions/${created.conversion.conversionId}`
+    );
+    expect(readBackRes.status).toBe(200);
+    const readBack = (await readBackRes.json()) as {
+      conversion: { status: string; actualReceivedAmount?: string };
+    };
+    expect(readBack.conversion.status).toBe('completed');
+    expect(readBack.conversion.actualReceivedAmount).toBe(
+      completed.conversion.actualReceivedAmount
+    );
+  });
+
+  test('runs live Iris v2 CCTP attestation flow with sourceBurnTxHash and pending-gas honesty when sponsor key is omitted', async () => {
+    const sharedStore = createMemoryHarnessStore();
+    const seenIrisUrls: string[] = [];
+    const sampleBurnTxHash = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+    const sampleMessageHex = `0x${'11'.repeat(64)}`;
+    const sampleAttestationHex = `0x${'22'.repeat(65)}`;
+
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      seenIrisUrls.push(url);
+      if (url.includes('/v2/messages/27')) {
+        return new Response(
+          JSON.stringify({
+            messages: [
+              {
+                status: 'complete',
+                eventNonce: '987654321',
+                message: sampleMessageHex,
+                attestation: sampleAttestationHex,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const app = createFxApp({
+      mock: true,
+      chainId: 5042002,
+      store: sharedStore,
+      liveCctp: true,
+      fetchImpl: mockFetch,
+    });
+
+    const missingHashCreate = await app.request('/v1/fx/conversions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        direction: 'stellar_to_arc_fx',
+        fromAsset: 'USDC',
+        toAsset: 'EURC',
+        fromAmount: '50.00',
+        idempotencyKey: 'live_cctp_missing_hash',
+        stellarWalletAddress: SAMPLE_STELLAR_WALLET,
+        arcWalletAddress: SAMPLE_ARC_WALLET,
+        authorizationRef: 'passkey_live_missing',
+      }),
+    });
+    expect(missingHashCreate.status).toBe(201);
+    const missingHashJson = (await missingHashCreate.json()) as {
+      conversion: { conversionId: string };
+    };
+    const missingHashAdvance = await app.request(
+      `/v1/fx/conversions/${missingHashJson.conversion.conversionId}/advance`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'run_to_completion' }),
+      }
+    );
+    expect(missingHashAdvance.status).toBe(502);
+    const missingHashError = (await missingHashAdvance.json()) as {
+      code: string;
+      error: string;
+    };
+    expect(missingHashError.code).toBe('CONVERSION_BRIDGE_FAILED');
+    expect(missingHashError.error).toContain('LIVE_BURN_REQUIRES_PASSKEY_TX_HASH');
+
+    const createRes = await app.request('/v1/fx/conversions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        direction: 'stellar_to_arc_fx',
+        fromAsset: 'USDC',
+        toAsset: 'EURC',
+        fromAmount: '200.00',
+        idempotencyKey: 'live_cctp_with_hash',
+        stellarWalletAddress: SAMPLE_STELLAR_WALLET,
+        arcWalletAddress: SAMPLE_ARC_WALLET,
+        authorizationRef: 'passkey_live_1',
+        sourceBurnTxHash: sampleBurnTxHash,
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      conversion: { conversionId: string; sourceBurnTxHash?: string };
+    };
+    expect(created.conversion.sourceBurnTxHash).toBe(sampleBurnTxHash);
+
+    const advanceRes = await app.request(
+      `/v1/fx/conversions/${created.conversion.conversionId}/advance`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'run_to_completion' }),
+      }
+    );
+    expect(advanceRes.status).toBe(200);
+    const completed = (await advanceRes.json()) as {
+      ok: boolean;
+      conversion: {
+        status: string;
+        sourceTxHash?: string;
+        sourceBurnTxHash?: string;
+        attestationHash?: string;
+        cctpNonce?: string;
+        destinationMintTxHash?: string;
+        destinationMintMode?: string;
+        syntheticAssetIssued: boolean;
+      };
+    };
+    expect(completed.ok).toBe(true);
+    expect(completed.conversion.status).toBe('completed');
+    expect(completed.conversion.sourceTxHash).toBe(sampleBurnTxHash);
+    expect(completed.conversion.sourceBurnTxHash).toBe(sampleBurnTxHash);
+    expect(completed.conversion.attestationHash).toBe(sampleAttestationHex);
+    expect(completed.conversion.cctpNonce).toBe('987654321');
+    expect(completed.conversion.destinationMintTxHash).toBe('attested_pending_arc_gas:987654321');
+    expect(completed.conversion.destinationMintMode).toBe('attested_pending_arc_gas');
+    expect(completed.conversion.syntheticAssetIssued).toBe(false);
+    expect(
+      seenIrisUrls.some((u) =>
+        u.includes(`iris-api-sandbox.circle.com/v2/messages/27?transactionHash=${sampleBurnTxHash}`)
+      )
+    ).toBe(true);
+
+    const envControlledApp = createFxApp({
+      mock: true,
+      chainId: 5042002,
+      store: sharedStore,
+      fetchImpl: mockFetch,
+    });
+    const envCreateReq = new Request('http://localhost/v1/fx/conversions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        direction: 'stellar_to_arc_fx',
+        fromAsset: 'USDC',
+        toAsset: 'EURC',
+        fromAmount: '75.00',
+        idempotencyKey: 'live_cctp_via_env_binding',
+        stellarWalletAddress: SAMPLE_STELLAR_WALLET,
+        arcWalletAddress: SAMPLE_ARC_WALLET,
+        authorizationRef: 'passkey_env_live_1',
+        sourceBurnTxHash: sampleBurnTxHash,
+      }),
+    });
+    const envCreateRes = await envControlledApp.fetch(envCreateReq, {
+      CCTP_LIVE: 'true',
+      ARC_SPONSOR_PRIVATE_KEY: 'invalid-non-hex-key',
+    });
+    expect(envCreateRes.status).toBe(201);
+    const envCreated = (await envCreateRes.json()) as {
+      conversion: { conversionId: string };
+    };
+    const envAdvanceRes = await envControlledApp.fetch(
+      new Request(
+        `http://localhost/v1/fx/conversions/${envCreated.conversion.conversionId}/advance`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'run_to_completion' }),
+        }
+      ),
+      {
+        CCTP_LIVE: 'true',
+        ARC_SPONSOR_PRIVATE_KEY: 'invalid-non-hex-key',
+      }
+    );
+    expect(envAdvanceRes.status).toBe(200);
+    const envCompleted = (await envAdvanceRes.json()) as {
+      conversion: { destinationMintMode?: string; destinationMintTxHash?: string };
+    };
+    expect(envCompleted.conversion.destinationMintMode).toBe('attested_pending_arc_gas');
+    expect(envCompleted.conversion.destinationMintTxHash).toBe(
+      'attested_pending_arc_gas:987654321'
+    );
   });
 });

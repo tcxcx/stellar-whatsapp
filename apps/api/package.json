@@ -17,6 +17,10 @@
     "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/harness": "workspace:*",
     "@stellar-whatsapp/intelligence": "workspace:*",
+    "@stellar-whatsapp/stablefx-client": "workspace:*",
+    "@stellar-whatsapp/wallet-core": "workspace:*",
+    "@stellar-whatsapp/wallet-evm": "workspace:*",
+    "@stellar-whatsapp/wallet-stellar": "workspace:*",
     "@stellar-whatsapp/whatsapp": "workspace:*",
     "hono": "^5.0.0",
     "zod": "^4.0.0"

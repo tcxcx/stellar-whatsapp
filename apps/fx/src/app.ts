@@ -1,4 +1,10 @@
 import {
+  createD1HarnessStore,
+  type D1DatabaseLike,
+  ensureD1Schema,
+  type HarnessStore,
+} from '@stellar-whatsapp/db';
+import {
   type ArcChainId,
   type ArcFxChainRegistry,
   type ArcFxRegistryOverlay,
@@ -9,6 +15,8 @@ import {
   createCrossChainConversionOrchestrator,
   createFxProviderRouter,
   createInMemoryConversionStore,
+  createLiveCctpBridgeAdapter,
+  createPersistentConversionStore,
   createSimulatedCctpBridgeAdapter,
   createSimulatedRfqProvider,
   createStableFxClient,
@@ -27,10 +35,12 @@ import {
   validateArcContractAddress,
   verifyMotoraFxSignature,
 } from '@stellar-whatsapp/stablefx-client';
+import { submitArcReceiveMessage } from '@stellar-whatsapp/wallet-evm';
 import { Hono } from 'hono';
 import { z } from 'zod';
 
 export interface FxWorkerEnv {
+  readonly DB?: D1DatabaseLike;
   readonly ENVIRONMENT?: string;
   readonly STABLEFX_ENVIRONMENT?: string;
   readonly STABLEFX_CHAIN_ID?: string;
@@ -43,6 +53,10 @@ export interface FxWorkerEnv {
   readonly ARC_FX_PAIRS_URL?: string;
   readonly ARC_DEX_API_URL?: string;
   readonly ARC_DEX_API_KEY?: string;
+  readonly ARC_RPC_URL?: string;
+  readonly ARC_SPONSOR_PRIVATE_KEY?: string;
+  readonly CCTP_LIVE?: string;
+  readonly IRIS_API_BASE_URL?: string;
   readonly MOTORA_FX?: StableFxServiceBinding;
 }
 
@@ -94,6 +108,7 @@ const CreateConversionBodySchema = z.object({
   walletMode: WalletModeSchema.default('customer_owned'),
   institutionalPrincipalAuthorized: z.boolean().optional(),
   authorizationRef: z.string().min(1).max(128).optional(),
+  sourceBurnTxHash: z.string().min(16).max(128).optional(),
 });
 
 const AdvanceConversionBodySchema = z.object({
@@ -120,7 +135,26 @@ export interface CreateFxAppOptions {
   readonly executionSlippageBps?: number;
   readonly fetchImpl?: typeof fetch;
   readonly conversionStore?: ConversionStateStore;
+  readonly store?: HarnessStore;
   readonly bridgeAdapter?: CrossChainBridgeAdapter;
+  readonly liveCctp?: boolean;
+  readonly arcSponsorPrivateKey?: `0x${string}`;
+  readonly arcRpcUrl?: string;
+}
+
+const ARC_SPONSOR_PRIVATE_KEY_RE = /^0x[0-9a-fA-F]{64}$/;
+const ZERO_PRIVATE_KEY = `0x${'00'.repeat(32)}`;
+
+function parseArcSponsorPrivateKey(raw: string | undefined): `0x${string}` | undefined {
+  const trimmed = raw?.trim();
+  if (
+    !trimmed ||
+    !ARC_SPONSOR_PRIVATE_KEY_RE.test(trimmed) ||
+    trimmed.toLowerCase() === ZERO_PRIVATE_KEY
+  ) {
+    return undefined;
+  }
+  return `0x${trimmed.slice(2)}`;
 }
 
 function mapProviderErrorStatus(code: FxProviderErrorCode): 400 | 403 | 404 | 409 | 422 | 503 {
@@ -172,8 +206,16 @@ function resolveBoolFlag(override: boolean | undefined, envValue: string | undef
 export function createFxApp(options: CreateFxAppOptions = {}) {
   const app = new Hono<{ Bindings: FxWorkerEnv }>();
   const nowFn = options.now ?? (() => new Date());
-  const conversionStore = options.conversionStore ?? createInMemoryConversionStore();
-  const bridgeAdapter = options.bridgeAdapter ?? createSimulatedCctpBridgeAdapter();
+  const optionsPersistentStore = options.store
+    ? createPersistentConversionStore(options.store)
+    : undefined;
+  const fallbackConversionStore = createInMemoryConversionStore();
+  const d1ConversionStoreCache = new WeakMap<D1DatabaseLike, Promise<ConversionStateStore>>();
+  const d1IdMap = new WeakMap<D1DatabaseLike, number>();
+  const sponsorKeyIdMap = new Map<string, number>();
+  let nextD1Id = 1;
+  let nextSponsorKeyId = 1;
+  const defaultSimulatedBridgeAdapter = createSimulatedCctpBridgeAdapter();
   const registryCache = new Map<string, ArcFxChainRegistry>();
   const runtimeCache = new Map<
     string,
@@ -188,6 +230,102 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
   function resolveMock(env: FxWorkerEnv | undefined): boolean {
     if (options.mock !== undefined) return options.mock;
     return env?.STABLEFX_MOCK !== 'false';
+  }
+
+  function resolveLiveCctp(env: FxWorkerEnv | undefined): boolean {
+    return resolveBoolFlag(options.liveCctp, env?.CCTP_LIVE);
+  }
+
+  function resolveIrisApiBaseUrl(env: FxWorkerEnv | undefined, chainId: ArcChainId): string {
+    const configured = env?.IRIS_API_BASE_URL?.trim();
+    if (configured) return configured;
+    return chainId === 5042 ? 'https://iris-api.circle.com' : 'https://iris-api-sandbox.circle.com';
+  }
+
+  function getDbId(dbBinding: D1DatabaseLike | undefined): number {
+    if (!dbBinding) return 0;
+    const existing = d1IdMap.get(dbBinding);
+    if (existing !== undefined) return existing;
+    const assigned = nextD1Id;
+    nextD1Id += 1;
+    d1IdMap.set(dbBinding, assigned);
+    return assigned;
+  }
+
+  function getSponsorKeyId(key: `0x${string}` | undefined): number {
+    if (!key) return 0;
+    const existing = sponsorKeyIdMap.get(key);
+    if (existing !== undefined) return existing;
+    const assigned = nextSponsorKeyId;
+    nextSponsorKeyId += 1;
+    sponsorKeyIdMap.set(key, assigned);
+    return assigned;
+  }
+
+  async function resolveConversionStore(
+    env: FxWorkerEnv | undefined
+  ): Promise<ConversionStateStore> {
+    if (options.conversionStore) return options.conversionStore;
+    if (optionsPersistentStore) return optionsPersistentStore;
+    if (env?.DB) {
+      const dbBinding = env.DB;
+      let cached = d1ConversionStoreCache.get(dbBinding);
+      if (!cached) {
+        cached = (async () => {
+          await ensureD1Schema(dbBinding);
+          return createPersistentConversionStore(createD1HarnessStore(dbBinding));
+        })();
+        cached.catch(() => {
+          d1ConversionStoreCache.delete(dbBinding);
+        });
+        d1ConversionStoreCache.set(dbBinding, cached);
+      }
+      return cached;
+    }
+    return fallbackConversionStore;
+  }
+
+  function resolveBridgeAdapter(
+    env: FxWorkerEnv | undefined,
+    chainId: ArcChainId,
+    liveCctp: boolean,
+    sponsorPrivateKey: `0x${string}` | undefined
+  ): CrossChainBridgeAdapter {
+    if (options.bridgeAdapter) return options.bridgeAdapter;
+    if (!liveCctp) return defaultSimulatedBridgeAdapter;
+
+    const irisApiBaseUrl = resolveIrisApiBaseUrl(env, chainId);
+    const arcRpcUrl = options.arcRpcUrl?.trim() || env?.ARC_RPC_URL?.trim() || undefined;
+    const arcNetwork = chainId === 5042 ? 'arc-mainnet' : 'arc-testnet';
+
+    return createLiveCctpBridgeAdapter({
+      irisApiBaseUrl,
+      fetchImpl: options.fetchImpl,
+      now: nowFn,
+      ...(sponsorPrivateKey
+        ? {
+            async submitArcReceiveMessage(input) {
+              if (input.destinationChain !== 'arc') {
+                throw new Error(
+                  'LIVE_STELLAR_MINT_UNSUPPORTED: Live receiveMessage on Stellar destination is not configured.'
+                );
+              }
+              const submitted = await submitArcReceiveMessage({
+                network: arcNetwork,
+                message: input.message,
+                attestation: input.attestation,
+                sponsorPrivateKey,
+                ...(arcRpcUrl ? { rpcUrl: arcRpcUrl } : {}),
+                ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+              });
+              return {
+                txHash: submitted.txHash,
+                mode: 'live_onchain',
+              };
+            },
+          }
+        : {}),
+    });
   }
 
   async function resolveRegistry(
@@ -216,6 +354,16 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
   }> {
     const defaultChainId = resolveChainId(env);
     const mock = resolveMock(env);
+    const liveCctp = resolveLiveCctp(env);
+    const sponsorPrivateKey = parseArcSponsorPrivateKey(
+      options.arcSponsorPrivateKey ?? env?.ARC_SPONSOR_PRIVATE_KEY
+    );
+    const hasArcSponsor = sponsorPrivateKey !== undefined;
+    const hasDb = Boolean(options.conversionStore || optionsPersistentStore || env?.DB);
+    const dbId = getDbId(env?.DB);
+    const sponsorKeyId = getSponsorKeyId(sponsorPrivateKey);
+    const irisApiBaseUrl = liveCctp ? resolveIrisApiBaseUrl(env, defaultChainId) : '';
+    const arcRpcUrl = options.arcRpcUrl?.trim() || env?.ARC_RPC_URL?.trim() || '';
     const dexApiUrl = options.dexApiUrl ?? env?.ARC_DEX_API_URL;
     const dexApiKey = options.dexApiKey ?? env?.ARC_DEX_API_KEY;
     const kybApproved = resolveBoolFlag(
@@ -230,6 +378,13 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     const fingerprint = JSON.stringify({
       defaultChainId,
       mock,
+      liveCctp,
+      hasArcSponsor,
+      sponsorKeyId,
+      hasDb,
+      dbId,
+      irisApiBaseUrl,
+      arcRpcUrl,
       dexApiUrl: dexApiUrl ?? '',
       baseUrl: env?.STABLEFX_BASE_URL ?? '',
       kybApproved,
@@ -241,9 +396,10 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     const cached = runtimeCache.get(fingerprint);
     if (cached) return cached;
 
-    const [testnetRegistry, mainnetRegistry] = await Promise.all([
+    const [testnetRegistry, mainnetRegistry, conversionStore] = await Promise.all([
       resolveRegistry(env, 5042002),
       resolveRegistry(env, 5042),
+      resolveConversionStore(env),
     ]);
     const registries: Record<ArcChainId, ArcFxChainRegistry> = {
       5042002: testnetRegistry,
@@ -296,6 +452,7 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
       defaultChainId,
       now: nowFn,
     });
+    const bridgeAdapter = resolveBridgeAdapter(env, defaultChainId, liveCctp, sponsorPrivateKey);
     const orchestrator = createCrossChainConversionOrchestrator({
       fxRouter: router,
       store: conversionStore,

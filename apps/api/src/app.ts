@@ -5,6 +5,7 @@ import {
   createMemoryWebhookReplayStore,
   createWhatsAppBot,
   type OtpDeliveryPayload,
+  sendWhatsAppCloudReply,
   type WebhookReplayStore,
 } from '@stellar-whatsapp/whatsapp';
 import {
@@ -27,6 +28,10 @@ import {
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
 import { runAgentTurn } from '@stellar-whatsapp/intelligence';
+import {
+  createStellarWalletAdapter,
+  type StellarWalletAdapter,
+} from '@stellar-whatsapp/wallet-stellar';
 import { Hono } from 'hono';
 import { createFactory } from 'hono/factory';
 import { HTTPException } from 'hono/http-exception';
@@ -36,6 +41,11 @@ import {
   dispatchCodeModeTool,
   searchCodeModeCatalog,
 } from './codemode-dispatch';
+import {
+  createPasilloChannelHooks,
+  createPasilloWalletPortfolioProvider,
+  createUrlServiceFetcher,
+} from './pasillo-wiring';
 
 export const DEV_DEFAULT_HMAC_SECRET = 'dev-local-hmac-secret-change-in-production';
 export const DEFAULT_APPROVAL_INTENT_TTL_SECONDS = 300;
@@ -47,12 +57,22 @@ export interface ServiceBindingFetcher {
 export interface ApiWorkerEnv {
   readonly DB?: D1DatabaseLike;
   readonly MEMORY?: ServiceBindingFetcher;
+  readonly APPROVAL?: ServiceBindingFetcher;
+  readonly APPROVAL_BASE_URL?: string;
+  readonly APPROVAL_PUBLIC_URL?: string;
+  readonly FX?: ServiceBindingFetcher;
+  readonly RAMP?: ServiceBindingFetcher;
   readonly HARNESS_HMAC_SECRET?: string;
   readonly NEXT_PUBLIC_APP_URL?: string;
   readonly WHATSAPP_APP_SECRET?: string;
   readonly WHATSAPP_VERIFY_TOKEN?: string;
   readonly WHATSAPP_ACCESS_TOKEN?: string;
   readonly WHATSAPP_PHONE_NUMBER_ID?: string;
+  readonly STELLAR_LIVE_RPC?: string;
+  readonly STELLAR_SOROBAN_RPC_URL?: string;
+  readonly STELLAR_DEFAULT_TREASURY_ADDRESS?: string;
+  readonly ARC_RPC_URL?: string;
+  readonly PASILLO_PASSKEY_ONBOARDING?: string;
 }
 
 export interface CreateApiAppDeps {
@@ -64,6 +84,12 @@ export interface CreateApiAppDeps {
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
   readonly replayStore?: WebhookReplayStore;
+  readonly approvalService?: ServiceBindingFetcher;
+  readonly approvalPublicUrl?: string;
+  readonly stellarAdapter?: StellarWalletAdapter;
+  readonly dispatchOutboundWhatsApp?: boolean;
+  readonly sendWhatsAppReplyImpl?: typeof sendWhatsAppCloudReply;
+  readonly fetchImpl?: typeof fetch;
 }
 
 interface ApiAppVariables {
@@ -217,12 +243,19 @@ const ChannelParamSchema = z.object({
 });
 
 type StringEnvKey =
+  | 'APPROVAL_BASE_URL'
+  | 'APPROVAL_PUBLIC_URL'
   | 'HARNESS_HMAC_SECRET'
   | 'NEXT_PUBLIC_APP_URL'
   | 'WHATSAPP_APP_SECRET'
   | 'WHATSAPP_VERIFY_TOKEN'
   | 'WHATSAPP_ACCESS_TOKEN'
-  | 'WHATSAPP_PHONE_NUMBER_ID';
+  | 'WHATSAPP_PHONE_NUMBER_ID'
+  | 'STELLAR_LIVE_RPC'
+  | 'STELLAR_SOROBAN_RPC_URL'
+  | 'STELLAR_DEFAULT_TREASURY_ADDRESS'
+  | 'ARC_RPC_URL'
+  | 'PASILLO_PASSKEY_ONBOARDING';
 
 function generateRandomTokenHex(byteLength = 24): string {
   const bytes = new Uint8Array(byteLength);
@@ -257,6 +290,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   const replayStore = deps?.replayStore ?? createMemoryWebhookReplayStore();
 
   const d1StoreCache = new WeakMap<D1DatabaseLike, Promise<HarnessStore>>();
+  const stellarAdapterCache = new Map<string, StellarWalletAdapter>();
   let defaultMemoryStorePromise: Promise<HarnessStore> | null = null;
   let customStoreSeeded = false;
 
@@ -315,6 +349,80 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       whatsappAccessToken: readEnvValue(env, 'WHATSAPP_ACCESS_TOKEN'),
       whatsappPhoneNumberId: readEnvValue(env, 'WHATSAPP_PHONE_NUMBER_ID'),
     };
+  }
+
+  function resolveApprovalService(
+    env: ApiWorkerEnv | undefined
+  ): ServiceBindingFetcher | undefined {
+    if (deps?.approvalService) return deps.approvalService;
+    if (env?.APPROVAL) return env.APPROVAL;
+    const baseUrl = readEnvValue(env, 'APPROVAL_BASE_URL');
+    if (baseUrl) {
+      return createUrlServiceFetcher(baseUrl, deps?.fetchImpl);
+    }
+    return undefined;
+  }
+
+  function resolveApprovalPublicUrl(env: ApiWorkerEnv | undefined): string | undefined {
+    const raw = deps?.approvalPublicUrl ?? readEnvValue(env, 'APPROVAL_PUBLIC_URL');
+    return raw ? raw.replace(/\/+$/, '') : undefined;
+  }
+
+  function resolveStellarAdapter(env: ApiWorkerEnv | undefined): StellarWalletAdapter {
+    if (deps?.stellarAdapter) return deps.stellarAdapter;
+    const liveRpc = readEnvValue(env, 'STELLAR_LIVE_RPC') === 'true';
+    const testnetRpcUrl = readEnvValue(env, 'STELLAR_SOROBAN_RPC_URL') ?? '';
+    const cacheKey = `${liveRpc ? 'rpc' : 'deterministic'}:${testnetRpcUrl}`;
+    const cached = stellarAdapterCache.get(cacheKey);
+    if (cached) return cached;
+    const adapter = createStellarWalletAdapter({
+      mode: liveRpc ? 'rpc' : 'deterministic',
+      ...(testnetRpcUrl ? { testnetRpcUrl } : {}),
+      ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      now: nowFn,
+    });
+    stellarAdapterCache.set(cacheKey, adapter);
+    return adapter;
+  }
+
+  function resolvePasilloRuntime(store: HarnessStore, env: ApiWorkerEnv | undefined) {
+    const approvalService = resolveApprovalService(env);
+    if (!approvalService) return null;
+    const liveRpc = readEnvValue(env, 'STELLAR_LIVE_RPC') === 'true';
+    const stellarAdapter = resolveStellarAdapter(env);
+    const arcRpcUrl = readEnvValue(env, 'ARC_RPC_URL');
+    const passkeyOnboardingEnabled = readEnvValue(env, 'PASILLO_PASSKEY_ONBOARDING') !== 'false';
+    const hooks = passkeyOnboardingEnabled
+      ? createPasilloChannelHooks({
+          store,
+          approvalService,
+          approvalPublicUrl: resolveApprovalPublicUrl(env),
+          stellarAdapter,
+          liveRpc,
+          arcRpcUrl,
+          defaultTreasuryAddress: readEnvValue(env, 'STELLAR_DEFAULT_TREASURY_ADDRESS'),
+          fetchImpl: deps?.fetchImpl,
+          now: nowFn,
+        })
+      : undefined;
+    const walletPortfolioProvider = createPasilloWalletPortfolioProvider({
+      store,
+      stellarAdapter,
+      liveRpc,
+      arcRpcUrl,
+      fetchImpl: deps?.fetchImpl,
+      now: nowFn,
+    });
+    return { hooks, walletPortfolioProvider };
+  }
+
+  function resolveSendWhatsAppReply(): typeof sendWhatsAppCloudReply | undefined {
+    if (deps?.sendWhatsAppReplyImpl) return deps.sendWhatsAppReplyImpl;
+    if (deps?.fetchImpl) {
+      const fetchImpl = deps.fetchImpl;
+      return (payload, options) => sendWhatsAppCloudReply(payload, { ...options, fetchImpl });
+    }
+    return undefined;
   }
 
   const onboardingCache = new WeakMap<HarnessStore, ChannelOnboardingCore>();
@@ -726,14 +834,31 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     { param }
   ) => {
     const store = await resolveStore(c.env);
+    const pasillo = resolvePasilloRuntime(store, c.env);
+    const baseRunner = deps?.runTurn ?? runAgentTurn;
+    const turnRunner: AgentTurnRunner | undefined = pasillo
+      ? (turnInput) =>
+          baseRunner({
+            ...turnInput,
+            walletPortfolioProvider:
+              turnInput.walletPortfolioProvider ?? pasillo.walletPortfolioProvider,
+          })
+      : deps?.runTurn;
+    const sendReplyImpl = resolveSendWhatsAppReply();
+
     const bot = createWhatsAppBot({
       store,
       appBaseUrl: resolveAppBaseUrl(c.env),
       adapterConfig: resolveAdapterConfig(c.env),
       deliverOtp: deps?.deliverOtp,
       now: nowFn,
-      runTurn: deps?.runTurn,
+      runTurn: turnRunner,
       replayStore,
+      ...(deps?.dispatchOutboundWhatsApp !== undefined
+        ? { dispatchOutboundReply: deps.dispatchOutboundWhatsApp }
+        : {}),
+      ...(sendReplyImpl ? { sendReplyImpl } : {}),
+      ...(pasillo?.hooks ? { pasilloHooks: pasillo.hooks } : {}),
     });
     return bot.handleWebhookRequest(param.channel, c.req.raw);
   });
@@ -751,6 +876,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       const message = (json.message ?? json.userText ?? '').trim();
       const channel: HarnessChannel = json.channel;
       const scope: HarnessScope = json.scope;
+      const pasillo = resolvePasilloRuntime(store, c.env);
 
       const runner = deps?.runTurn ?? runAgentTurn;
       const result = await runner({
@@ -765,6 +891,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         readOnly: json.readOnly,
         history: json.history,
         trace,
+        ...(pasillo ? { walletPortfolioProvider: pasillo.walletPortfolioProvider } : {}),
       });
 
       return c.json(
