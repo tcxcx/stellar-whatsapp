@@ -1,5 +1,30 @@
 import { describe, expect, test } from 'bun:test';
-import { createStableFxClient, signMotoraFxRequest, verifyMotoraFxSignature } from './index';
+import {
+  ARC_MAINNET_FX_ESCROW,
+  ARC_NATIVE_GAS_PRECOMPILE,
+  ARC_PERMIT2_ADDRESS,
+  ARC_TESTNET_FX_ESCROW,
+  ARC_ZERO_ADDRESS,
+  ConversionError,
+  createArcDexProvider,
+  createCrossChainConversionOrchestrator,
+  createFxProviderRouter,
+  createInMemoryConversionStore,
+  createSimulatedCctpBridgeAdapter,
+  createSimulatedRfqProvider,
+  createStableFxClient,
+  createStableFxProvider,
+  type CrossChainBridgeAdapter,
+  discoverFxRegistry,
+  findSupportedFxPair,
+  getCanonicalArcRegistry,
+  signMotoraFxRequest,
+  STELLAR_CCTP_FORWARDER_BY_CHAIN,
+  verifyMotoraFxSignature,
+} from './index';
+
+const SAMPLE_STELLAR_CONTRACT = 'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ';
+const SAMPLE_ARC_WALLET = '0x1111111111111111111111111111111111111111';
 
 describe('@stellar-whatsapp/stablefx-client', () => {
   test('signs and verifies HMAC headers with replay protection', async () => {
@@ -66,5 +91,530 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     });
     expect(trade.status).toBe('settled');
     expect(trade.settlementTxHash).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
+  test('seeds canonical Arc Testnet (5042002) and Arc Mainnet (5042) registries accurately', () => {
+    const testnet = getCanonicalArcRegistry(5042002);
+    expect(testnet.fxEscrow).toBe(ARC_TESTNET_FX_ESCROW);
+    expect(testnet.permit2).toBe(ARC_PERMIT2_ADDRESS);
+    expect(testnet.assetList).toHaveLength(15);
+    expect(testnet.pairs).toHaveLength(28);
+    expect(testnet.assets['PHPC']).toMatchObject({
+      address: '0x5048504300000000000000000000000005042002',
+      decimals: 6,
+      currency: 'PHP',
+    });
+    expect(testnet.assets['JPYC']).toMatchObject({
+      address: '0xE7C3D8C9a439feDe00D2600032D5dB0Be71C3c29',
+      decimals: 18,
+      currency: 'JPY',
+    });
+    expect(findSupportedFxPair(testnet, 'USDC', 'PHPC')).not.toBeNull();
+    expect(findSupportedFxPair(testnet, 'USDC', 'WARS')).toBeNull();
+    expect(findSupportedFxPair(testnet, 'PHPC', 'ZARU')).toBeNull();
+
+    const mainnet = getCanonicalArcRegistry(5042);
+    expect(mainnet.fxEscrow).toBe(ARC_MAINNET_FX_ESCROW);
+    expect(mainnet.permit2).toBe(ARC_PERMIT2_ADDRESS);
+    expect(mainnet.assetList).toHaveLength(10);
+    expect(mainnet.pairs).toHaveLength(18);
+    expect(mainnet.assets['CIRBTC']).toMatchObject({
+      address: '0x171A4217b86A807A64eB94757Db6849fb4bDbAA0',
+      decimals: 8,
+      currency: 'BTC',
+    });
+    expect(mainnet.assets['WARS']).toMatchObject({
+      address: '0x0DC4F92879B7670e5f4e4e6e3c801D229129D90D',
+      decimals: 18,
+      currency: 'ARS',
+    });
+    expect(findSupportedFxPair(mainnet, 'USDC', 'WARS')).not.toBeNull();
+    expect(findSupportedFxPair(mainnet, 'USDC', 'PHPC')).toBeNull();
+  });
+
+  test('discoverFxRegistry merges validated upstream entries and rejects precompile, zero, and unsupported entries', async () => {
+    const mockFetch: typeof fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          fxEscrow: ARC_NATIVE_GAS_PRECOMPILE,
+          tokens: [
+            {
+              symbol: 'SGDC',
+              address: '0x2222222222222222222222222222222222222222',
+              decimals: 6,
+              currency: 'SGD',
+            },
+            {
+              symbol: 'BADGAS',
+              address: ARC_NATIVE_GAS_PRECOMPILE,
+              decimals: 18,
+              currency: 'USD',
+            },
+            {
+              symbol: 'BADZERO',
+              address: ARC_ZERO_ADDRESS,
+              decimals: 6,
+              currency: 'USD',
+            },
+            {
+              symbol: 'WRONGNET',
+              address: '0x3333333333333333333333333333333333333333',
+              decimals: 6,
+              currency: 'EUR',
+              chainId: 5042,
+            },
+          ],
+          pairs: [
+            { fromAsset: 'USDC', toAsset: 'SGDC' },
+            { fromAsset: 'EURC', toAsset: 'GBPA' },
+            { fromAsset: 'USDC', toAsset: 'BADGAS' },
+            { fromAsset: 'USDC', toAsset: 'USDC' },
+            { fromAsset: 'USDC', toAsset: 'UNKNOWN99' },
+            { fromAsset: 'USDC', toAsset: 'ZARU', supported: false },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as unknown as typeof fetch;
+
+    const registry = await discoverFxRegistry({
+      chainId: 5042002,
+      upstreamPairsUrl: 'https://pairs.arc.example/v1/pairs',
+      fetchImpl: mockFetch,
+    });
+
+    expect(registry.source).toBe('discovered');
+    expect(registry.upstreamStatus).toBe('merged');
+    expect(registry.fxEscrow).toBe(ARC_TESTNET_FX_ESCROW);
+    expect(registry.assets['SGDC']?.address).toBe('0x2222222222222222222222222222222222222222');
+    expect(registry.assets['BADGAS']).toBeUndefined();
+    expect(registry.assets['BADZERO']).toBeUndefined();
+    expect(registry.assets['WRONGNET']).toBeUndefined();
+
+    expect(findSupportedFxPair(registry, 'USDC', 'SGDC')).not.toBeNull();
+    expect(findSupportedFxPair(registry, 'EURC', 'GBPA')).not.toBeNull();
+    expect(findSupportedFxPair(registry, 'USDC', 'BADGAS')).toBeNull();
+    expect(findSupportedFxPair(registry, 'USDC', 'ZARU')).toBeNull();
+
+    const rejectionCodes = registry.rejectedEntries.map((entry) => entry.code);
+    expect(rejectionCodes).toContain('NATIVE_GAS_PRECOMPILE_REJECTED');
+    expect(rejectionCodes).toContain('ZERO_ADDRESS_REJECTED');
+    expect(rejectionCodes).toContain('CHAIN_MISMATCH');
+    expect(rejectionCodes).toContain('SELF_PAIR_REJECTED');
+    expect(rejectionCodes).toContain('UNKNOWN_ASSET_PAIR_REJECTED');
+    expect(rejectionCodes).toContain('UNSUPPORTED_PAIR_REJECTED');
+  });
+
+  test('enforces StableFX default-deny bonded mode, Arc DEX availability + slippage, and Simulated RFQ routing', async () => {
+    const stableFxDenied = createStableFxProvider({
+      clientConfig: { mock: true },
+    });
+    const kybRes = await stableFxDenied.quote({
+      fromAsset: 'EURC',
+      toAsset: 'USDC',
+      fromAmount: '100.00',
+    });
+    expect(kybRes.ok).toBe(false);
+    if (!kybRes.ok) {
+      expect(kybRes.code).toBe('KYB_REQUIRED');
+    }
+
+    const stableFxKyb = createStableFxProvider({
+      clientConfig: { mock: true },
+      institutionalKybApproved: true,
+    });
+    const retailDenied = await stableFxKyb.quote({
+      fromAsset: 'EURC',
+      toAsset: 'USDC',
+      fromAmount: '100.00',
+      walletMode: 'customer_owned',
+    });
+    expect(retailDenied.ok).toBe(false);
+    if (!retailDenied.ok) {
+      expect(retailDenied.code).toBe('BONDED_MODE_DENIED');
+    }
+    const institutionalAllowed = await stableFxKyb.quote({
+      fromAsset: 'EURC',
+      toAsset: 'USDC',
+      fromAmount: '100.00',
+      walletMode: 'institutional_principal',
+      institutionalPrincipalAuthorized: true,
+    });
+    expect(institutionalAllowed.ok).toBe(true);
+
+    const unconfiguredDex = createArcDexProvider();
+    const dexMissing = await unconfiguredDex.quote({
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '100.00',
+    });
+    expect(dexMissing.ok).toBe(false);
+    if (!dexMissing.ok) {
+      expect(dexMissing.providerUnavailable).toBe(true);
+      expect(dexMissing.code).toBe('PROVIDER_UNAVAILABLE');
+    }
+
+    const slippingDexFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/quote')) {
+        return new Response(
+          JSON.stringify({
+            quoteId: 'dex_q_1',
+            toAmount: '92.00',
+            minAmountOut: '91.50',
+            rate: '0.920000',
+            feeAmount: '0.15',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          tradeId: 'dex_t_1',
+          status: 'settled',
+          amountOut: '90.00',
+          txHash: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const liveDex = createArcDexProvider({
+      dexApiUrl: 'https://dex.arc.example',
+      fetchImpl: slippingDexFetch,
+    });
+    const dexQuote = await liveDex.quote({
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '100.00',
+      maxSlippageBps: 50,
+    });
+    expect(dexQuote.ok).toBe(true);
+    if (dexQuote.ok) {
+      const dexSwap = await liveDex.execute({
+        quoteId: dexQuote.quote.quoteId,
+        idempotencyKey: 'dex_idem_1',
+      });
+      expect(dexSwap.ok).toBe(false);
+      if (!dexSwap.ok) {
+        expect(dexSwap.code).toBe('SLIPPAGE_EXCEEDED');
+      }
+    }
+
+    const simulated = createSimulatedRfqProvider({ defaultBridgeFeeUsd: 0.25 });
+    const router = createFxProviderRouter({
+      providers: [unconfiguredDex, stableFxDenied, simulated],
+      defaultPreference: ['arc-dex', 'stablefx', 'simulated-rfq'],
+    });
+
+    const routed = await router.quote({
+      fromAsset: 'USDC',
+      toAsset: 'PHPC',
+      fromAmount: '100.00',
+      chainId: 5042002,
+      maxSlippageBps: 100,
+    });
+    expect(routed.ok).toBe(true);
+    if (routed.ok) {
+      expect(routed.providerId).toBe('simulated-rfq');
+      expect(routed.quote.executionMode).toBe('simulated_rfq');
+      expect(routed.quote.simulated).toBe(true);
+      expect(routed.quote.bridgeFeeAmount).toBe('0.25');
+      expect(Number.parseFloat(routed.quote.minReceiveAmount)).toBeLessThan(
+        Number.parseFloat(routed.quote.toAmount)
+      );
+      expect(routed.attempts).toHaveLength(3);
+    }
+
+    const mainnetBtc = await router.quote({
+      fromAsset: 'USDC',
+      toAsset: 'CIRBTC',
+      fromAmount: '100.00',
+      chainId: 5042,
+    });
+    expect(mainnetBtc.ok).toBe(true);
+    if (mainnetBtc.ok) {
+      expect(Number.parseFloat(mainnetBtc.quote.toAmount)).toBeGreaterThan(0.001);
+      expect(Number.parseFloat(mainnetBtc.quote.minReceiveAmount)).toBeGreaterThan(0.001);
+    }
+
+    const unsupported = await router.quote({
+      fromAsset: 'PHPC',
+      toAsset: 'ZARU',
+      fromAmount: '100.00',
+      chainId: 5042002,
+    });
+    expect(unsupported.ok).toBe(false);
+    if (!unsupported.ok) {
+      expect(unsupported.code).toBe('UNSUPPORTED_PAIR');
+      expect(unsupported.attempts).toHaveLength(0);
+    }
+  });
+
+  test('orchestrates stellar_to_arc_fx and arc_fx_to_stellar end-to-end without synthetic Stellar assets', async () => {
+    const router = createFxProviderRouter({
+      providers: [createSimulatedRfqProvider()],
+      defaultPreference: ['simulated-rfq'],
+    });
+    const orchestrator = createCrossChainConversionOrchestrator({
+      fxRouter: router,
+      store: createInMemoryConversionStore(),
+      bridgeAdapter: createSimulatedCctpBridgeAdapter(),
+    });
+
+    const created = await orchestrator.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '250.00',
+      idempotencyKey: 'conv_idem_s2a_1',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+    });
+    expect(created.idempotentReplay).toBe(false);
+    expect(created.conversion.status).toBe('quoted');
+    expect(created.conversion.syntheticAssetIssued).toBe(false);
+
+    const replay = await orchestrator.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '250.00',
+      idempotencyKey: 'conv_idem_s2a_1',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+    });
+    expect(replay.idempotentReplay).toBe(true);
+    expect(replay.conversion.conversionId).toBe(created.conversion.conversionId);
+
+    const s1 = await orchestrator.authorizeConversion({
+      conversionId: created.conversion.conversionId,
+      authorizationRef: 'passkey_approval_1',
+    });
+    expect(s1.status).toBe('authorized');
+    const s2 = await orchestrator.advanceConversion({
+      conversionId: created.conversion.conversionId,
+    });
+    expect(s2.status).toBe('source_leg_submitted');
+    const s3 = await orchestrator.advanceConversion({
+      conversionId: created.conversion.conversionId,
+    });
+    expect(s3.status).toBe('bridge_attested');
+    const s4 = await orchestrator.advanceConversion({
+      conversionId: created.conversion.conversionId,
+    });
+    expect(s4.status).toBe('destination_minted');
+    const s5 = await orchestrator.advanceConversion({
+      conversionId: created.conversion.conversionId,
+    });
+    expect(s5.status).toBe('fx_settled');
+    const s6 = await orchestrator.advanceConversion({
+      conversionId: created.conversion.conversionId,
+    });
+    expect(s6.status).toBe('completed');
+    expect(s6.syntheticAssetIssued).toBe(false);
+    expect(s6.actualReceivedAmount).toBeTruthy();
+
+    const idempotentDone = await orchestrator.advanceConversion({
+      conversionId: created.conversion.conversionId,
+    });
+    expect(idempotentDone.status).toBe('completed');
+    expect(idempotentDone.history).toHaveLength(s6.history.length);
+
+    const reverse = await orchestrator.createConversion({
+      direction: 'arc_fx_to_stellar',
+      chainId: 5042,
+      fromAsset: 'WARS',
+      toAsset: 'USDC',
+      fromAmount: '500000.00',
+      idempotencyKey: 'conv_idem_a2s_1',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+      authorizationRef: 'passkey_approval_2',
+    });
+    expect(reverse.conversion.cctpForwarderAddress).toBe(STELLAR_CCTP_FORWARDER_BY_CHAIN[5042]);
+    const reverseDone = await orchestrator.advanceConversion({
+      conversionId: reverse.conversion.conversionId,
+      runToCompletion: true,
+    });
+    expect(reverseDone.status).toBe('completed');
+    expect(reverseDone.syntheticAssetIssued).toBe(false);
+    expect(reverseDone.fxTradeId).toBeTruthy();
+    expect(reverseDone.destinationMintTxHash).toStartWith('xlm_mint_');
+
+    await expect(
+      orchestrator.createConversion({
+        direction: 'arc_fx_to_stellar',
+        chainId: 5042002,
+        fromAsset: 'EURC',
+        toAsset: 'GBPA',
+        fromAmount: '100.00',
+        idempotencyKey: 'conv_synth_forbid',
+        stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+        arcWalletAddress: SAMPLE_ARC_WALLET,
+      })
+    ).rejects.toThrow('CONVERSION_SYNTHETIC_ASSET_FORBIDDEN');
+  });
+
+  test('enforces quote expiry, slippage protection, and retry_fx / unwind_to_source recovery', async () => {
+    let nowMs = 1_760_100_000_000;
+    const now = () => new Date(nowMs);
+
+    const expiryRouter = createFxProviderRouter({
+      providers: [createSimulatedRfqProvider({ now, quoteTtlMs: 30_000 })],
+      defaultPreference: ['simulated-rfq'],
+      now,
+    });
+    const expiryOrchestrator = createCrossChainConversionOrchestrator({
+      fxRouter: expiryRouter,
+      now,
+    });
+
+    const expConv = await expiryOrchestrator.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '100.00',
+      idempotencyKey: 'conv_expiry_1',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+    });
+    nowMs += 45_000;
+    await expect(
+      expiryOrchestrator.authorizeConversion({
+        conversionId: expConv.conversion.conversionId,
+        authorizationRef: 'late_passkey',
+      })
+    ).rejects.toThrow('CONVERSION_QUOTE_EXPIRED');
+
+    const slippingRouter = createFxProviderRouter({
+      providers: [createSimulatedRfqProvider({ now, executionSlippageBps: 200 })],
+      defaultPreference: ['simulated-rfq'],
+      now,
+    });
+    const slipOrchestrator = createCrossChainConversionOrchestrator({
+      fxRouter: slippingRouter,
+      now,
+    });
+
+    const slipA = await slipOrchestrator.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'GBPA',
+      fromAmount: '150.00',
+      maxSlippageBps: 50,
+      idempotencyKey: 'conv_slip_retry',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+      authorizationRef: 'passkey_slip_1',
+    });
+
+    let caughtError: unknown;
+    try {
+      await slipOrchestrator.advanceConversion({
+        conversionId: slipA.conversion.conversionId,
+        runToCompletion: true,
+      });
+    } catch (err) {
+      caughtError = err;
+    }
+    expect(caughtError).toBeInstanceOf(ConversionError);
+    expect((caughtError as ConversionError).code).toBe('CONVERSION_SLIPPAGE_EXCEEDED');
+
+    const stranded = await slipOrchestrator.getConversion(slipA.conversion.conversionId);
+    expect(stranded?.status).toBe('failed_recoverable');
+    expect(stranded?.failure?.strandedLocation).toBe('arc_usdc');
+    expect(stranded?.failure?.code).toBe('CONVERSION_SLIPPAGE_EXCEEDED');
+
+    const recovered = await slipOrchestrator.recoverConversion({
+      conversionId: slipA.conversion.conversionId,
+      action: 'retry_fx',
+      maxSlippageBps: 300,
+    });
+    expect(recovered.status).toBe('completed');
+    expect(recovered.recoveryAttempts).toBe(1);
+
+    const slipB = await slipOrchestrator.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'MXNB',
+      fromAmount: '80.00',
+      maxSlippageBps: 25,
+      idempotencyKey: 'conv_slip_unwind',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+      authorizationRef: 'passkey_slip_2',
+    });
+    await expect(
+      slipOrchestrator.advanceConversion({
+        conversionId: slipB.conversion.conversionId,
+        runToCompletion: true,
+      })
+    ).rejects.toThrow('CONVERSION_SLIPPAGE_EXCEEDED');
+
+    const unwound = await slipOrchestrator.recoverConversion({
+      conversionId: slipB.conversion.conversionId,
+      action: 'unwind_to_source',
+    });
+    expect(unwound.status).toBe('unwound_to_source');
+    expect(unwound.unwindTxHash).toStartWith('xlm_unwind_');
+    const unwoundAgain = await slipOrchestrator.recoverConversion({
+      conversionId: slipB.conversion.conversionId,
+      action: 'unwind_to_source',
+    });
+    expect(unwoundAgain.unwindTxHash).toBe(unwound.unwindTxHash);
+
+    let burnCount = 0;
+    let attestationAttempts = 0;
+    const flakyBridge: CrossChainBridgeAdapter = {
+      ...createSimulatedCctpBridgeAdapter(),
+      async submitBurn(input) {
+        burnCount += 1;
+        return createSimulatedCctpBridgeAdapter().submitBurn(input);
+      },
+      async fetchAttestation(input) {
+        attestationAttempts += 1;
+        if (attestationAttempts === 1) {
+          throw new Error('Iris attestation temporarily unavailable');
+        }
+        return createSimulatedCctpBridgeAdapter().fetchAttestation(input);
+      },
+    };
+    const bridgeOrchestrator = createCrossChainConversionOrchestrator({
+      fxRouter: createFxProviderRouter({
+        providers: [createSimulatedRfqProvider({ now })],
+        defaultPreference: ['simulated-rfq'],
+        now,
+      }),
+      bridgeAdapter: flakyBridge,
+      now,
+    });
+    const flaky = await bridgeOrchestrator.createConversion({
+      direction: 'stellar_to_arc_fx',
+      chainId: 5042002,
+      fromAsset: 'USDC',
+      toAsset: 'EURC',
+      fromAmount: '50.00',
+      idempotencyKey: 'conv_bridge_retry',
+      stellarWalletAddress: SAMPLE_STELLAR_CONTRACT,
+      arcWalletAddress: SAMPLE_ARC_WALLET,
+      authorizationRef: 'passkey_bridge_1',
+    });
+    await expect(
+      bridgeOrchestrator.advanceConversion({
+        conversionId: flaky.conversion.conversionId,
+        runToCompletion: true,
+      })
+    ).rejects.toThrow('CONVERSION_BRIDGE_FAILED');
+    const resumed = await bridgeOrchestrator.recoverConversion({
+      conversionId: flaky.conversion.conversionId,
+      action: 'retry_fx',
+    });
+    expect(resumed.status).toBe('completed');
+    expect(burnCount).toBe(1);
   });
 });
