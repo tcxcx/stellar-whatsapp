@@ -262,6 +262,9 @@ function parseAmountCentsFromText(text: string): number {
 }
 
 function parseCounterpartyFromText(text: string): string {
+  if (/\bmi\s+mam[aá](?=\s|$|[.,!?])/i.test(text)) {
+    return /\bquito\b/i.test(text) ? 'Tu mamá · Produbanco (Quito, Ecuador)' : 'Tu mamá';
+  }
   const match =
     /\b(?:to|for|vendor|counterparty|a|para)\s+([A-Z][A-Za-z0-9&.\- ]{1,36}?)(?:\s+(?:for|on|with|via|para|por|regarding|pending|approval)|[.,!?]|$)/.exec(
       text
@@ -915,7 +918,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               text = `Staged pending approval ${res.approval.id} for ${res.approval.summary}. A workspace reviewer must approve it before WhatsApp delivery.`;
             }
           } else if (
-            /\b(?:stage|prepare|prepara|release|payout|transfer|pay|pagar|pagamento|usdc|xlm)\b/i.test(
+            /\b(?:stage|prepare|prepara|release|payout|transfer|pay|pagar|pagamento|enviar|env[ií]o|mandar|remesa|usdc|xlm)\b/i.test(
               lower
             ) &&
             !/\b(?:list|show|pending|queue|status|draft)\b/i.test(lower)

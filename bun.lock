@@ -230,6 +230,17 @@
         "typescript": "^5.9.3",
       },
     },
+    "packages/stellar-raven": {
+      "name": "@stellar-whatsapp/stellar-raven",
+      "version": "1.0.0",
+      "dependencies": {
+        "@stellar-whatsapp/wallet-core": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+        "typescript": "^5.9.3",
+      },
+    },
     "packages/ui": {
       "name": "@stellar-whatsapp/ui",
       "version": "1.0.0",
@@ -851,6 +862,8 @@
     "@stellar-whatsapp/ramp-core": ["@stellar-whatsapp/ramp-core@workspace:packages/ramp-core"],
 
     "@stellar-whatsapp/stablefx-client": ["@stellar-whatsapp/stablefx-client@workspace:packages/stablefx-client"],
+
+    "@stellar-whatsapp/stellar-raven": ["@stellar-whatsapp/stellar-raven@workspace:packages/stellar-raven"],
 
     "@stellar-whatsapp/ui": ["@stellar-whatsapp/ui@workspace:packages/ui"],
 

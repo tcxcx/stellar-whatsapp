@@ -66,11 +66,28 @@ export interface WorkspaceShellProps {
   readonly aiProviderLabel: string;
 }
 
+const PASILLO_TESTNET_PROOF = {
+  smartAccount: 'CAAVNYUCLL2FWEO4QT74ZCM34ILJIUZQJVJHPPSTP6SPTYPAUWJCWENP',
+  wasmHash: 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
+  deployTxHash: 'eaa412d2179ceefb0e534d601f7261039c5d6654a0617b772103d8c3ca9dbefc',
+  deployLedger: 6424134,
+  passkeyTransferTxHash: '793fd852dce330b136368337485d3954e9b6203b0e29e733599cb150361837b3',
+  passkeyTransferLedger: 6424137,
+  explorerTxUrl:
+    'https://stellar.expert/explorer/testnet/tx/793fd852dce330b136368337485d3954e9b6203b0e29e733599cb150361837b3',
+  sandboxPayoutRef: 'PB-STL_EC_7A7B0',
+} as const;
+
 const QUICK_PROMPTS: ReadonlyArray<{
   readonly label: string;
   readonly badge: string;
   readonly prompt: string;
 }> = [
+  {
+    label: 'Pasillo US → Ecuador ($200)',
+    badge: 'Pasillo',
+    prompt: 'Quiero enviar $200 a mi mamá en Quito.',
+  },
   {
     label: 'Summarize Stellar WhatsApp ledger',
     badge: 'Read',
@@ -463,13 +480,20 @@ export function WorkspaceShell({
             <div className="bg-white border border-[#E6E4DF] rounded-xl flex flex-col min-h-[620px]">
               <div className="px-5 py-3.5 border-b border-[#EFECE6] flex items-center justify-between gap-4">
                 <div>
-                  <h1 className="font-editorial text-xl font-medium">Desk Chat</h1>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h1 className="font-editorial text-xl font-medium">
+                      WhatsApp Simulator · Pasillo Operations Studio
+                    </h1>
+                    <span className="font-code text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#FBF3DB] text-[#8A5A00] border border-[#E5CA78]">
+                      Testnet + Sandbox Fiat Payout
+                    </span>
+                  </div>
                   <p className="text-xs text-[#6E6C66]">
-                    Single Code Mode agent runtime with @json-render output and fail-closed write
-                    gating.
+                    Explicitly labeled WhatsApp simulator sharing one 4-tool Code Mode runtime with
+                    live Stellar Testnet passkey settlement and fail-closed write gating.
                   </p>
                 </div>
-                <span className="font-code text-[11px] px-2 py-0.5 rounded-full bg-[#F6F5F1] text-[#57554F] border border-[#E6E4DF]">
+                <span className="font-code text-[11px] px-2 py-0.5 rounded-full bg-[#F6F5F1] text-[#57554F] border border-[#E6E4DF] shrink-0">
                   4-tool budget
                 </span>
               </div>
@@ -583,9 +607,15 @@ export function WorkspaceShell({
               <div className="bg-white border border-[#E6E4DF] rounded-xl p-4 flex flex-col gap-3">
                 <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#57554F]">
                   <Shield className="w-3.5 h-3.5" />
-                  Session Telemetry
+                  Agent Execution Trace
                 </div>
                 <dl className="grid grid-cols-1 gap-2 text-xs">
+                  <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
+                    <dt className="text-[#6E6C66]">Auth Mode</dt>
+                    <dd className="font-code text-[#2E5D34] font-semibold">
+                      explicit_user_approval
+                    </dd>
+                  </div>
                   <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
                     <dt className="text-[#6E6C66]">Static Prefix Hash</dt>
                     <dd className="font-code text-[#141413]">
@@ -599,14 +629,66 @@ export function WorkspaceShell({
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
+                    <dt className="text-[#6E6C66]">Tools Used</dt>
+                    <dd className="font-code text-[#141413] text-right">
+                      {latestTelemetry?.toolsUsed?.length
+                        ? latestTelemetry.toolsUsed.join(', ')
+                        : 'none yet'}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
                     <dt className="text-[#6E6C66]">Pending Approvals</dt>
                     <dd className="font-code text-[#8A5A00] font-semibold">
                       {pendingApprovals.length}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2 py-1">
-                    <dt className="text-[#6E6C66]">Stellar Ledger Items</dt>
-                    <dd className="font-code text-[#141413]">{opsItems.length}</dd>
+                    <dt className="text-[#6E6C66]">Audit Events</dt>
+                    <dd className="font-code text-[#141413]">{auditEvents.length}</dd>
+                  </div>
+                </dl>
+              </div>
+
+              <div className="bg-white border border-[#E6E4DF] rounded-xl p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-[#57554F]">
+                    Verified Stellar Testnet Proof
+                  </span>
+                  <span className="font-code text-[10px] px-1.5 py-0.5 rounded-full bg-[#EDF3EC] text-[#2E5D34]">
+                    OZ v0.8.0
+                  </span>
+                </div>
+                <dl className="grid grid-cols-1 gap-2 text-[11px]">
+                  <div className="flex flex-col gap-0.5 py-1 border-b border-[#F1EFEA]">
+                    <dt className="text-[#6E6C66]">Smart Account (C...)</dt>
+                    <dd className="font-code text-[#141413] break-all">
+                      {PASILLO_TESTNET_PROOF.smartAccount}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
+                    <dt className="text-[#6E6C66]">Passkey Transfer</dt>
+                    <dd className="font-code text-[#141413]">
+                      <a
+                        href={PASILLO_TESTNET_PROOF.explorerTxUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline hover:text-[#2E5D34]"
+                      >
+                        {PASILLO_TESTNET_PROOF.passkeyTransferTxHash.slice(0, 12)}...
+                      </a>
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
+                    <dt className="text-[#6E6C66]">Ledger Confirmed</dt>
+                    <dd className="font-code text-[#141413]">
+                      #{PASILLO_TESTNET_PROOF.passkeyTransferLedger}
+                    </dd>
+                  </div>
+                  <div className="flex justify-between gap-2 py-1">
+                    <dt className="text-[#6E6C66]">Fiat Payout</dt>
+                    <dd className="font-code text-[#8A5A00]">
+                      Sandbox ({PASILLO_TESTNET_PROOF.sandboxPayoutRef})
+                    </dd>
                   </div>
                 </dl>
               </div>

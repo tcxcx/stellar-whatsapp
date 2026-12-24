@@ -13,6 +13,10 @@ export type CustomerDisplayCurrency = 'USD' | 'EUR';
 
 export type WalletLane = 'customer_self_custody' | 'treasury_settlement';
 
+export type AuthorizationMode = 'read_only' | 'explicit_user_approval' | 'scoped_delegated';
+
+export const DEFAULT_AUTHORIZATION_MODE: AuthorizationMode = 'explicit_user_approval';
+
 export type AuthorizationMethod =
   | 'passkey_webauthn'
   | 'scoped_session_key'
@@ -158,6 +162,102 @@ export interface RecoveryPlanResult {
   readonly unsignedRecoveryPayload: string;
 }
 
+export interface WalletDiscoveryQuery {
+  readonly customerId?: string;
+  readonly externalChannelIdHash?: string;
+  readonly family?: WalletChainFamily;
+  readonly network?: SupportedWalletNetwork;
+}
+
+export interface WalletDiscoveryResult {
+  readonly found: boolean;
+  readonly accounts: readonly WalletAccountRecord[];
+}
+
+export interface AuthorizationRequest {
+  readonly intentId: string;
+  readonly intentHash: string;
+  readonly mode: AuthorizationMode;
+  readonly customerId: string;
+  readonly requiredAuth: 'passkey_webauthn' | 'scoped_session_key' | 'guardian_quorum';
+  readonly approvalUrl: string;
+  readonly expiresAt: string;
+}
+
+export interface AuthorizationVerificationResult {
+  readonly ok: boolean;
+  readonly mode: AuthorizationMode;
+  readonly intentHash: string;
+  readonly signCount?: number;
+  readonly reason?: string;
+}
+
+export interface SessionKeyDelegationRequest {
+  readonly customerId: string;
+  readonly accountAddress: string;
+  readonly network: SupportedWalletNetwork;
+  readonly delegatePublicKey: string;
+  readonly allowedAssets: readonly UnderlyingStableAsset[];
+  readonly allowedBeneficiaryIds: readonly string[];
+  readonly maxPerTxCents: number;
+  readonly maxPerPeriodCents: number;
+  readonly periodSeconds: number;
+  readonly expiresAt: string;
+}
+
+export interface SessionKeyDelegationResult {
+  readonly sessionId: string;
+  readonly contextRuleId?: number;
+  readonly onChainEnforced: boolean;
+  readonly unsignedDelegationPayload: string;
+  readonly expiresAt: string;
+}
+
+export interface SessionKeyRevocationRequest {
+  readonly customerId: string;
+  readonly accountAddress: string;
+  readonly network: SupportedWalletNetwork;
+  readonly sessionId: string;
+  readonly contextRuleId?: number;
+  readonly remainingDefaultAdminRules: number;
+  readonly remainingActiveAdminSigners: number;
+}
+
+export interface SessionKeyRevocationResult {
+  readonly sessionId: string;
+  readonly method: 'remove_context_rule' | 'uninstall_plugin' | 'policy_revoke';
+  readonly unsignedRevocationPayload: string;
+  readonly revokedAt: string;
+}
+
+export interface ReconciliationRecord {
+  readonly reconciliationId: string;
+  readonly intentId: string;
+  readonly intentHash: string;
+  readonly customerId: string;
+  readonly onChainNetwork: SupportedWalletNetwork;
+  readonly onChainTxHash: string;
+  readonly onChainStatus: 'pending' | 'confirmed' | 'failed';
+  readonly fiatPayoutProvider: 'produbanco' | 'pichincha' | 'sandbox';
+  readonly fiatPayoutReference?: string;
+  readonly fiatPayoutStatus: 'pending' | 'submitted' | 'paid' | 'failed';
+  readonly sendAmountCents: number;
+  readonly feeAmountCents: number;
+  readonly receiveAmountCents: number;
+  readonly reconciledAt: string;
+}
+
+export interface AuditTrailEntry {
+  readonly eventId: string;
+  readonly traceId: string;
+  readonly actorId: string;
+  readonly authorizationMode: AuthorizationMode;
+  readonly action: string;
+  readonly intentHash?: string;
+  readonly txHash?: string;
+  readonly createdAt: string;
+}
+
 export interface WalletAdapter {
   readonly family: WalletChainFamily;
   readonly supportedNetworks: readonly SupportedWalletNetwork[];
@@ -167,6 +267,7 @@ export interface WalletAdapter {
     readonly passkey: PasskeyPublicCredential;
     readonly recoveryGuardianIds?: readonly string[];
   }): Promise<WalletAccountRecord>;
+  discoverWallet?(input: WalletDiscoveryQuery): Promise<WalletDiscoveryResult>;
   getBalances(input: { readonly account: WalletAccountRecord }): Promise<readonly AssetBalance[]>;
   prepareTransaction(input: {
     readonly account: WalletAccountRecord;
@@ -186,6 +287,8 @@ export interface WalletAdapter {
           readonly signatureHex: string;
         };
   }): Promise<SubmittedTransactionResult>;
+  delegateSessionKey?(input: SessionKeyDelegationRequest): Promise<SessionKeyDelegationResult>;
+  revokeSessionKey?(input: SessionKeyRevocationRequest): Promise<SessionKeyRevocationResult>;
   initiateRecovery(input: RecoveryPlanRequest): Promise<RecoveryPlanResult>;
   getTransactionStatus(input: {
     readonly network: SupportedWalletNetwork;
