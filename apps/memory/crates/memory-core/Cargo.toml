@@ -1,0 +1,29 @@
+[package]
+name = "memory-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Generic Rust/WASM Memory Brain, Knowledge Graph, Retrieval, and Credential Vault core for Cloudflare Durable Objects."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
+base64 = "0.22.1"
+hex = "0.4.3"
+hkdf = "0.12.4"
+hmac = "0.12.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10.9"
+subtle = "2.6.1"
+worker-wasm-kit = { path = "../../../../crates/worker-wasm-kit" }
+zeroize = { version = "1.9", features = ["derive"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

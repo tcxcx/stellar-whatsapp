@@ -1,0 +1,948 @@
+import {
+  type AgentTurnRunner,
+  type ChannelAdapterConfig,
+  ChannelOnboardingCore,
+  createWhatsAppBot,
+  type OtpDeliveryPayload,
+} from '@stellar-whatsapp/whatsapp';
+import {
+  createD1HarnessStore,
+  createMemoryHarnessStore,
+  type D1DatabaseLike,
+  DEMO_USER_ID,
+  DEMO_WORKSPACE_ID,
+  ensureD1Schema,
+  type HarnessStore,
+  hashSecretToken,
+} from '@stellar-whatsapp/db';
+import {
+  constantTimeEqualHex,
+  extractOrCreateTraceContext,
+  HARNESS_SIGNATURE_HEADER,
+  type HarnessChannel,
+  type HarnessScope,
+  type TraceContext,
+  verifyHmacPayload,
+} from '@stellar-whatsapp/harness';
+import { runAgentTurn } from '@stellar-whatsapp/intelligence';
+import { Hono } from 'hono';
+import { createFactory } from 'hono/factory';
+import { HTTPException } from 'hono/http-exception';
+import { z } from 'zod';
+import {
+  CodeModeDispatchError,
+  dispatchCodeModeTool,
+  searchCodeModeCatalog,
+} from './codemode-dispatch';
+
+export const DEV_DEFAULT_HMAC_SECRET = 'dev-local-hmac-secret-change-in-production';
+export const DEFAULT_APPROVAL_INTENT_TTL_SECONDS = 300;
+
+export interface ServiceBindingFetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface ApiWorkerEnv {
+  readonly DB?: D1DatabaseLike;
+  readonly MEMORY?: ServiceBindingFetcher;
+  readonly HARNESS_HMAC_SECRET?: string;
+  readonly NEXT_PUBLIC_APP_URL?: string;
+  readonly WHATSAPP_APP_SECRET?: string;
+  readonly WHATSAPP_VERIFY_TOKEN?: string;
+  readonly WHATSAPP_ACCESS_TOKEN?: string;
+  readonly WHATSAPP_PHONE_NUMBER_ID?: string;
+}
+
+export interface CreateApiAppDeps {
+  readonly store?: HarnessStore;
+  readonly hmacSecret?: string;
+  readonly appBaseUrl?: string;
+  readonly adapterConfig?: ChannelAdapterConfig;
+  readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
+  readonly now?: () => Date;
+  readonly runTurn?: AgentTurnRunner;
+}
+
+interface ApiAppVariables {
+  readonly trace: TraceContext;
+}
+
+const OpsStatusEnum = z.enum(['draft', 'open', 'approved', 'executed', 'rejected']);
+const ApprovalStatusEnum = z.enum(['pending', 'approved', 'rejected', 'expired', 'cancelled']);
+const ChannelKindEnum = z.enum(['whatsapp']);
+const HarnessScopeEnum = z.enum(['personal', 'workspace']);
+const HarnessChannelEnum = z.enum(['web', 'whatsapp', 'mcp', 'cli', 'api']);
+
+const ListOpsQuerySchema = z.object({
+  workspaceId: z.string().min(1).optional(),
+  status: OpsStatusEnum.optional(),
+});
+
+const CreateOpsItemBodySchema = z.object({
+  workspaceId: z.string().min(1).optional(),
+  userId: z.string().min(1).optional(),
+  kind: z.string().min(1).max(64).default('expense'),
+  title: z.string().min(1).max(200),
+  counterparty: z.string().max(160).nullable().optional(),
+  amountCents: z.number().int().min(0),
+  currency: z.string().min(3).max(8).default('USD'),
+  status: OpsStatusEnum.default('draft'),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+const ListApprovalsQuerySchema = z.object({
+  workspaceId: z.string().min(1).optional(),
+  status: ApprovalStatusEnum.optional(),
+});
+
+const StageApprovalBodySchema = z.object({
+  workspaceId: z.string().min(1).optional(),
+  userId: z.string().min(1).optional(),
+  actionType: z.string().min(1).max(120),
+  summary: z.string().min(1).max(500),
+  amountCents: z.number().int().min(0),
+  currency: z.string().min(3).max(8).default('USD'),
+  payload: z.record(z.string(), z.unknown()).default({}),
+  sourceChannel: z.string().min(1).max(40).default('api'),
+  ttlSeconds: z.number().int().min(60).max(86_400).optional(),
+});
+
+const ApprovalIdParamSchema = z.object({
+  id: z.string().min(1).max(120),
+});
+
+const DecideApprovalBodySchema = z.object({
+  workspaceId: z.string().min(1).optional(),
+  userId: z.string().min(1).optional(),
+  decision: z.enum(['approved', 'rejected', 'cancelled']),
+});
+
+const CreateApprovalIntentBodySchema = z.object({
+  workspaceId: z.string().min(1).optional(),
+  userId: z.string().min(1).optional(),
+  channel: z.string().min(1).max(40).default('web'),
+  channelThreadId: z.string().max(160).nullable().optional(),
+  ttlSeconds: z.number().int().min(60).max(900).default(DEFAULT_APPROVAL_INTENT_TTL_SECONDS),
+});
+
+const IntentIdParamSchema = z.object({
+  intentId: z.string().min(1).max(120),
+});
+
+const PrepareIntentQuerySchema = z.object({
+  token: z.string().min(1).max(256),
+});
+
+const CompleteIntentBodySchema = z.object({
+  token: z.string().min(1).max(256),
+  decision: z.enum(['approved', 'rejected']),
+});
+
+const OtpStartBodySchema = z.object({
+  channel: ChannelKindEnum,
+  externalUserId: z.string().min(1).max(160),
+  email: z.string().email().max(254),
+});
+
+const OtpVerifyBodySchema = z.object({
+  channel: ChannelKindEnum,
+  externalUserId: z.string().min(1).max(160),
+  code: z.string().regex(/^\d{6}$/, 'OTP code must be 6 digits'),
+  displayName: z.string().max(120).optional(),
+});
+
+const ChatBodySchema = z
+  .object({
+    message: z.string().min(1).max(16_000).optional(),
+    userText: z.string().min(1).max(16_000).optional(),
+    workspaceId: z.string().min(1).optional(),
+    userId: z.string().min(1).optional(),
+    actorId: z.string().min(1).optional(),
+    scope: HarnessScopeEnum.default('workspace'),
+    channel: HarnessChannelEnum.default('web'),
+    sessionId: z.string().min(1).max(200).optional(),
+    threadId: z.string().min(1).max(200).optional(),
+    readOnly: z.boolean().optional(),
+    appBaseUrl: z.string().url().optional(),
+    history: z
+      .array(
+        z.object({
+          role: z.enum(['user', 'assistant']),
+          content: z.string().max(16_000),
+        })
+      )
+      .max(50)
+      .optional(),
+  })
+  .refine((data) => Boolean(data.message?.trim() || data.userText?.trim()), {
+    message: 'Either "message" or "userText" is required.',
+  });
+
+const CodeModeSearchBodySchema = z.object({
+  query: z.string().max(500).default(''),
+  toolsets: z.array(z.string().min(1).max(40)).max(10).optional(),
+  limit: z.number().int().min(1).max(25).optional(),
+  readOnly: z.boolean().optional(),
+});
+
+const CodeModeExecuteBodySchema = z.object({
+  tool: z.string().min(1).max(120),
+  args: z.record(z.string(), z.unknown()).default({}),
+  readOnly: z.boolean().default(false),
+});
+
+const CodeModeBatchBodySchema = z.object({
+  calls: z
+    .array(
+      z.object({
+        tool: z.string().min(1).max(120),
+        args: z.record(z.string(), z.unknown()).default({}),
+      })
+    )
+    .min(1)
+    .max(25),
+  readOnly: z.boolean().default(false),
+});
+
+const AuditQuerySchema = z.object({
+  workspaceId: z.string().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+
+const ChannelParamSchema = z.object({
+  channel: z.literal('whatsapp'),
+});
+
+type StringEnvKey =
+  | 'HARNESS_HMAC_SECRET'
+  | 'NEXT_PUBLIC_APP_URL'
+  | 'WHATSAPP_APP_SECRET'
+  | 'WHATSAPP_VERIFY_TOKEN'
+  | 'WHATSAPP_ACCESS_TOKEN'
+  | 'WHATSAPP_PHONE_NUMBER_ID';
+
+function generateRandomTokenHex(byteLength = 24): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function readEnvValue(env: ApiWorkerEnv | undefined, key: StringEnvKey): string | undefined {
+  const fromBinding = env?.[key];
+  if (typeof fromBinding === 'string' && fromBinding.trim().length > 0) {
+    return fromBinding.trim();
+  }
+  const fromProcess = typeof process !== 'undefined' && process.env ? process.env[key] : undefined;
+  return typeof fromProcess === 'string' && fromProcess.trim().length > 0
+    ? fromProcess.trim()
+    : undefined;
+}
+
+interface ApiAppEnv {
+  readonly Bindings: ApiWorkerEnv;
+  readonly Variables: ApiAppVariables;
+}
+
+const apiFactory = createFactory<ApiAppEnv>();
+const defineApiHandler = apiFactory.defineHandler;
+
+export function createApiApp(deps?: CreateApiAppDeps) {
+  const app = new Hono<ApiAppEnv>();
+  const nowFn = deps?.now ?? (() => new Date());
+
+  const d1StoreCache = new WeakMap<D1DatabaseLike, Promise<HarnessStore>>();
+  let defaultMemoryStorePromise: Promise<HarnessStore> | null = null;
+  let customStoreSeeded = false;
+
+  async function resolveStore(env: ApiWorkerEnv | undefined): Promise<HarnessStore> {
+    if (deps?.store) {
+      if (!customStoreSeeded) {
+        customStoreSeeded = true;
+        const existing = await deps.store.getWorkspace(DEMO_WORKSPACE_ID);
+        if (!existing) {
+          await deps.store.seedDemoWorkspace();
+        }
+      }
+      return deps.store;
+    }
+
+    if (env?.DB) {
+      let cached = d1StoreCache.get(env.DB);
+      if (!cached) {
+        const dbBinding = env.DB;
+        cached = (async () => {
+          await ensureD1Schema(dbBinding);
+          const d1Store = createD1HarnessStore(dbBinding);
+          await d1Store.seedDemoWorkspace();
+          return d1Store;
+        })();
+        d1StoreCache.set(dbBinding, cached);
+      }
+      return cached;
+    }
+
+    if (!defaultMemoryStorePromise) {
+      defaultMemoryStorePromise = (async () => {
+        const memStore = createMemoryHarnessStore();
+        await memStore.seedDemoWorkspace();
+        return memStore;
+      })();
+    }
+    return defaultMemoryStorePromise;
+  }
+
+  function resolveHmacSecret(env: ApiWorkerEnv | undefined): string {
+    return deps?.hmacSecret ?? readEnvValue(env, 'HARNESS_HMAC_SECRET') ?? DEV_DEFAULT_HMAC_SECRET;
+  }
+
+  function resolveAppBaseUrl(env: ApiWorkerEnv | undefined): string {
+    const raw =
+      deps?.appBaseUrl ?? readEnvValue(env, 'NEXT_PUBLIC_APP_URL') ?? 'http://localhost:3000';
+    return raw.replace(/\/+$/, '');
+  }
+
+  function resolveAdapterConfig(env: ApiWorkerEnv | undefined): ChannelAdapterConfig {
+    if (deps?.adapterConfig) return deps.adapterConfig;
+    return {
+      whatsappAppSecret: readEnvValue(env, 'WHATSAPP_APP_SECRET'),
+      whatsappVerifyToken: readEnvValue(env, 'WHATSAPP_VERIFY_TOKEN'),
+      whatsappAccessToken: readEnvValue(env, 'WHATSAPP_ACCESS_TOKEN'),
+      whatsappPhoneNumberId: readEnvValue(env, 'WHATSAPP_PHONE_NUMBER_ID'),
+    };
+  }
+
+  const onboardingCache = new WeakMap<HarnessStore, ChannelOnboardingCore>();
+  function getOnboarding(
+    store: HarnessStore,
+    env: ApiWorkerEnv | undefined
+  ): ChannelOnboardingCore {
+    let instance = onboardingCache.get(store);
+    if (!instance) {
+      instance = new ChannelOnboardingCore({
+        store,
+        appBaseUrl: resolveAppBaseUrl(env),
+        deliverOtp: deps?.deliverOtp,
+        now: nowFn,
+      });
+      onboardingCache.set(store, instance);
+    }
+    return instance;
+  }
+
+  app.use('*', async (c, next) => {
+    const trace = extractOrCreateTraceContext(c.req.raw.headers);
+    c.set('trace', trace);
+    await next();
+    c.header('traceparent', trace.traceparent);
+    c.header('x-trace-id', trace.traceId);
+  });
+
+  app.onError((err, c) => {
+    if (err instanceof HTTPException) {
+      return err.getResponse();
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    const trace = c.get('trace');
+    return c.json(
+      {
+        ok: false,
+        error: message,
+        ...(trace ? { traceId: trace.traceId } : {}),
+      },
+      500
+    );
+  });
+
+  app.get('/health', (c) =>
+    c.json({
+      ok: true,
+      service: 'stellar-whatsapp-api',
+      channel: 'whatsapp',
+      runtime: 'hono-v5',
+    })
+  );
+
+  app.get(
+    '/v1/ops/items',
+    defineApiHandler({ query: ListOpsQuerySchema })(async (c, { query }) => {
+      const store = await resolveStore(c.env);
+      const workspaceId = query.workspaceId ?? c.req.header('x-workspace-id') ?? DEMO_WORKSPACE_ID;
+      const items = await store.listOpsItems(workspaceId, query.status);
+      return c.json({ ok: true, workspaceId, items, count: items.length }, 200);
+    })
+  );
+
+  app.post(
+    '/v1/ops/items',
+    defineApiHandler({ json: CreateOpsItemBodySchema })(async (c, { json }) => {
+      const store = await resolveStore(c.env);
+      const workspaceId = json.workspaceId ?? c.req.header('x-workspace-id') ?? DEMO_WORKSPACE_ID;
+      const actorId = json.userId ?? c.req.header('x-actor-id') ?? DEMO_USER_ID;
+
+      const item = await store.createOpsItem({
+        workspaceId,
+        createdByUserId: actorId,
+        kind: json.kind,
+        title: json.title,
+        counterparty: json.counterparty ?? null,
+        amountCents: json.amountCents,
+        currency: json.currency,
+        status: json.status,
+        metadata: json.metadata,
+      });
+      await store.recordAuditEvent({
+        workspaceId,
+        actorUserId: actorId,
+        category: 'ops',
+        action: 'ops.item_created',
+        targetType: 'ops_item',
+        targetId: item.id,
+        metadata: { kind: item.kind, amountCents: item.amountCents },
+      });
+      return c.json({ ok: true, item }, 201);
+    })
+  );
+
+  app.get(
+    '/v1/approvals',
+    defineApiHandler({ query: ListApprovalsQuerySchema })(async (c, { query }) => {
+      const store = await resolveStore(c.env);
+      const workspaceId = query.workspaceId ?? c.req.header('x-workspace-id') ?? DEMO_WORKSPACE_ID;
+      const approvals = await store.listPendingApprovals(workspaceId, query.status);
+      return c.json({ ok: true, workspaceId, approvals, count: approvals.length }, 200);
+    })
+  );
+
+  app.post(
+    '/v1/approvals/stage',
+    defineApiHandler({ json: StageApprovalBodySchema })(async (c, { json }) => {
+      const store = await resolveStore(c.env);
+      const workspaceId = json.workspaceId ?? c.req.header('x-workspace-id') ?? DEMO_WORKSPACE_ID;
+      const actorId = json.userId ?? c.req.header('x-actor-id') ?? DEMO_USER_ID;
+
+      const approval = await store.stageApproval({
+        workspaceId,
+        createdByUserId: actorId,
+        actionType: json.actionType,
+        summary: json.summary,
+        amountCents: json.amountCents,
+        currency: json.currency,
+        payload: json.payload,
+        sourceChannel: json.sourceChannel,
+        ttlSeconds: json.ttlSeconds,
+      });
+      await store.recordAuditEvent({
+        workspaceId,
+        actorUserId: actorId,
+        category: 'approval',
+        action: 'approval.staged',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { actionType: approval.actionType, sourceChannel: approval.sourceChannel },
+      });
+      return c.json({ ok: true, approval }, 201);
+    })
+  );
+
+  app.post(
+    '/v1/approvals/:id/decide',
+    defineApiHandler({ param: ApprovalIdParamSchema, json: DecideApprovalBodySchema })(
+      async (c, { param, json }) => {
+        const store = await resolveStore(c.env);
+        const existing = await store.getPendingApproval(param.id);
+        if (!existing) {
+          return c.json({ ok: false, error: 'Approval not found' }, 404);
+        }
+        const workspaceId =
+          json.workspaceId ?? c.req.header('x-workspace-id') ?? existing.workspaceId;
+        const actorId = json.userId ?? c.req.header('x-actor-id') ?? DEMO_USER_ID;
+
+        if (existing.workspaceId !== workspaceId) {
+          return c.json({ ok: false, error: 'Approval does not belong to workspace' }, 403);
+        }
+        if (existing.status !== 'pending') {
+          return c.json(
+            { ok: false, error: `Approval already resolved with status "${existing.status}"` },
+            409
+          );
+        }
+
+        const updated = await store.decideApproval({
+          approvalId: param.id,
+          workspaceId,
+          actorUserId: actorId,
+          decision: json.decision,
+        });
+        if (!updated) {
+          return c.json({ ok: false, error: 'Approval could not be updated' }, 409);
+        }
+        await store.recordAuditEvent({
+          workspaceId,
+          actorUserId: actorId,
+          category: 'approval',
+          action: `approval.${json.decision}`,
+          targetType: 'pending_approval',
+          targetId: updated.id,
+        });
+        return c.json({ ok: true, approval: updated }, 200);
+      }
+    )
+  );
+
+  app.post(
+    '/v1/approvals/:id/intent',
+    defineApiHandler({ param: ApprovalIdParamSchema, json: CreateApprovalIntentBodySchema })(
+      async (c, { param, json }) => {
+        const store = await resolveStore(c.env);
+        const approval = await store.getPendingApproval(param.id);
+        if (!approval) {
+          return c.json({ ok: false, error: 'Approval not found' }, 404);
+        }
+        const workspaceId =
+          json.workspaceId ?? c.req.header('x-workspace-id') ?? approval.workspaceId;
+        if (approval.workspaceId !== workspaceId) {
+          return c.json({ ok: false, error: 'Approval does not belong to workspace' }, 403);
+        }
+        if (approval.status !== 'pending') {
+          return c.json({ ok: false, error: `Approval is already ${approval.status}` }, 409);
+        }
+
+        const actorId = json.userId ?? c.req.header('x-actor-id') ?? DEMO_USER_ID;
+        const token = generateRandomTokenHex(24);
+        const tokenHash = await hashSecretToken(token);
+        const intent = await store.createApprovalIntent({
+          approvalId: approval.id,
+          workspaceId,
+          userId: actorId,
+          tokenHash,
+          channel: json.channel,
+          channelThreadId: json.channelThreadId ?? null,
+          ttlSeconds: json.ttlSeconds,
+        });
+
+        const baseUrl = resolveAppBaseUrl(c.env);
+        const approvalUrl = `${baseUrl}/approve/${intent.id}?token=${encodeURIComponent(token)}`;
+        return c.json(
+          {
+            ok: true,
+            intentId: intent.id,
+            approvalId: approval.id,
+            token,
+            approvalUrl,
+            expiresAt: intent.expiresAt,
+          },
+          201
+        );
+      }
+    )
+  );
+
+  app.get(
+    '/v1/approve/:intentId/prepare',
+    defineApiHandler({ param: IntentIdParamSchema, query: PrepareIntentQuerySchema })(
+      async (c, { param, query }) => {
+        const store = await resolveStore(c.env);
+        const intent = await store.getApprovalIntent(param.intentId);
+        if (!intent) {
+          return c.json({ ok: false, error: 'Approval intent not found' }, 404);
+        }
+
+        const providedHash = await hashSecretToken(query.token);
+        if (!constantTimeEqualHex(providedHash, intent.tokenHash)) {
+          return c.json({ ok: false, error: 'Invalid approval token' }, 401);
+        }
+
+        const nowIso = nowFn().toISOString();
+        const expired = intent.expiresAt < nowIso;
+        const consumed = Boolean(intent.consumedAt);
+        if (consumed || expired) {
+          return c.json(
+            {
+              ok: false,
+              error: consumed ? 'Approval link has already been used' : 'Approval link has expired',
+              consumed,
+              expired,
+            },
+            409
+          );
+        }
+
+        const [approval, workspace] = await Promise.all([
+          store.getPendingApproval(intent.approvalId),
+          store.getWorkspace(intent.workspaceId),
+        ]);
+        if (!approval) {
+          return c.json({ ok: false, error: 'Underlying approval missing' }, 404);
+        }
+
+        return c.json(
+          {
+            ok: true,
+            intent: {
+              id: intent.id,
+              approvalId: intent.approvalId,
+              workspaceId: intent.workspaceId,
+              channel: intent.channel,
+              expiresAt: intent.expiresAt,
+              consumedAt: intent.consumedAt,
+              consumed,
+              expired,
+            },
+            approval,
+            workspace: workspace ? { id: workspace.id, name: workspace.name } : null,
+          },
+          200
+        );
+      }
+    )
+  );
+
+  app.post(
+    '/v1/approve/:intentId/complete',
+    defineApiHandler({ param: IntentIdParamSchema, json: CompleteIntentBodySchema })(
+      async (c, { param, json }) => {
+        const store = await resolveStore(c.env);
+        const tokenHash = await hashSecretToken(json.token);
+        const nowIso = nowFn().toISOString();
+        const consumed = await store.consumeApprovalIntent(param.intentId, tokenHash, nowIso);
+        if (!consumed) {
+          return c.json(
+            { ok: false, error: 'Approval token is invalid, expired, or already consumed' },
+            409
+          );
+        }
+
+        const updated = await store.decideApproval({
+          approvalId: consumed.approvalId,
+          workspaceId: consumed.workspaceId,
+          actorUserId: consumed.userId,
+          decision: json.decision,
+        });
+        if (!updated) {
+          return c.json(
+            { ok: false, error: 'Approval was already resolved outside this link' },
+            409
+          );
+        }
+
+        const trace = c.get('trace');
+        const auditEvent = await store.recordAuditEvent({
+          workspaceId: consumed.workspaceId,
+          actorUserId: consumed.userId,
+          category: 'approval',
+          action: `approval.one_tap_${json.decision}`,
+          targetType: 'pending_approval',
+          targetId: updated.id,
+          metadata: {
+            intentId: consumed.id,
+            channel: consumed.channel,
+            traceId: trace.traceId,
+          },
+        });
+
+        return c.json(
+          {
+            ok: true,
+            receipt: {
+              receiptId: `rcpt_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+              intentId: consumed.id,
+              approvalId: updated.id,
+              workspaceId: consumed.workspaceId,
+              actorUserId: consumed.userId,
+              decision: json.decision,
+              decidedAt: updated.decidedAt ?? nowIso,
+              auditEventId: auditEvent.id,
+              traceId: trace.traceId,
+            },
+            approval: updated,
+            auditEvent,
+          },
+          200
+        );
+      }
+    )
+  );
+
+  app.post(
+    '/v1/channels/otp/start',
+    defineApiHandler({ json: OtpStartBodySchema })(async (c, { json }) => {
+      const store = await resolveStore(c.env);
+      const onboarding = getOnboarding(store, c.env);
+      const result = await onboarding.startEmailOtp({
+        channel: json.channel,
+        externalUserId: json.externalUserId,
+        email: json.email,
+      });
+      if (!result.ok) {
+        const status = result.reason === 'rate_limited' ? 429 : 400;
+        return c.json({ ok: false, error: result.reason }, status);
+      }
+      return c.json(
+        {
+          ok: true,
+          expiresAt: result.expiresAt,
+          message:
+            'If that email can access a workspace, a 6-digit verification code has been issued.',
+        },
+        200
+      );
+    })
+  );
+
+  app.post(
+    '/v1/channels/otp/verify',
+    defineApiHandler({ json: OtpVerifyBodySchema })(async (c, { json }) => {
+      const store = await resolveStore(c.env);
+      const onboarding = getOnboarding(store, c.env);
+      const result = await onboarding.verifyEmailOtp({
+        channel: json.channel,
+        externalUserId: json.externalUserId,
+        code: json.code,
+        displayName: json.displayName,
+      });
+      if (!result.ok) {
+        const status = result.reason === 'too_many_attempts' ? 429 : 401;
+        return c.json({ ok: false, error: result.reason }, status);
+      }
+      return c.json(
+        {
+          ok: true,
+          identity: result.identity,
+          workspaceName: result.workspaceName,
+        },
+        200
+      );
+    })
+  );
+
+  const handleChannelWebhook = defineApiHandler({ param: ChannelParamSchema })(async (
+    c,
+    { param }
+  ) => {
+    const store = await resolveStore(c.env);
+    const bot = createWhatsAppBot({
+      store,
+      appBaseUrl: resolveAppBaseUrl(c.env),
+      adapterConfig: resolveAdapterConfig(c.env),
+      deliverOtp: deps?.deliverOtp,
+      now: nowFn,
+      runTurn: deps?.runTurn,
+    });
+    return bot.handleWebhookRequest(param.channel, c.req.raw);
+  });
+
+  app.get('/v1/channels/:channel/webhook', handleChannelWebhook);
+  app.post('/v1/channels/:channel/webhook', handleChannelWebhook);
+
+  app.post(
+    '/v1/chat',
+    defineApiHandler({ json: ChatBodySchema })(async (c, { json }) => {
+      const store = await resolveStore(c.env);
+      const trace = c.get('trace');
+      const workspaceId = json.workspaceId ?? c.req.header('x-workspace-id') ?? DEMO_WORKSPACE_ID;
+      const actorId = json.actorId ?? json.userId ?? c.req.header('x-actor-id') ?? DEMO_USER_ID;
+      const message = (json.message ?? json.userText ?? '').trim();
+      const channel: HarnessChannel = json.channel;
+      const scope: HarnessScope = json.scope;
+
+      const runner = deps?.runTurn ?? runAgentTurn;
+      const result = await runner({
+        message,
+        store,
+        workspaceId,
+        actorId,
+        scope,
+        channel,
+        sessionId: json.sessionId ?? `${channel}:${actorId}`,
+        threadId: json.threadId,
+        readOnly: json.readOnly,
+        history: json.history,
+        trace,
+      });
+
+      return c.json(
+        {
+          ok: true,
+          text: result.text,
+          toolCalls: result.toolCalls ?? [],
+          stagedApprovals: result.stagedApprovals ?? [],
+          uiSpecs: result.uiSpecs ?? [],
+          reactionOutcome: result.reactionOutcome ?? 'completed',
+          injectionFlagged: result.injectionFlagged ?? false,
+          traceId: result.traceId ?? trace.traceId,
+        },
+        200
+      );
+    })
+  );
+
+  app.get(
+    '/v1/audit',
+    defineApiHandler({ query: AuditQuerySchema })(async (c, { query }) => {
+      const store = await resolveStore(c.env);
+      const workspaceId = query.workspaceId ?? c.req.header('x-workspace-id') ?? DEMO_WORKSPACE_ID;
+      const events = await store.listAuditEvents(workspaceId, query.limit ?? 50);
+      return c.json({ ok: true, workspaceId, events, count: events.length }, 200);
+    })
+  );
+
+  async function verifyInternalHmacRequest(
+    rawBody: string,
+    signatureHeader: string | undefined,
+    env: ApiWorkerEnv | undefined
+  ) {
+    const secret = resolveHmacSecret(env);
+    return verifyHmacPayload(rawBody, signatureHeader, secret, {
+      nowSeconds: Math.floor(nowFn().getTime() / 1000),
+    });
+  }
+
+  app.post('/internal/codemode/search', async (c) => {
+    const rawBody = await c.req.text();
+    const verification = await verifyInternalHmacRequest(
+      rawBody,
+      c.req.header(HARNESS_SIGNATURE_HEADER),
+      c.env
+    );
+    if (!verification.ok) {
+      return c.json({ success: false, ok: false, error: verification.reason }, 401);
+    }
+
+    let rawJson: unknown;
+    try {
+      rawJson = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      return c.json({ success: false, ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const parsed = CodeModeSearchBodySchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return c.json({ success: false, ok: false, error: parsed.error.message }, 400);
+    }
+
+    const tools = searchCodeModeCatalog(parsed.data);
+    const trace = c.get('trace');
+    return c.json({ success: true, ok: true, data: { tools }, tools, traceId: trace.traceId }, 200);
+  });
+
+  app.post('/internal/codemode/execute', async (c) => {
+    const rawBody = await c.req.text();
+    const verification = await verifyInternalHmacRequest(
+      rawBody,
+      c.req.header(HARNESS_SIGNATURE_HEADER),
+      c.env
+    );
+    if (!verification.ok) {
+      return c.json({ success: false, ok: false, error: verification.reason }, 401);
+    }
+
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(rawBody);
+    } catch {
+      return c.json({ success: false, ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const parsed = CodeModeExecuteBodySchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return c.json({ success: false, ok: false, error: parsed.error.message }, 400);
+    }
+
+    const store = await resolveStore(c.env);
+    const workspaceId = c.req.header('x-workspace-id') ?? DEMO_WORKSPACE_ID;
+    const actorId = c.req.header('x-actor-id') ?? DEMO_USER_ID;
+    const rawScope = c.req.header('x-harness-scope');
+    const scope: HarnessScope = rawScope === 'personal' ? 'personal' : 'workspace';
+    const trace = c.get('trace');
+
+    try {
+      const data = await dispatchCodeModeTool(
+        {
+          store,
+          workspaceId,
+          actorId,
+          scope,
+          channel: 'mcp',
+          readOnly: parsed.data.readOnly,
+        },
+        parsed.data.tool,
+        parsed.data.args
+      );
+      return c.json({ success: true, ok: true, data, traceId: trace.traceId }, 200);
+    } catch (err) {
+      if (err instanceof CodeModeDispatchError) {
+        return c.json(
+          { success: false, ok: false, error: { code: err.code, message: err.message } },
+          err.status
+        );
+      }
+      throw err;
+    }
+  });
+
+  app.post('/internal/codemode/execute-batch', async (c) => {
+    const rawBody = await c.req.text();
+    const verification = await verifyInternalHmacRequest(
+      rawBody,
+      c.req.header(HARNESS_SIGNATURE_HEADER),
+      c.env
+    );
+    if (!verification.ok) {
+      return c.json({ success: false, ok: false, error: verification.reason }, 401);
+    }
+
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(rawBody);
+    } catch {
+      return c.json({ success: false, ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const parsed = CodeModeBatchBodySchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return c.json({ success: false, ok: false, error: parsed.error.message }, 400);
+    }
+
+    const store = await resolveStore(c.env);
+    const workspaceId = c.req.header('x-workspace-id') ?? DEMO_WORKSPACE_ID;
+    const actorId = c.req.header('x-actor-id') ?? DEMO_USER_ID;
+    const rawScope = c.req.header('x-harness-scope');
+    const scope: HarnessScope = rawScope === 'personal' ? 'personal' : 'workspace';
+    const trace = c.get('trace');
+
+    const results = await Promise.all(
+      parsed.data.calls.map(async (call) => {
+        try {
+          const data = await dispatchCodeModeTool(
+            {
+              store,
+              workspaceId,
+              actorId,
+              scope,
+              channel: 'mcp',
+              readOnly: parsed.data.readOnly,
+            },
+            call.tool,
+            call.args
+          );
+          return { tool: call.tool, ok: true, data };
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const code = err instanceof CodeModeDispatchError ? err.code : 'TOOL_ERROR';
+          return { tool: call.tool, ok: false, error: { code, message } };
+        }
+      })
+    );
+
+    return c.json(
+      { success: true, ok: true, data: { results }, results, traceId: trace.traceId },
+      200
+    );
+  });
+
+  return app;
+}
+
+export type ApiAppType = ReturnType<typeof createApiApp>;

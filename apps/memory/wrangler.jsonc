@@ -1,0 +1,32 @@
+{
+  "$schema": "https://raw.githubusercontent.com/cloudflare/workers-sdk/main/packages/wrangler/config-schema.json",
+  "name": "stellar-whatsapp-memory",
+  "main": "shim.mjs",
+  "compatibility_date": "2026-04-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "MEMORY_BRAIN",
+        "class_name": "MemoryBrainDO",
+      },
+      {
+        "name": "MEMORY_VAULT",
+        "class_name": "MemoryVaultDO",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["MemoryBrainDO", "MemoryVaultDO"],
+    },
+  ],
+  "vars": {
+    "ENVIRONMENT": "development",
+    "MEMORY_AUTH_MAX_SKEW_SECS": "300",
+  },
+}

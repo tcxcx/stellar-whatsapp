@@ -1,0 +1,26 @@
+{
+  "name": "@stellar-whatsapp/memory",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./shim.d.mts",
+      "default": "./shim.mjs"
+    }
+  },
+  "scripts": {
+    "build:wasm": "cargo build --manifest-path crates/memory-core/Cargo.toml --target wasm32-unknown-unknown --release && mkdir -p wasm && cp crates/memory-core/target/wasm32-unknown-unknown/release/memory_core.wasm wasm/memory_core.wasm",
+    "build": "bun run build:wasm",
+    "dev": "wrangler dev --port 8793",
+    "test:rust": "cargo test --manifest-path crates/memory-core/Cargo.toml",
+    "test:worker": "bun test test/memory.test.ts",
+    "test": "bun run test:rust && bun run test:worker",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.3",
+    "wrangler": "4.148.0"
+  }
+}

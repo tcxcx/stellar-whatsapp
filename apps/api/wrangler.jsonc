@@ -1,0 +1,31 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "stellar-whatsapp-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+  },
+  "vars": {
+    "ENVIRONMENT": "development",
+    "AI_PROVIDER": "mock",
+    "NEXT_PUBLIC_APP_URL": "http://localhost:3000",
+  },
+  // Optional Cloudflare D1 binding for persistent storage (falls back to seeded in-memory store when omitted):
+  // "d1_databases": [
+  //   {
+  //     "binding": "DB",
+  //     "database_name": "stellar-whatsapp",
+  //     "database_id": "REPLACE_WITH_D1_ID",
+  //     "migrations_dir": "../../packages/db/migrations"
+  //   }
+  // ],
+  // Optional Cloudflare Worker Service Binding to stellar-whatsapp-memory:
+  // "services": [
+  //   {
+  //     "binding": "MEMORY",
+  //     "service": "stellar-whatsapp-memory"
+  //   }
+  // ]
+}

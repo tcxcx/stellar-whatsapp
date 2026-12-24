@@ -1,0 +1,135 @@
+import { createD1HarnessStore, type D1DatabaseLike } from '@stellar-whatsapp/db/d1';
+import {
+  createTraceContext,
+  HARNESS_SIGNATURE_HEADER,
+  injectTraceHeaders,
+  signHmacPayload,
+} from '@stellar-whatsapp/harness';
+import { app, createMcpApp } from './app';
+import type { CatalogHttpBackend } from './catalog';
+import type { WorkerLoaderBinding } from './sandbox';
+
+const DEFAULT_SERVICE_BINDING_HMAC_SECRET = 'dev-local-hmac-secret-change-in-production';
+
+export interface ServiceBindingFetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface McpWorkerEnv {
+  readonly DB?: D1DatabaseLike;
+  readonly API?: ServiceBindingFetcher;
+  readonly CODE_LOADER?: WorkerLoaderBinding;
+  readonly HARNESS_HMAC_SECRET?: string;
+  readonly POSTHOG_PROJECT_TOKEN?: string;
+  readonly POSTHOG_HOST?: string;
+  readonly ENVIRONMENT?: string;
+}
+
+export interface WorkerExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+export function createServiceBindingHttpBackend(
+  apiBinding: ServiceBindingFetcher,
+  hmacSecret?: string
+): CatalogHttpBackend {
+  const resolvedSecret = hmacSecret?.trim() || DEFAULT_SERVICE_BINDING_HMAC_SECRET;
+
+  return {
+    async execute(input) {
+      const rawBody = JSON.stringify({
+        tool: input.tool,
+        args: input.args,
+        readOnly: input.readOnly,
+      });
+      const signed = await signHmacPayload(rawBody, resolvedSecret);
+      const headers = injectTraceHeaders(createTraceContext(), {
+        'content-type': 'application/json',
+        [HARNESS_SIGNATURE_HEADER]: signed.header,
+        'x-workspace-id': input.workspaceId,
+        'x-actor-id': input.actorId,
+        'x-harness-scope': input.scope,
+      });
+
+      const response = await apiBinding.fetch('https://api.internal/internal/codemode/execute', {
+        method: 'POST',
+        headers,
+        body: rawBody,
+      });
+
+      const text = await response.text();
+      let parsed: unknown = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          throw new Error(`API service binding returned non-JSON response (${response.status}).`);
+        }
+      }
+
+      if (typeof parsed === 'object' && parsed !== null && 'success' in parsed) {
+        const envelope = parsed as {
+          readonly success?: boolean;
+          readonly data?: unknown;
+          readonly error?: string | { readonly code?: string; readonly message?: string };
+        };
+        if (envelope.success === true && response.ok) {
+          return envelope.data;
+        }
+        const message =
+          typeof envelope.error === 'string'
+            ? envelope.error
+            : (envelope.error?.message ?? `API service binding failed (${response.status}).`);
+        throw new Error(message);
+      }
+
+      if (!response.ok) {
+        throw new Error(`API service binding request failed (${response.status}).`);
+      }
+
+      return parsed;
+    },
+  };
+}
+
+export { app, createMcpApp } from './app';
+export * from './catalog';
+export * from './sandbox';
+export * from './server';
+
+export default {
+  async fetch(
+    request: Request,
+    env?: McpWorkerEnv,
+    ctx?: WorkerExecutionContext
+  ): Promise<Response> {
+    if (
+      !env ||
+      (!env.DB &&
+        !env.API &&
+        !env.CODE_LOADER &&
+        !env.POSTHOG_PROJECT_TOKEN &&
+        !env.HARNESS_HMAC_SECRET)
+    ) {
+      return app.fetch(request);
+    }
+
+    const runtimeApp = createMcpApp({
+      store: env.DB ? createD1HarnessStore(env.DB) : undefined,
+      httpBackend: env.API
+        ? createServiceBindingHttpBackend(env.API, env.HARNESS_HMAC_SECRET)
+        : undefined,
+      workerLoader: env.CODE_LOADER,
+      hmacSecret: env.HARNESS_HMAC_SECRET,
+      requireHmacOnInternal: Boolean(env.HARNESS_HMAC_SECRET),
+      posthog: {
+        projectToken: env.POSTHOG_PROJECT_TOKEN,
+        host: env.POSTHOG_HOST,
+        environment: env.ENVIRONMENT,
+        waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined,
+      },
+    });
+
+    return runtimeApp.fetch(request);
+  },
+};
