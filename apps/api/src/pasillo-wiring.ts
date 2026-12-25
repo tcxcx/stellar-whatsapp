@@ -44,6 +44,7 @@ export interface CreatePasilloWiringInput {
   readonly stellarAdapter: StellarWalletAdapter;
   readonly liveRpc: boolean;
   readonly arcRpcUrl?: string;
+  readonly alchemyApiKey?: string;
   readonly defaultTreasuryAddress?: string;
   readonly fetchImpl?: typeof fetch;
   readonly now: () => Date;
@@ -272,7 +273,8 @@ export function createUrlServiceFetcher(
   fetchImpl?: typeof fetch
 ): PasilloServiceFetcher {
   const origin = baseUrl.replace(/\/+$/, '');
-  const transport = fetchImpl ?? globalThis.fetch;
+  const transport: typeof fetch =
+    fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
   return {
     async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
       const req = input instanceof Request ? input : new Request(input, init);
@@ -648,14 +650,14 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
 export function createPasilloWalletPortfolioProvider(
   input: Pick<
     CreatePasilloWiringInput,
-    'store' | 'stellarAdapter' | 'liveRpc' | 'arcRpcUrl' | 'fetchImpl' | 'now'
+    'store' | 'stellarAdapter' | 'liveRpc' | 'arcRpcUrl' | 'alchemyApiKey' | 'fetchImpl' | 'now'
   >
 ): (query: {
   readonly workspaceId: string;
   readonly actorId: string;
   readonly customerId?: string;
 }) => Promise<WalletPortfolioSummary | null> {
-  const { store, stellarAdapter, liveRpc, arcRpcUrl, fetchImpl, now } = input;
+  const { store, stellarAdapter, liveRpc, arcRpcUrl, alchemyApiKey, fetchImpl, now } = input;
 
   return async ({ actorId, customerId }) => {
     const primaryKey = customerId ?? actorId;
@@ -710,7 +712,7 @@ export function createPasilloWalletPortfolioProvider(
       }
     }
 
-    if (liveRpc && arcRpcUrl && EVM_ADDRESS_RE.test(wallet.arcAddress)) {
+    if (liveRpc && (arcRpcUrl || alchemyApiKey) && EVM_ADDRESS_RE.test(wallet.arcAddress)) {
       const arcNetwork = resolveArcNetwork(wallet.arcNetwork);
       const arcChainId: ArcChainId = arcNetwork === 'arc-mainnet' ? 5042 : 5042002;
       const registry = getCanonicalArcRegistry(arcChainId, now);
@@ -725,6 +727,7 @@ export function createPasilloWalletPortfolioProvider(
           decimals: asset.decimals,
         })),
         rpcUrl: arcRpcUrl,
+        alchemyApiKey,
         fetchImpl,
       }).catch(() => []);
 

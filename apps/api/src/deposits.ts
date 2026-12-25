@@ -206,8 +206,10 @@ const CURRENCY_PREFIX_TABLE: Readonly<Record<string, string>> = {
 const TEXT_ENCODER = new TextEncoder();
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const POSITIVE_DIGITS_RE = /^\d+$/;
+const INTEGER_WITH_ZERO_FRAC_RE = /^(\d+)\.0+$/;
 const DECIMAL_INPUT_RE = /^(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/;
 const HEX_QUANTITY_RE = /^0x[0-9a-fA-F]+$/;
+const EVENT_ID_LOG_INDEX_RE = /(?:-event-|[_-])(\d+)$/;
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const STELLAR_ADDRESS_RE = /^[GC][A-Z2-7]{55}$/;
 const ZERO_EVM_ADDRESS = '0x0000000000000000000000000000000000000000';
@@ -232,6 +234,117 @@ function isArcNetwork(network: InboundDepositNetwork): network is ArcNetwork {
 
 function isStellarNetwork(value: unknown): value is StellarNetwork {
   return value === 'stellar-testnet' || value === 'stellar-mainnet';
+}
+
+function parseInboundDepositNetwork(value: unknown): InboundDepositNetwork | null {
+  const raw = asNonEmptyString(value)?.toLowerCase();
+  if (
+    raw === 'stellar-testnet' ||
+    raw === 'stellar-mainnet' ||
+    raw === 'arc-testnet' ||
+    raw === 'arc-mainnet'
+  ) {
+    return raw;
+  }
+  return null;
+}
+
+export function parseEventLogIndexFromId(eventId: string | undefined): number {
+  if (typeof eventId !== 'string') {
+    return 0;
+  }
+  const trimmed = eventId.trim();
+  const match = EVENT_ID_LOG_INDEX_RE.exec(trimmed);
+  if (!match?.[1]) {
+    return 0;
+  }
+  const parsed = BigInt(match[1]);
+  return parsed <= MAX_SAFE_BIGINT ? Number(parsed) : 0;
+}
+
+function parseOptionalHexOrDecimalNonNegativeInt(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (HEX_QUANTITY_RE.test(trimmed)) {
+    const parsed = BigInt(trimmed);
+    return parsed <= MAX_SAFE_BIGINT ? Number(parsed) : null;
+  }
+  if (POSITIVE_DIGITS_RE.test(trimmed)) {
+    const parsed = BigInt(trimmed);
+    return parsed <= MAX_SAFE_BIGINT ? Number(parsed) : null;
+  }
+  return null;
+}
+
+function resolveEntryLogIndex(entry: Record<string, unknown>): number {
+  const explicit =
+    parseOptionalHexOrDecimalNonNegativeInt(entry['logIndex']) ??
+    parseOptionalHexOrDecimalNonNegativeInt(entry['log_index']);
+  if (explicit !== null) {
+    return explicit;
+  }
+  const eventId = asNonEmptyString(entry['eventId'] ?? entry['event_id'] ?? entry['id']);
+  return parseEventLogIndexFromId(eventId ?? undefined);
+}
+
+function parseIntegerMinorValue(value: unknown): string | null {
+  if (typeof value === 'bigint') {
+    return value > 0n ? value.toString() : null;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      return null;
+    }
+    return BigInt(value).toString();
+  }
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (POSITIVE_DIGITS_RE.test(trimmed) || HEX_QUANTITY_RE.test(trimmed)) {
+    const parsed = BigInt(trimmed);
+    return parsed > 0n ? parsed.toString() : null;
+  }
+  const zeroFrac = INTEGER_WITH_ZERO_FRAC_RE.exec(trimmed);
+  if (zeroFrac?.[1]) {
+    const parsed = BigInt(zeroFrac[1]);
+    return parsed > 0n ? parsed.toString() : null;
+  }
+  return null;
+}
+
+function parseGoldskyAmountMinor(entry: Record<string, unknown>, decimals: number): string | null {
+  const explicitMinor = entry['amountMinor'] ?? entry['amount_minor'];
+  if (explicitMinor !== undefined && explicitMinor !== null) {
+    return parseIntegerMinorValue(explicitMinor);
+  }
+  const rawAmount = entry['amount'];
+  if (rawAmount === undefined || rawAmount === null) {
+    return null;
+  }
+  if (typeof rawAmount === 'string') {
+    const trimmed = rawAmount.trim();
+    if (POSITIVE_DIGITS_RE.test(trimmed) || HEX_QUANTITY_RE.test(trimmed)) {
+      const parsed = BigInt(trimmed);
+      return parsed > 0n ? parsed.toString() : null;
+    }
+    return decimalAmountToMinor(trimmed, decimals);
+  }
+  if (typeof rawAmount === 'number') {
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+      return null;
+    }
+    if (Number.isSafeInteger(rawAmount)) {
+      return BigInt(rawAmount).toString();
+    }
+    return decimalAmountToMinor(rawAmount, decimals);
+  }
+  return null;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -728,8 +841,9 @@ export async function registerAlchemyWebhookAddresses(
 }
 
 function toRawSorobanContractEvent(entry: Record<string, unknown>): RawSorobanContractEvent {
-  const id = asNonEmptyString(entry['id']) ?? undefined;
-  const txHash = asNonEmptyString(entry['txHash'] ?? entry['tx_hash']) ?? undefined;
+  const id = asNonEmptyString(entry['id'] ?? entry['eventId'] ?? entry['event_id']) ?? undefined;
+  const txHash =
+    asNonEmptyString(entry['txHash'] ?? entry['tx_hash'] ?? entry['transaction_hash']) ?? undefined;
   const contractId = asNonEmptyString(entry['contractId'] ?? entry['contract_id']) ?? undefined;
   const ledgerRaw = entry['ledger'];
   const ledger = ledgerRaw === undefined ? 0 : parseOptionalInt(ledgerRaw);
@@ -760,31 +874,37 @@ function parsePreDecodedStellarDeposit(
   entry: Record<string, unknown>,
   network: StellarNetwork
 ): ParsedExternalDeposit | null {
-  const recipientAddress = asNonEmptyString(entry['recipientAddress']);
+  const recipientAddress = asNonEmptyString(
+    entry['recipientAddress'] ?? entry['recipient_address'] ?? entry['recipient']
+  );
   if (!recipientAddress || !STELLAR_ADDRESS_RE.test(recipientAddress)) {
     return null;
   }
-  const assetRaw = asNonEmptyString(entry['asset']);
-  const txHashRaw = asNonEmptyString(entry['txHash']);
-  const amountMinorRaw = asNonEmptyString(entry['amountMinor']);
-  if (!assetRaw || !txHashRaw || !amountMinorRaw || !POSITIVE_DIGITS_RE.test(amountMinorRaw)) {
+  const assetRaw = asNonEmptyString(entry['asset'] ?? entry['asset_code']);
+  const txHashRaw = asNonEmptyString(
+    entry['txHash'] ?? entry['tx_hash'] ?? entry['transaction_hash']
+  );
+  if (!assetRaw || !txHashRaw) {
     return null;
   }
-  if (BigInt(amountMinorRaw) <= 0n) {
+  const assetMeta = resolveDepositAssetMeta(network, assetRaw);
+  const amountMinor = parseGoldskyAmountMinor(entry, assetMeta.decimals);
+  if (!amountMinor) {
     return null;
   }
-  const senderAddress = asNonEmptyString(entry['senderAddress']);
+  const senderAddress = asNonEmptyString(
+    entry['senderAddress'] ?? entry['sender_address'] ?? entry['sender']
+  );
   if (senderAddress === recipientAddress) {
     return null;
   }
-  const logIndex = parseHexOrDecimalNonNegativeInt(entry['logIndex']);
-  const assetMeta = resolveDepositAssetMeta(network, assetRaw);
+  const logIndex = resolveEntryLogIndex(entry);
   return {
     network,
     asset: assetMeta.asset,
     currency: assetMeta.currency,
-    amountMinor: amountMinorRaw,
-    amountDisplayCents: minorToDisplayCents(amountMinorRaw, assetMeta.decimals),
+    amountMinor,
+    amountDisplayCents: minorToDisplayCents(amountMinor, assetMeta.decimals),
     txHash: txHashRaw.toLowerCase(),
     logIndex,
     senderAddress,
@@ -793,21 +913,98 @@ function parsePreDecodedStellarDeposit(
   };
 }
 
-export function parseStellarPushWebhookPayload(
+function parsePreDecodedArcDeposit(
+  entry: Record<string, unknown>,
+  network: ArcNetwork
+): ParsedExternalDeposit | null {
+  const recipientRaw = asNonEmptyString(
+    entry['recipientAddress'] ?? entry['recipient_address'] ?? entry['recipient']
+  );
+  if (!recipientRaw || !EVM_ADDRESS_RE.test(recipientRaw)) {
+    return null;
+  }
+  const recipientAddress = recipientRaw.toLowerCase();
+
+  const senderRaw = asNonEmptyString(
+    entry['senderAddress'] ?? entry['sender_address'] ?? entry['sender']
+  );
+  const senderNormalized =
+    senderRaw && EVM_ADDRESS_RE.test(senderRaw) ? senderRaw.toLowerCase() : null;
+  if (senderNormalized === recipientAddress) {
+    return null;
+  }
+  const senderAddress =
+    senderNormalized && senderNormalized !== ZERO_EVM_ADDRESS ? senderNormalized : null;
+
+  const netContracts = EVM_PINNED_CONTRACTS.networks[network];
+  const assetByContract = new Map<string, 'USDC' | 'EURC'>([
+    [netContracts.usdcAddress.toLowerCase(), 'USDC'],
+    [netContracts.eurcAddress.toLowerCase(), 'EURC'],
+  ]);
+
+  const contractAddressRaw = asNonEmptyString(
+    entry['address'] ??
+      entry['contractAddress'] ??
+      entry['contract_address'] ??
+      entry['tokenAddress'] ??
+      entry['token_address']
+  )?.toLowerCase();
+  const assetFieldRaw = asNonEmptyString(entry['asset'] ?? entry['asset_code']);
+  const resolvedAsset =
+    (assetFieldRaw
+      ? (assetByContract.get(assetFieldRaw.toLowerCase()) ?? assetFieldRaw.toUpperCase())
+      : null) ?? (contractAddressRaw ? (assetByContract.get(contractAddressRaw) ?? null) : null);
+
+  if (!resolvedAsset) {
+    return null;
+  }
+
+  const txHashRaw = asNonEmptyString(
+    entry['txHash'] ?? entry['tx_hash'] ?? entry['transaction_hash']
+  );
+  if (!txHashRaw) {
+    return null;
+  }
+
+  const assetMeta = resolveDepositAssetMeta(network, resolvedAsset);
+  const amountMinor = parseGoldskyAmountMinor(entry, assetMeta.decimals);
+  if (!amountMinor) {
+    return null;
+  }
+
+  const logIndex = resolveEntryLogIndex(entry);
+  return {
+    network,
+    asset: assetMeta.asset,
+    currency: assetMeta.currency,
+    amountMinor,
+    amountDisplayCents: minorToDisplayCents(amountMinor, assetMeta.decimals),
+    txHash: txHashRaw.toLowerCase(),
+    logIndex,
+    senderAddress,
+    recipientAddress,
+    source: 'webhook',
+  };
+}
+
+export function parseGoldskyDepositWebhookPayload(
   payload: unknown,
-  defaultNetwork: StellarNetwork = 'stellar-testnet'
+  defaultNetwork: InboundDepositNetwork = 'stellar-testnet'
 ): ReadonlyArray<ParsedExternalDeposit> {
-  let wrapperNetwork: StellarNetwork = defaultNetwork;
+  let wrapperNetwork: InboundDepositNetwork = defaultNetwork;
   let rawEntries: ReadonlyArray<unknown>;
 
   if (Array.isArray(payload)) {
     rawEntries = payload;
   } else if (isRecord(payload)) {
-    if (isStellarNetwork(payload['network'])) {
-      wrapperNetwork = payload['network'];
+    const parsedWrapperNetwork = parseInboundDepositNetwork(payload['network']);
+    if (parsedWrapperNetwork) {
+      wrapperNetwork = parsedWrapperNetwork;
     }
     if (Array.isArray(payload['events'])) {
       rawEntries = payload['events'];
+    } else if (Array.isArray(payload['data'])) {
+      rawEntries = payload['data'];
     } else {
       rawEntries = [payload];
     }
@@ -821,32 +1018,55 @@ export function parseStellarPushWebhookPayload(
     if (!isRecord(item)) {
       continue;
     }
-    const eventNetwork: StellarNetwork = isStellarNetwork(item['network'])
-      ? item['network']
-      : wrapperNetwork;
+    const gsOp = asNonEmptyString(item['_gs_op'])?.toLowerCase();
+    if (gsOp === 'd' || item['removed'] === true) {
+      continue;
+    }
+
+    const rawItemNetwork = asNonEmptyString(item['network']);
+    let eventNetwork: InboundDepositNetwork;
+    if (rawItemNetwork) {
+      const parsedNet = parseInboundDepositNetwork(rawItemNetwork);
+      if (!parsedNet) {
+        continue;
+      }
+      eventNetwork = parsedNet;
+    } else {
+      eventNetwork = wrapperNetwork;
+    }
 
     let parsed: ParsedExternalDeposit | null = null;
-    const decodedXdr = decodeSorobanSacDepositEvent({
-      network: eventNetwork,
-      event: toRawSorobanContractEvent(item),
-    });
-
-    if (decodedXdr) {
-      const assetMeta = resolveDepositAssetMeta(decodedXdr.network, decodedXdr.asset);
-      parsed = {
-        network: decodedXdr.network,
-        asset: assetMeta.asset,
-        currency: assetMeta.currency,
-        amountMinor: decodedXdr.amountMinor,
-        amountDisplayCents: minorToDisplayCents(decodedXdr.amountMinor, assetMeta.decimals),
-        txHash: decodedXdr.txHash,
-        logIndex: decodedXdr.logIndex,
-        senderAddress: decodedXdr.senderAddress,
-        recipientAddress: decodedXdr.recipientAddress,
-        source: 'stellar_webhook',
-      };
-    } else {
-      parsed = parsePreDecodedStellarDeposit(item, eventNetwork);
+    if (isStellarNetwork(eventNetwork)) {
+      const decodedXdr = decodeSorobanSacDepositEvent({
+        network: eventNetwork,
+        event: toRawSorobanContractEvent(item),
+      });
+      if (decodedXdr) {
+        const assetMeta = resolveDepositAssetMeta(decodedXdr.network, decodedXdr.asset);
+        const logIndex =
+          parseOptionalHexOrDecimalNonNegativeInt(item['logIndex']) ??
+          parseOptionalHexOrDecimalNonNegativeInt(item['log_index']) ??
+          (decodedXdr.logIndex ||
+            parseEventLogIndexFromId(
+              asNonEmptyString(item['eventId'] ?? item['event_id'] ?? item['id']) ?? undefined
+            ));
+        parsed = {
+          network: decodedXdr.network,
+          asset: assetMeta.asset,
+          currency: assetMeta.currency,
+          amountMinor: decodedXdr.amountMinor,
+          amountDisplayCents: minorToDisplayCents(decodedXdr.amountMinor, assetMeta.decimals),
+          txHash: decodedXdr.txHash,
+          logIndex,
+          senderAddress: decodedXdr.senderAddress,
+          recipientAddress: decodedXdr.recipientAddress,
+          source: 'stellar_webhook',
+        };
+      } else {
+        parsed = parsePreDecodedStellarDeposit(item, eventNetwork);
+      }
+    } else if (isArcNetwork(eventNetwork)) {
+      parsed = parsePreDecodedArcDeposit(item, eventNetwork);
     }
 
     if (!parsed) {
@@ -859,6 +1079,15 @@ export function parseStellarPushWebhookPayload(
   }
 
   return Array.from(deduped.values());
+}
+
+export function parseStellarPushWebhookPayload(
+  payload: unknown,
+  defaultNetwork: StellarNetwork = 'stellar-testnet'
+): ReadonlyArray<ParsedExternalDeposit> {
+  return parseGoldskyDepositWebhookPayload(payload, defaultNetwork).filter((event) =>
+    isStellarNetwork(event.network)
+  );
 }
 
 export async function processInboundDepositNotification(

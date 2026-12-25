@@ -50,6 +50,7 @@ import {
   minorToDisplayCents,
   parseAlchemyAddressActivityPayload,
   type ParsedExternalDeposit,
+  parseGoldskyDepositWebhookPayload,
   parseStellarPushWebhookPayload,
   processInboundDepositNotification,
   type ProcessInboundDepositNotificationResult,
@@ -92,9 +93,11 @@ export interface ApiWorkerEnv {
   readonly STELLAR_DEFAULT_TREASURY_ADDRESS?: string;
   readonly ARC_RPC_URL?: string;
   readonly PASILLO_PASSKEY_ONBOARDING?: string;
+  readonly ALCHEMY_API_KEY?: string;
   readonly ALCHEMY_WEBHOOK_SIGNING_KEY?: string;
   readonly ALCHEMY_AUTH_TOKEN?: string;
   readonly ALCHEMY_ARC_WEBHOOK_ID?: string;
+  readonly GOLDSKY_EDGE_API_KEY?: string;
   readonly STELLAR_WEBHOOK_SECRET?: string;
   readonly AI_PROVIDER?: string;
   readonly AI_DEFAULT_MODEL?: string;
@@ -340,9 +343,11 @@ type StringEnvKey =
   | 'STELLAR_DEFAULT_TREASURY_ADDRESS'
   | 'ARC_RPC_URL'
   | 'PASILLO_PASSKEY_ONBOARDING'
+  | 'ALCHEMY_API_KEY'
   | 'ALCHEMY_WEBHOOK_SIGNING_KEY'
   | 'ALCHEMY_AUTH_TOKEN'
   | 'ALCHEMY_ARC_WEBHOOK_ID'
+  | 'GOLDSKY_EDGE_API_KEY'
   | 'STELLAR_WEBHOOK_SECRET';
 
 function generateRandomTokenHex(byteLength = 24): string {
@@ -481,11 +486,13 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const liveRpc = readEnvValue(env, 'STELLAR_LIVE_RPC') === 'true';
     const stellarAdapter = resolveStellarAdapter(env);
     const arcRpcUrl = readEnvValue(env, 'ARC_RPC_URL');
+    const alchemyApiKey = readEnvValue(env, 'ALCHEMY_API_KEY');
     return createPasilloWalletPortfolioProvider({
       store,
       stellarAdapter,
       liveRpc,
       arcRpcUrl,
+      alchemyApiKey,
       fetchImpl: deps?.fetchImpl,
       now: nowFn,
     });
@@ -497,6 +504,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const liveRpc = readEnvValue(env, 'STELLAR_LIVE_RPC') === 'true';
     const stellarAdapter = resolveStellarAdapter(env);
     const arcRpcUrl = readEnvValue(env, 'ARC_RPC_URL');
+    const alchemyApiKey = readEnvValue(env, 'ALCHEMY_API_KEY');
     const passkeyOnboardingEnabled = readEnvValue(env, 'PASILLO_PASSKEY_ONBOARDING') !== 'false';
     const hooks = passkeyOnboardingEnabled
       ? createPasilloChannelHooks({
@@ -506,6 +514,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           stellarAdapter,
           liveRpc,
           arcRpcUrl,
+          alchemyApiKey,
           defaultTreasuryAddress: readEnvValue(env, 'STELLAR_DEFAULT_TREASURY_ADDRESS'),
           fetchImpl: deps?.fetchImpl,
           now: nowFn,
@@ -1191,22 +1200,38 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     );
   });
 
-  app.post('/v1/webhooks/stellar-events', async (c) => {
-    const rawBody = await c.req.text();
-    const sigHeader = readDepositHarnessSignature((name) => c.req.header(name));
+  async function verifyGoldskyOrHmacRequest(
+    rawBody: string,
+    getHeader: (name: string) => string | undefined,
+    env: ApiWorkerEnv | undefined
+  ): Promise<boolean> {
+    const sigHeader = readDepositHarnessSignature(getHeader);
     const hmacCheck = sigHeader
-      ? await verifyInternalHmacRequest(rawBody, sigHeader, c.env)
+      ? await verifyInternalHmacRequest(rawBody, sigHeader, env)
       : { ok: false as const, reason: 'missing_header' };
 
-    const configuredSecret = readEnvValue(c.env, 'STELLAR_WEBHOOK_SECRET');
-    const providedSecret = c.req.header('x-webhook-secret') ?? c.req.header('x-goldsky-secret');
+    const configuredSecret = readEnvValue(env, 'STELLAR_WEBHOOK_SECRET');
+    const providedSecret =
+      getHeader('x-webhook-secret') ??
+      getHeader('x-goldsky-secret') ??
+      getHeader('goldsky-webhook-secret');
     const secretValid = Boolean(
       configuredSecret &&
       providedSecret &&
       constantTimeEqualSecret(providedSecret.trim(), configuredSecret)
     );
 
-    if (!hmacCheck.ok && !secretValid) {
+    return hmacCheck.ok || secretValid;
+  }
+
+  app.post('/v1/webhooks/stellar-events', async (c) => {
+    const rawBody = await c.req.text();
+    const authorized = await verifyGoldskyOrHmacRequest(
+      rawBody,
+      (name) => c.req.header(name),
+      c.env
+    );
+    if (!authorized) {
       return c.json({ ok: false, error: 'unauthorized' }, 401);
     }
 
@@ -1218,6 +1243,30 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     }
 
     const events = parseStellarPushWebhookPayload(payload);
+    const store = await resolveStore(c.env);
+    const summary = await processExternalDepositBatch(events, store, c.env);
+    return c.json({ ok: true, ...summary }, 200);
+  });
+
+  app.post('/v1/webhooks/goldsky', async (c) => {
+    const rawBody = await c.req.text();
+    const authorized = await verifyGoldskyOrHmacRequest(
+      rawBody,
+      (name) => c.req.header(name),
+      c.env
+    );
+    if (!authorized) {
+      return c.json({ ok: false, error: 'unauthorized' }, 401);
+    }
+
+    let payload: unknown;
+    try {
+      payload = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const events = parseGoldskyDepositWebhookPayload(payload);
     const store = await resolveStore(c.env);
     const summary = await processExternalDepositBatch(events, store, c.env);
     return c.json({ ok: true, ...summary }, 200);

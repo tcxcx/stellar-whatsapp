@@ -20,9 +20,12 @@ import {
   formatInboundDepositWhatsAppMessage,
   minorToDisplayCents,
   parseAlchemyAddressActivityPayload,
+  parseEventLogIndexFromId,
+  parseGoldskyDepositWebhookPayload,
   processInboundDepositNotification,
   signAlchemyWebhookPayload,
 } from './deposits';
+import { createPasilloWalletPortfolioProvider } from './pasillo-wiring';
 
 const TEST_HMAC_SECRET = 'test-deposit-hmac-secret-0123456789';
 const TEST_ALCHEMY_SIGNING_KEY = 'whsec_alchemy_signing_key_test_1234';
@@ -214,6 +217,77 @@ describe('deposit helpers and formatting', () => {
       recipientAddress: ARC_CUSTOMER_ADDRESS.toLowerCase(),
       source: 'alchemy_webhook',
     });
+  });
+
+  test('extracts event log indices from Goldsky Stellar, Soroban, and Goldsky Arc event IDs', () => {
+    expect(parseEventLogIndexFromId('6199694-abcdef0123456789-op-0-event-3')).toBe(3);
+    expect(parseEventLogIndexFromId('0027660456969641985-0000000001')).toBe(1);
+    expect(parseEventLogIndexFromId('log_0xdeadbeef1234_7')).toBe(7);
+    expect(parseEventLogIndexFromId('no-trailing-digits-here')).toBe(0);
+    expect(parseEventLogIndexFromId(undefined)).toBe(0);
+  });
+
+  test('parses Goldsky Turbo payloads across data wrappers, Arc contract addresses, zero senders, decimals, and reorg deletions', () => {
+    const arcNet = EVM_PINNED_CONTRACTS.networks['arc-testnet'];
+    const parsed = parseGoldskyDepositWebhookPayload({
+      data: [
+        {
+          event_id: 'log_0x1234abcd_9',
+          network: 'arc-testnet',
+          address: arcNet.eurcAddress,
+          recipient: ARC_CUSTOMER_ADDRESS,
+          sender: '0x0000000000000000000000000000000000000000',
+          amount: '42.50',
+          transaction_hash: '0xAABBCCDD',
+          _gs_op: 'i',
+        },
+        {
+          event_id: 'log_0x1234abcd_10',
+          network: 'arc-testnet',
+          address: arcNet.usdcAddress,
+          recipient: ARC_CUSTOMER_ADDRESS,
+          sender: ARC_CUSTOMER_ADDRESS.toLowerCase(),
+          amount: '10000000',
+          transaction_hash: '0xSELFARC01',
+          _gs_op: 'i',
+        },
+        {
+          event_id: 'log_0x1234abcd_11',
+          network: 'arc-testnet',
+          address: arcNet.usdcAddress,
+          recipient: ARC_CUSTOMER_ADDRESS,
+          sender: ARC_SENDER_ADDRESS,
+          amount: '0',
+          transaction_hash: '0xZEROARC01',
+          _gs_op: 'i',
+        },
+        {
+          event_id: 'log_0x1234abcd_12',
+          network: 'arc-testnet',
+          address: arcNet.usdcAddress,
+          recipient: ARC_CUSTOMER_ADDRESS,
+          sender: ARC_SENDER_ADDRESS,
+          amount: '50000000',
+          transaction_hash: '0xREORGARC01',
+          _gs_op: 'd',
+        },
+      ],
+    });
+
+    expect(parsed).toEqual([
+      {
+        network: 'arc-testnet',
+        asset: 'EURC',
+        currency: 'EUR',
+        amountMinor: '42500000',
+        amountDisplayCents: 4250,
+        txHash: '0xaabbccdd',
+        logIndex: 9,
+        senderAddress: null,
+        recipientAddress: ARC_CUSTOMER_ADDRESS.toLowerCase(),
+        source: 'webhook',
+      },
+    ]);
   });
 });
 
@@ -588,6 +662,350 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     expect(hmacBody.notified).toBe(1);
     expect(sentMessages).toHaveLength(3);
     expect(sentMessages[2]?.body).toContain('*+100.00 XLM*');
+  });
+
+  test('POST /v1/webhooks/goldsky enforces fail-closed auth, processes batched Stellar + Arc Turbo rows, skips _gs_op deletions, and deduplicates replays', async () => {
+    const store = createMemoryHarnessStore();
+    await seedCustomerWallet(store);
+    const sentMessages: SendWhatsAppTextReceiptInput[] = [];
+
+    const app = createApiApp({
+      store,
+      hmacSecret: TEST_HMAC_SECRET,
+      stellarAdapter: createDeterministicStellarAdapter(),
+      now: FIXED_NOW,
+      fetchImpl: (async () => {
+        throw new Error('Zero RPC calls allowed on Goldsky push webhook');
+      }) as unknown as typeof fetch,
+      sendWhatsAppReceiptImpl: async (input) => {
+        sentMessages.push(input);
+        return {
+          ok: true,
+          status: 200,
+          messageId: `wamid.gs.${sentMessages.length}`,
+          responseBody: { messages: [{ id: `wamid.gs.${sentMessages.length}` }] },
+        };
+      },
+    });
+
+    const env: ApiWorkerEnv = {
+      ...DETERMINISTIC_ENV,
+      STELLAR_WEBHOOK_SECRET: TEST_STELLAR_WEBHOOK_SECRET,
+    };
+
+    const camelBatchBody = JSON.stringify([
+      {
+        eventId: '6440722-aa11bb22cc33-op-0-event-2',
+        network: 'stellar-testnet',
+        asset: 'USDC',
+        recipientAddress: STELLAR_CUSTOMER_ADDRESS,
+        senderAddress: STELLAR_SENDER_ADDRESS,
+        amountMinor: '250000000',
+        txHash: 'GSSTELLAR001122',
+      },
+      {
+        eventId: 'log_0xgsarc001_4',
+        network: 'arc-testnet',
+        asset: 'EURC',
+        recipientAddress: ARC_CUSTOMER_ADDRESS,
+        senderAddress: ARC_SENDER_ADDRESS,
+        amountMinor: '35000000',
+        txHash: '0xGSARC001122',
+        logIndex: 4,
+      },
+    ]);
+
+    const unsignedRes = await app.request(
+      '/v1/webhooks/goldsky',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: camelBatchBody,
+      },
+      env
+    );
+    expect(unsignedRes.status).toBe(401);
+
+    const wrongSecretRes = await app.request(
+      '/v1/webhooks/goldsky',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goldsky-secret': 'wrong-secret',
+        },
+        body: camelBatchBody,
+      },
+      env
+    );
+    expect(wrongSecretRes.status).toBe(401);
+
+    const firstRes = await app.request(
+      '/v1/webhooks/goldsky',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goldsky-secret': TEST_STELLAR_WEBHOOK_SECRET,
+        },
+        body: camelBatchBody,
+      },
+      env
+    );
+    expect(firstRes.status).toBe(200);
+    const firstBody = (await firstRes.json()) as {
+      ok: boolean;
+      processed: number;
+      notified: number;
+      duplicates: number;
+      ignored: number;
+      failed: number;
+      results: Array<{ deposit: { network: string; logIndex: number; source: string } }>;
+    };
+    expect(firstBody.ok).toBe(true);
+    expect(firstBody.processed).toBe(2);
+    expect(firstBody.notified).toBe(2);
+    expect(firstBody.duplicates).toBe(0);
+    expect(firstBody.ignored).toBe(0);
+    expect(firstBody.failed).toBe(0);
+    expect(firstBody.results.map((r) => [r.deposit.network, r.deposit.logIndex])).toEqual([
+      ['stellar-testnet', 2],
+      ['arc-testnet', 4],
+    ]);
+    expect(sentMessages).toHaveLength(2);
+    expect(sentMessages[0]?.body).toContain('*+$25.00 USD*');
+    expect(sentMessages[0]?.body).toContain(
+      'https://stellar.expert/explorer/testnet/tx/gsstellar001122'
+    );
+    expect(sentMessages[1]?.body).toContain('*+€35.00 EUR*');
+    expect(sentMessages[1]?.body).toContain('https://testnet.arcscan.app/tx/0xgsarc001122');
+
+    const replayRes = await app.request(
+      '/v1/webhooks/goldsky',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-webhook-secret': TEST_STELLAR_WEBHOOK_SECRET,
+        },
+        body: camelBatchBody,
+      },
+      env
+    );
+    expect(replayRes.status).toBe(200);
+    const replayBody = (await replayRes.json()) as {
+      ok: boolean;
+      processed: number;
+      notified: number;
+      duplicates: number;
+    };
+    expect(replayBody.ok).toBe(true);
+    expect(replayBody.processed).toBe(2);
+    expect(replayBody.notified).toBe(0);
+    expect(replayBody.duplicates).toBe(2);
+    expect(sentMessages).toHaveLength(2);
+
+    const snakeCaseTurboBody = JSON.stringify([
+      {
+        event_id: '6440800-deadbeef-op-1-event-5',
+        network: 'stellar-testnet',
+        asset: 'USDC',
+        recipient_address: STELLAR_CUSTOMER_ADDRESS,
+        sender_address: STELLAR_SENDER_ADDRESS,
+        amount_minor: '120000000',
+        tx_hash: 'TURBOSNAKE001',
+        _gs_op: 'i',
+      },
+      {
+        event_id: 'log_0xturbosnake002_6',
+        network: 'arc-testnet',
+        asset: 'USDC',
+        recipient_address: ARC_CUSTOMER_ADDRESS.toLowerCase(),
+        sender_address: ARC_SENDER_ADDRESS.toLowerCase(),
+        amount_minor: '18500000',
+        tx_hash: '0xTURBOSNAKE002',
+        log_index: 6,
+        _gs_op: 'i',
+      },
+      {
+        event_id: 'log_0xturboreorg003_8',
+        network: 'arc-testnet',
+        asset: 'EURC',
+        recipient_address: ARC_CUSTOMER_ADDRESS.toLowerCase(),
+        sender_address: ARC_SENDER_ADDRESS.toLowerCase(),
+        amount_minor: '99000000',
+        tx_hash: '0xTURBOREORG003',
+        log_index: 8,
+        _gs_op: 'd',
+      },
+    ]);
+
+    const snakeRes = await app.request(
+      '/v1/webhooks/goldsky',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goldsky-secret': TEST_STELLAR_WEBHOOK_SECRET,
+        },
+        body: snakeCaseTurboBody,
+      },
+      env
+    );
+    expect(snakeRes.status).toBe(200);
+    const snakeBody = (await snakeRes.json()) as {
+      ok: boolean;
+      processed: number;
+      notified: number;
+      duplicates: number;
+      results: Array<{
+        deposit: { network: string; txHash: string; logIndex: number; amountDisplayCents: number };
+      }>;
+    };
+    expect(snakeBody.ok).toBe(true);
+    expect(snakeBody.processed).toBe(2);
+    expect(snakeBody.notified).toBe(2);
+    expect(snakeBody.duplicates).toBe(0);
+    expect(
+      snakeBody.results.map((r) => [
+        r.deposit.network,
+        r.deposit.txHash,
+        r.deposit.logIndex,
+        r.deposit.amountDisplayCents,
+      ])
+    ).toEqual([
+      ['stellar-testnet', 'turbosnake001', 5, 1200],
+      ['arc-testnet', '0xturbosnake002', 6, 1850],
+    ]);
+    expect(sentMessages).toHaveLength(4);
+    expect(sentMessages[2]?.body).toContain('*+$12.00 USD*');
+    expect(sentMessages[3]?.body).toContain('*+$18.50 USD*');
+
+    const hmacGoldskyBody = JSON.stringify({
+      eventId: '6440999-cafe0001-op-0-event-7',
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      recipientAddress: STELLAR_CUSTOMER_ADDRESS,
+      senderAddress: STELLAR_SENDER_ADDRESS,
+      amountMinor: '50000000',
+      txHash: 'GSSTELLARHMAC77',
+    });
+    const hmacGoldskySig = await signHmacPayload(
+      hmacGoldskyBody,
+      TEST_HMAC_SECRET,
+      FIXED_NOW_SECONDS
+    );
+    const hmacGoldskyRes = await app.request(
+      '/v1/webhooks/goldsky',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'X-Bufi-Harness-Signature': hmacGoldskySig.header,
+        },
+        body: hmacGoldskyBody,
+      },
+      env
+    );
+    expect(hmacGoldskyRes.status).toBe(200);
+    const hmacGoldskyJson = (await hmacGoldskyRes.json()) as {
+      ok: boolean;
+      notified: number;
+      results: Array<{ deposit: { logIndex: number } }>;
+    };
+    expect(hmacGoldskyJson.ok).toBe(true);
+    expect(hmacGoldskyJson.notified).toBe(1);
+    expect(hmacGoldskyJson.results[0]?.deposit.logIndex).toBe(7);
+
+    const stellarEventsWithEventIdBody = JSON.stringify([
+      {
+        eventId: '6199694-beef1234-op-0-event-3',
+        network: 'stellar-testnet',
+        asset: 'USDC',
+        recipientAddress: STELLAR_CUSTOMER_ADDRESS,
+        senderAddress: STELLAR_SENDER_ADDRESS,
+        amountMinor: '80000000',
+        txHash: 'STELLAREVENTID33',
+      },
+    ]);
+    const stellarEventsRes = await app.request(
+      '/v1/webhooks/stellar-events',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goldsky-secret': TEST_STELLAR_WEBHOOK_SECRET,
+        },
+        body: stellarEventsWithEventIdBody,
+      },
+      env
+    );
+    expect(stellarEventsRes.status).toBe(200);
+    const stellarEventsJson = (await stellarEventsRes.json()) as {
+      ok: boolean;
+      notified: number;
+      results: Array<{ deposit: { logIndex: number } }>;
+    };
+    expect(stellarEventsJson.ok).toBe(true);
+    expect(stellarEventsJson.notified).toBe(1);
+    expect(stellarEventsJson.results[0]?.deposit.logIndex).toBe(3);
+  });
+
+  test('createPasilloWalletPortfolioProvider forwards alchemyApiKey to single-call alchemy_getTokenBalances', async () => {
+    const store = createMemoryHarnessStore();
+    await seedCustomerWallet(store);
+    const arcNet = EVM_PINNED_CONTRACTS.networks['arc-testnet'];
+    const rpcCalls: Array<{ readonly url: string; readonly method?: string }> = [];
+
+    const provider = createPasilloWalletPortfolioProvider({
+      store,
+      stellarAdapter: createDeterministicStellarAdapter(),
+      liveRpc: true,
+      arcRpcUrl: 'https://rpc.testnet.arc.io',
+      alchemyApiKey: 'portfolio-alchemy-key',
+      now: FIXED_NOW,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+        rpcCalls.push({ url, method: body.method });
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: {
+              address: ARC_CUSTOMER_ADDRESS,
+              tokenBalances: [
+                {
+                  contractAddress: arcNet.eurcAddress,
+                  tokenBalance: `0x${30_000_000n.toString(16)}`,
+                  error: null,
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
+
+    const summary = await provider({
+      workspaceId: DEMO_WORKSPACE_ID,
+      actorId: 'cust_pasillo_1',
+      customerId: 'cust_pasillo_1',
+    });
+
+    expect(summary).not.toBeNull();
+    expect(rpcCalls).toEqual([
+      {
+        url: 'https://arc-testnet.g.alchemy.com/v2/portfolio-alchemy-key',
+        method: 'alchemy_getTokenBalances',
+      },
+    ]);
+    expect(summary?.balances).toContainEqual({
+      currency: 'EUR',
+      formattedAmount: '€30.00',
+    });
   });
 
   test('POST /v1/webhooks/deposits enforces HMAC, resolves wallets by customerId/whatsappUserId/address, formats ES & EN copy, and converges on retry after Meta failure', async () => {
