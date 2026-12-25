@@ -49,6 +49,14 @@ export interface ReadArcMulticurrencyBalancesInput {
   readonly ownerAddress: `0x${string}`;
   readonly assets: ReadonlyArray<ArcBalanceAssetDescriptor>;
   readonly rpcUrl?: string;
+  readonly alchemyApiKey?: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface ReadArcBalancesViaAlchemyTokenApiInput {
+  readonly rpcUrl: string;
+  readonly ownerAddress: `0x${string}`;
+  readonly assets: ReadonlyArray<ArcBalanceAssetDescriptor>;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -85,6 +93,28 @@ export interface SubmitArcReceiveMessageResult {
 interface EvmJsonRpcResponse<T> {
   readonly result?: T;
   readonly error?: { readonly code?: number; readonly message?: string };
+}
+
+interface AlchemyTokenBalanceEntry {
+  readonly contractAddress?: unknown;
+  readonly tokenBalance?: unknown;
+  readonly error?: unknown;
+}
+
+interface AlchemyTokenBalancesResult {
+  readonly address?: unknown;
+  readonly tokenBalances?: ReadonlyArray<AlchemyTokenBalanceEntry>;
+}
+
+export function resolveAlchemyArcRpcUrl(
+  network: ArcNetwork,
+  alchemyApiKey: string | undefined
+): string | undefined {
+  const trimmed = alchemyApiKey?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  return `https://${network}.g.alchemy.com/v2/${trimmed}`;
 }
 
 function assertValidEvmAddress(address: string, field: string): `0x${string}` {
@@ -158,18 +188,130 @@ export async function readArcErc20Balance(input: ReadArcErc20BalanceInput): Prom
   return BigInt(json.result);
 }
 
+export async function readArcBalancesViaAlchemyTokenApi(
+  input: ReadArcBalancesViaAlchemyTokenApiInput
+): Promise<ReadonlyArray<ArcLiveAssetBalance>> {
+  const rpcUrl = input.rpcUrl.trim();
+  if (!rpcUrl) {
+    throw new Error('rpcUrl is required to read Arc balances via Alchemy Token API.');
+  }
+  const ownerAddress = assertValidEvmAddress(input.ownerAddress, 'ownerAddress');
+  const validAssets: ArcBalanceAssetDescriptor[] = [];
+  const assetByAddress = new Map<string, ArcBalanceAssetDescriptor>();
+  for (const asset of input.assets) {
+    if (!Number.isInteger(asset.decimals) || asset.decimals < 0 || asset.decimals > 18) {
+      continue;
+    }
+    if (!EVM_ADDRESS_RE.test(asset.address.trim())) {
+      continue;
+    }
+    const normalizedAddress = asset.address.trim().toLowerCase();
+    if (!assetByAddress.has(normalizedAddress)) {
+      assetByAddress.set(normalizedAddress, asset);
+      validAssets.push(asset);
+    }
+  }
+  if (validAssets.length === 0) {
+    return [];
+  }
+
+  const fetchFn: typeof fetch =
+    input.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
+
+  const response = await fetchFn(rpcUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'alchemy_getTokenBalances',
+      params: [ownerAddress, validAssets.map((asset) => asset.address)],
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  if (response.status !== 200) {
+    throw new Error(`Alchemy alchemy_getTokenBalances returned HTTP ${response.status}.`);
+  }
+
+  const json = (await response.json()) as EvmJsonRpcResponse<AlchemyTokenBalancesResult>;
+  if (json.error) {
+    throw new Error(
+      `Alchemy alchemy_getTokenBalances error: ${json.error.message ?? String(json.error.code ?? 'unknown')}`
+    );
+  }
+  if (!Array.isArray(json.result?.tokenBalances)) {
+    throw new Error('Alchemy alchemy_getTokenBalances returned an invalid tokenBalances result.');
+  }
+
+  const balances: ArcLiveAssetBalance[] = [];
+  const seen = new Set<string>();
+  for (const entry of json.result.tokenBalances) {
+    if (!entry || typeof entry !== 'object') {
+      continue;
+    }
+    if (entry.error !== undefined && entry.error !== null && entry.error !== '') {
+      continue;
+    }
+    if (typeof entry.contractAddress !== 'string' || typeof entry.tokenBalance !== 'string') {
+      continue;
+    }
+    const normalizedAddress = entry.contractAddress.trim().toLowerCase();
+    if (seen.has(normalizedAddress)) {
+      continue;
+    }
+    const asset = assetByAddress.get(normalizedAddress);
+    if (!asset) {
+      continue;
+    }
+    const trimmedBalance = entry.tokenBalance.trim();
+    if (!HEX_QUANTITY_RE.test(trimmedBalance)) {
+      continue;
+    }
+    const raw = BigInt(trimmedBalance);
+    seen.add(normalizedAddress);
+    balances.push({
+      symbol: asset.symbol,
+      address: asset.address,
+      decimals: asset.decimals,
+      rawAmount: raw.toString(),
+      formattedAmount: formatUnits(raw, asset.decimals),
+      synthetic: false,
+    });
+  }
+
+  return balances;
+}
+
 export async function readArcMulticurrencyBalances(
   input: ReadArcMulticurrencyBalancesInput
 ): Promise<ReadonlyArray<ArcLiveAssetBalance>> {
   const net = EVM_PINNED_CONTRACTS.networks[input.network];
   const rpcUrl = (input.rpcUrl ?? net.rpcUrl).trim();
   const ownerAddress = assertValidEvmAddress(input.ownerAddress, 'ownerAddress');
+  const validAssets = input.assets.filter(
+    (asset) => Number.isInteger(asset.decimals) && asset.decimals >= 0 && asset.decimals <= 18
+  );
+
+  if (validAssets.length === 0) {
+    return [];
+  }
+
+  const alchemyUrl = resolveAlchemyArcRpcUrl(input.network, input.alchemyApiKey);
+  if (alchemyUrl) {
+    const alchemyBalances = await readArcBalancesViaAlchemyTokenApi({
+      rpcUrl: alchemyUrl,
+      ownerAddress,
+      assets: validAssets,
+      fetchImpl: input.fetchImpl,
+    }).catch(() => null);
+    if (alchemyBalances !== null) {
+      return alchemyBalances;
+    }
+  }
 
   const results = await Promise.all(
-    input.assets.map(async (asset): Promise<ArcLiveAssetBalance | null> => {
-      if (!Number.isInteger(asset.decimals) || asset.decimals < 0 || asset.decimals > 18) {
-        return null;
-      }
+    validAssets.map(async (asset): Promise<ArcLiveAssetBalance | null> => {
       try {
         const raw = await readArcErc20Balance({
           rpcUrl,
