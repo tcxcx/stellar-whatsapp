@@ -9,9 +9,14 @@ import {
 } from '@stellar-whatsapp/harness';
 import {
   capturePostHogDirectToolCall,
+  createRustPersonalWalletStore,
+  createRustTurnMemoryBackend,
+  type PersonalWalletMemoryStore,
+  type RustMemoryClient,
   type TurnMemoryBackend,
 } from '@stellar-whatsapp/intelligence';
 import {
+  type CatalogAudioTranscriber,
   type CatalogHttpBackend,
   createDefaultCatalogContext,
   executeCatalogTool,
@@ -83,7 +88,10 @@ export interface CreateCodeModeMcpServerOptions {
   readonly serverName?: string;
   readonly serverVersion?: string;
   readonly memoryBackend?: TurnMemoryBackend;
+  readonly personalWalletStore?: PersonalWalletMemoryStore;
+  readonly rustMemoryClient?: RustMemoryClient;
   readonly httpBackend?: CatalogHttpBackend;
+  readonly transcribeAudio?: CatalogAudioTranscriber;
   readonly workerLoader?: WorkerLoaderBinding;
   readonly onBackendCall?: (toolName: string) => void;
   readonly sandboxTimeoutMs?: number;
@@ -461,6 +469,24 @@ export function createCodeModeMcpServer(
       throw new Error(`${argValidation.code}: ${argValidation.message}`);
     }
 
+    const memoryBackend =
+      options.memoryBackend ??
+      (options.rustMemoryClient
+        ? createRustTurnMemoryBackend(options.rustMemoryClient, {
+            workspaceId: caller.workspaceId,
+            actorId: caller.actorId,
+            scope: caller.scope,
+          })
+        : undefined);
+    const personalWalletStore =
+      options.personalWalletStore ??
+      (options.rustMemoryClient
+        ? createRustPersonalWalletStore(options.rustMemoryClient, {
+            userId: caller.actorId,
+            workspaceId: caller.workspaceId,
+          })
+        : undefined);
+
     const ctx = createDefaultCatalogContext({
       store: options.store,
       workspaceId: caller.workspaceId,
@@ -468,8 +494,10 @@ export function createCodeModeMcpServer(
       scope: caller.scope,
       channel: caller.channel ?? 'mcp',
       readOnly: effectiveReadOnly,
-      memoryBackend: options.memoryBackend,
+      memoryBackend,
+      personalWalletStore,
       httpBackend: options.httpBackend,
+      transcribeAudio: options.transcribeAudio,
       onBackendCall: options.onBackendCall,
     });
 

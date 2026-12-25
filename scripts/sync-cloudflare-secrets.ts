@@ -10,6 +10,12 @@ export interface WorkerSecretSpec {
 
 export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
   {
+    workerName: 'stellar-whatsapp-memory',
+    configPath: 'apps/memory/wrangler.jsonc',
+    required: ['MEMORY_API_KEY', 'MEMORY_HMAC_SECRET', 'MEMORY_ENCRYPTION_KEY'],
+    optional: [],
+  },
+  {
     workerName: 'stellar-whatsapp-fx',
     configPath: 'apps/fx/wrangler.jsonc',
     required: ['STABLEFX_HMAC_SECRET'],
@@ -46,13 +52,25 @@ export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
       'DIDIT_WORKFLOW_ID',
     ],
     optional: [
+      'MEMORY_API_KEY',
+      'MEMORY_HMAC_SECRET',
       'GOOGLE_GENERATIVE_AI_API_KEY',
       'OPENAI_API_KEY',
       'ANTHROPIC_API_KEY',
+      'ELEVENLABS_API_KEY',
+      'ELEVENLABS_VOICE_ID',
+      'GOLDSKY_EDGE_API_KEY',
+      'STELLAR_WEBHOOK_SECRET',
       'DIDIT_AUTH_PUBLISHABLE_KEY',
       'DIDIT_AUTH_SECRET_KEY',
       'POSTHOG_PROJECT_TOKEN',
     ],
+  },
+  {
+    workerName: 'stellar-whatsapp-mcp',
+    configPath: 'apps/mcp/wrangler.jsonc',
+    required: ['HARNESS_HMAC_SECRET'],
+    optional: ['MEMORY_API_KEY', 'MEMORY_HMAC_SECRET', 'POSTHOG_PROJECT_TOKEN'],
   },
 ];
 

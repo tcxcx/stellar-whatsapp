@@ -8,6 +8,8 @@ import {
   sendWhatsAppCloudReply,
   type sendWhatsAppTextReceipt,
   type WebhookReplayStore,
+  type WhatsAppAudioConfig,
+  type WorkersAiRunner,
 } from '@stellar-whatsapp/whatsapp';
 import {
   createD1HarnessStore,
@@ -28,7 +30,15 @@ import {
   type TraceContext,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
-import { type ModelConfig, runAgentTurn } from '@stellar-whatsapp/intelligence';
+import {
+  createRustMemoryClient,
+  createRustPersonalWalletStore,
+  createRustTurnMemoryBackend,
+  type ModelConfig,
+  type PersonalWalletMemoryStore,
+  runAgentTurn,
+  type RustMemoryClient,
+} from '@stellar-whatsapp/intelligence';
 import type { scanArcInboundDeposits } from '@stellar-whatsapp/wallet-evm';
 import {
   createStellarWalletAdapter,
@@ -72,7 +82,11 @@ export interface ServiceBindingFetcher {
 
 export interface ApiWorkerEnv {
   readonly DB?: D1DatabaseLike;
+  readonly AI?: WorkersAiRunner;
   readonly MEMORY?: ServiceBindingFetcher;
+  readonly MEMORY_API_KEY?: string;
+  readonly MEMORY_HMAC_SECRET?: string;
+  readonly MEMORY_BRAIN_URL?: string;
   readonly APPROVAL?: ServiceBindingFetcher;
   readonly APPROVAL_BASE_URL?: string;
   readonly APPROVAL_PUBLIC_URL?: string;
@@ -96,6 +110,8 @@ export interface ApiWorkerEnv {
   readonly GOOGLE_GENERATIVE_AI_API_KEY?: string;
   readonly OPENAI_API_KEY?: string;
   readonly ANTHROPIC_API_KEY?: string;
+  readonly ELEVENLABS_API_KEY?: string;
+  readonly ELEVENLABS_VOICE_ID?: string;
 }
 
 export interface CreateApiAppDeps {
@@ -103,6 +119,9 @@ export interface CreateApiAppDeps {
   readonly hmacSecret?: string;
   readonly appBaseUrl?: string;
   readonly adapterConfig?: ChannelAdapterConfig;
+  readonly audioConfig?: WhatsAppAudioConfig;
+  readonly rustMemoryClient?: RustMemoryClient;
+  readonly personalWalletStore?: PersonalWalletMemoryStore;
   readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
@@ -336,7 +355,14 @@ type StringEnvKey =
   | 'ARC_RPC_URL'
   | 'PASILLO_PASSKEY_ONBOARDING'
   | 'GOLDSKY_EDGE_API_KEY'
-  | 'STELLAR_WEBHOOK_SECRET';
+  | 'STELLAR_WEBHOOK_SECRET'
+  | 'MEMORY_API_KEY'
+  | 'MEMORY_HMAC_SECRET'
+  | 'MEMORY_BRAIN_URL'
+  | 'GOOGLE_GENERATIVE_AI_API_KEY'
+  | 'OPENAI_API_KEY'
+  | 'ELEVENLABS_API_KEY'
+  | 'ELEVENLABS_VOICE_ID';
 
 function generateRandomTokenHex(byteLength = 24): string {
   const bytes = new Uint8Array(byteLength);
@@ -434,6 +460,67 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       whatsappAccessToken: readEnvValue(env, 'WHATSAPP_ACCESS_TOKEN'),
       whatsappPhoneNumberId: readEnvValue(env, 'WHATSAPP_PHONE_NUMBER_ID'),
     };
+  }
+
+  function resolveAudioConfig(env: ApiWorkerEnv | undefined): WhatsAppAudioConfig | undefined {
+    if (deps?.audioConfig) return deps.audioConfig;
+    const googleApiKey = readEnvValue(env, 'GOOGLE_GENERATIVE_AI_API_KEY');
+    const openaiApiKey = readEnvValue(env, 'OPENAI_API_KEY');
+    const elevenLabsApiKey = readEnvValue(env, 'ELEVENLABS_API_KEY');
+    const elevenLabsVoiceId = readEnvValue(env, 'ELEVENLABS_VOICE_ID');
+    const workersAi = env?.AI;
+    if (!googleApiKey && !openaiApiKey && !elevenLabsApiKey && !workersAi) {
+      return undefined;
+    }
+    return {
+      ...(googleApiKey ? { googleApiKey } : {}),
+      ...(openaiApiKey ? { openaiApiKey } : {}),
+      ...(elevenLabsApiKey ? { elevenLabsApiKey } : {}),
+      ...(elevenLabsVoiceId ? { elevenLabsVoiceId } : {}),
+      ...(workersAi ? { workersAi } : {}),
+      ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    };
+  }
+
+  function resolveRustMemoryClient(env: ApiWorkerEnv | undefined): RustMemoryClient | null {
+    if (deps?.rustMemoryClient) return deps.rustMemoryClient;
+    const apiKey = readEnvValue(env, 'MEMORY_API_KEY');
+    const hmacSecret = readEnvValue(env, 'MEMORY_HMAC_SECRET');
+    if (!apiKey || !hmacSecret) return null;
+    if (env?.MEMORY) {
+      return createRustMemoryClient({
+        apiKey,
+        hmacSecret,
+        serviceBinding: env.MEMORY,
+        nowSecs: () => Math.floor(nowFn().getTime() / 1000),
+      });
+    }
+    const baseUrl = readEnvValue(env, 'MEMORY_BRAIN_URL');
+    if (baseUrl && !baseUrl.includes('localhost')) {
+      return createRustMemoryClient({
+        apiKey,
+        hmacSecret,
+        baseUrl,
+        fetchImpl: deps?.fetchImpl,
+        nowSecs: () => Math.floor(nowFn().getTime() / 1000),
+      });
+    }
+    return null;
+  }
+
+  function resolvePersonalWalletStoreForActor(
+    env: ApiWorkerEnv | undefined,
+    actorId: string,
+    workspaceId: string
+  ): PersonalWalletMemoryStore | undefined {
+    if (deps?.personalWalletStore) return deps.personalWalletStore;
+    const client = resolveRustMemoryClient(env);
+    if (!client) return undefined;
+    return createRustPersonalWalletStore(client, {
+      userId: actorId,
+      workspaceId,
+      nowSecs: () => Math.floor(nowFn().getTime() / 1000),
+    });
   }
 
   function resolveApprovalService(
@@ -953,11 +1040,34 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const store = await resolveStore(c.env);
     const pasillo = resolvePasilloRuntime(store, c.env);
     const modelConfig = resolveModelConfigFromEnv(c.env);
+    const audioConfig = resolveAudioConfig(c.env);
+    const rustMemoryClient = resolveRustMemoryClient(c.env);
     const baseRunner = deps?.runTurn ?? runAgentTurn;
     const turnRunner: AgentTurnRunner | undefined =
-      pasillo || modelConfig
-        ? (turnInput) =>
-            baseRunner({
+      pasillo || modelConfig || rustMemoryClient || deps?.personalWalletStore
+        ? (turnInput) => {
+            const profileUserId = turnInput.customerId ?? turnInput.actorId;
+            const personalWalletStore =
+              turnInput.personalWalletStore ??
+              deps?.personalWalletStore ??
+              (rustMemoryClient
+                ? createRustPersonalWalletStore(rustMemoryClient, {
+                    userId: profileUserId,
+                    workspaceId: turnInput.workspaceId,
+                    nowSecs: () => Math.floor(nowFn().getTime() / 1000),
+                  })
+                : undefined);
+            const memoryBackend =
+              turnInput.memoryBackend ??
+              (rustMemoryClient
+                ? createRustTurnMemoryBackend(rustMemoryClient, {
+                    workspaceId: turnInput.workspaceId,
+                    actorId: profileUserId,
+                    scope: turnInput.scope ?? 'workspace',
+                    nowSecs: () => Math.floor(nowFn().getTime() / 1000),
+                  })
+                : undefined);
+            return baseRunner({
               ...turnInput,
               ...(pasillo
                 ? {
@@ -966,7 +1076,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
                   }
                 : {}),
               ...(modelConfig ? { modelConfig: turnInput.modelConfig ?? modelConfig } : {}),
-            })
+              ...(personalWalletStore ? { personalWalletStore } : {}),
+              ...(memoryBackend ? { memoryBackend } : {}),
+            });
+          }
         : deps?.runTurn;
     const sendReplyImpl = resolveSendWhatsAppReply();
 
@@ -974,6 +1087,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       store,
       appBaseUrl: resolveAppBaseUrl(c.env),
       adapterConfig: resolveAdapterConfig(c.env),
+      ...(audioConfig ? { audioConfig } : {}),
       deliverOtp: deps?.deliverOtp,
       now: nowFn,
       runTurn: turnRunner,
@@ -1002,6 +1116,16 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       const scope: HarnessScope = json.scope;
       const pasillo = resolvePasilloRuntime(store, c.env);
       const modelConfig = resolveModelConfigFromEnv(c.env);
+      const rustMemoryClient = resolveRustMemoryClient(c.env);
+      const personalWalletStore = resolvePersonalWalletStoreForActor(c.env, actorId, workspaceId);
+      const memoryBackend = rustMemoryClient
+        ? createRustTurnMemoryBackend(rustMemoryClient, {
+            workspaceId,
+            actorId,
+            scope,
+            nowSecs: () => Math.floor(nowFn().getTime() / 1000),
+          })
+        : undefined;
 
       const runner = deps?.runTurn ?? runAgentTurn;
       const result = await runner({
@@ -1018,6 +1142,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         trace,
         ...(pasillo ? { walletPortfolioProvider: pasillo.walletPortfolioProvider } : {}),
         ...(modelConfig ? { modelConfig } : {}),
+        ...(personalWalletStore ? { personalWalletStore } : {}),
+        ...(memoryBackend ? { memoryBackend } : {}),
       });
 
       return c.json(
@@ -1030,6 +1156,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           reactionOutcome: result.reactionOutcome ?? 'completed',
           injectionFlagged: result.injectionFlagged ?? false,
           traceId: result.traceId ?? trace.traceId,
+          ...(result.personalProfile ? { personalProfile: result.personalProfile } : {}),
         },
         200
       );
@@ -1414,6 +1541,9 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const scope: HarnessScope = rawScope === 'personal' ? 'personal' : 'workspace';
     const trace = c.get('trace');
 
+    const audioConfig = resolveAudioConfig(c.env);
+    const personalWalletStore = resolvePersonalWalletStoreForActor(c.env, actorId, workspaceId);
+
     try {
       const data = await dispatchCodeModeTool(
         {
@@ -1423,6 +1553,9 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           scope,
           channel: 'mcp',
           readOnly: parsed.data.readOnly,
+          adapterConfig: resolveAdapterConfig(c.env),
+          ...(audioConfig ? { audioConfig } : {}),
+          ...(personalWalletStore ? { personalWalletStore } : {}),
         },
         parsed.data.tool,
         parsed.data.args
@@ -1469,6 +1602,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const scope: HarnessScope = rawScope === 'personal' ? 'personal' : 'workspace';
     const trace = c.get('trace');
 
+    const audioConfig = resolveAudioConfig(c.env);
+    const personalWalletStore = resolvePersonalWalletStoreForActor(c.env, actorId, workspaceId);
+    const adapterConfig = resolveAdapterConfig(c.env);
+
     const results = await Promise.all(
       parsed.data.calls.map(async (call) => {
         try {
@@ -1480,6 +1617,9 @@ export function createApiApp(deps?: CreateApiAppDeps) {
               scope,
               channel: 'mcp',
               readOnly: parsed.data.readOnly,
+              adapterConfig,
+              ...(audioConfig ? { audioConfig } : {}),
+              ...(personalWalletStore ? { personalWalletStore } : {}),
             },
             call.tool,
             call.args

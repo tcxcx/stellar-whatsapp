@@ -1,9 +1,18 @@
 import type { HarnessStore, OpsItemRecord, PendingApprovalRecord } from '@stellar-whatsapp/db';
 import type { HarnessScope } from '@stellar-whatsapp/harness';
 import {
+  createInMemoryPersonalWalletStore,
   createScopedInMemoryBackend,
+  loadPersonalWalletProfile,
+  normalizeResponseMode,
+  normalizeResponseStyle,
+  normalizeWalletLanguage,
+  type PersonalWalletMemoryStore,
+  saveWalletContactAlias,
   type TurnMemoryBackend,
   type TurnMemoryEntry,
+  updatePersonalWalletPreferences,
+  type WalletEntityTrust,
 } from '@stellar-whatsapp/intelligence';
 import { quoteEcuadorOfframp } from '@stellar-whatsapp/ramp-core';
 
@@ -26,15 +35,27 @@ export interface StrictFlatObjectSchema {
   readonly additionalProperties: false;
 }
 
+export interface CatalogAudioTranscriber {
+  (input: { readonly mediaId: string; readonly languageHint?: string }): Promise<{
+    readonly mediaId: string;
+    readonly transcript: string;
+    readonly provider: string;
+    readonly mimeType: string;
+    readonly sizeBytes: number;
+  }>;
+}
+
 export interface CatalogExecutionContext {
   readonly store: HarnessStore;
   readonly memoryBackend: TurnMemoryBackend;
+  readonly personalWalletStore: PersonalWalletMemoryStore;
   readonly workspaceId: string;
   readonly actorId: string;
   readonly scope: HarnessScope;
   readonly channel: string;
   readonly readOnly: boolean;
   readonly httpBackend?: CatalogHttpBackend;
+  readonly transcribeAudio?: CatalogAudioTranscriber;
   readonly onBackendCall?: (toolName: string) => void;
 }
 
@@ -436,6 +457,370 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
         metadata: { recipientWaId, channel: ctx.channel },
       });
       return { approval };
+    },
+  },
+  {
+    name: 'whatsapp.stage_fx_convert',
+    toolset: 'whatsapp',
+    description:
+      'Stage a multicurrency FX conversion (e.g. USD to EUR/MXN) as a pending HITL approval; never executes funds autonomously.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        amountCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Conversion amount in integer cents.',
+        },
+        fromCurrency: {
+          type: 'string',
+          description: 'Source 3-letter currency code (default USD).',
+        },
+        toCurrency: {
+          type: 'string',
+          description: 'Target 3-letter currency code (e.g. EUR, MXN).',
+        },
+        summary: { type: 'string', description: 'Optional human-readable approval summary.' },
+      },
+      required: ['amountCents', 'toCurrency'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'whatsapp.stage_fx_convert(args: { amountCents: number; fromCurrency?: string; toCurrency: string; summary?: string }): Promise<{ approval: { id: string; actionType: "multicurrency_fx_convert"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
+    async handler(ctx, args) {
+      const amountCents = asOptionalInteger(args['amountCents'], 0, 1);
+      if (amountCents < 1) {
+        throw new Error('amountCents must be a positive integer.');
+      }
+      const fromCurrency = (asOptionalString(args['fromCurrency']) ?? 'USD').toUpperCase();
+      const toCurrency = asRequiredString(args['toCurrency'], 'toCurrency').toUpperCase();
+      const direction = fromCurrency === 'USD' ? 'stellar_to_arc_fx' : 'arc_fx_to_stellar';
+      const summary =
+        asOptionalString(args['summary']) ??
+        `Convert $${(amountCents / 100).toFixed(2)} ${fromCurrency} (${fromCurrency} -> ${toCurrency})`;
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'multicurrency_fx_convert',
+        summary,
+        amountCents,
+        currency: fromCurrency,
+        payload: {
+          kind: 'multicurrency_fx_convert',
+          fromCurrency,
+          toCurrency,
+          amountCents,
+          direction,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'whatsapp.stage_fx_convert',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { amountCents, fromCurrency, toCurrency, direction, channel: ctx.channel },
+      });
+      return { approval };
+    },
+  },
+  {
+    name: 'whatsapp.transcribe_audio',
+    toolset: 'whatsapp',
+    description:
+      'Download a Meta WhatsApp audio/voice note by mediaId (SSRF-checked, 4 MB cap) and transcribe it to text.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mediaId: { type: 'string', description: 'Meta WhatsApp media identifier.' },
+        languageHint: {
+          type: 'string',
+          description: 'Optional ISO language hint (e.g. es, en, ko, pt).',
+        },
+      },
+      required: ['mediaId'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'whatsapp.transcribe_audio(args: { mediaId: string; languageHint?: string }): Promise<{ mediaId: string; transcript: string; provider: string; mimeType: string; sizeBytes: number }>',
+    async handler(ctx, args) {
+      const mediaId = asRequiredString(args['mediaId'], 'mediaId');
+      const languageHint = asOptionalString(args['languageHint']);
+      if (!ctx.transcribeAudio) {
+        throw new Error(
+          'Audio transcription backend is unavailable in local standalone mode; connect the API service binding.'
+        );
+      }
+      return ctx.transcribeAudio({ mediaId, ...(languageHint ? { languageHint } : {}) });
+    },
+  },
+  {
+    name: 'whatsapp.stage_voice_reply',
+    toolset: 'whatsapp',
+    description:
+      'Stage an outbound WhatsApp native OGG/Opus PTT voice note reply as a pending HITL approval; never sends unapproved voice notes.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        recipientWaId: { type: 'string', description: 'Recipient WhatsApp ID (E.164 digits).' },
+        text: {
+          type: 'string',
+          description: 'Spoken text to synthesize as an OGG/Opus voice note.',
+        },
+        locale: {
+          type: 'string',
+          enum: ['es', 'en', 'ko', 'pt'],
+          description: 'Optional voice synthesis language (default es).',
+        },
+        summary: { type: 'string', description: 'Optional human-readable approval summary.' },
+      },
+      required: ['recipientWaId', 'text'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'whatsapp.stage_voice_reply(args: { recipientWaId: string; text: string; locale?: "es" | "en" | "ko" | "pt"; summary?: string }): Promise<{ approval: { id: string; actionType: "whatsapp.send_voice_note"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
+    async handler(ctx, args) {
+      const recipientWaId = asRequiredString(args['recipientWaId'], 'recipientWaId');
+      const text = asRequiredString(args['text'], 'text');
+      const locale = asOptionalString(args['locale']) ?? 'es';
+      const summary =
+        asOptionalString(args['summary']) ??
+        `Send WhatsApp voice note (${locale}) to ${recipientWaId}: "${text.slice(0, 80)}"`;
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'whatsapp.send_voice_note',
+        summary,
+        amountCents: 0,
+        currency: 'USD',
+        payload: {
+          recipientWaId,
+          text,
+          locale,
+          channel: 'whatsapp',
+          mediaFormat: 'audio/ogg; codecs=opus',
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'whatsapp.stage_voice_reply',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { recipientWaId, locale, channel: ctx.channel },
+      });
+      return { approval };
+    },
+  },
+  {
+    name: 'wallet.get_preferences',
+    toolset: 'memory',
+    description:
+      'Read the user personal agent wallet profile (language, locale, reply mode, tone, familiar contacts, and adversary guardrails) from Rust memory.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.get_preferences(): Promise<{ profile: { userId: string; language?: string; locale?: string; responseMode: string; responseStyle: string; displayCurrency?: string; activeMemoryCount: number } }>',
+    async handler(ctx) {
+      const profile = await loadPersonalWalletProfile(ctx.personalWalletStore);
+      return { profile };
+    },
+  },
+  {
+    name: 'wallet.set_preference',
+    toolset: 'memory',
+    description:
+      'Update personal agent wallet preferences in Rust memory with owner-correction superseding so settings evolve cleanly over time.',
+    readOnly: false,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        language: {
+          type: 'string',
+          enum: ['es', 'en', 'ko', 'pt'],
+          description: 'Preferred conversation language.',
+        },
+        locale: {
+          type: 'string',
+          description: 'BCP-47 regional locale (e.g. es-EC, en-US, ko-KR, pt-BR).',
+        },
+        responseMode: {
+          type: 'string',
+          enum: ['mirror', 'text', 'audio', 'both'],
+          description: 'Preferred reply format (voice note, text, both, or mirror).',
+        },
+        responseStyle: {
+          type: 'string',
+          enum: ['concise', 'detailed', 'casual', 'formal'],
+          description: 'Preferred response style and tone.',
+        },
+        displayCurrency: {
+          type: 'string',
+          description: 'Preferred 3-letter fiat display currency (e.g. USD, EUR, KRW).',
+        },
+        warnOnUnfamiliarAddress: {
+          type: 'boolean',
+          description: 'Whether to warn before staging transfers to unfamiliar recipients.',
+        },
+        requireExplicitConfirmAboveCents: {
+          type: 'integer',
+          minimum: 100,
+          description: 'Soft personal warning threshold in integer cents.',
+        },
+        communicationNote: {
+          type: 'string',
+          description: 'Custom communication instruction saved in personal memory.',
+        },
+        guardrailLabel: {
+          type: 'string',
+          description: 'Short label for a personal security guardrail.',
+        },
+        guardrailRule: {
+          type: 'string',
+          description: 'Personal adversary or security guardrail rule.',
+        },
+        blockTermOrAddress: {
+          type: 'string',
+          description: 'Adversary term or address to block in personal policy.',
+        },
+        unblockTermOrAddress: {
+          type: 'string',
+          description: 'Previously blocked term or address to unblock.',
+        },
+        removeSlotKey: {
+          type: 'string',
+          description: 'Optional active preference slot key to delete.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.set_preference(args: { language?: "es" | "en" | "ko" | "pt"; locale?: string; responseMode?: "mirror" | "text" | "audio" | "both"; responseStyle?: "concise" | "detailed" | "casual" | "formal"; displayCurrency?: string; warnOnUnfamiliarAddress?: boolean; requireExplicitConfirmAboveCents?: number; communicationNote?: string; guardrailLabel?: string; guardrailRule?: string; blockTermOrAddress?: string; unblockTermOrAddress?: string; removeSlotKey?: string }): Promise<{ updatedSlots: string[]; supersededIds: string[]; profile: { userId: string; language?: string; locale?: string; responseMode: string } }>',
+    async handler(ctx, args) {
+      const language = normalizeWalletLanguage(asOptionalString(args['language']));
+      const locale = asOptionalString(args['locale']);
+      const responseMode = normalizeResponseMode(asOptionalString(args['responseMode']));
+      const responseStyle = normalizeResponseStyle(asOptionalString(args['responseStyle']));
+      const displayCurrency = asOptionalString(args['displayCurrency'])?.toUpperCase();
+      const warnOnUnfamiliarAddress =
+        typeof args['warnOnUnfamiliarAddress'] === 'boolean'
+          ? args['warnOnUnfamiliarAddress']
+          : undefined;
+      const requireExplicitConfirmAboveCents =
+        typeof args['requireExplicitConfirmAboveCents'] === 'number' &&
+        Number.isFinite(args['requireExplicitConfirmAboveCents'])
+          ? Math.round(args['requireExplicitConfirmAboveCents'])
+          : undefined;
+      const communicationNote = asOptionalString(args['communicationNote']);
+      const guardrailLabel = asOptionalString(args['guardrailLabel']);
+      const guardrailRule = asOptionalString(args['guardrailRule']);
+      const blockTermOrAddress = asOptionalString(args['blockTermOrAddress']);
+      const unblockTermOrAddress = asOptionalString(args['unblockTermOrAddress']);
+      const removeSlotKey = asOptionalString(args['removeSlotKey']);
+
+      const updated = await updatePersonalWalletPreferences(ctx.personalWalletStore, {
+        ...(language ? { language } : {}),
+        ...(locale ? { locale } : {}),
+        ...(responseMode ? { responseMode } : {}),
+        ...(responseStyle ? { responseStyle } : {}),
+        ...(displayCurrency ? { displayCurrency } : {}),
+        ...(warnOnUnfamiliarAddress !== undefined ? { warnOnUnfamiliarAddress } : {}),
+        ...(requireExplicitConfirmAboveCents !== undefined
+          ? { requireExplicitConfirmAboveCents }
+          : {}),
+        ...(communicationNote ? { communicationNote } : {}),
+        ...(guardrailLabel ? { guardrailLabel } : {}),
+        ...(guardrailRule ? { guardrailRule } : {}),
+        ...(blockTermOrAddress ? { blockTermOrAddress } : {}),
+        ...(unblockTermOrAddress ? { unblockTermOrAddress } : {}),
+        ...(removeSlotKey ? { removeSlotKey } : {}),
+      });
+      return {
+        updatedSlots: updated.updatedSlots,
+        supersededIds: updated.supersededIds,
+        profile: updated.profile,
+      };
+    },
+  },
+  {
+    name: 'wallet.save_contact',
+    toolset: 'memory',
+    description:
+      'Save or update a familiar recipient alias, address, or watched/blocked counterparty in Rust memory and entity graph.',
+    readOnly: false,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        alias: { type: 'string', description: 'Short familiar alias (e.g. Mamá, Cold Vault).' },
+        displayName: { type: 'string', description: 'Full display name of recipient or entity.' },
+        trust: {
+          type: 'string',
+          enum: ['trusted', 'watch', 'blocked'],
+          description: 'Personal trust tier (default trusted).',
+        },
+        bankDisplayName: { type: 'string', description: 'Optional bank name.' },
+        destinationCity: { type: 'string', description: 'Optional destination city or country.' },
+        stellarAddress: { type: 'string', description: 'Optional Stellar G/C address.' },
+        arcAddress: { type: 'string', description: 'Optional Arc EVM 0x address.' },
+        notes: { type: 'string', description: 'Optional personal note.' },
+      },
+      required: ['alias'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.save_contact(args: { alias: string; displayName?: string; trust?: "trusted" | "watch" | "blocked"; bankDisplayName?: string; destinationCity?: string; stellarAddress?: string; arcAddress?: string; notes?: string }): Promise<{ contact: { slug: string; alias: string; displayName: string; trust: string }; supersededId: string | null }>',
+    async handler(ctx, args) {
+      const alias = asRequiredString(args['alias'], 'alias');
+      const trustRaw = asOptionalString(args['trust']);
+      const trust: WalletEntityTrust | undefined =
+        trustRaw === 'trusted' || trustRaw === 'watch' || trustRaw === 'blocked'
+          ? trustRaw
+          : undefined;
+      const saved = await saveWalletContactAlias(ctx.personalWalletStore, {
+        alias,
+        ...(asOptionalString(args['displayName'])
+          ? { displayName: asOptionalString(args['displayName']) }
+          : {}),
+        ...(trust ? { trust } : {}),
+        ...(asOptionalString(args['bankDisplayName'])
+          ? { bankDisplayName: asOptionalString(args['bankDisplayName']) }
+          : {}),
+        ...(asOptionalString(args['destinationCity'])
+          ? { destinationCity: asOptionalString(args['destinationCity']) }
+          : {}),
+        ...(asOptionalString(args['stellarAddress'])
+          ? { stellarAddress: asOptionalString(args['stellarAddress']) }
+          : {}),
+        ...(asOptionalString(args['arcAddress'])
+          ? { arcAddress: asOptionalString(args['arcAddress']) }
+          : {}),
+        ...(asOptionalString(args['notes']) ? { notes: asOptionalString(args['notes']) } : {}),
+      });
+      return {
+        contact: saved.contact,
+        supersededId: saved.supersededId,
+      };
     },
   },
   {
@@ -891,7 +1276,9 @@ export function createDefaultCatalogContext(options: {
   readonly channel: string;
   readonly readOnly: boolean;
   readonly memoryBackend?: TurnMemoryBackend;
+  readonly personalWalletStore?: PersonalWalletMemoryStore;
   readonly httpBackend?: CatalogHttpBackend;
+  readonly transcribeAudio?: CatalogAudioTranscriber;
   readonly onBackendCall?: (toolName: string) => void;
 }): CatalogExecutionContext {
   return {
@@ -899,12 +1286,15 @@ export function createDefaultCatalogContext(options: {
     memoryBackend:
       options.memoryBackend ??
       createScopedInMemoryBackend(options.workspaceId, options.scope, options.actorId),
+    personalWalletStore:
+      options.personalWalletStore ?? createInMemoryPersonalWalletStore(options.actorId),
     workspaceId: options.workspaceId,
     actorId: options.actorId,
     scope: options.scope,
     channel: options.channel,
     readOnly: options.readOnly,
     httpBackend: options.httpBackend,
+    transcribeAudio: options.transcribeAudio,
     onBackendCall: options.onBackendCall,
   };
 }
@@ -918,7 +1308,7 @@ export async function executeCatalogTool(
     throw new Error(`Tool "${tool.name}" is a write operation and is blocked in read-only mode.`);
   }
   ctx.onBackendCall?.(tool.name);
-  if (ctx.httpBackend && tool.toolset !== 'memory') {
+  if (ctx.httpBackend && tool.toolset !== 'memory' && tool.toolset !== 'wallet') {
     return ctx.httpBackend.execute({
       tool: tool.name,
       args,

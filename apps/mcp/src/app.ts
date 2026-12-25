@@ -10,10 +10,15 @@ import {
   type HarnessScope,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
-import { runWithPostHogContext, type TurnMemoryBackend } from '@stellar-whatsapp/intelligence';
+import {
+  type PersonalWalletMemoryStore,
+  runWithPostHogContext,
+  type RustMemoryClient,
+  type TurnMemoryBackend,
+} from '@stellar-whatsapp/intelligence';
 import { Hono } from 'hono';
 import { defineHandler } from 'hono/handler';
-import { type CatalogHttpBackend, KNOWN_TOOLSETS } from './catalog';
+import { type CatalogAudioTranscriber, type CatalogHttpBackend, KNOWN_TOOLSETS } from './catalog';
 import type { BatchToolCallRequest, WorkerLoaderBinding } from './sandbox';
 import {
   createCodeModeMcpServer,
@@ -30,7 +35,10 @@ export interface McpAppOptions {
   readonly defaultWorkspaceId?: string;
   readonly defaultActorId?: string;
   readonly memoryBackend?: TurnMemoryBackend;
+  readonly personalWalletStore?: PersonalWalletMemoryStore;
+  readonly rustMemoryClient?: RustMemoryClient;
   readonly httpBackend?: CatalogHttpBackend;
+  readonly transcribeAudio?: CatalogAudioTranscriber;
   readonly workerLoader?: WorkerLoaderBinding;
   readonly onBackendCall?: (toolName: string) => void;
   readonly sandboxTimeoutMs?: number;
@@ -67,7 +75,10 @@ export function createMcpApp(options: McpAppOptions = {}) {
   const server = createCodeModeMcpServer({
     store,
     memoryBackend: options.memoryBackend,
+    personalWalletStore: options.personalWalletStore,
+    rustMemoryClient: options.rustMemoryClient,
     httpBackend: options.httpBackend,
+    transcribeAudio: options.transcribeAudio,
     workerLoader: options.workerLoader,
     onBackendCall: options.onBackendCall,
     sandboxTimeoutMs: options.sandboxTimeoutMs,

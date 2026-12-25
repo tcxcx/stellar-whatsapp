@@ -25,7 +25,14 @@
       "migrations_dir": "../../packages/db/migrations",
     },
   ],
+  "ai": {
+    "binding": "AI",
+  },
   "services": [
+    {
+      "binding": "MEMORY",
+      "service": "stellar-whatsapp-memory",
+    },
     {
       "binding": "APPROVAL",
       "service": "stellar-whatsapp-approval",

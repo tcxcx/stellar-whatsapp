@@ -11,14 +11,22 @@
     "ENVIRONMENT": "production",
     "POSTHOG_HOST": "https://us.i.posthog.com",
   },
-  // Optional Cloudflare bindings when deploying to Workers:
-  // "services": [
-  //   { "binding": "API", "service": "stellar-whatsapp-api" }
-  // ],
-  // "d1_databases": [
-  //   { "binding": "DB", "database_name": "stellar-whatsapp", "database_id": "REPLACE_WITH_D1_ID" }
-  // ],
-  // "worker_loaders": [
-  //   { "binding": "CODE_LOADER" }
-  // ]
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "stellar-whatsapp-db",
+      "database_id": "c1d4d869-c7a4-42a9-b35c-77184ca8d49b",
+      "migrations_dir": "../../packages/db/migrations",
+    },
+  ],
+  "services": [
+    {
+      "binding": "API",
+      "service": "stellar-whatsapp-api",
+    },
+    {
+      "binding": "MEMORY",
+      "service": "stellar-whatsapp-memory",
+    },
+  ],
 }

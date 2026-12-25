@@ -5,6 +5,7 @@ import {
   injectTraceHeaders,
   signHmacPayload,
 } from '@stellar-whatsapp/harness';
+import { createRustMemoryClient } from '@stellar-whatsapp/intelligence';
 import { app, createMcpApp } from './app';
 import type { CatalogHttpBackend } from './catalog';
 import type { WorkerLoaderBinding } from './sandbox';
@@ -18,6 +19,9 @@ export interface ServiceBindingFetcher {
 export interface McpWorkerEnv {
   readonly DB?: D1DatabaseLike;
   readonly API?: ServiceBindingFetcher;
+  readonly MEMORY?: ServiceBindingFetcher;
+  readonly MEMORY_API_KEY?: string;
+  readonly MEMORY_HMAC_SECRET?: string;
   readonly CODE_LOADER?: WorkerLoaderBinding;
   readonly HARNESS_HMAC_SECRET?: string;
   readonly POSTHOG_PROJECT_TOKEN?: string;
@@ -107,6 +111,7 @@ export default {
       !env ||
       (!env.DB &&
         !env.API &&
+        !env.MEMORY &&
         !env.CODE_LOADER &&
         !env.POSTHOG_PROJECT_TOKEN &&
         !env.HARNESS_HMAC_SECRET)
@@ -114,8 +119,18 @@ export default {
       return app.fetch(request);
     }
 
+    const rustMemoryClient =
+      env.MEMORY && env.MEMORY_API_KEY && env.MEMORY_HMAC_SECRET
+        ? createRustMemoryClient({
+            apiKey: env.MEMORY_API_KEY,
+            hmacSecret: env.MEMORY_HMAC_SECRET,
+            serviceBinding: env.MEMORY,
+          })
+        : undefined;
+
     const runtimeApp = createMcpApp({
       store: env.DB ? createD1HarnessStore(env.DB) : undefined,
+      rustMemoryClient,
       httpBackend: env.API
         ? createServiceBindingHttpBackend(env.API, env.HARNESS_HMAC_SECRET)
         : undefined,

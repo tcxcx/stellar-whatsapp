@@ -26,6 +26,25 @@ import {
   isReadOnlyCodemodeExecuteTool,
   type RecordedToolInvocation,
 } from './tools/codemode-tools';
+import {
+  clearInMemoryPersonalWalletProfiles,
+  createInMemoryPersonalWalletStore,
+  evaluateTransferAgainstPersonalSecurity,
+  formatPersonalProfileForPrompt,
+  loadPersonalWalletProfile,
+  normalizeResponseMode,
+  normalizeResponseStyle,
+  normalizeWalletLanguage,
+  type PersonalWalletMemoryStore,
+  type PersonalWalletProfile,
+  resolveContactFromProfile,
+  saveWalletContactAlias,
+  updatePersonalWalletPreferences,
+  type WalletEntityTrust,
+  type WalletLanguage,
+  type WalletResponseMode,
+  type WalletResponseStyle,
+} from './wallet-profile';
 
 export interface UiRenderSpec {
   readonly type: 'ops_summary' | 'ops_table' | 'approval_card' | 'approval_queue' | 'memory_list';
@@ -95,6 +114,7 @@ export interface RunAgentTurnInput {
   readonly trace?: TraceContext;
   readonly modelConfig?: ModelConfig;
   readonly memoryBackend?: TurnMemoryBackend;
+  readonly personalWalletStore?: PersonalWalletMemoryStore;
   readonly walletPortfolioProvider?: (input: {
     readonly workspaceId: string;
     readonly actorId: string;
@@ -125,6 +145,13 @@ export interface RunAgentTurnResult {
   readonly receipt: ExecutionReceipt;
   readonly model: string;
   readonly provider: AiProviderName;
+  readonly personalProfile?: {
+    readonly language?: WalletLanguage;
+    readonly locale?: string;
+    readonly responseMode: WalletResponseMode;
+    readonly responseStyle: WalletResponseStyle;
+    readonly displayCurrency?: string;
+  };
 }
 
 const IN_MEMORY_TURN_MEMORIES = new Map<string, TurnMemoryEntry[]>();
@@ -186,6 +213,7 @@ export function createScopedInMemoryBackend(
 
 export function clearInMemoryTurnMemories(): void {
   IN_MEMORY_TURN_MEMORIES.clear();
+  clearInMemoryPersonalWalletProfiles();
 }
 
 const CATALOG_DESCRIPTORS = [
@@ -276,6 +304,27 @@ const CATALOG_DESCRIPTORS = [
     toolset: 'memory',
     readOnly: false,
     description: 'Store scoped memory.',
+  },
+  {
+    name: 'wallet.get_preferences',
+    toolset: 'memory',
+    readOnly: true,
+    description:
+      'Read the user personal agent wallet profile (language, locale, voice/text reply mode, tone, familiar contacts/addresses, and adversary security guardrails) from Rust memory.',
+  },
+  {
+    name: 'wallet.set_preference',
+    toolset: 'memory',
+    readOnly: false,
+    description:
+      'Update personal agent wallet preferences in Rust memory with owner-correction superseding. Args: language?, locale?, responseMode?, responseStyle?, displayCurrency?, warnOnUnfamiliarAddress?, requireExplicitConfirmAboveCents?, communicationNote?, guardrailLabel?, guardrailRule?, blockTermOrAddress?, unblockTermOrAddress?, removeSlotKey?.',
+  },
+  {
+    name: 'wallet.save_contact',
+    toolset: 'memory',
+    readOnly: false,
+    description:
+      'Save or update a familiar recipient alias, address, or watched/blocked counterparty in Rust memory and entity graph. Args: alias, displayName?, trust?, bankDisplayName?, destinationCity?, stellarAddress?, arcAddress?, notes?.',
   },
   {
     name: 'session.context',
@@ -718,7 +767,7 @@ function resolveAmountCentsFromArgs(args: Record<string, unknown>, fallbackCents
 }
 
 const INTERNAL_TOOL_LEAK_RE =
-  /`?(?:codemode_(?:search|execute)|knowledge_(?:recall|remember)|whatsapp\.(?:get_wallet|get_balance|stage_transfer|stage_fx_convert|stage_outbound|draft_message|list_threads|list_items|get_summary)|approvals\.(?:list_pending|get_status|cancel_own)|session\.(?:context|self_test))`?/g;
+  /`?(?:codemode_(?:search|execute)|knowledge_(?:recall|remember)|whatsapp\.(?:get_wallet|get_balance|stage_transfer|stage_fx_convert|stage_outbound|draft_message|list_threads|list_items|get_summary)|wallet\.(?:get_preferences|set_preference|save_contact)|approvals\.(?:list_pending|get_status|cancel_own)|session\.(?:context|self_test))`?/g;
 
 const CHANNEL_TURN_DEADLINE_MS = 22_000;
 
@@ -810,17 +859,119 @@ function formatWalletAddressReply(wallet: WalletAccountSummary, spanish: boolean
   ].join('\n');
 }
 
-function formatPortfolioReply(portfolio: WalletPortfolioSummary, spanish: boolean): string {
+const KOREAN_HINT_RE = /[\uac00-\ud7a3]/;
+
+const PREFERENCE_SHOW_RE =
+  /(?:my\s+(?:wallet\s+)?(?:preferences|settings|profile)|mis\s+(?:preferencias|ajustes|configuraci[oó]n)|내\s*(?:설정|환경설정|프로필))/iu;
+
+function parseNaturalPreferenceUpdate(message: string): Record<string, unknown> | null {
+  const lower = message.toLowerCase();
+  const patch: Record<string, unknown> = {};
+
+  if (
+    /(?:talk|speak|reply|answer|switch|change|set|habla|responde|cambia|idioma|language|말해|답해|언어)/iu.test(
+      message
+    )
+  ) {
+    if (/(?:\bkorean\b|\bcoreano\b|한국어|한글)/iu.test(message)) {
+      patch['language'] = 'ko';
+    } else if (/(?:\bspanish\b|\bespañol\b|\bespanol\b|스페인어)/iu.test(message)) {
+      patch['language'] = 'es';
+    } else if (/(?:\benglish\b|\bingl[eé]s\b|영어)/iu.test(message)) {
+      patch['language'] = 'en';
+    } else if (/(?:\bportuguese\b|\bportugu[eê]s\b|포르투갈어)/iu.test(message)) {
+      patch['language'] = 'pt';
+    }
+  }
+
+  const localeMatch = /\blocale\s*(?:to|=|:)?\s*([a-z]{2}-[A-Z]{2})\b/.exec(message);
+  if (localeMatch?.[1]) {
+    patch['locale'] = localeMatch[1];
+  }
+
+  if (
+    /(?:always\s+(?:reply|answer|respond)\s+(?:with\s+|in\s+)?(?:voice|audio)|siempre\s+(?:resp[oó]nde|contesta)\w*\s+(?:con\s+|en\s+)?(?:audio|voz)|prefer\s+(?:voice|audio)|음성으로\s*(?:답|말)|보이스\s*노트)/iu.test(
+      message
+    )
+  ) {
+    patch['responseMode'] = /\b(?:both|ambos|text\s+and\s+audio)\b/i.test(lower) ? 'both' : 'audio';
+  } else if (/(?:only\s+text|text\s+only|solo\s+texto|sin\s+audio|텍스트로만)/iu.test(message)) {
+    patch['responseMode'] = 'text';
+  } else if (/(?:mirror\s+mode|modo\s+espejo)/iu.test(message)) {
+    patch['responseMode'] = 'mirror';
+  }
+
+  if (
+    /(?:block\s+(?:adversary|term|address|recipient)\s+|bloquea\s+(?:el\s+t[eé]rmino|la\s+direcci[oó]n)\s+)/iu.test(
+      message
+    )
+  ) {
+    const m =
+      /(?:block\s+(?:adversary|term|address|recipient)\s+|bloquea\s+(?:el\s+t[eé]rmino|la\s+direcci[oó]n)\s+)([^\n.,!?]+)/iu.exec(
+        message
+      );
+    if (m?.[1]?.trim()) {
+      patch['blockTermOrAddress'] = m[1].trim();
+    }
+  }
+
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+function formatProfileSummaryReply(
+  profile: PersonalWalletProfile,
+  lang: WalletLanguage | undefined
+): string {
+  const effectiveLang = profile.language ?? lang ?? 'en';
+  if (effectiveLang === 'ko') {
+    return [
+      `개인 지갑 설정 (${profile.locale ?? 'ko-KR'}):`,
+      `- 언어: ${profile.language ?? 'auto'}`,
+      `- 응답 방식: ${profile.responseMode} (${profile.responseStyle})`,
+      `- 저장된 연락처: ${profile.contacts.length}개`,
+      `- 낯선 주소 경고: ${profile.security.warnOnUnfamiliarAddress ? '켜짐' : '꺼짐'}`,
+    ].join('\n');
+  }
+  if (effectiveLang === 'es') {
+    return [
+      `Tus preferencias de billetera personal (${profile.locale ?? 'es-EC'}):`,
+      `- Idioma: ${profile.language ?? 'auto'}`,
+      `- Modo de respuesta: ${profile.responseMode} (${profile.responseStyle})`,
+      `- Contactos familiares: ${profile.contacts.length}`,
+      `- Alerta en direcciones desconocidas: ${profile.security.warnOnUnfamiliarAddress ? 'activa' : 'inactiva'}`,
+    ].join('\n');
+  }
+  return [
+    `Your personal agent wallet preferences (${profile.locale ?? 'en-US'}):`,
+    `- Language: ${profile.language ?? 'auto'}`,
+    `- Reply mode: ${profile.responseMode} (${profile.responseStyle})`,
+    `- Saved familiar contacts: ${profile.contacts.length}`,
+    `- Warn on unfamiliar addresses: ${profile.security.warnOnUnfamiliarAddress ? 'on' : 'off'}`,
+  ].join('\n');
+}
+
+function formatPortfolioReply(
+  portfolio: WalletPortfolioSummary,
+  spanish: boolean,
+  language?: WalletLanguage
+): string {
   const totalFormatted = formatCurrency(portfolio.totalDisplayUsdCents, 'USD');
+  const effectiveLang = language ?? (spanish ? 'es' : 'en');
   if (portfolio.balances.length === 0) {
-    return spanish
+    if (effectiveLang === 'ko') {
+      return `현재 사용 가능한 잔액은 ${totalFormatted}입니다.`;
+    }
+    return effectiveLang === 'es'
       ? `Tu saldo disponible actualmente es de ${totalFormatted}.`
       : `Your available balance is currently ${totalFormatted}.`;
   }
   const lines = portfolio.balances.map(
     (entry) => `- ${sanitizeFiatCurrencyLabel(entry.currency)}: ${entry.formattedAmount}`
   );
-  return spanish
+  if (effectiveLang === 'ko') {
+    return `현재 사용 가능한 총 잔액은 ${totalFormatted}입니다:\n${lines.join('\n')}`;
+  }
+  return effectiveLang === 'es'
     ? `Tu saldo total disponible es de ${totalFormatted}:\n${lines.join('\n')}`
     : `Your total available balance is ${totalFormatted}:\n${lines.join('\n')}`;
 }
@@ -884,6 +1035,16 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
 
   const memoryBackend =
     input.memoryBackend ?? createScopedInMemoryBackend(input.workspaceId, scope, input.actorId);
+  const personalWalletStore: PersonalWalletMemoryStore =
+    input.personalWalletStore ??
+    createInMemoryPersonalWalletStore(input.customerId ?? input.actorId);
+
+  let personalProfile: PersonalWalletProfile | null = await loadPersonalWalletProfile(
+    personalWalletStore
+  ).catch(() => null);
+  const turnContextPacket = personalWalletStore.getTurnContextPacket
+    ? await personalWalletStore.getTurnContextPacket(input.message).catch(() => null)
+    : null;
 
   const stagedApprovals: PendingApprovalRecord[] = [];
   const uiSpecs: UiRenderSpec[] = [];
@@ -1030,7 +1191,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         }
         case 'whatsapp.stage_transfer': {
           const amountCents = resolveAmountCentsFromArgs(args, 50_000);
-          const counterparty =
+          const rawCounterparty =
             typeof args['counterparty'] === 'string' && args['counterparty'].trim()
               ? args['counterparty'].trim()
               : typeof args['recipientDisplayName'] === 'string' &&
@@ -1059,21 +1220,21 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             typeof args['recipientWaId'] === 'string' && args['recipientWaId'].trim()
               ? args['recipientWaId'].trim()
               : undefined;
-          const recipientAddress =
+          const rawRecipientAddress =
             typeof args['recipientAddress'] === 'string' && args['recipientAddress'].trim()
               ? args['recipientAddress'].trim()
               : typeof args['destinationAddress'] === 'string' && args['destinationAddress'].trim()
                 ? args['destinationAddress'].trim()
                 : undefined;
-          const recipientDisplayName =
+          const rawRecipientDisplayName =
             typeof args['recipientDisplayName'] === 'string' && args['recipientDisplayName'].trim()
               ? args['recipientDisplayName'].trim()
-              : counterparty;
-          const bankDisplayName =
+              : rawCounterparty;
+          const rawBankDisplayName =
             typeof args['bankDisplayName'] === 'string' && args['bankDisplayName'].trim()
               ? args['bankDisplayName'].trim()
               : undefined;
-          const destinationCity =
+          const rawDestinationCity =
             typeof args['destinationCity'] === 'string' && args['destinationCity'].trim()
               ? args['destinationCity'].trim()
               : undefined;
@@ -1085,6 +1246,55 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             typeof args['reference'] === 'string' && args['reference'].trim()
               ? args['reference'].trim()
               : undefined;
+
+          const matchedContact = personalProfile
+            ? ((rawRecipientAddress
+                ? resolveContactFromProfile(personalProfile, rawRecipientAddress)
+                : null) ?? resolveContactFromProfile(personalProfile, rawRecipientDisplayName))
+            : null;
+          const recipientDisplayName =
+            matchedContact && matchedContact.trust !== 'blocked'
+              ? matchedContact.displayName
+              : rawRecipientDisplayName;
+          const bankDisplayName = rawBankDisplayName ?? matchedContact?.bankDisplayName;
+          const destinationCity = rawDestinationCity ?? matchedContact?.destinationCity;
+          const recipientAddress = rawRecipientAddress ?? matchedContact?.stellarAddress;
+          const counterparty =
+            matchedContact && bankDisplayName && !rawCounterparty.includes(bankDisplayName)
+              ? `${recipientDisplayName} · ${bankDisplayName}`
+              : rawCounterparty;
+
+          const securityAssessment = personalProfile
+            ? evaluateTransferAgainstPersonalSecurity(personalProfile, {
+                recipientName: recipientDisplayName,
+                recipientAddress,
+                amountCents,
+                memo,
+              })
+            : null;
+
+          if (securityAssessment?.blocked) {
+            await input.store.recordAuditEvent({
+              workspaceId: input.workspaceId,
+              actorUserId: input.actorId,
+              category: 'security',
+              action: 'whatsapp.stage_transfer.blocked_by_personal_policy',
+              targetType: 'personal_policy',
+              targetId: personalWalletStore.userId,
+              metadata: {
+                channel: input.channel,
+                amountCents,
+                counterparty,
+                warnings: securityAssessment.warnings,
+              },
+            });
+            return {
+              blocked: true,
+              reason: 'personal_security_policy',
+              warnings: securityAssessment.warnings,
+            };
+          }
+
           const destinationSuffix = destinationCity ? ` (${destinationCity})` : '';
           const defaultSummary =
             kind === 'remittance_send_usd'
@@ -1129,7 +1339,16 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             targetId: staged.id,
             metadata: { channel: input.channel, amountCents, counterparty, kind, asset, network },
           });
-          return { approval: staged };
+          return {
+            approval: staged,
+            ...(matchedContact ? { familiarContact: matchedContact } : {}),
+            ...(securityAssessment && securityAssessment.warnings.length > 0
+              ? {
+                  unfamiliarRecipient: securityAssessment.unfamiliarRecipient,
+                  securityWarnings: securityAssessment.warnings,
+                }
+              : {}),
+          };
         }
         case 'whatsapp.stage_fx_convert': {
           const amountCents = resolveAmountCentsFromArgs(args, 50_000);
@@ -1274,6 +1493,153 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           const entry = await memoryBackend.remember({ content, category, tags });
           return { scope, entry };
         }
+        case 'wallet.get_preferences': {
+          const refreshed = await loadPersonalWalletProfile(personalWalletStore);
+          personalProfile = refreshed;
+          return { profile: refreshed };
+        }
+        case 'wallet.set_preference': {
+          const language =
+            typeof args['language'] === 'string'
+              ? normalizeWalletLanguage(args['language'])
+              : undefined;
+          const locale =
+            typeof args['locale'] === 'string' && args['locale'].trim()
+              ? args['locale'].trim()
+              : undefined;
+          const responseMode =
+            typeof args['responseMode'] === 'string'
+              ? normalizeResponseMode(args['responseMode'])
+              : undefined;
+          const responseStyle =
+            typeof args['responseStyle'] === 'string'
+              ? normalizeResponseStyle(args['responseStyle'])
+              : undefined;
+          const displayCurrency =
+            typeof args['displayCurrency'] === 'string' && args['displayCurrency'].trim()
+              ? args['displayCurrency'].trim().toUpperCase()
+              : undefined;
+          const warnOnUnfamiliarAddress =
+            typeof args['warnOnUnfamiliarAddress'] === 'boolean'
+              ? args['warnOnUnfamiliarAddress']
+              : undefined;
+          const requireExplicitConfirmAboveCents =
+            args['requireExplicitConfirmAboveCents'] === null
+              ? null
+              : typeof args['requireExplicitConfirmAboveCents'] === 'number' &&
+                  Number.isFinite(args['requireExplicitConfirmAboveCents'])
+                ? Math.round(args['requireExplicitConfirmAboveCents'])
+                : undefined;
+          const communicationNote =
+            typeof args['communicationNote'] === 'string' && args['communicationNote'].trim()
+              ? args['communicationNote'].trim()
+              : undefined;
+          const guardrailLabel =
+            typeof args['guardrailLabel'] === 'string' && args['guardrailLabel'].trim()
+              ? args['guardrailLabel'].trim()
+              : undefined;
+          const guardrailRule =
+            typeof args['guardrailRule'] === 'string' && args['guardrailRule'].trim()
+              ? args['guardrailRule'].trim()
+              : undefined;
+          const blockTermOrAddress =
+            typeof args['blockTermOrAddress'] === 'string' && args['blockTermOrAddress'].trim()
+              ? args['blockTermOrAddress'].trim()
+              : undefined;
+          const unblockTermOrAddress =
+            typeof args['unblockTermOrAddress'] === 'string' && args['unblockTermOrAddress'].trim()
+              ? args['unblockTermOrAddress'].trim()
+              : undefined;
+          const removeSlotKey =
+            typeof args['removeSlotKey'] === 'string' && args['removeSlotKey'].trim()
+              ? args['removeSlotKey'].trim()
+              : undefined;
+
+          const updated = await updatePersonalWalletPreferences(personalWalletStore, {
+            ...(language ? { language } : {}),
+            ...(locale ? { locale } : {}),
+            ...(responseMode ? { responseMode } : {}),
+            ...(responseStyle ? { responseStyle } : {}),
+            ...(displayCurrency ? { displayCurrency } : {}),
+            ...(warnOnUnfamiliarAddress !== undefined ? { warnOnUnfamiliarAddress } : {}),
+            ...(requireExplicitConfirmAboveCents !== undefined
+              ? { requireExplicitConfirmAboveCents }
+              : {}),
+            ...(communicationNote ? { communicationNote } : {}),
+            ...(guardrailLabel ? { guardrailLabel } : {}),
+            ...(guardrailRule ? { guardrailRule } : {}),
+            ...(blockTermOrAddress ? { blockTermOrAddress } : {}),
+            ...(unblockTermOrAddress ? { unblockTermOrAddress } : {}),
+            ...(removeSlotKey ? { removeSlotKey } : {}),
+          });
+          personalProfile = updated.profile;
+          await input.store.recordAuditEvent({
+            workspaceId: input.workspaceId,
+            actorUserId: input.actorId,
+            category: 'wallet',
+            action: 'wallet.set_preference',
+            targetType: 'personal_wallet_profile',
+            targetId: personalWalletStore.userId,
+            metadata: {
+              updatedSlots: updated.updatedSlots,
+              supersededCount: updated.supersededIds.length,
+              channel: input.channel,
+            },
+          });
+          return {
+            updatedSlots: updated.updatedSlots,
+            supersededIds: updated.supersededIds,
+            profile: updated.profile,
+          };
+        }
+        case 'wallet.save_contact': {
+          const alias = typeof args['alias'] === 'string' ? args['alias'].trim() : '';
+          if (!alias) {
+            throw new Error('alias is required to save a contact.');
+          }
+          const trustRaw = args['trust'];
+          const trust: WalletEntityTrust | undefined =
+            trustRaw === 'trusted' || trustRaw === 'watch' || trustRaw === 'blocked'
+              ? trustRaw
+              : undefined;
+          const saved = await saveWalletContactAlias(personalWalletStore, {
+            alias,
+            ...(typeof args['displayName'] === 'string' && args['displayName'].trim()
+              ? { displayName: args['displayName'].trim() }
+              : {}),
+            ...(trust ? { trust } : {}),
+            ...(typeof args['bankDisplayName'] === 'string' && args['bankDisplayName'].trim()
+              ? { bankDisplayName: args['bankDisplayName'].trim() }
+              : {}),
+            ...(typeof args['destinationCity'] === 'string' && args['destinationCity'].trim()
+              ? { destinationCity: args['destinationCity'].trim() }
+              : {}),
+            ...(typeof args['stellarAddress'] === 'string' && args['stellarAddress'].trim()
+              ? { stellarAddress: args['stellarAddress'].trim() }
+              : {}),
+            ...(typeof args['arcAddress'] === 'string' && args['arcAddress'].trim()
+              ? { arcAddress: args['arcAddress'].trim() }
+              : {}),
+            ...(typeof args['notes'] === 'string' && args['notes'].trim()
+              ? { notes: args['notes'].trim() }
+              : {}),
+          });
+          personalProfile = saved.profile;
+          await input.store.recordAuditEvent({
+            workspaceId: input.workspaceId,
+            actorUserId: input.actorId,
+            category: 'wallet',
+            action: 'wallet.save_contact',
+            targetType: 'wallet_contact',
+            targetId: saved.contact.slug,
+            metadata: { trust: saved.contact.trust, channel: input.channel },
+          });
+          return {
+            contact: saved.contact,
+            supersededId: saved.supersededId,
+            profile: saved.profile,
+          };
+        }
         case 'session.context': {
           return {
             workspaceId: input.workspaceId,
@@ -1342,19 +1708,24 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
       }).tools as ToolSet)
     : rawTools;
 
+  const extraTurnContext = personalProfile
+    ? formatPersonalProfileForPrompt(personalProfile, turnContextPacket)
+    : undefined;
+
   const promptParts = buildSystemPromptParts({
     workspaceId: input.workspaceId,
     workspaceName,
     workspacePlan: workspace?.plan,
-    currency,
+    currency: personalProfile?.displayCurrency ?? currency,
     actorId: input.actorId,
     actorDisplayName: input.actorDisplayName,
     actorRole: input.actorRole,
     channel: input.channel,
     scope,
-    locale: input.locale,
+    locale: personalProfile?.locale ?? input.locale,
     threadId: input.threadId,
     untrustedNotice: securityCheck.flagged ? UNTRUSTED_BYPASS_SAFETY_NOTICE : undefined,
+    extraTurnContext,
     availableToolNames: Object.keys(activeTools),
   });
 
@@ -1548,9 +1919,45 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               }
             });
 
-          const spanish = isSpanishPrompt(input.message, input.locale);
+          const spanish =
+            personalProfile?.language === 'es' ||
+            (!personalProfile?.language && isSpanishPrompt(input.message, input.locale));
+          const preferredLang: WalletLanguage | undefined =
+            personalProfile?.language ??
+            (KOREAN_HINT_RE.test(input.message) ? 'ko' : spanish ? 'es' : undefined);
+          const preferencePatch = parseNaturalPreferenceUpdate(input.message);
 
-          if (/\b(?:recall|what\s+do\s+you\s+remember|search\s+memor|memories)\b/i.test(lower)) {
+          if (PREFERENCE_SHOW_RE.test(input.message)) {
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.get_preferences', args: {} },
+              () =>
+                backend.execute({
+                  tool: 'wallet.get_preferences',
+                  args: {},
+                  readOnly: true,
+                })
+            )) as { profile: PersonalWalletProfile };
+            text = formatProfileSummaryReply(res.profile, preferredLang);
+          } else if (preferencePatch) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot update wallet preferences right now.';
+            } else {
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.set_preference', args: preferencePatch },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.set_preference',
+                    args: preferencePatch,
+                    readOnly: false,
+                  })
+              )) as { profile: PersonalWalletProfile; updatedSlots: readonly string[] };
+              text = formatProfileSummaryReply(res.profile, res.profile.language ?? preferredLang);
+            }
+          } else if (
+            /\b(?:recall|what\s+do\s+you\s+remember|search\s+memor|memories)\b/i.test(lower)
+          ) {
             const res = (await runMockTool(
               'knowledge_recall',
               { query: input.message, limit: 5 },
@@ -1635,7 +2042,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             )) as { available: boolean; portfolio: WalletPortfolioSummary | null };
 
             if (res.portfolio) {
-              text = formatPortfolioReply(res.portfolio, spanish);
+              text = formatPortfolioReply(res.portfolio, spanish, preferredLang);
             } else {
               text = spanish
                 ? 'Todavía no encuentro un saldo activo para tu cuenta. Completa tu activación o inténtalo de nuevo en unos momentos.'
@@ -1778,32 +2185,44 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
                     args: transferArgs,
                     readOnly: false,
                   })
-              )) as { approval: PendingApprovalRecord };
+              )) as {
+                approval?: PendingApprovalRecord;
+                blocked?: boolean;
+                warnings?: readonly string[];
+              };
 
-              turnCtx.markHitlRequired(res.approval.id);
-              reactionOutcome = 'approval_staged';
-              uiSpecs.push({
-                type: 'approval_card',
-                title:
-                  transferIntent.kind === 'remittance_send_usd'
-                    ? 'Staged Remittance Approval'
-                    : 'Staged Stellar Transfer Approval',
-                props: {
-                  approvalId: res.approval.id,
-                  actionType: res.approval.actionType,
-                  summary: res.approval.summary,
-                  amountCents: res.approval.amountCents,
-                  currency: res.approval.currency,
-                  status: res.approval.status,
-                  sourceChannel: res.approval.sourceChannel,
-                },
-              });
-              if (transferIntent.kind === 'remittance_send_usd') {
-                text = spanish
-                  ? `Preparé tu envío de ${formatCurrency(transferIntent.amountCents, transferIntent.currency)} para ${destinationLabel}. Revísalo y confírmalo con tu huella o Face ID para continuar.`
-                  : `Prepared your transfer of ${formatCurrency(transferIntent.amountCents, transferIntent.currency)} to ${destinationLabel}. Review and confirm with your passkey to continue.`;
+              if (res.blocked || !res.approval) {
+                reactionOutcome = 'refused_unsafe';
+                text =
+                  res.warnings && res.warnings.length > 0
+                    ? res.warnings.join(' ')
+                    : 'Blocked by your personal wallet security policy.';
               } else {
-                text = `Staged pending approval ${res.approval.id} for ${res.approval.summary}. A workspace reviewer must approve it before Stellar settlement.`;
+                turnCtx.markHitlRequired(res.approval.id);
+                reactionOutcome = 'approval_staged';
+                uiSpecs.push({
+                  type: 'approval_card',
+                  title:
+                    transferIntent.kind === 'remittance_send_usd'
+                      ? 'Staged Remittance Approval'
+                      : 'Staged Stellar Transfer Approval',
+                  props: {
+                    approvalId: res.approval.id,
+                    actionType: res.approval.actionType,
+                    summary: res.approval.summary,
+                    amountCents: res.approval.amountCents,
+                    currency: res.approval.currency,
+                    status: res.approval.status,
+                    sourceChannel: res.approval.sourceChannel,
+                  },
+                });
+                if (transferIntent.kind === 'remittance_send_usd') {
+                  text = spanish
+                    ? `Preparé tu envío de ${formatCurrency(transferIntent.amountCents, transferIntent.currency)} para ${destinationLabel}. Revísalo y confírmalo con tu huella o Face ID para continuar.`
+                    : `Prepared your transfer of ${formatCurrency(transferIntent.amountCents, transferIntent.currency)} to ${destinationLabel}. Review and confirm with your passkey to continue.`;
+                } else {
+                  text = `Staged pending approval ${res.approval.id} for ${res.approval.summary}. A workspace reviewer must approve it before Stellar settlement.`;
+                }
               }
             }
           } else if (
@@ -1959,6 +2378,18 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         }
       );
 
+      const profileSummary = personalProfile
+        ? {
+            ...(personalProfile.language ? { language: personalProfile.language } : {}),
+            ...(personalProfile.locale ? { locale: personalProfile.locale } : {}),
+            responseMode: personalProfile.responseMode,
+            responseStyle: personalProfile.responseStyle,
+            ...(personalProfile.displayCurrency
+              ? { displayCurrency: personalProfile.displayCurrency }
+              : {}),
+          }
+        : undefined;
+
       if (!lifecycle.ok) {
         return {
           text: `Turn failed: ${lifecycle.error.message}`,
@@ -1971,6 +2402,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           receipt: lifecycle.receipt,
           model: resolvedModel.fullModelId,
           provider: resolvedModel.provider,
+          ...(profileSummary ? { personalProfile: profileSummary } : {}),
         };
       }
 
@@ -1988,6 +2420,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         receipt: lifecycle.receipt,
         model: resolvedModel.fullModelId,
         provider: resolvedModel.provider,
+        ...(profileSummary ? { personalProfile: profileSummary } : {}),
       };
     }
   );

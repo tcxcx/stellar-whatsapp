@@ -164,7 +164,7 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
     const waPayload = JSON.parse(getFirstContentText(waOnlySearch.body) || '{}') as {
       tools: Array<{ name: string; toolset: string }>;
     };
-    expect(waPayload.tools.length).toBe(6);
+    expect(waPayload.tools.length).toBe(9);
     expect(waPayload.tools.every((t) => t.toolset === 'whatsapp')).toBe(true);
     expect(waPayload.tools.map((t) => t.name)).toEqual([
       'whatsapp.list_threads',
@@ -173,6 +173,9 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
       'whatsapp.draft_message',
       'whatsapp.stage_transfer',
       'whatsapp.stage_outbound',
+      'whatsapp.stage_fx_convert',
+      'whatsapp.transcribe_audio',
+      'whatsapp.stage_voice_reply',
     ]);
   });
 
@@ -502,5 +505,112 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
     });
     expect(found.tools.some((t) => t.name === 'whatsapp.list_threads')).toBe(true);
     expect(found.tools.some((t) => t.name === 'whatsapp.stage_transfer')).toBe(true);
+  });
+
+  test('supports MCP audio transcription, HITL voice reply & FX staging, and personal wallet preference/contact tools within 4-tool budget', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const app = createMcpApp({
+      store,
+      async transcribeAudio({ mediaId }) {
+        return {
+          mediaId,
+          transcript: 'Cambia 5 dólares a euros',
+          provider: 'gemini',
+          mimeType: 'audio/ogg',
+          sizeBytes: 2048,
+        };
+      },
+    });
+
+    const transcribed = await rpc(app, '/mcp?read_only=true', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'whatsapp.transcribe_audio',
+        argsJson: JSON.stringify({ mediaId: 'media_123', languageHint: 'es' }),
+      },
+    });
+    expect(transcribed.status).toBe(200);
+    expect(transcribed.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(transcribed.body))).toMatchObject({
+      mediaId: 'media_123',
+      transcript: 'Cambia 5 dólares a euros',
+      provider: 'gemini',
+    });
+
+    const voiceStaged = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'whatsapp.stage_voice_reply',
+        argsJson: JSON.stringify({
+          recipientWaId: '593980668984',
+          text: 'Tu cambio de 5 dólares a euros está listo.',
+          locale: 'es',
+        }),
+      },
+    });
+    expect(voiceStaged.body.result?.['isError']).toBe(false);
+    const voicePayload = JSON.parse(getFirstContentText(voiceStaged.body)) as {
+      approval: { actionType: string; status: string };
+    };
+    expect(voicePayload.approval.actionType).toBe('whatsapp.send_voice_note');
+    expect(voicePayload.approval.status).toBe('pending');
+
+    const fxStaged = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'whatsapp.stage_fx_convert',
+        argsJson: JSON.stringify({
+          amountCents: 500,
+          fromCurrency: 'USD',
+          toCurrency: 'EUR',
+        }),
+      },
+    });
+    expect(fxStaged.body.result?.['isError']).toBe(false);
+    const fxPayload = JSON.parse(getFirstContentText(fxStaged.body)) as {
+      approval: { actionType: string; amountCents: number; status: string };
+    };
+    expect(fxPayload.approval.actionType).toBe('multicurrency_fx_convert');
+    expect(fxPayload.approval.amountCents).toBe(500);
+
+    const setPref = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.set_preference',
+        argsJson: JSON.stringify({
+          language: 'ko',
+          responseMode: 'audio',
+          warnOnUnfamiliarAddress: true,
+        }),
+      },
+    });
+    expect(setPref.body.result?.['isError']).toBe(false);
+
+    const saveContact = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.save_contact',
+        argsJson: JSON.stringify({
+          alias: 'Seoul Vault',
+          displayName: 'Personal Cold Wallet',
+          trust: 'trusted',
+        }),
+      },
+    });
+    expect(saveContact.body.result?.['isError']).toBe(false);
+
+    const getPref = await rpc(app, '/mcp?read_only=true', 'tools/call', {
+      name: 'execute_read',
+      arguments: { tool: 'wallet.get_preferences' },
+    });
+    expect(getPref.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(getPref.body))).toMatchObject({
+      profile: {
+        language: 'ko',
+        locale: 'ko-KR',
+        responseMode: 'audio',
+      },
+    });
   });
 });
