@@ -1,26 +1,42 @@
 import type {
   anchorSessions,
+  beneficiaries,
   claimablePaymentLinks,
   customerCompliance,
   customerWallets,
   fxConversions,
   fxRateAlerts,
   inboundDeposits,
+  mcpLoopState,
+  mcpStashes,
+  referrals,
+  remittanceSettlements,
+  serviceOrders,
+  sessionDelegations,
   walletApprovalSessions,
   walletGuardians,
+  whatsappTurnHistory,
   yieldPositions,
 } from './schema';
 import type {
   AnchorSessionRecord,
+  BeneficiaryRecord,
   ClaimablePaymentLinkRecord,
   CustomerComplianceRecord,
   CustomerWalletRecord,
   FxConversionStoreRecord,
   FxRateAlertRecord,
   InboundDepositRecord,
+  McpLoopStateRecord,
+  McpStashRecord,
   RecordInboundDepositInput,
+  ReferralRecord,
+  RemittanceSettlementRecord,
+  ServiceOrderRecord,
+  SessionDelegationRecord,
   WalletApprovalSessionRecord,
   WalletGuardianRecord,
+  WhatsAppTurnRecord,
   YieldPositionRecord,
 } from './store';
 
@@ -57,6 +73,16 @@ export function safeJsonParseRecordArray(raw: string): ReadonlyArray<Record<stri
   }
 }
 
+export function safeJsonParseStringArray(raw: string): ReadonlyArray<string> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === 'string');
+  } catch {
+    return [];
+  }
+}
+
 export function cloneRecord(record: Record<string, unknown>): Record<string, unknown> {
   return safeJsonParse(JSON.stringify(record));
 }
@@ -72,6 +98,18 @@ export function cloneRecordArray(
   items: ReadonlyArray<Record<string, unknown>>
 ): ReadonlyArray<Record<string, unknown>> {
   return safeJsonParseRecordArray(JSON.stringify(items));
+}
+
+export function cloneStringArray(items: ReadonlyArray<string>): ReadonlyArray<string> {
+  return [...items];
+}
+
+export function mapReversed<T, U>(items: readonly T[], fn: (item: T) => U): U[] {
+  const out: U[] = [];
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    out.push(fn(items[i]!));
+  }
+  return out;
 }
 
 export function constantTimeEqual(a: string, b: string): boolean {
@@ -320,5 +358,166 @@ export function toFxRateAlertRecord(row: typeof fxRateAlerts.$inferSelect): FxRa
     lastTriggeredAt: row.lastTriggeredAt,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+export function toBeneficiaryRecord(row: typeof beneficiaries.$inferSelect): BeneficiaryRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    customerId: row.customerId,
+    fullName: row.fullName,
+    countryCode: row.countryCode,
+    city: row.city,
+    deliveryRail: row.deliveryRail,
+    bankCode: row.bankCode,
+    bankName: row.bankName,
+    accountType: row.accountType,
+    accountNumber: row.accountNumber,
+    documentId: row.documentId,
+    walletProvider: row.walletProvider,
+    phoneNumber: row.phoneNumber,
+    pickupPartner: row.pickupPartner,
+    metadata: safeJsonParse(row.metadataJson),
+    lastUsedAt: row.lastUsedAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toRemittanceSettlementRecord(
+  row: typeof remittanceSettlements.$inferSelect
+): RemittanceSettlementRecord {
+  return {
+    settlementId: row.settlementId,
+    workspaceId: row.workspaceId,
+    customerId: row.customerId,
+    quoteId: row.quoteId,
+    beneficiaryId: row.beneficiaryId,
+    corridor: row.corridor,
+    deliveryRail: row.deliveryRail,
+    sendCurrency: row.sendCurrency,
+    receiveCurrency: row.receiveCurrency,
+    sendAmountCents: row.sendAmountCents,
+    feeCents: row.feeCents,
+    receiveAmountCents: row.receiveAmountCents,
+    fxRate: row.fxRate,
+    sourceChain: row.sourceChain,
+    walletTxHash: row.walletTxHash,
+    idempotencyKey: row.idempotencyKey,
+    status: row.status,
+    referenceCode: row.referenceCode,
+    providerName: row.providerName,
+    providerReference: row.providerReference,
+    receiptUrl: row.receiptUrl,
+    errorCode: row.errorCode,
+    errorMessage: row.errorMessage,
+    metadata: safeJsonParse(row.metadataJson),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toServiceOrderRecord(row: typeof serviceOrders.$inferSelect): ServiceOrderRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    customerId: row.customerId,
+    kind: row.kind,
+    countryCode: row.countryCode,
+    providerName: row.providerName,
+    operatorOrBillerId: row.operatorOrBillerId,
+    operatorOrBillerName: row.operatorOrBillerName,
+    targetReference: row.targetReference,
+    amountCents: row.amountCents,
+    currency: row.currency,
+    feeCents: row.feeCents,
+    idempotencyKey: row.idempotencyKey,
+    approvalId: row.approvalId,
+    walletTxHash: row.walletTxHash,
+    externalOrderId: row.externalOrderId,
+    status: row.status,
+    receiptCode: row.receiptCode,
+    metadata: safeJsonParse(row.metadataJson),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toReferralRecord(row: typeof referrals.$inferSelect): ReferralRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    referrerCustomerId: row.referrerCustomerId,
+    referralCode: row.referralCode,
+    referredCustomerId: row.referredCustomerId,
+    status: row.status,
+    rewardCents: row.rewardCents,
+    currency: row.currency,
+    qualifyingSettlementId: row.qualifyingSettlementId,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toMcpStashRecord(row: typeof mcpStashes.$inferSelect): McpStashRecord {
+  return {
+    stashId: row.stashId,
+    workspaceId: row.workspaceId,
+    actorId: row.actorId,
+    sessionId: row.sessionId,
+    toolName: row.toolName,
+    contentType: row.contentType,
+    totalBytes: row.totalBytes,
+    payloadText: row.payloadText,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+  };
+}
+
+export function toMcpLoopStateRecord(row: typeof mcpLoopState.$inferSelect): McpLoopStateRecord {
+  return {
+    sessionKey: row.sessionKey,
+    lastFingerprint: row.lastFingerprint,
+    consecutiveCount: row.consecutiveCount,
+    lastOk: row.lastOk,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toSessionDelegationRecord(
+  row: typeof sessionDelegations.$inferSelect
+): SessionDelegationRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    customerId: row.customerId,
+    delegateLabel: row.delegateLabel,
+    delegatePublicKey: row.delegatePublicKey,
+    scopeKind: row.scopeKind,
+    maxPerTxCents: row.maxPerTxCents,
+    maxDailyCents: row.maxDailyCents,
+    spentTodayCents: row.spentTodayCents,
+    spentDayIso: row.spentDayIso,
+    allowedCorridors: safeJsonParseStringArray(row.allowedCorridorsJson),
+    contextRuleId: row.contextRuleId,
+    status: row.status,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toWhatsAppTurnRecord(
+  row: typeof whatsappTurnHistory.$inferSelect
+): WhatsAppTurnRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    channelThreadId: row.channelThreadId,
+    role: row.role,
+    content: row.content,
+    metadata: safeJsonParse(row.metadataJson),
+    createdAt: row.createdAt,
   };
 }

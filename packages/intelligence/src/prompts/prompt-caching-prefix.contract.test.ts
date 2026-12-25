@@ -36,10 +36,19 @@ describe('prompt-caching 3-part prefix contract', () => {
     });
 
     expect(a.staticPrefix).toBe(b.staticPrefix);
+    expect(a.staticPrefixChars).toBeGreaterThan(100);
     expect(a.staticPrefixChars).toBeLessThan(STATIC_SYSTEM_PROMPT_MAX_CHARS);
     expect(a.staticPrefix).toContain('Stellar WhatsApp');
-    expect(a.staticPrefix).toContain('whatsapp.stage_transfer');
+    expect(a.staticPrefix).toContain('whatsapp.stage_transfer ({ counterparty, amountCents');
+    expect(a.staticPrefix).not.toContain('recipientDisplayName');
     expect(a.staticPrefix).toContain('whatsapp.stage_outbound');
+    expect(a.staticPrefix).toContain('saved beneficiaries');
+    expect(a.staticPrefix).toContain('Didit KYC');
+    expect(a.staticPrefix).toContain('Solicita tu envío');
+    expect(a.staticPrefix).toContain('mobile top-ups');
+    expect(a.staticPrefix).toContain('bill pay');
+    expect(a.staticPrefix).toContain('receipts');
+    expect(a.staticPrefix).toContain('session delegations');
     expect(a.staticPrefix).not.toContain('ws_alpha');
     expect(b.staticPrefix).not.toContain('ws_beta');
     expect(b.staticPrefix).not.toContain('SECURITY NOTICE');

@@ -2,6 +2,7 @@ import {
   cloneNullableRecord,
   cloneRecord,
   cloneRecordArray,
+  cloneStringArray,
   constantTimeEqual,
   normalizeInboundDepositRecord,
 } from './row-mappers';
@@ -10,6 +11,7 @@ import {
   type AnchorSessionRecord,
   type ApprovalIntentRecord,
   type AuditEventRecord,
+  type BeneficiaryRecord,
   type ChannelIdentityRecord,
   type ChannelOtpRecord,
   type ClaimablePaymentLinkRecord,
@@ -22,11 +24,18 @@ import {
   type FxRateAlertRecord,
   type HarnessStore,
   type InboundDepositRecord,
+  type McpLoopStateRecord,
+  type McpStashRecord,
   type OpsItemRecord,
   type PendingApprovalRecord,
+  type ReferralRecord,
+  type RemittanceSettlementRecord,
+  type ServiceOrderRecord,
+  type SessionDelegationRecord,
   type UserRecord,
   type WalletApprovalSessionRecord,
   type WalletGuardianRecord,
+  type WhatsAppTurnRecord,
   type WorkspaceMembershipRecord,
   type WorkspaceRecord,
   type YieldPositionRecord,
@@ -85,6 +94,64 @@ function cloneInboundDeposit(record: InboundDepositRecord): InboundDepositRecord
     whatsappMessageId: record.whatsappMessageId,
     createdAt: record.createdAt,
   };
+}
+
+function cloneBeneficiary(record: BeneficiaryRecord): BeneficiaryRecord {
+  return {
+    ...record,
+    metadata: cloneRecord(record.metadata),
+  };
+}
+
+function cloneRemittanceSettlement(record: RemittanceSettlementRecord): RemittanceSettlementRecord {
+  return {
+    ...record,
+    metadata: cloneRecord(record.metadata),
+  };
+}
+
+function cloneServiceOrder(record: ServiceOrderRecord): ServiceOrderRecord {
+  return {
+    ...record,
+    metadata: cloneRecord(record.metadata),
+  };
+}
+
+function cloneSessionDelegation(record: SessionDelegationRecord): SessionDelegationRecord {
+  return {
+    ...record,
+    allowedCorridors: cloneStringArray(record.allowedCorridors),
+  };
+}
+
+function cloneWhatsAppTurn(record: WhatsAppTurnRecord): WhatsAppTurnRecord {
+  return {
+    ...record,
+    metadata: cloneRecord(record.metadata),
+  };
+}
+
+function cloneReferral(record: ReferralRecord): ReferralRecord {
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    referrerCustomerId: record.referrerCustomerId,
+    referralCode: record.referralCode,
+    referredCustomerId: record.referredCustomerId,
+    status: record.status,
+    rewardCents: record.rewardCents,
+    currency: record.currency,
+    qualifyingSettlementId: record.qualifyingSettlementId,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function compareNullableStringDesc(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return compareAscii(b, a);
 }
 
 function compareAscii(a: string, b: string): number {
@@ -148,6 +215,20 @@ export function createMemoryHarnessStore(): HarnessStore {
   const yieldPositions = new Map<string, YieldPositionRecord>();
   const yieldPositionIdByCustomerVault = new Map<string, string>();
   const fxRateAlerts = new Map<string, FxRateAlertRecord>();
+  const beneficiaries = new Map<string, BeneficiaryRecord>();
+  const remittanceSettlements = new Map<string, RemittanceSettlementRecord>();
+  const remittanceSettlementIdByIdempotencyKey = new Map<string, string>();
+  const remittanceSettlementIdByReference = new Map<string, string>();
+  const serviceOrders = new Map<string, ServiceOrderRecord>();
+  const serviceOrderIdByIdempotencyKey = new Map<string, string>();
+  const serviceOrderIdByReceiptCode = new Map<string, string>();
+  const referrals = new Map<string, ReferralRecord>();
+  const referralIdByCode = new Map<string, string>();
+  const mcpStashes = new Map<string, McpStashRecord>();
+  const mcpLoopStates = new Map<string, McpLoopStateRecord>();
+  const sessionDelegations = new Map<string, SessionDelegationRecord>();
+  const whatsappTurns = new Map<string, { record: WhatsAppTurnRecord; seq: number }>();
+  let whatsappTurnSeq = 0;
 
   const store: HarnessStore = {
     async seedDemoWorkspace() {
@@ -1191,6 +1272,551 @@ export function createMemoryHarnessStore(): HarnessStore {
       };
       fxRateAlerts.set(id, updated);
       return { ...updated };
+    },
+
+    async upsertBeneficiary(input) {
+      const id = input.id ?? `ben_${crypto.randomUUID().slice(0, 12)}`;
+      const existing = beneficiaries.get(id);
+      const now = new Date().toISOString();
+      const record: BeneficiaryRecord = {
+        id,
+        workspaceId: input.workspaceId,
+        customerId: input.customerId,
+        fullName: input.fullName,
+        countryCode: input.countryCode.trim().toUpperCase(),
+        city: input.city !== undefined ? input.city : (existing?.city ?? null),
+        deliveryRail: input.deliveryRail ?? existing?.deliveryRail ?? 'bank_deposit',
+        bankCode: input.bankCode !== undefined ? input.bankCode : (existing?.bankCode ?? null),
+        bankName: input.bankName !== undefined ? input.bankName : (existing?.bankName ?? null),
+        accountType:
+          input.accountType !== undefined ? input.accountType : (existing?.accountType ?? null),
+        accountNumber:
+          input.accountNumber !== undefined
+            ? input.accountNumber
+            : (existing?.accountNumber ?? null),
+        documentId:
+          input.documentId !== undefined ? input.documentId : (existing?.documentId ?? null),
+        walletProvider:
+          input.walletProvider !== undefined
+            ? input.walletProvider
+            : (existing?.walletProvider ?? null),
+        phoneNumber:
+          input.phoneNumber !== undefined ? input.phoneNumber : (existing?.phoneNumber ?? null),
+        pickupPartner:
+          input.pickupPartner !== undefined
+            ? input.pickupPartner
+            : (existing?.pickupPartner ?? null),
+        metadata:
+          input.metadata !== undefined
+            ? cloneRecord(input.metadata)
+            : cloneRecord(existing?.metadata ?? {}),
+        lastUsedAt:
+          input.lastUsedAt !== undefined ? input.lastUsedAt : (existing?.lastUsedAt ?? null),
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      beneficiaries.set(id, record);
+      return cloneBeneficiary(record);
+    },
+
+    async getBeneficiary(id) {
+      const existing = beneficiaries.get(id);
+      return existing ? cloneBeneficiary(existing) : null;
+    },
+
+    async listBeneficiaries(customerId, workspaceId) {
+      const matching = [...beneficiaries.values()].filter((item) => {
+        if (item.customerId !== customerId) return false;
+        if (workspaceId !== undefined && item.workspaceId !== workspaceId) return false;
+        return true;
+      });
+      return sortItems(
+        matching,
+        (a, b) =>
+          compareNullableStringDesc(a.lastUsedAt, b.lastUsedAt) ||
+          compareAscii(b.updatedAt, a.updatedAt) ||
+          compareAscii(b.id, a.id)
+      ).map(cloneBeneficiary);
+    },
+
+    async deleteBeneficiary(id, customerId) {
+      const existing = beneficiaries.get(id);
+      if (!existing || existing.customerId !== customerId) return false;
+      beneficiaries.delete(id);
+      return true;
+    },
+
+    async touchBeneficiaryUsed(id, usedAt) {
+      const existing = beneficiaries.get(id);
+      if (!existing) return null;
+      const ts = usedAt ?? new Date().toISOString();
+      const updated: BeneficiaryRecord = {
+        ...existing,
+        lastUsedAt: ts,
+        updatedAt: ts,
+      };
+      beneficiaries.set(id, updated);
+      return cloneBeneficiary(updated);
+    },
+
+    async saveRemittanceSettlement(input) {
+      const existingByIdempotency = remittanceSettlementIdByIdempotencyKey.get(
+        input.idempotencyKey
+      );
+      if (existingByIdempotency) {
+        const existing = remittanceSettlements.get(existingByIdempotency);
+        if (existing) return cloneRemittanceSettlement(existing);
+      }
+      const settlementId = input.settlementId ?? `stl_${crypto.randomUUID().slice(0, 12)}`;
+      const referenceCode =
+        input.referenceCode?.trim() ||
+        `FX-${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+      if (remittanceSettlements.has(settlementId)) {
+        throw new Error(
+          `UNIQUE constraint failed: remittance_settlements.settlement_id (${settlementId})`
+        );
+      }
+      if (remittanceSettlementIdByReference.has(referenceCode)) {
+        throw new Error(
+          `UNIQUE constraint failed: remittance_settlements.reference_code (${referenceCode})`
+        );
+      }
+      const now = new Date().toISOString();
+      const record: RemittanceSettlementRecord = {
+        settlementId,
+        workspaceId: input.workspaceId,
+        customerId: input.customerId,
+        quoteId: input.quoteId,
+        beneficiaryId: input.beneficiaryId ?? null,
+        corridor: input.corridor.trim(),
+        deliveryRail: input.deliveryRail ?? 'bank_deposit',
+        sendCurrency: input.sendCurrency.trim().toUpperCase(),
+        receiveCurrency: input.receiveCurrency.trim().toUpperCase(),
+        sendAmountCents: input.sendAmountCents,
+        feeCents: input.feeCents,
+        receiveAmountCents: input.receiveAmountCents,
+        fxRate: input.fxRate ?? '1.000000',
+        sourceChain: input.sourceChain ?? 'XLM',
+        walletTxHash: input.walletTxHash ?? null,
+        idempotencyKey: input.idempotencyKey,
+        status: input.status ?? 'quoted',
+        referenceCode,
+        providerName: input.providerName ?? null,
+        providerReference: input.providerReference ?? null,
+        receiptUrl: input.receiptUrl ?? null,
+        errorCode: input.errorCode ?? null,
+        errorMessage: input.errorMessage ?? null,
+        metadata: cloneRecord(input.metadata ?? {}),
+        createdAt: input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      remittanceSettlements.set(settlementId, record);
+      remittanceSettlementIdByIdempotencyKey.set(record.idempotencyKey, settlementId);
+      remittanceSettlementIdByReference.set(record.referenceCode, settlementId);
+      return cloneRemittanceSettlement(record);
+    },
+
+    async getRemittanceSettlement(settlementId) {
+      const existing = remittanceSettlements.get(settlementId);
+      return existing ? cloneRemittanceSettlement(existing) : null;
+    },
+
+    async getRemittanceSettlementByReference(referenceCode) {
+      const settlementId = remittanceSettlementIdByReference.get(referenceCode.trim());
+      if (!settlementId) return null;
+      const existing = remittanceSettlements.get(settlementId);
+      return existing ? cloneRemittanceSettlement(existing) : null;
+    },
+
+    async getRemittanceSettlementByIdempotencyKey(idempotencyKey) {
+      const settlementId = remittanceSettlementIdByIdempotencyKey.get(idempotencyKey);
+      if (!settlementId) return null;
+      const existing = remittanceSettlements.get(settlementId);
+      return existing ? cloneRemittanceSettlement(existing) : null;
+    },
+
+    async listRemittanceSettlements(customerId, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const matching = [...remittanceSettlements.values()].filter(
+        (item) => item.customerId === customerId
+      );
+      return sortItems(
+        matching,
+        (a, b) =>
+          compareAscii(b.createdAt, a.createdAt) || compareAscii(b.settlementId, a.settlementId)
+      )
+        .slice(0, safeLimit)
+        .map(cloneRemittanceSettlement);
+    },
+
+    async updateRemittanceSettlement(settlementId, patch) {
+      const existing = remittanceSettlements.get(settlementId);
+      if (!existing) return null;
+      const updated: RemittanceSettlementRecord = {
+        ...existing,
+        beneficiaryId:
+          patch.beneficiaryId !== undefined ? patch.beneficiaryId : existing.beneficiaryId,
+        deliveryRail: patch.deliveryRail !== undefined ? patch.deliveryRail : existing.deliveryRail,
+        fxRate: patch.fxRate !== undefined ? patch.fxRate : existing.fxRate,
+        sourceChain: patch.sourceChain !== undefined ? patch.sourceChain : existing.sourceChain,
+        walletTxHash: patch.walletTxHash !== undefined ? patch.walletTxHash : existing.walletTxHash,
+        status: patch.status !== undefined ? patch.status : existing.status,
+        providerName: patch.providerName !== undefined ? patch.providerName : existing.providerName,
+        providerReference:
+          patch.providerReference !== undefined
+            ? patch.providerReference
+            : existing.providerReference,
+        receiptUrl: patch.receiptUrl !== undefined ? patch.receiptUrl : existing.receiptUrl,
+        errorCode: patch.errorCode !== undefined ? patch.errorCode : existing.errorCode,
+        errorMessage: patch.errorMessage !== undefined ? patch.errorMessage : existing.errorMessage,
+        metadata: patch.metadata !== undefined ? cloneRecord(patch.metadata) : existing.metadata,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      remittanceSettlements.set(settlementId, updated);
+      return cloneRemittanceSettlement(updated);
+    },
+
+    async saveServiceOrder(input) {
+      const existingByIdempotency = serviceOrderIdByIdempotencyKey.get(input.idempotencyKey);
+      if (existingByIdempotency) {
+        const existing = serviceOrders.get(existingByIdempotency);
+        if (existing) return cloneServiceOrder(existing);
+      }
+      const id = input.id ?? `ord_${crypto.randomUUID().slice(0, 12)}`;
+      const receiptCode =
+        input.receiptCode?.trim() ||
+        `RCP-${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+      if (serviceOrders.has(id)) {
+        throw new Error(`UNIQUE constraint failed: service_orders.id (${id})`);
+      }
+      if (serviceOrderIdByReceiptCode.has(receiptCode)) {
+        throw new Error(`UNIQUE constraint failed: service_orders.receipt_code (${receiptCode})`);
+      }
+      const now = new Date().toISOString();
+      const record: ServiceOrderRecord = {
+        id,
+        workspaceId: input.workspaceId,
+        customerId: input.customerId,
+        kind: input.kind,
+        countryCode: input.countryCode.trim().toUpperCase(),
+        providerName: input.providerName,
+        operatorOrBillerId: input.operatorOrBillerId,
+        operatorOrBillerName: input.operatorOrBillerName,
+        targetReference: input.targetReference,
+        amountCents: input.amountCents,
+        currency: (input.currency ?? 'USD').trim().toUpperCase(),
+        feeCents: input.feeCents ?? 0,
+        idempotencyKey: input.idempotencyKey,
+        approvalId: input.approvalId ?? null,
+        walletTxHash: input.walletTxHash ?? null,
+        externalOrderId: input.externalOrderId ?? null,
+        status: input.status ?? 'staged',
+        receiptCode,
+        metadata: cloneRecord(input.metadata ?? {}),
+        createdAt: input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      serviceOrders.set(id, record);
+      serviceOrderIdByIdempotencyKey.set(record.idempotencyKey, id);
+      serviceOrderIdByReceiptCode.set(record.receiptCode, id);
+      return cloneServiceOrder(record);
+    },
+
+    async getServiceOrder(id) {
+      const existing = serviceOrders.get(id);
+      return existing ? cloneServiceOrder(existing) : null;
+    },
+
+    async getServiceOrderByIdempotencyKey(idempotencyKey) {
+      const id = serviceOrderIdByIdempotencyKey.get(idempotencyKey);
+      if (!id) return null;
+      const existing = serviceOrders.get(id);
+      return existing ? cloneServiceOrder(existing) : null;
+    },
+
+    async listServiceOrders(customerId, kind, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const matching = [...serviceOrders.values()].filter((item) => {
+        if (item.customerId !== customerId) return false;
+        if (kind !== undefined && item.kind !== kind) return false;
+        return true;
+      });
+      return sortItems(
+        matching,
+        (a, b) => compareAscii(b.createdAt, a.createdAt) || compareAscii(b.id, a.id)
+      )
+        .slice(0, safeLimit)
+        .map(cloneServiceOrder);
+    },
+
+    async updateServiceOrder(id, patch) {
+      const existing = serviceOrders.get(id);
+      if (!existing) return null;
+      const updated: ServiceOrderRecord = {
+        ...existing,
+        approvalId: patch.approvalId !== undefined ? patch.approvalId : existing.approvalId,
+        walletTxHash: patch.walletTxHash !== undefined ? patch.walletTxHash : existing.walletTxHash,
+        externalOrderId:
+          patch.externalOrderId !== undefined ? patch.externalOrderId : existing.externalOrderId,
+        status: patch.status !== undefined ? patch.status : existing.status,
+        metadata: patch.metadata !== undefined ? cloneRecord(patch.metadata) : existing.metadata,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      serviceOrders.set(id, updated);
+      return cloneServiceOrder(updated);
+    },
+
+    async getOrCreateReferralCode(workspaceId, referrerCustomerId) {
+      const existing = sortItems(
+        [...referrals.values()].filter(
+          (item) =>
+            item.workspaceId === workspaceId &&
+            item.referrerCustomerId === referrerCustomerId &&
+            item.status === 'issued' &&
+            item.referredCustomerId === null
+        ),
+        (a, b) => compareAscii(b.createdAt, a.createdAt) || compareAscii(b.id, a.id)
+      )[0];
+      if (existing) return { ...existing };
+      const now = new Date().toISOString();
+      const record: ReferralRecord = {
+        id: `ref_${crypto.randomUUID().slice(0, 12)}`,
+        workspaceId,
+        referrerCustomerId,
+        referralCode: `FLX-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`,
+        referredCustomerId: null,
+        status: 'issued',
+        rewardCents: 0,
+        currency: 'USD',
+        qualifyingSettlementId: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      referrals.set(record.id, record);
+      referralIdByCode.set(record.referralCode, record.id);
+      return { ...record };
+    },
+
+    async getReferralByCode(code) {
+      const normalized = code.trim().toUpperCase();
+      if (!normalized) return null;
+      const id = referralIdByCode.get(normalized);
+      if (!id) return null;
+      const existing = referrals.get(id);
+      return existing ? { ...existing } : null;
+    },
+
+    async claimReferral(code, referredCustomerId) {
+      const normalized = code.trim().toUpperCase();
+      if (!normalized) return null;
+      const id = referralIdByCode.get(normalized);
+      if (!id) return null;
+      const target = referrals.get(id);
+      if (!target) return null;
+      if (target.referrerCustomerId === referredCustomerId) return null;
+      if (target.referredCustomerId === referredCustomerId) return { ...target };
+      if (target.status !== 'issued' || target.referredCustomerId !== null) return null;
+      for (const existing of referrals.values()) {
+        if (existing.referredCustomerId === referredCustomerId) return null;
+      }
+      const updated: ReferralRecord = {
+        ...target,
+        referredCustomerId,
+        status: 'claimed',
+        updatedAt: new Date().toISOString(),
+      };
+      referrals.set(target.id, updated);
+      return { ...updated };
+    },
+
+    async qualifyReferral(referredCustomerId, settlementId, rewardCents) {
+      for (const item of referrals.values()) {
+        if (item.referredCustomerId !== referredCustomerId) continue;
+        if (item.status === 'claimed') {
+          const updated: ReferralRecord = {
+            ...item,
+            status: 'qualified',
+            qualifyingSettlementId: settlementId,
+            rewardCents,
+            updatedAt: new Date().toISOString(),
+          };
+          referrals.set(item.id, updated);
+          return { ...updated };
+        }
+        if (item.qualifyingSettlementId === settlementId) {
+          return { ...item };
+        }
+      }
+      return null;
+    },
+
+    async listReferralsByReferrer(referrerCustomerId) {
+      const matching = [...referrals.values()].filter(
+        (item) => item.referrerCustomerId === referrerCustomerId
+      );
+      return sortItems(
+        matching,
+        (a, b) => compareAscii(b.createdAt, a.createdAt) || compareAscii(b.id, a.id)
+      ).map(cloneReferral);
+    },
+
+    async saveMcpStash(input) {
+      const now = new Date().toISOString();
+      const stashId = input.stashId ?? `stash_${crypto.randomUUID().slice(0, 12)}`;
+      const existing = mcpStashes.get(stashId);
+      const record: McpStashRecord = {
+        stashId,
+        workspaceId: input.workspaceId,
+        actorId: input.actorId,
+        sessionId: input.sessionId ?? null,
+        toolName: input.toolName,
+        contentType: input.contentType ?? 'application/json',
+        totalBytes: input.totalBytes ?? new TextEncoder().encode(input.payloadText).byteLength,
+        payloadText: input.payloadText,
+        expiresAt: input.expiresAt,
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+      };
+      mcpStashes.set(stashId, record);
+      return { ...record };
+    },
+
+    async getMcpStash(stashId, workspaceId) {
+      const existing = mcpStashes.get(stashId);
+      if (!existing || existing.workspaceId !== workspaceId) return null;
+      return { ...existing };
+    },
+
+    async getMcpLoopState(sessionKey) {
+      const existing = mcpLoopStates.get(sessionKey);
+      return existing ? { ...existing } : null;
+    },
+
+    async upsertMcpLoopState(input) {
+      const existing = mcpLoopStates.get(input.sessionKey);
+      const record: McpLoopStateRecord = {
+        sessionKey: input.sessionKey,
+        lastFingerprint: input.lastFingerprint,
+        consecutiveCount: input.consecutiveCount,
+        lastOk: input.lastOk !== undefined ? input.lastOk : (existing?.lastOk ?? true),
+        updatedAt: input.updatedAt ?? new Date().toISOString(),
+      };
+      mcpLoopStates.set(input.sessionKey, record);
+      return { ...record };
+    },
+
+    async saveSessionDelegation(input) {
+      const id = input.id ?? `del_${crypto.randomUUID().slice(0, 12)}`;
+      const existing = sessionDelegations.get(id);
+      const now = new Date().toISOString();
+      const record: SessionDelegationRecord = {
+        id,
+        workspaceId: input.workspaceId,
+        customerId: input.customerId,
+        delegateLabel: input.delegateLabel,
+        delegatePublicKey: input.delegatePublicKey,
+        scopeKind: input.scopeKind,
+        maxPerTxCents: input.maxPerTxCents,
+        maxDailyCents: input.maxDailyCents,
+        spentTodayCents:
+          input.spentTodayCents !== undefined
+            ? input.spentTodayCents
+            : (existing?.spentTodayCents ?? 0),
+        spentDayIso:
+          input.spentDayIso !== undefined ? input.spentDayIso : (existing?.spentDayIso ?? null),
+        allowedCorridors:
+          input.allowedCorridors !== undefined
+            ? cloneStringArray(input.allowedCorridors)
+            : cloneStringArray(existing?.allowedCorridors ?? []),
+        contextRuleId:
+          input.contextRuleId !== undefined
+            ? input.contextRuleId
+            : (existing?.contextRuleId ?? null),
+        status: input.status ?? existing?.status ?? 'staged',
+        expiresAt: input.expiresAt,
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      sessionDelegations.set(id, record);
+      return cloneSessionDelegation(record);
+    },
+
+    async getSessionDelegation(id) {
+      const existing = sessionDelegations.get(id);
+      return existing ? cloneSessionDelegation(existing) : null;
+    },
+
+    async listSessionDelegations(customerId) {
+      const matching = [...sessionDelegations.values()].filter(
+        (item) => item.customerId === customerId
+      );
+      return sortItems(
+        matching,
+        (a, b) => compareAscii(b.createdAt, a.createdAt) || compareAscii(b.id, a.id)
+      ).map(cloneSessionDelegation);
+    },
+
+    async updateSessionDelegation(id, patch) {
+      const existing = sessionDelegations.get(id);
+      if (!existing) return null;
+      const updated: SessionDelegationRecord = {
+        ...existing,
+        delegateLabel:
+          patch.delegateLabel !== undefined ? patch.delegateLabel : existing.delegateLabel,
+        scopeKind: patch.scopeKind !== undefined ? patch.scopeKind : existing.scopeKind,
+        maxPerTxCents:
+          patch.maxPerTxCents !== undefined ? patch.maxPerTxCents : existing.maxPerTxCents,
+        maxDailyCents:
+          patch.maxDailyCents !== undefined ? patch.maxDailyCents : existing.maxDailyCents,
+        spentTodayCents:
+          patch.spentTodayCents !== undefined ? patch.spentTodayCents : existing.spentTodayCents,
+        spentDayIso: patch.spentDayIso !== undefined ? patch.spentDayIso : existing.spentDayIso,
+        allowedCorridors:
+          patch.allowedCorridors !== undefined
+            ? cloneStringArray(patch.allowedCorridors)
+            : existing.allowedCorridors,
+        contextRuleId:
+          patch.contextRuleId !== undefined ? patch.contextRuleId : existing.contextRuleId,
+        status: patch.status !== undefined ? patch.status : existing.status,
+        expiresAt: patch.expiresAt !== undefined ? patch.expiresAt : existing.expiresAt,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      sessionDelegations.set(id, updated);
+      return cloneSessionDelegation(updated);
+    },
+
+    async appendWhatsAppTurn(input) {
+      const id = input.id ?? `wht_${crypto.randomUUID().slice(0, 12)}`;
+      if (whatsappTurns.has(id)) {
+        throw new Error(`UNIQUE constraint failed: whatsapp_turn_history.id (${id})`);
+      }
+      const record: WhatsAppTurnRecord = {
+        id,
+        workspaceId: input.workspaceId,
+        channelThreadId: input.channelThreadId,
+        role: input.role,
+        content: input.content,
+        metadata: cloneRecord(input.metadata ?? {}),
+        createdAt: input.createdAt ?? new Date().toISOString(),
+      };
+      whatsappTurnSeq += 1;
+      whatsappTurns.set(id, { record, seq: whatsappTurnSeq });
+      return cloneWhatsAppTurn(record);
+    },
+
+    async listWhatsAppTurnHistory(workspaceId, channelThreadId, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const matching = [...whatsappTurns.values()].filter(
+        ({ record }) =>
+          record.workspaceId === workspaceId && record.channelThreadId === channelThreadId
+      );
+      const ordered = sortItems(
+        matching,
+        (a, b) => compareAscii(a.record.createdAt, b.record.createdAt) || a.seq - b.seq
+      );
+      return ordered.slice(-safeLimit).map(({ record }) => cloneWhatsAppTurn(record));
     },
   };
 

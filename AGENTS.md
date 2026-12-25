@@ -29,12 +29,12 @@ Use `bun run hono:agent` instead of starting `wrangler dev` for route inspection
 ## WhatsApp-only MCP 4-tool Code Mode contract
 
 - Default `tools/list` exposes at most 4 tools (`search`, `describe`, `execute_read`, `execute`) and stays under `6,000` tokens.
-- Active toolsets are `whatsapp`, `approvals`, `memory`, and `session`.
+- Keep one canonical 62-tool registry (`CANONICAL_TOOL_CATALOG`) in `@stellar-whatsapp/harness` across 5 active toolsets (`whatsapp`, `wallet`, `approvals`, `memory`, `session`).
 - Never mix reads and writes in a tool marked `readOnlyHint: true`.
 - Honor `?read_only=true` and `?toolsets=<csv>` across `tools/list`, `search`, `describe`, dispatch, and `initialize.instructions`. Hide `execute` completely for read-only callers and reject unknown toolsets with HTTP `400`.
 - Validate decoded arguments before touching any backend (`64 KB` per decoded string, `128 KB` total decoded args, unknown-key rejection with suggestions).
-- Break identical repetition loops (`LOOP_DETECTED`) after 3 identical succeeding or failing calls.
-- Cap non-stashed tool outputs at `32 KB`.
+- Break identical repetition loops (`LOOP_DETECTED`) after 3 identical succeeding or failing calls, persisted durably in D1 across requests.
+- Cap non-stashed tool outputs at `32 KB` and stash larger payloads into D1 `mcp_stashes` for chunked `resources/read` retrieval.
 
 ## Security, HITL approvals, and prompt caching
 
@@ -43,6 +43,7 @@ Use `bun run hono:agent` instead of starting `wrangler dev` for route inspection
 - Keep byte 0 of every system prompt static in `staticPrefix`. Place workspace metadata in `sessionContext` and per-turn timestamps or memory recalls in `turnContext`.
 - Verify all WhatsApp Cloud API webhooks with Meta `X-Hub-Signature-256` HMAC-SHA256 and constant-time `hub.verify_token` checks. Reject non-WhatsApp channel routes fail-closed.
 - Keep strict `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'` across all Web Desk routes including `/approve/:path*`.
+- Enforce a zero-mock fail-closed policy across providers and wallets. Unlinked workspaces report zero balance (`walletLinked: false`), unconfigured external providers throw `ProviderNotConfiguredError` (HTTP `503`), and EVM broadcasting fails closed with `EVM_SUBMITTER_NOT_CONFIGURED` when no submitter is configured.
 
 ## Zero-PII observability
 

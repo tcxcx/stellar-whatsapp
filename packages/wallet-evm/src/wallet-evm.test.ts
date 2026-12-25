@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
+import {
+  bytesToBase64Url,
+  type CanonicalTransferIntent,
+  type PasskeyAssertionProof,
+} from '@stellar-whatsapp/wallet-core';
 import { decodeFunctionData } from 'viem';
 import {
   assertSafeEvmConfiguration,
@@ -11,6 +15,7 @@ import {
   encodeReceiveMessageCalldata,
   encodeStellarCctpForwarderHookData,
   EVM_PINNED_CONTRACTS,
+  type EvmTransactionSubmitInput,
   GOLDSKY_EDGE_BALANCES_URL,
   MESSAGE_TRANSMITTER_V2_ABI,
   pollIrisCctpV2Attestation,
@@ -19,6 +24,83 @@ import {
   readArcMulticurrencyBalances,
   submitArcReceiveMessage,
 } from './index';
+
+async function generateTestPasskey() {
+  const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ]);
+  const spki = bytesToBase64Url(
+    new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+  );
+  return { keyPair: kp, spki };
+}
+
+async function signWebAuthnIntent(input: {
+  readonly privateKey: CryptoKey;
+  readonly credentialId: string;
+  readonly intentHash: string;
+  readonly origin: string;
+  readonly rpId: string;
+  readonly signCount: number;
+}): Promise<PasskeyAssertionProof> {
+  const challenge = bytesToBase64Url(new TextEncoder().encode(input.intentHash));
+  const clientDataBytes = new TextEncoder().encode(
+    JSON.stringify({
+      type: 'webauthn.get',
+      challenge,
+      origin: input.origin,
+    })
+  );
+  const rpHash = new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.rpId))
+  );
+  const authData = new Uint8Array(37);
+  authData.set(rpHash, 0);
+  authData[32] = 0x05;
+  new DataView(authData.buffer).setUint32(33, input.signCount, false);
+
+  const clientDataHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataBytes));
+  const signedData = new Uint8Array(authData.length + clientDataHash.length);
+  signedData.set(authData, 0);
+  signedData.set(clientDataHash, authData.length);
+
+  const signature = new Uint8Array(
+    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, input.privateKey, signedData)
+  );
+  return {
+    credentialId: input.credentialId,
+    clientDataJSONBase64Url: bytesToBase64Url(clientDataBytes),
+    authenticatorDataBase64Url: bytesToBase64Url(authData),
+    signatureBase64Url: bytesToBase64Url(signature),
+    expectedOrigin: input.origin,
+    expectedRpId: input.rpId,
+  };
+}
+
+function makeArcIntent(walletAddress: string, nonce = 'arc_n_1'): CanonicalTransferIntent {
+  return {
+    intentId: 'wint_arc_1',
+    customerId: 'cust_ana',
+    lane: 'customer_self_custody',
+    actionKind: 'cross_chain_cctp_rebalance',
+    family: 'evm',
+    network: 'arc-testnet',
+    walletAddress,
+    asset: 'USDC',
+    assetDecimals: 6,
+    recipientAddress: EVM_PINNED_CONTRACTS.cctpV2.evmTestnet.tokenMessengerV2,
+    beneficiaryId: 'self_stellar',
+    amountMinor: '200000000',
+    feeMinor: '0',
+    displayCurrency: 'USD',
+    displayAmountCents: 20_000,
+    displayFeeCents: 0,
+    nonce,
+    expiresAt: '2026-12-25T20:00:00.000Z',
+    createdAt: '2026-12-24T20:00:00.000Z',
+  };
+}
 
 describe('@stellar-whatsapp/wallet-evm', () => {
   test('blocks Safe7579 + WebAuthn collision and superseded BufiSessionKeyPlugin', () => {
@@ -217,15 +299,25 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     ).rejects.toThrow('Timed out waiting for Circle Iris v2 attestation');
   });
 
-  test('creates Circle MSCA account on Arc Testnet and prepares + simulates UserOp', async () => {
-    const adapter = createEvmWalletAdapter({ engine: 'circle-msca', mode: 'deterministic' });
-    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-      'sign',
-      'verify',
-    ]);
-    const spki = bytesToBase64Url(
-      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
-    );
+  test('creates Circle MSCA counterfactual account without fabricating a $250 balance and checks eth_getCode in rpc mode', async () => {
+    const { spki } = await generateTestPasskey();
+    const zeroBalanceRpcCalls: Array<{ readonly url: string; readonly method?: string }> = [];
+    const zeroBalanceFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = JSON.parse(String(init?.body ?? '{}')) as { readonly method?: string };
+      zeroBalanceRpcCalls.push({ url, method: body.method });
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x0' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const adapter = createEvmWalletAdapter({
+      engine: 'circle-msca',
+      mode: 'deterministic',
+      fetchImpl: zeroBalanceFetch,
+    });
 
     const account = await adapter.createAccount({
       customerId: 'cust_ana',
@@ -240,34 +332,534 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     });
     expect(account.address).toMatch(/^0x[0-9a-f]{40}$/);
     expect(account.codeHashOrWasmHash).toBe(EVM_PINNED_CONTRACTS.circleMsca.proxyRuntimeCodeHash);
+    expect(account.deployed).toBe(false);
+    expect(zeroBalanceRpcCalls).toHaveLength(0);
+
+    const balances = await adapter.getBalances({ account });
+    expect(balances).toEqual([]);
+    expect(zeroBalanceRpcCalls).toEqual([
+      { url: EVM_PINNED_CONTRACTS.networks['arc-testnet'].rpcUrl, method: 'eth_call' },
+      { url: EVM_PINNED_CONTRACTS.networks['arc-testnet'].rpcUrl, method: 'eth_call' },
+    ]);
 
     const prepared = await adapter.prepareTransaction({
       account,
-      intent: {
-        intentId: 'wint_arc_1',
-        customerId: 'cust_ana',
-        lane: 'customer_self_custody',
-        actionKind: 'cross_chain_cctp_rebalance',
-        family: 'evm',
-        network: 'arc-testnet',
-        walletAddress: account.address,
-        asset: 'USDC',
-        assetDecimals: 6,
-        recipientAddress: EVM_PINNED_CONTRACTS.cctpV2.evmTestnet.tokenMessengerV2,
-        beneficiaryId: 'self_stellar',
-        amountMinor: '200000000',
-        feeMinor: '0',
-        displayCurrency: 'USD',
-        displayAmountCents: 20_000,
-        displayFeeCents: 0,
-        nonce: 'arc_n_1',
-        expiresAt: '2026-12-25T20:00:00.000Z',
-        createdAt: '2026-12-24T20:00:00.000Z',
-      },
+      intent: makeArcIntent(account.address),
     });
     const sim = await adapter.simulateTransaction({ prepared });
     expect(sim.ok).toBe(true);
     expect(sim.sponsorAbsorbsGas).toBe(true);
+
+    const customRpcUrl = 'https://custom-arc-rpc.example';
+    let codeResult = '0x';
+    const observedCodeCalls: Array<{ readonly url: string; readonly params: unknown }> = [];
+    const codeCheckFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        readonly method?: string;
+        readonly params?: unknown;
+      };
+      expect(body.method).toBe('eth_getCode');
+      observedCodeCalls.push({ url, params: body.params });
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: codeResult }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const rpcAdapter = createEvmWalletAdapter({
+      engine: 'circle-msca',
+      mode: 'rpc',
+      rpcUrl: customRpcUrl,
+      fetchImpl: codeCheckFetch,
+    });
+    const undeployed = await rpcAdapter.createAccount({
+      customerId: 'cust_ana',
+      network: 'arc-testnet',
+      passkey: {
+        credentialId: 'cred_arc_1',
+        publicKeySpkiBase64Url: spki,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+    });
+    expect(undeployed.deployed).toBe(false);
+    expect(observedCodeCalls[0]).toEqual({
+      url: customRpcUrl,
+      params: [undeployed.address, 'latest'],
+    });
+
+    codeResult = '0x6080604052';
+    const deployed = await rpcAdapter.createAccount({
+      customerId: 'cust_ana',
+      network: 'arc-testnet',
+      passkey: {
+        credentialId: 'cred_arc_1',
+        publicKeySpkiBase64Url: spki,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+    });
+    expect(deployed.deployed).toBe(true);
+  });
+
+  test('getBalances queries live JSON-RPC eth_call for ERC-20 balances and fails closed on RPC error', async () => {
+    const { spki } = await generateTestPasskey();
+    const customRpcUrl = 'https://live-arc-rpc.example';
+    const usdcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress;
+    const eurcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].eurcAddress;
+    const fujiUsdcAddr = EVM_PINNED_CONTRACTS.networks['avalanche-fuji'].usdcAddress;
+
+    const observedCalls: Array<{
+      readonly url: string;
+      readonly to: string;
+      readonly data: string;
+    }> = [];
+    const liveBalanceFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        readonly method?: string;
+        readonly params?: Array<{ readonly to: string; readonly data: string } | string>;
+      };
+      expect(body.method).toBe('eth_call');
+      const callObj = body.params?.[0] as { readonly to: string; readonly data: string };
+      observedCalls.push({ url, to: callObj.to, data: callObj.data });
+
+      const target = callObj.to.toLowerCase();
+      if (target === usdcAddr.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: `0x${125_500_000n.toString(16).padStart(64, '0')}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (target === eurcAddr.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: `0x${42_250_000n.toString(16).padStart(64, '0')}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (target === fujiUsdcAddr.toLowerCase()) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: `0x${7_500_000n.toString(16).padStart(64, '0')}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected token contract ${callObj.to}`);
+    }) as typeof fetch;
+
+    const adapter = createEvmWalletAdapter({
+      rpcUrl: customRpcUrl,
+      fetchImpl: liveBalanceFetch,
+    });
+    const arcAccount = await adapter.createAccount({
+      customerId: 'cust_live_bal',
+      network: 'arc-testnet',
+      passkey: {
+        credentialId: 'cred_bal_1',
+        publicKeySpkiBase64Url: spki,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+    });
+
+    const arcBalances = await adapter.getBalances({ account: arcAccount });
+    expect(arcBalances).toEqual([
+      {
+        asset: 'USDC',
+        decimals: 6,
+        rawAmount: '125500000',
+        displayCurrency: 'USD',
+        displayAmountCents: 12_550,
+      },
+      {
+        asset: 'EURC',
+        decimals: 6,
+        rawAmount: '42250000',
+        displayCurrency: 'EUR',
+        displayAmountCents: 4_225,
+      },
+    ]);
+    const expectedData = `0x70a08231${arcAccount.address.slice(2).toLowerCase().padStart(64, '0')}`;
+    expect(observedCalls).toEqual([
+      { url: customRpcUrl, to: usdcAddr, data: expectedData },
+      { url: customRpcUrl, to: eurcAddr, data: expectedData },
+    ]);
+
+    observedCalls.length = 0;
+    const fujiAccount = await adapter.createAccount({
+      customerId: 'cust_live_bal',
+      network: 'avalanche-fuji',
+      passkey: {
+        credentialId: 'cred_bal_1',
+        publicKeySpkiBase64Url: spki,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+    });
+    const fujiBalances = await adapter.getBalances({ account: fujiAccount });
+    expect(fujiBalances).toEqual([
+      {
+        asset: 'USDC',
+        decimals: 6,
+        rawAmount: '7500000',
+        displayCurrency: 'USD',
+        displayAmountCents: 750,
+      },
+    ]);
+    expect(observedCalls).toHaveLength(1);
+    expect(observedCalls[0]?.to).toBe(fujiUsdcAddr);
+
+    const failingAdapter = createEvmWalletAdapter({
+      fetchImpl: (async () => new Response('RPC down', { status: 503 })) as unknown as typeof fetch,
+    });
+    await expect(failingAdapter.getBalances({ account: arcAccount })).rejects.toThrow('HTTP 503');
+  });
+
+  test('submitTransaction fails closed with EVM_SUBMITTER_NOT_CONFIGURED when no submitter is configured', async () => {
+    const { keyPair, spki } = await generateTestPasskey();
+    const adapter = createEvmWalletAdapter();
+    const account = await adapter.createAccount({
+      customerId: 'cust_ana',
+      network: 'arc-testnet',
+      passkey: {
+        credentialId: 'cred_no_sub',
+        publicKeySpkiBase64Url: spki,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+    });
+    const prepared = await adapter.prepareTransaction({
+      account,
+      intent: makeArcIntent(account.address),
+    });
+    const simulation = await adapter.simulateTransaction({ prepared });
+    const proof = await signWebAuthnIntent({
+      privateKey: keyPair.privateKey,
+      credentialId: 'cred_no_sub',
+      intentHash: prepared.intentHash,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+    });
+
+    await expect(
+      adapter.submitTransaction({
+        prepared,
+        simulation,
+        authorization: { method: 'passkey_webauthn', proof },
+      })
+    ).rejects.toThrow('EVM_SUBMITTER_NOT_CONFIGURED');
+
+    await expect(
+      adapter.submitTransaction({
+        prepared,
+        simulation,
+        authorization: {
+          method: 'scoped_session_key',
+          sessionId: 'sess_1',
+          signatureHex: `0x${'ab'.repeat(65)}`,
+        },
+      })
+    ).rejects.toThrow('EVM_SUBMITTER_NOT_CONFIGURED');
+  });
+
+  test('submitTransaction verifies WebAuthn passkey and delegates broadcast to configured submitter', async () => {
+    const { keyPair, spki } = await generateTestPasskey();
+    const customRpcUrl = 'https://arc-bundler-rpc.example';
+    const submittedCalls: EvmTransactionSubmitInput[] = [];
+    const realTxHash = `0x${'55'.repeat(32)}`;
+    const pendingTxHash = `0x${'66'.repeat(32)}`;
+    let nextResponse: {
+      readonly txHash: string;
+      readonly ledgerOrBlock?: number;
+      readonly status: 'pending' | 'confirmed' | 'failed';
+    } = {
+      txHash: realTxHash,
+      ledgerOrBlock: 9_102_345,
+      status: 'confirmed',
+    };
+
+    const adapter = createEvmWalletAdapter({
+      rpcUrl: customRpcUrl,
+      now: () => new Date('2026-12-25T10:00:00.000Z'),
+      submitter: async (input) => {
+        submittedCalls.push(input);
+        return nextResponse;
+      },
+    });
+
+    const account = await adapter.createAccount({
+      customerId: 'cust_ana',
+      network: 'arc-testnet',
+      passkey: {
+        credentialId: 'cred_sub_1',
+        publicKeySpkiBase64Url: spki,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+    });
+    const prepared = await adapter.prepareTransaction({
+      account,
+      intent: makeArcIntent(account.address),
+    });
+    const simulation = await adapter.simulateTransaction({ prepared });
+
+    const invalidProof = await signWebAuthnIntent({
+      privateKey: keyPair.privateKey,
+      credentialId: 'cred_sub_1',
+      intentHash: 'wrong_intent_hash',
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+    });
+    await expect(
+      adapter.submitTransaction({
+        prepared,
+        simulation,
+        authorization: { method: 'passkey_webauthn', proof: invalidProof },
+      })
+    ).rejects.toThrow('WebAuthn verification failed');
+    expect(submittedCalls).toHaveLength(0);
+
+    const validProof = await signWebAuthnIntent({
+      privateKey: keyPair.privateKey,
+      credentialId: 'cred_sub_1',
+      intentHash: prepared.intentHash,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+    });
+    const confirmed = await adapter.submitTransaction({
+      prepared,
+      simulation,
+      authorization: { method: 'passkey_webauthn', proof: validProof },
+    });
+
+    expect(submittedCalls).toHaveLength(1);
+    expect(submittedCalls[0]).toEqual({
+      prepared,
+      authorization: { method: 'passkey_webauthn', proof: validProof },
+      network: 'arc-testnet',
+      rpcUrl: customRpcUrl,
+    });
+    expect(confirmed).toEqual({
+      intentId: 'wint_arc_1',
+      intentHash: prepared.intentHash,
+      network: 'arc-testnet',
+      txHash: realTxHash,
+      ledgerOrBlock: 9_102_345,
+      status: 'confirmed',
+      explorerUrl: `${EVM_PINNED_CONTRACTS.networks['arc-testnet'].explorerTxBaseUrl}${realTxHash}`,
+      submittedAt: '2026-12-25T10:00:00.000Z',
+    });
+    expect(confirmed.txHash).not.toBe(`0x${prepared.intentHash}`);
+
+    nextResponse = { txHash: pendingTxHash, status: 'pending' };
+    const prepared2 = await adapter.prepareTransaction({
+      account,
+      intent: makeArcIntent(account.address, 'arc_n_2'),
+    });
+    const simulation2 = await adapter.simulateTransaction({ prepared: prepared2 });
+    const validProof2 = await signWebAuthnIntent({
+      privateKey: keyPair.privateKey,
+      credentialId: 'cred_sub_1',
+      intentHash: prepared2.intentHash,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 2,
+    });
+    const pendingSubmission = await adapter.submitTransaction({
+      prepared: prepared2,
+      simulation: simulation2,
+      authorization: { method: 'passkey_webauthn', proof: validProof2 },
+    });
+    expect(pendingSubmission.status).toBe('submitted');
+    expect(pendingSubmission.ledgerOrBlock).toBeUndefined();
+    expect(pendingSubmission.txHash).toBe(pendingTxHash);
+  });
+
+  test('getTransactionStatus queries live eth_getTransactionReceipt and returns real block numbers and statuses', async () => {
+    const confirmedHash = `0x${'11'.repeat(32)}`;
+    const failedHash = `0x${'22'.repeat(32)}`;
+    const pendingHash = `0x${'33'.repeat(32)}`;
+    const customRpcUrl = 'https://receipt-arc-rpc.example';
+    const observedCalls: Array<{
+      readonly url: string;
+      readonly method?: string;
+      readonly params?: unknown;
+    }> = [];
+
+    const receiptFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        readonly method?: string;
+        readonly params?: readonly string[];
+      };
+      observedCalls.push({ url, method: body.method, params: body.params });
+      expect(body.method).toBe('eth_getTransactionReceipt');
+      const requestedHash = body.params?.[0];
+
+      if (requestedHash === confirmedHash) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { status: '0x1', blockNumber: '0x498f80' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (requestedHash === failedHash) {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { status: '0x0', blockNumber: '0x498f81' },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: null }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const adapter = createEvmWalletAdapter({
+      rpcUrl: customRpcUrl,
+      fetchImpl: receiptFetch,
+      now: () => new Date('2026-12-25T12:00:00.000Z'),
+    });
+
+    const confirmed = await adapter.getTransactionStatus({
+      network: 'arc-testnet',
+      txHash: confirmedHash,
+    });
+    expect(confirmed).toEqual({
+      txHash: confirmedHash,
+      network: 'arc-testnet',
+      status: 'confirmed',
+      ledgerOrBlock: 4_820_864,
+      confirmedAt: '2026-12-25T12:00:00.000Z',
+    });
+
+    const failed = await adapter.getTransactionStatus({
+      network: 'arc-testnet',
+      txHash: failedHash,
+    });
+    expect(failed).toEqual({
+      txHash: failedHash,
+      network: 'arc-testnet',
+      status: 'failed',
+      ledgerOrBlock: 4_820_865,
+      failureReason: 'EVM_TRANSACTION_REVERTED',
+    });
+
+    const pending = await adapter.getTransactionStatus({
+      network: 'arc-testnet',
+      txHash: pendingHash,
+    });
+    expect(pending).toEqual({
+      txHash: pendingHash,
+      network: 'arc-testnet',
+      status: 'pending',
+    });
+
+    expect(observedCalls).toEqual([
+      { url: customRpcUrl, method: 'eth_getTransactionReceipt', params: [confirmedHash] },
+      { url: customRpcUrl, method: 'eth_getTransactionReceipt', params: [failedHash] },
+      { url: customRpcUrl, method: 'eth_getTransactionReceipt', params: [pendingHash] },
+    ]);
+
+    await expect(
+      adapter.getTransactionStatus({ network: 'arc-testnet', txHash: '0x1234' })
+    ).rejects.toThrow('Invalid EVM transaction hash');
+
+    const rpcErrorAdapter = createEvmWalletAdapter({
+      fetchImpl: (async () =>
+        new Response(
+          JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'rpc down' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )) as unknown as typeof fetch,
+    });
+    await expect(
+      rpcErrorAdapter.getTransactionStatus({ network: 'arc-testnet', txHash: confirmedHash })
+    ).rejects.toThrow('rpc down');
+  });
+
+  test('simulateTransaction in rpc mode validates eth_chainId and fails closed on mismatch or RPC failure', async () => {
+    const { spki } = await generateTestPasskey();
+    let chainIdHex = `0x${EVM_PINNED_CONTRACTS.networks['arc-testnet'].chainId.toString(16)}`;
+    let failRpc = false;
+
+    const rpcFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { readonly method?: string };
+      if (body.method === 'eth_getCode') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (failRpc) {
+        return new Response('Bad Gateway', { status: 502 });
+      }
+      expect(body.method).toBe('eth_chainId');
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: chainIdHex }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const adapter = createEvmWalletAdapter({ mode: 'rpc', fetchImpl: rpcFetch });
+    const account = await adapter.createAccount({
+      customerId: 'cust_sim',
+      network: 'arc-testnet',
+      passkey: {
+        credentialId: 'cred_sim_1',
+        publicKeySpkiBase64Url: spki,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+    });
+    const prepared = await adapter.prepareTransaction({
+      account,
+      intent: makeArcIntent(account.address),
+    });
+
+    const okSim = await adapter.simulateTransaction({ prepared });
+    expect(okSim.ok).toBe(true);
+
+    chainIdHex = '0x1';
+    const wrongChainSim = await adapter.simulateTransaction({ prepared });
+    expect(wrongChainSim.ok).toBe(false);
+    expect(wrongChainSim.error).toContain('CHAIN_ID_MISMATCH');
+
+    failRpc = true;
+    const failedRpcSim = await adapter.simulateTransaction({ prepared });
+    expect(failedRpcSim.ok).toBe(false);
+    expect(failedRpcSim.error).toContain('HTTP 502');
   });
 
   test('encodes MessageTransmitterV2.receiveMessage calldata with viem and validates sponsor key without leaking it', async () => {

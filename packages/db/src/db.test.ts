@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   type AnchorSessionRecord,
+  type BeneficiaryRecord,
   type ClaimablePaymentLinkRecord,
   createD1HarnessStore,
   createMemoryHarnessStore,
@@ -17,9 +18,16 @@ import {
   type HarnessStore,
   hashSecretToken,
   type InboundDepositRecord,
+  type McpLoopStateRecord,
+  type McpStashRecord,
+  type ReferralRecord,
+  type RemittanceSettlementRecord,
+  type ServiceOrderRecord,
+  type SessionDelegationRecord,
   type WalletApprovalSessionKind,
   type WalletApprovalSessionRecord,
   type WalletGuardianRecord,
+  type WhatsAppTurnRecord,
   type YieldPositionRecord,
 } from './index';
 import { createSqliteHarnessStore } from './sqlite-store';
@@ -1574,6 +1582,667 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
         store.close?.();
       }
     });
+
+    test(`${label}: supports extended WalletApprovalSessionKind variants`, async () => {
+      const store = await create();
+      try {
+        const kinds: WalletApprovalSessionKind[] = [
+          'topup',
+          'bill_pay',
+          'session_delegation',
+          'payment_request',
+        ];
+        const savedAll = await Promise.all(
+          kinds.map((kind) =>
+            store.saveWalletApprovalSession({
+              intentId: `wint_${kind}`,
+              approvalId: `apr_${kind}`,
+              workspaceId: 'ws_demo_stellar',
+              customerId: 'cust_ana',
+              sessionKind: kind,
+              tokenHash: `hash_${kind}`,
+              channelThreadId: '15551234567',
+              recipientDisplayName: 'Test Target',
+              bankDisplayName: 'Test Rail',
+              destinationCity: 'CDMX',
+              prepared: { kind },
+              simulation: { ok: true },
+              steps: [],
+              executionResult: null,
+              expiresAt: '2026-12-30T00:00:00.000Z',
+              consumedAt: null,
+            })
+          )
+        );
+        const fetchedAll = await Promise.all(
+          kinds.map((kind) => store.getWalletApprovalSession(`wint_${kind}`))
+        );
+        for (let i = 0; i < kinds.length; i += 1) {
+          expect(savedAll[i]?.sessionKind).toBe(kinds[i]);
+          expect(fetchedAll[i]?.sessionKind).toBe(kinds[i]);
+        }
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: manages beneficiaries with upsert, last-used ordering, workspace filtering, touch, and customer-scoped delete`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getBeneficiary('ben_missing')).toBeNull();
+        expect(await store.listBeneficiaries('cust_ana')).toEqual([]);
+        expect(await store.touchBeneficiaryUsed('ben_missing')).toBeNull();
+        expect(await store.deleteBeneficiary('ben_missing', 'cust_ana')).toBe(false);
+
+        const b1: BeneficiaryRecord = await store.upsertBeneficiary({
+          id: 'ben_1',
+          workspaceId: 'ws_1',
+          customerId: 'cust_ana',
+          fullName: 'Maria Lopez',
+          countryCode: ' mx ',
+          city: 'Guadalajara',
+          bankCode: '012',
+          bankName: 'BBVA Mexico',
+          accountType: 'clabe',
+          accountNumber: '012345678901234567',
+          metadata: { relationship: 'mother' },
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(b1.countryCode).toBe('MX');
+        expect(b1.deliveryRail).toBe('bank_deposit');
+        expect(b1.lastUsedAt).toBeNull();
+        expect(b1.metadata).toEqual({ relationship: 'mother' });
+        expect(await store.getBeneficiary('ben_1')).toEqual(b1);
+
+        const b1Updated = await store.upsertBeneficiary({
+          id: 'ben_1',
+          workspaceId: 'ws_1',
+          customerId: 'cust_ana',
+          fullName: 'Maria Elena Lopez',
+          countryCode: 'mx',
+          documentId: 'CURP12345',
+          updatedAt: '2026-12-25T10:05:00.000Z',
+        });
+        expect(b1Updated.createdAt).toBe('2026-12-25T10:00:00.000Z');
+        expect(b1Updated.fullName).toBe('Maria Elena Lopez');
+        expect(b1Updated.bankName).toBe('BBVA Mexico');
+        expect(b1Updated.documentId).toBe('CURP12345');
+
+        await store.upsertBeneficiary({
+          id: 'ben_2',
+          workspaceId: 'ws_1',
+          customerId: 'cust_ana',
+          fullName: 'Carlos Ruiz',
+          countryCode: 'CO',
+          deliveryRail: 'mobile_wallet',
+          walletProvider: 'Nequi',
+          phoneNumber: '+573001112233',
+          lastUsedAt: '2026-12-25T11:00:00.000Z',
+          createdAt: '2026-12-25T09:00:00.000Z',
+          updatedAt: '2026-12-25T11:00:00.000Z',
+        });
+
+        await store.upsertBeneficiary({
+          id: 'ben_3',
+          workspaceId: 'ws_2',
+          customerId: 'cust_ana',
+          fullName: 'Lucia Vega',
+          countryCode: 'GT',
+          deliveryRail: 'cash_pickup',
+          pickupPartner: 'Elektra',
+          lastUsedAt: '2026-12-25T12:00:00.000Z',
+          createdAt: '2026-12-25T08:00:00.000Z',
+          updatedAt: '2026-12-25T12:00:00.000Z',
+        });
+
+        expect((await store.listBeneficiaries('cust_ana')).map((b) => b.id)).toEqual([
+          'ben_3',
+          'ben_2',
+          'ben_1',
+        ]);
+        expect((await store.listBeneficiaries('cust_ana', 'ws_1')).map((b) => b.id)).toEqual([
+          'ben_2',
+          'ben_1',
+        ]);
+
+        const touched = await store.touchBeneficiaryUsed('ben_1', '2026-12-25T13:00:00.000Z');
+        expect(touched?.lastUsedAt).toBe('2026-12-25T13:00:00.000Z');
+        expect((await store.listBeneficiaries('cust_ana')).map((b) => b.id)).toEqual([
+          'ben_1',
+          'ben_3',
+          'ben_2',
+        ]);
+
+        expect(await store.deleteBeneficiary('ben_1', 'cust_other')).toBe(false);
+        expect(await store.getBeneficiary('ben_1')).not.toBeNull();
+        expect(await store.deleteBeneficiary('ben_1', 'cust_ana')).toBe(true);
+        expect(await store.getBeneficiary('ben_1')).toBeNull();
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: saves remittance settlements idempotently on idempotencyKey with reference lookup, listing, and patches`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getRemittanceSettlement('stl_missing')).toBeNull();
+        expect(await store.getRemittanceSettlementByReference('FX-MISSING')).toBeNull();
+        expect(await store.getRemittanceSettlementByIdempotencyKey('idem_missing')).toBeNull();
+        expect(
+          await store.updateRemittanceSettlement('stl_missing', { status: 'failed' })
+        ).toBeNull();
+
+        const s1: RemittanceSettlementRecord = await store.saveRemittanceSettlement({
+          settlementId: 'stl_1',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          quoteId: 'q_1',
+          beneficiaryId: 'ben_1',
+          corridor: 'US-MX',
+          sendCurrency: ' usd ',
+          receiveCurrency: ' mxn ',
+          sendAmountCents: 10000,
+          feeCents: 299,
+          receiveAmountCents: 201500,
+          fxRate: '20.150000',
+          idempotencyKey: 'idem_stl_1',
+          referenceCode: 'FX-2026-0001',
+          metadata: { channel: 'whatsapp' },
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(s1.sendCurrency).toBe('USD');
+        expect(s1.receiveCurrency).toBe('MXN');
+        expect(s1.deliveryRail).toBe('bank_deposit');
+        expect(s1.sourceChain).toBe('XLM');
+        expect(s1.status).toBe('quoted');
+
+        const retryDifferentId = await store.saveRemittanceSettlement({
+          settlementId: 'stl_retry_diff',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          quoteId: 'q_other',
+          corridor: 'US-MX',
+          sendCurrency: 'USD',
+          receiveCurrency: 'MXN',
+          sendAmountCents: 99999,
+          feeCents: 0,
+          receiveAmountCents: 1,
+          idempotencyKey: 'idem_stl_1',
+          referenceCode: 'FX-2026-RETRY',
+        });
+        expect(retryDifferentId).toEqual(s1);
+
+        const retrySameId = await store.saveRemittanceSettlement({
+          settlementId: 'stl_1',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          quoteId: 'q_1',
+          corridor: 'US-MX',
+          sendCurrency: 'USD',
+          receiveCurrency: 'MXN',
+          sendAmountCents: 10000,
+          feeCents: 299,
+          receiveAmountCents: 201500,
+          idempotencyKey: 'idem_stl_1',
+          referenceCode: 'FX-2026-0001',
+        });
+        expect(retrySameId).toEqual(s1);
+
+        await expect(
+          store.saveRemittanceSettlement({
+            settlementId: 'stl_conflict_ref',
+            workspaceId: 'ws_demo_stellar',
+            customerId: 'cust_ana',
+            quoteId: 'q_2',
+            corridor: 'US-MX',
+            sendCurrency: 'USD',
+            receiveCurrency: 'MXN',
+            sendAmountCents: 5000,
+            feeCents: 100,
+            receiveAmountCents: 100000,
+            idempotencyKey: 'idem_stl_other',
+            referenceCode: 'FX-2026-0001',
+          })
+        ).rejects.toThrow();
+
+        expect(await store.getRemittanceSettlement('stl_1')).toEqual(s1);
+        expect(await store.getRemittanceSettlementByReference('FX-2026-0001')).toEqual(s1);
+        expect(await store.getRemittanceSettlementByIdempotencyKey('idem_stl_1')).toEqual(s1);
+
+        const s2 = await store.saveRemittanceSettlement({
+          settlementId: 'stl_2',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          quoteId: 'q_2',
+          corridor: 'US-CO',
+          deliveryRail: 'mobile_wallet',
+          sendCurrency: 'USD',
+          receiveCurrency: 'COP',
+          sendAmountCents: 5000,
+          feeCents: 199,
+          receiveAmountCents: 21000000,
+          idempotencyKey: 'idem_stl_2',
+          createdAt: '2026-12-25T11:00:00.000Z',
+          updatedAt: '2026-12-25T11:00:00.000Z',
+        });
+
+        const updated = await store.updateRemittanceSettlement('stl_1', {
+          status: 'settled',
+          walletTxHash: 'stellar_tx_abc',
+          providerName: 'bitso_spei',
+          providerReference: 'SPEI-998877',
+          receiptUrl: 'https://receipts.pasillo.example/FX-2026-0001',
+          metadata: { channel: 'whatsapp', settledVia: 'spei' },
+          updatedAt: '2026-12-25T12:00:00.000Z',
+        });
+        expect(updated?.status).toBe('settled');
+        expect(updated?.walletTxHash).toBe('stellar_tx_abc');
+        expect(updated?.providerName).toBe('bitso_spei');
+        expect(updated?.providerReference).toBe('SPEI-998877');
+        expect(updated?.receiptUrl).toBe('https://receipts.pasillo.example/FX-2026-0001');
+        expect(updated?.metadata).toEqual({ channel: 'whatsapp', settledVia: 'spei' });
+
+        expect(
+          (await store.listRemittanceSettlements('cust_ana')).map((s) => s.settlementId)
+        ).toEqual([s2.settlementId, s1.settlementId]);
+        expect(await store.listRemittanceSettlements('cust_ana', 1)).toHaveLength(1);
+        expect(await store.listRemittanceSettlements('cust_ana', 0)).toEqual([]);
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: saves service orders idempotently, filters by kind, and updates lifecycle status`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getServiceOrder('ord_missing')).toBeNull();
+        expect(await store.getServiceOrderByIdempotencyKey('idem_ord_missing')).toBeNull();
+        expect(await store.updateServiceOrder('ord_missing', { status: 'completed' })).toBeNull();
+
+        const topup: ServiceOrderRecord = await store.saveServiceOrder({
+          id: 'ord_topup_1',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          kind: 'topup',
+          countryCode: ' mx ',
+          providerName: 'reloadly',
+          operatorOrBillerId: 'telcel_mx',
+          operatorOrBillerName: 'Telcel Mexico',
+          targetReference: '+525512345678',
+          amountCents: 1000,
+          currency: ' usd ',
+          feeCents: 50,
+          idempotencyKey: 'idem_ord_1',
+          receiptCode: 'RCP-TOPUP-01',
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(topup.countryCode).toBe('MX');
+        expect(topup.currency).toBe('USD');
+        expect(topup.status).toBe('staged');
+
+        const idempotentReplay = await store.saveServiceOrder({
+          id: 'ord_topup_retry',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          kind: 'topup',
+          countryCode: 'MX',
+          providerName: 'reloadly',
+          operatorOrBillerId: 'telcel_mx',
+          operatorOrBillerName: 'Telcel Mexico',
+          targetReference: '+525512345678',
+          amountCents: 9999,
+          idempotencyKey: 'idem_ord_1',
+          receiptCode: 'RCP-TOPUP-RETRY',
+        });
+        expect(idempotentReplay).toEqual(topup);
+
+        await expect(
+          store.saveServiceOrder({
+            id: 'ord_receipt_conflict',
+            workspaceId: 'ws_demo_stellar',
+            customerId: 'cust_ana',
+            kind: 'topup',
+            countryCode: 'MX',
+            providerName: 'reloadly',
+            operatorOrBillerId: 'telcel_mx',
+            operatorOrBillerName: 'Telcel Mexico',
+            targetReference: '+525512345678',
+            amountCents: 500,
+            idempotencyKey: 'idem_ord_different',
+            receiptCode: 'RCP-TOPUP-01',
+          })
+        ).rejects.toThrow();
+
+        const bill = await store.saveServiceOrder({
+          id: 'ord_bill_1',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          kind: 'bill_pay',
+          countryCode: 'MX',
+          providerName: 'arcus',
+          operatorOrBillerId: 'cfe_mx',
+          operatorOrBillerName: 'CFE Luz',
+          targetReference: '123456789012',
+          amountCents: 4500,
+          idempotencyKey: 'idem_ord_2',
+          createdAt: '2026-12-25T11:00:00.000Z',
+          updatedAt: '2026-12-25T11:00:00.000Z',
+        });
+
+        expect(await store.getServiceOrder('ord_topup_1')).toEqual(topup);
+        expect(await store.getServiceOrderByIdempotencyKey('idem_ord_1')).toEqual(topup);
+        expect((await store.listServiceOrders('cust_ana')).map((o) => o.id)).toEqual([
+          bill.id,
+          topup.id,
+        ]);
+        expect((await store.listServiceOrders('cust_ana', 'topup')).map((o) => o.id)).toEqual([
+          topup.id,
+        ]);
+        expect((await store.listServiceOrders('cust_ana', 'bill_pay')).map((o) => o.id)).toEqual([
+          bill.id,
+        ]);
+        expect(await store.listServiceOrders('cust_ana', undefined, 1)).toHaveLength(1);
+        expect(await store.listServiceOrders('cust_ana', undefined, 0)).toEqual([]);
+
+        const updated = await store.updateServiceOrder('ord_topup_1', {
+          approvalId: 'apr_topup_1',
+          walletTxHash: 'tx_topup_1',
+          externalOrderId: 'rld_999',
+          status: 'completed',
+          metadata: { pin: '4455' },
+          updatedAt: '2026-12-25T12:00:00.000Z',
+        });
+        expect(updated?.approvalId).toBe('apr_topup_1');
+        expect(updated?.walletTxHash).toBe('tx_topup_1');
+        expect(updated?.externalOrderId).toBe('rld_999');
+        expect(updated?.status).toBe('completed');
+        expect(updated?.metadata).toEqual({ pin: '4455' });
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: drives referral code issuance, case-insensitive lookup, guarded claims, and single qualification`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getReferralByCode('FLX-MISSING')).toBeNull();
+        expect(await store.claimReferral('FLX-MISSING', 'cust_bob')).toBeNull();
+        expect(await store.qualifyReferral('cust_bob', 'stl_1', 500)).toBeNull();
+
+        const first: ReferralRecord = await store.getOrCreateReferralCode('ws_1', 'cust_alice');
+        expect(first.status).toBe('issued');
+        expect(first.referredCustomerId).toBeNull();
+        expect(first.rewardCents).toBe(0);
+        expect(first.currency).toBe('USD');
+
+        const repeat = await store.getOrCreateReferralCode('ws_1', 'cust_alice');
+        expect(repeat.id).toBe(first.id);
+        expect(repeat.referralCode).toBe(first.referralCode);
+
+        const lookedUp = await store.getReferralByCode(`  ${first.referralCode.toLowerCase()}  `);
+        expect(lookedUp).toEqual(first);
+
+        expect(await store.claimReferral(first.referralCode, 'cust_alice')).toBeNull();
+
+        const claimed = await store.claimReferral(first.referralCode.toLowerCase(), 'cust_bob');
+        expect(claimed?.status).toBe('claimed');
+        expect(claimed?.referredCustomerId).toBe('cust_bob');
+
+        const claimedRetry = await store.claimReferral(first.referralCode, 'cust_bob');
+        expect(claimedRetry?.id).toBe(first.id);
+        expect(claimedRetry?.status).toBe('claimed');
+
+        expect(await store.claimReferral(first.referralCode, 'cust_carol')).toBeNull();
+
+        const secondCode = await store.getOrCreateReferralCode('ws_1', 'cust_alice');
+        expect(secondCode.id).not.toBe(first.id);
+        expect(secondCode.status).toBe('issued');
+
+        expect(await store.claimReferral(secondCode.referralCode, 'cust_bob')).toBeNull();
+
+        const qualified = await store.qualifyReferral('cust_bob', 'stl_first', 500);
+        expect(qualified?.status).toBe('qualified');
+        expect(qualified?.qualifyingSettlementId).toBe('stl_first');
+        expect(qualified?.rewardCents).toBe(500);
+
+        const qualifiedRetry = await store.qualifyReferral('cust_bob', 'stl_first', 500);
+        expect(qualifiedRetry?.id).toBe(first.id);
+        expect(qualifiedRetry?.qualifyingSettlementId).toBe('stl_first');
+
+        expect(await store.qualifyReferral('cust_bob', 'stl_second', 500)).toBeNull();
+
+        const aliceReferrals = await store.listReferralsByReferrer('cust_alice');
+        expect(aliceReferrals).toHaveLength(2);
+        expect(new Set(aliceReferrals.map((r) => r.id))).toEqual(
+          new Set([first.id, secondCode.id])
+        );
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: persists workspace-scoped MCP stashes and MCP loop state`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getMcpStash('stash_missing', 'ws_1')).toBeNull();
+        expect(await store.getMcpLoopState('sess_missing')).toBeNull();
+
+        const payload = JSON.stringify({ rows: [1, 2, 3], note: 'café' });
+        const expectedBytes = new TextEncoder().encode(payload).byteLength;
+        const stash: McpStashRecord = await store.saveMcpStash({
+          stashId: 'stash_1',
+          workspaceId: 'ws_1',
+          actorId: 'usr_1',
+          sessionId: 'mcp_sess_1',
+          toolName: 'whatsapp.list_beneficiaries',
+          payloadText: payload,
+          expiresAt: '2026-12-26T00:00:00.000Z',
+          createdAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(stash.contentType).toBe('application/json');
+        expect(stash.totalBytes).toBe(expectedBytes);
+        expect(await store.getMcpStash('stash_1', 'ws_1')).toEqual(stash);
+        expect(await store.getMcpStash('stash_1', 'ws_other')).toBeNull();
+
+        const updatedStash = await store.saveMcpStash({
+          stashId: 'stash_1',
+          workspaceId: 'ws_1',
+          actorId: 'usr_1',
+          toolName: 'whatsapp.list_beneficiaries',
+          contentType: 'text/plain',
+          payloadText: 'updated',
+          expiresAt: '2026-12-27T00:00:00.000Z',
+          createdAt: '2099-01-01T00:00:00.000Z',
+        });
+        expect(updatedStash.createdAt).toBe('2026-12-25T10:00:00.000Z');
+        expect(updatedStash.contentType).toBe('text/plain');
+        expect(updatedStash.totalBytes).toBe(7);
+
+        const loop1: McpLoopStateRecord = await store.upsertMcpLoopState({
+          sessionKey: 'ws_1:sess_1',
+          lastFingerprint: 'fp_aaa',
+          consecutiveCount: 1,
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(loop1.lastOk).toBe(true);
+        expect(await store.getMcpLoopState('ws_1:sess_1')).toEqual(loop1);
+
+        const loop2 = await store.upsertMcpLoopState({
+          sessionKey: 'ws_1:sess_1',
+          lastFingerprint: 'fp_aaa',
+          consecutiveCount: 3,
+          lastOk: false,
+          updatedAt: '2026-12-25T10:01:00.000Z',
+        });
+        expect(loop2.consecutiveCount).toBe(3);
+        expect(loop2.lastOk).toBe(false);
+
+        const loop3 = await store.upsertMcpLoopState({
+          sessionKey: 'ws_1:sess_1',
+          lastFingerprint: 'fp_bbb',
+          consecutiveCount: 1,
+          updatedAt: '2026-12-25T10:02:00.000Z',
+        });
+        expect(loop3.lastFingerprint).toBe('fp_bbb');
+        expect(loop3.lastOk).toBe(false);
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: manages session delegations with corridor arrays, spend tracking, and status updates`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getSessionDelegation('del_missing')).toBeNull();
+        expect(await store.listSessionDelegations('cust_ana')).toEqual([]);
+        expect(
+          await store.updateSessionDelegation('del_missing', { status: 'revoked' })
+        ).toBeNull();
+
+        const d1: SessionDelegationRecord = await store.saveSessionDelegation({
+          id: 'del_1',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          delegateLabel: 'WhatsApp Assistant Auto-Topup',
+          delegatePublicKey: 'GDELEGATEKEY111111111111111111111111111111111111111111111',
+          scopeKind: 'topup',
+          maxPerTxCents: 2500,
+          maxDailyCents: 10000,
+          allowedCorridors: ['US-MX', 'US-CO'],
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(d1.status).toBe('staged');
+        expect(d1.spentTodayCents).toBe(0);
+        expect(d1.allowedCorridors).toEqual(['US-MX', 'US-CO']);
+        expect(await store.getSessionDelegation('del_1')).toEqual(d1);
+
+        const d2 = await store.saveSessionDelegation({
+          id: 'del_2',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          delegateLabel: 'Remittance Cap',
+          delegatePublicKey: 'GDELEGATEKEY222222222222222222222222222222222222222222222',
+          scopeKind: 'all_bounded',
+          maxPerTxCents: 5000,
+          maxDailyCents: 20000,
+          status: 'active',
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          createdAt: '2026-12-25T11:00:00.000Z',
+          updatedAt: '2026-12-25T11:00:00.000Z',
+        });
+
+        await store.saveSessionDelegation({
+          id: 'del_other',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_bravo',
+          delegateLabel: 'Other',
+          delegatePublicKey: 'GDELEGATEKEY333333333333333333333333333333333333333333333',
+          scopeKind: 'fx_convert',
+          maxPerTxCents: 1000,
+          maxDailyCents: 5000,
+          expiresAt: '2026-12-31T00:00:00.000Z',
+        });
+
+        const updated = await store.updateSessionDelegation('del_1', {
+          status: 'active',
+          contextRuleId: 7,
+          spentTodayCents: 1500,
+          spentDayIso: '2026-12-25',
+          allowedCorridors: ['US-MX'],
+          updatedAt: '2026-12-25T12:00:00.000Z',
+        });
+        expect(updated?.status).toBe('active');
+        expect(updated?.contextRuleId).toBe(7);
+        expect(updated?.spentTodayCents).toBe(1500);
+        expect(updated?.spentDayIso).toBe('2026-12-25');
+        expect(updated?.allowedCorridors).toEqual(['US-MX']);
+
+        expect((await store.listSessionDelegations('cust_ana')).map((d) => d.id)).toEqual([
+          d2.id,
+          d1.id,
+        ]);
+        expect((await store.listSessionDelegations('cust_bravo')).map((d) => d.id)).toEqual([
+          'del_other',
+        ]);
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: appends WhatsApp turn history and returns the last N turns ordered oldest to newest`, async () => {
+      const store = await create();
+      try {
+        expect(await store.listWhatsAppTurnHistory('ws_1', 'thread_1')).toEqual([]);
+
+        const t1: WhatsAppTurnRecord = await store.appendWhatsAppTurn({
+          id: 'wht_1',
+          workspaceId: 'ws_1',
+          channelThreadId: 'thread_1',
+          role: 'user',
+          content: 'Hola, quiero enviar $100 a Mexico',
+          metadata: { waMessageId: 'wamid_1' },
+          createdAt: '2026-12-25T10:00:00.000Z',
+        });
+        const t2 = await store.appendWhatsAppTurn({
+          id: 'wht_2',
+          workspaceId: 'ws_1',
+          channelThreadId: 'thread_1',
+          role: 'assistant',
+          content: 'Con gusto. Tipo de cambio: 20.15 MXN/USD.',
+          createdAt: '2026-12-25T10:00:01.000Z',
+        });
+        const t3 = await store.appendWhatsAppTurn({
+          id: 'wht_z_same_ts',
+          workspaceId: 'ws_1',
+          channelThreadId: 'thread_1',
+          role: 'user',
+          content: 'A mi mama Maria',
+          createdAt: '2026-12-25T10:00:02.000Z',
+        });
+        const t4 = await store.appendWhatsAppTurn({
+          id: 'wht_a_same_ts',
+          workspaceId: 'ws_1',
+          channelThreadId: 'thread_1',
+          role: 'assistant',
+          content: 'Listo, confirma en este enlace.',
+          createdAt: '2026-12-25T10:00:02.000Z',
+        });
+
+        await store.appendWhatsAppTurn({
+          workspaceId: 'ws_1',
+          channelThreadId: 'thread_other',
+          role: 'user',
+          content: 'Different thread',
+          createdAt: '2026-12-25T10:00:03.000Z',
+        });
+        await store.appendWhatsAppTurn({
+          workspaceId: 'ws_other',
+          channelThreadId: 'thread_1',
+          role: 'user',
+          content: 'Different workspace',
+          createdAt: '2026-12-25T10:00:03.000Z',
+        });
+
+        expect(t1.metadata).toEqual({ waMessageId: 'wamid_1' });
+        expect((await store.listWhatsAppTurnHistory('ws_1', 'thread_1')).map((t) => t.id)).toEqual([
+          t1.id,
+          t2.id,
+          t3.id,
+          t4.id,
+        ]);
+        expect(
+          (await store.listWhatsAppTurnHistory('ws_1', 'thread_1', 2)).map((t) => t.id)
+        ).toEqual([t3.id, t4.id]);
+        expect(await store.listWhatsAppTurnHistory('ws_1', 'thread_1', 0)).toEqual([]);
+      } finally {
+        store.close?.();
+      }
+    });
   }
 
   test('0003_didit_compliance.sql migration applies cleanly to SQLite', async () => {
@@ -1967,6 +2636,195 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
       expect((await d1Store.getCustomerWallet('cust_legacy'))?.locale).toBe('ja-JP');
     } finally {
       close();
+    }
+  });
+
+  test('0006_felix_parity_and_mcp.sql applies cleanly and idempotently on top of 0001-0005 migrations', async () => {
+    const migrations = [
+      '0001_initial.sql',
+      '0002_pasillo_durable_state.sql',
+      '0003_didit_compliance.sql',
+      '0004_inbound_deposits.sql',
+      '0005_stellar_native_features.sql',
+      '0006_felix_parity_and_mcp.sql',
+    ];
+    const sqlite = new Database(':memory:');
+    try {
+      const migrationSqls = await Promise.all(
+        migrations.map((file) => Bun.file(new URL(`../migrations/${file}`, import.meta.url)).text())
+      );
+      for (const sqlText of migrationSqls) {
+        sqlite.exec(sqlText);
+      }
+      sqlite.exec(migrationSqls[migrationSqls.length - 1]!);
+
+      const expectedTables: Record<string, string[]> = {
+        beneficiaries: [
+          'id',
+          'workspace_id',
+          'customer_id',
+          'full_name',
+          'country_code',
+          'city',
+          'delivery_rail',
+          'bank_code',
+          'bank_name',
+          'account_type',
+          'account_number',
+          'document_id',
+          'wallet_provider',
+          'phone_number',
+          'pickup_partner',
+          'metadata_json',
+          'last_used_at',
+          'created_at',
+          'updated_at',
+        ],
+        remittance_settlements: [
+          'settlement_id',
+          'workspace_id',
+          'customer_id',
+          'quote_id',
+          'beneficiary_id',
+          'corridor',
+          'delivery_rail',
+          'send_currency',
+          'receive_currency',
+          'send_amount_cents',
+          'fee_cents',
+          'receive_amount_cents',
+          'fx_rate',
+          'source_chain',
+          'wallet_tx_hash',
+          'idempotency_key',
+          'status',
+          'reference_code',
+          'provider_name',
+          'provider_reference',
+          'receipt_url',
+          'error_code',
+          'error_message',
+          'metadata_json',
+          'created_at',
+          'updated_at',
+        ],
+        service_orders: [
+          'id',
+          'workspace_id',
+          'customer_id',
+          'kind',
+          'country_code',
+          'provider_name',
+          'operator_or_biller_id',
+          'operator_or_biller_name',
+          'target_reference',
+          'amount_cents',
+          'currency',
+          'fee_cents',
+          'idempotency_key',
+          'approval_id',
+          'wallet_tx_hash',
+          'external_order_id',
+          'status',
+          'receipt_code',
+          'metadata_json',
+          'created_at',
+          'updated_at',
+        ],
+        referrals: [
+          'id',
+          'workspace_id',
+          'referrer_customer_id',
+          'referral_code',
+          'referred_customer_id',
+          'status',
+          'reward_cents',
+          'currency',
+          'qualifying_settlement_id',
+          'created_at',
+          'updated_at',
+        ],
+        mcp_stashes: [
+          'stash_id',
+          'workspace_id',
+          'actor_id',
+          'session_id',
+          'tool_name',
+          'content_type',
+          'total_bytes',
+          'payload_text',
+          'expires_at',
+          'created_at',
+        ],
+        mcp_loop_state: [
+          'session_key',
+          'last_fingerprint',
+          'consecutive_count',
+          'last_ok',
+          'updated_at',
+        ],
+        session_delegations: [
+          'id',
+          'workspace_id',
+          'customer_id',
+          'delegate_label',
+          'delegate_public_key',
+          'scope_kind',
+          'max_per_tx_cents',
+          'max_daily_cents',
+          'spent_today_cents',
+          'spent_day_iso',
+          'allowed_corridors_json',
+          'context_rule_id',
+          'status',
+          'expires_at',
+          'created_at',
+          'updated_at',
+        ],
+        whatsapp_turn_history: [
+          'id',
+          'workspace_id',
+          'channel_thread_id',
+          'role',
+          'content',
+          'metadata_json',
+          'created_at',
+        ],
+      };
+
+      for (const [tableName, expectedCols] of Object.entries(expectedTables)) {
+        const cols = (
+          sqlite.query(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>
+        ).map((c) => c.name);
+        expect(cols).toEqual(expectedCols);
+      }
+
+      const expectedNamedIndexes: Record<string, string[]> = {
+        beneficiaries: [
+          'idx_beneficiaries_customer_last_used',
+          'idx_beneficiaries_workspace_customer',
+        ],
+        remittance_settlements: [
+          'idx_remittance_settlements_customer_created',
+          'idx_remittance_settlements_status',
+        ],
+        service_orders: ['idx_service_orders_customer_kind_created'],
+        referrals: ['idx_referrals_referrer', 'idx_referrals_referred'],
+        mcp_stashes: ['idx_mcp_stashes_workspace_created'],
+        session_delegations: ['idx_session_delegations_customer_status'],
+        whatsapp_turn_history: ['idx_whatsapp_turn_history_ws_thread_created'],
+      };
+
+      for (const [tableName, requiredIndexes] of Object.entries(expectedNamedIndexes)) {
+        const idxNames = (
+          sqlite.query(`PRAGMA index_list(${tableName})`).all() as Array<{ name: string }>
+        ).map((idx) => idx.name);
+        for (const required of requiredIndexes) {
+          expect(idxNames).toContain(required);
+        }
+      }
+    } finally {
+      sqlite.close();
     }
   });
 });

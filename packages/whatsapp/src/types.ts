@@ -1,4 +1,4 @@
-import type { WhatsAppListMenuSpec } from './catalog';
+import type { PasilloFlowKey, WhatsAppListMenuSpec, WhatsAppTemplatePayload } from './catalog';
 import type { WhatsAppDeliveryErrorClassification } from './delivery-errors';
 
 export type ChannelType = 'whatsapp';
@@ -46,6 +46,29 @@ export interface WhatsAppAudioConfig {
   readonly elevenLabsVoiceId?: string;
   readonly workersAi?: WorkersAiRunner;
   readonly fetchImpl?: typeof fetch;
+}
+
+export interface WhatsAppVisionConfig {
+  readonly googleApiKey?: string;
+  readonly googleVisionModel?: string;
+  readonly openaiApiKey?: string;
+  readonly openaiVisionModel?: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface PasilloFlowIdsConfig {
+  readonly sendMoney?: string;
+  readonly fxConvert?: string;
+  readonly mode?: 'draft' | 'published';
+}
+
+export interface WhatsAppFlowLaunchSpec {
+  readonly flowKey: PasilloFlowKey;
+  readonly flowId: string;
+  readonly flowToken: string;
+  readonly locale?: string;
+  readonly mode?: 'draft' | 'published';
+  readonly initialScreenData?: Readonly<Record<string, unknown>>;
 }
 
 export interface InboundChannelMessage {
@@ -99,6 +122,11 @@ export interface OutboundChannelReply {
   readonly card?: ChannelCard;
   readonly cards?: readonly ChannelCard[];
   readonly listMenu?: WhatsAppListMenuSpec;
+  readonly imageUrl?: string;
+  readonly imageMediaId?: string;
+  readonly imageCaption?: string;
+  readonly flowLaunch?: WhatsAppFlowLaunchSpec;
+  readonly templatePayload?: WhatsAppTemplatePayload;
   readonly followUpTexts?: readonly string[];
   readonly receiveReactionEmoji?: string;
   readonly outcomeReaction?: ChannelReactionOutcome;

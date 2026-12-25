@@ -14,7 +14,17 @@ export type WalletApprovalSessionKind =
   | 'guardian_update'
   | 'yield_deposit'
   | 'yield_withdraw'
-  | 'anchor_cashout';
+  | 'anchor_cashout'
+  | 'topup'
+  | 'bill_pay'
+  | 'session_delegation'
+  | 'payment_request';
+export type BeneficiaryDeliveryRail = 'bank_deposit' | 'mobile_wallet' | 'cash_pickup';
+export type ServiceOrderKind = 'topup' | 'bill_pay';
+export type ReferralStatus = 'issued' | 'claimed' | 'qualified' | 'rewarded';
+export type SessionDelegationScopeKind = 'topup' | 'remittance' | 'fx_convert' | 'all_bounded';
+export type SessionDelegationStatus = 'staged' | 'active' | 'revoked' | 'expired';
+export type WhatsAppTurnRole = 'user' | 'assistant';
 export type FxRateAlertStatus = 'active' | 'triggered' | 'paused' | 'cancelled';
 export type FxRateAlertDirection = 'above' | 'below';
 export type InboundDepositNetwork =
@@ -396,6 +406,205 @@ export const fxRateAlerts = sqliteTable(
   ]
 );
 
+export const beneficiaries = sqliteTable(
+  'beneficiaries',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    customerId: text('customer_id').notNull(),
+    fullName: text('full_name').notNull(),
+    countryCode: text('country_code').notNull(),
+    city: text('city'),
+    deliveryRail: text('delivery_rail')
+      .$type<BeneficiaryDeliveryRail>()
+      .notNull()
+      .default('bank_deposit'),
+    bankCode: text('bank_code'),
+    bankName: text('bank_name'),
+    accountType: text('account_type'),
+    accountNumber: text('account_number'),
+    documentId: text('document_id'),
+    walletProvider: text('wallet_provider'),
+    phoneNumber: text('phone_number'),
+    pickupPartner: text('pickup_partner'),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    lastUsedAt: text('last_used_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_beneficiaries_customer_last_used').on(table.customerId, table.lastUsedAt),
+    index('idx_beneficiaries_workspace_customer').on(table.workspaceId, table.customerId),
+  ]
+);
+
+export const remittanceSettlements = sqliteTable(
+  'remittance_settlements',
+  {
+    settlementId: text('settlement_id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    customerId: text('customer_id').notNull(),
+    quoteId: text('quote_id').notNull(),
+    beneficiaryId: text('beneficiary_id'),
+    corridor: text('corridor').notNull(),
+    deliveryRail: text('delivery_rail')
+      .$type<BeneficiaryDeliveryRail>()
+      .notNull()
+      .default('bank_deposit'),
+    sendCurrency: text('send_currency').notNull(),
+    receiveCurrency: text('receive_currency').notNull(),
+    sendAmountCents: integer('send_amount_cents').notNull(),
+    feeCents: integer('fee_cents').notNull(),
+    receiveAmountCents: integer('receive_amount_cents').notNull(),
+    fxRate: text('fx_rate').notNull().default('1.000000'),
+    sourceChain: text('source_chain').notNull().default('XLM'),
+    walletTxHash: text('wallet_tx_hash'),
+    idempotencyKey: text('idempotency_key').notNull(),
+    status: text('status').notNull().default('quoted'),
+    referenceCode: text('reference_code').notNull(),
+    providerName: text('provider_name'),
+    providerReference: text('provider_reference'),
+    receiptUrl: text('receipt_url'),
+    errorCode: text('error_code'),
+    errorMessage: text('error_message'),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_remittance_settlements_idempotency_key').on(table.idempotencyKey),
+    uniqueIndex('idx_remittance_settlements_reference_code').on(table.referenceCode),
+    index('idx_remittance_settlements_customer_created').on(table.customerId, table.createdAt),
+    index('idx_remittance_settlements_status').on(table.status),
+  ]
+);
+
+export const serviceOrders = sqliteTable(
+  'service_orders',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    customerId: text('customer_id').notNull(),
+    kind: text('kind').$type<ServiceOrderKind>().notNull(),
+    countryCode: text('country_code').notNull(),
+    providerName: text('provider_name').notNull(),
+    operatorOrBillerId: text('operator_or_biller_id').notNull(),
+    operatorOrBillerName: text('operator_or_biller_name').notNull(),
+    targetReference: text('target_reference').notNull(),
+    amountCents: integer('amount_cents').notNull(),
+    currency: text('currency').notNull().default('USD'),
+    feeCents: integer('fee_cents').notNull().default(0),
+    idempotencyKey: text('idempotency_key').notNull(),
+    approvalId: text('approval_id'),
+    walletTxHash: text('wallet_tx_hash'),
+    externalOrderId: text('external_order_id'),
+    status: text('status').notNull().default('staged'),
+    receiptCode: text('receipt_code').notNull(),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_service_orders_idempotency_key').on(table.idempotencyKey),
+    uniqueIndex('idx_service_orders_receipt_code').on(table.receiptCode),
+    index('idx_service_orders_customer_kind_created').on(
+      table.customerId,
+      table.kind,
+      table.createdAt
+    ),
+  ]
+);
+
+export const referrals = sqliteTable(
+  'referrals',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    referrerCustomerId: text('referrer_customer_id').notNull(),
+    referralCode: text('referral_code').notNull(),
+    referredCustomerId: text('referred_customer_id'),
+    status: text('status').$type<ReferralStatus>().notNull().default('issued'),
+    rewardCents: integer('reward_cents').notNull().default(0),
+    currency: text('currency').notNull().default('USD'),
+    qualifyingSettlementId: text('qualifying_settlement_id'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_referrals_code').on(table.referralCode),
+    index('idx_referrals_referrer').on(table.referrerCustomerId),
+    index('idx_referrals_referred').on(table.referredCustomerId),
+  ]
+);
+
+export const mcpStashes = sqliteTable(
+  'mcp_stashes',
+  {
+    stashId: text('stash_id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    actorId: text('actor_id').notNull(),
+    sessionId: text('session_id'),
+    toolName: text('tool_name').notNull(),
+    contentType: text('content_type').notNull().default('application/json'),
+    totalBytes: integer('total_bytes').notNull(),
+    payloadText: text('payload_text').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [index('idx_mcp_stashes_workspace_created').on(table.workspaceId, table.createdAt)]
+);
+
+export const mcpLoopState = sqliteTable('mcp_loop_state', {
+  sessionKey: text('session_key').primaryKey(),
+  lastFingerprint: text('last_fingerprint').notNull(),
+  consecutiveCount: integer('consecutive_count').notNull().default(0),
+  lastOk: integer('last_ok', { mode: 'boolean' }).notNull().default(true),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const sessionDelegations = sqliteTable(
+  'session_delegations',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    customerId: text('customer_id').notNull(),
+    delegateLabel: text('delegate_label').notNull(),
+    delegatePublicKey: text('delegate_public_key').notNull(),
+    scopeKind: text('scope_kind').$type<SessionDelegationScopeKind>().notNull(),
+    maxPerTxCents: integer('max_per_tx_cents').notNull(),
+    maxDailyCents: integer('max_daily_cents').notNull(),
+    spentTodayCents: integer('spent_today_cents').notNull().default(0),
+    spentDayIso: text('spent_day_iso'),
+    allowedCorridorsJson: text('allowed_corridors_json').notNull().default('[]'),
+    contextRuleId: integer('context_rule_id'),
+    status: text('status').$type<SessionDelegationStatus>().notNull().default('staged'),
+    expiresAt: text('expires_at').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_session_delegations_customer_status').on(table.customerId, table.status)]
+);
+
+export const whatsappTurnHistory = sqliteTable(
+  'whatsapp_turn_history',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    channelThreadId: text('channel_thread_id').notNull(),
+    role: text('role').$type<WhatsAppTurnRole>().notNull(),
+    content: text('content').notNull(),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_whatsapp_turn_history_ws_thread_created').on(
+      table.workspaceId,
+      table.channelThreadId,
+      table.createdAt
+    ),
+  ]
+);
+
 export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -675,6 +884,147 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     updated_at TEXT NOT NULL
   );`,
   `CREATE INDEX IF NOT EXISTS idx_fx_rate_alerts_status_pair ON fx_rate_alerts (status, base_currency, quote_currency);`,
+  `CREATE TABLE IF NOT EXISTS beneficiaries (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    full_name TEXT NOT NULL,
+    country_code TEXT NOT NULL,
+    city TEXT,
+    delivery_rail TEXT NOT NULL DEFAULT 'bank_deposit',
+    bank_code TEXT,
+    bank_name TEXT,
+    account_type TEXT,
+    account_number TEXT,
+    document_id TEXT,
+    wallet_provider TEXT,
+    phone_number TEXT,
+    pickup_partner TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    last_used_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_beneficiaries_customer_last_used ON beneficiaries (customer_id, last_used_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_beneficiaries_workspace_customer ON beneficiaries (workspace_id, customer_id);`,
+  `CREATE TABLE IF NOT EXISTS remittance_settlements (
+    settlement_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    quote_id TEXT NOT NULL,
+    beneficiary_id TEXT,
+    corridor TEXT NOT NULL,
+    delivery_rail TEXT NOT NULL DEFAULT 'bank_deposit',
+    send_currency TEXT NOT NULL,
+    receive_currency TEXT NOT NULL,
+    send_amount_cents INTEGER NOT NULL,
+    fee_cents INTEGER NOT NULL,
+    receive_amount_cents INTEGER NOT NULL,
+    fx_rate TEXT NOT NULL DEFAULT '1.000000',
+    source_chain TEXT NOT NULL DEFAULT 'XLM',
+    wallet_tx_hash TEXT,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'quoted',
+    reference_code TEXT NOT NULL UNIQUE,
+    provider_name TEXT,
+    provider_reference TEXT,
+    receipt_url TEXT,
+    error_code TEXT,
+    error_message TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_remittance_settlements_customer_created ON remittance_settlements (customer_id, created_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_remittance_settlements_status ON remittance_settlements (status);`,
+  `CREATE TABLE IF NOT EXISTS service_orders (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    country_code TEXT NOT NULL,
+    provider_name TEXT NOT NULL,
+    operator_or_biller_id TEXT NOT NULL,
+    operator_or_biller_name TEXT NOT NULL,
+    target_reference TEXT NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    fee_cents INTEGER NOT NULL DEFAULT 0,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    approval_id TEXT,
+    wallet_tx_hash TEXT,
+    external_order_id TEXT,
+    status TEXT NOT NULL DEFAULT 'staged',
+    receipt_code TEXT NOT NULL UNIQUE,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_service_orders_customer_kind_created ON service_orders (customer_id, kind, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS referrals (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    referrer_customer_id TEXT NOT NULL,
+    referral_code TEXT NOT NULL UNIQUE,
+    referred_customer_id TEXT,
+    status TEXT NOT NULL DEFAULT 'issued',
+    reward_cents INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    qualifying_settlement_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals (referrer_customer_id);`,
+  `CREATE INDEX IF NOT EXISTS idx_referrals_referred ON referrals (referred_customer_id);`,
+  `CREATE TABLE IF NOT EXISTS mcp_stashes (
+    stash_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    session_id TEXT,
+    tool_name TEXT NOT NULL,
+    content_type TEXT NOT NULL DEFAULT 'application/json',
+    total_bytes INTEGER NOT NULL,
+    payload_text TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_mcp_stashes_workspace_created ON mcp_stashes (workspace_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS mcp_loop_state (
+    session_key TEXT PRIMARY KEY,
+    last_fingerprint TEXT NOT NULL,
+    consecutive_count INTEGER NOT NULL DEFAULT 0,
+    last_ok INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE TABLE IF NOT EXISTS session_delegations (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    delegate_label TEXT NOT NULL,
+    delegate_public_key TEXT NOT NULL,
+    scope_kind TEXT NOT NULL,
+    max_per_tx_cents INTEGER NOT NULL,
+    max_daily_cents INTEGER NOT NULL,
+    spent_today_cents INTEGER NOT NULL DEFAULT 0,
+    spent_day_iso TEXT,
+    allowed_corridors_json TEXT NOT NULL DEFAULT '[]',
+    context_rule_id INTEGER,
+    status TEXT NOT NULL DEFAULT 'staged',
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_session_delegations_customer_status ON session_delegations (customer_id, status);`,
+  `CREATE TABLE IF NOT EXISTS whatsapp_turn_history (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    channel_thread_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_whatsapp_turn_history_ws_thread_created ON whatsapp_turn_history (workspace_id, channel_thread_id, created_at);`,
 ];
 
 export const SCHEMA_MIGRATION_ALTER_STATEMENTS: readonly string[] = [

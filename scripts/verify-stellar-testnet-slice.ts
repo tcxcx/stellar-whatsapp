@@ -468,7 +468,6 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
     passkeyCredentialId: credentialId,
     stellarAccount: { ...stellarReg.account, deployed: true },
     arcAccount: arcReg.account,
-    createdAt: new Date().toISOString(),
   };
 
   await submitClassicTx(horizon, deployerKeypair, [
@@ -982,10 +981,6 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
 
   const diditSecret = 'live-slice-didit-secret-32-chars!!';
   const rampApp = createRampApp({
-    mockCircleMint: true,
-    mockBank: true,
-    mockDidit: true,
-    mockStableFx: true,
     diditWebhookSecret: diditSecret,
   });
   const qRes = await rampApp.request('/v1/ramp/quote', {

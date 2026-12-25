@@ -9,6 +9,7 @@ import {
   HARNESS_SIGNATURE_HEADER,
   type HarnessScope,
   verifyHmacPayload,
+  verifyMcpBearerToken,
 } from '@stellar-whatsapp/harness';
 import {
   type PersonalWalletMemoryStore,
@@ -20,7 +21,15 @@ import type { StellarRavenKnowledgeProvider } from '@stellar-whatsapp/stellar-ra
 import type { StellarNetwork } from '@stellar-whatsapp/wallet-stellar';
 import { Hono } from 'hono';
 import { defineHandler } from 'hono/handler';
-import { type CatalogAudioTranscriber, type CatalogHttpBackend, KNOWN_TOOLSETS } from './catalog';
+import {
+  type CatalogAudioTranscriber,
+  type CatalogHttpBackend,
+  type CatalogMediaDocumentParser,
+  type CatalogProviderConfig,
+  type CatalogServiceFetcher,
+  KNOWN_TOOLSETS,
+  type KnownToolset,
+} from './catalog';
 import type { BatchToolCallRequest, WorkerLoaderBinding } from './sandbox';
 import {
   createCodeModeMcpServer,
@@ -40,6 +49,8 @@ export interface McpAppEnv {
 
 export interface McpAppOptions {
   readonly store?: HarnessStore;
+  readonly authSecret?: string;
+  readonly requireAuth?: boolean;
   readonly hmacSecret?: string;
   readonly requireHmacOnInternal?: boolean;
   readonly defaultWorkspaceId?: string;
@@ -48,7 +59,12 @@ export interface McpAppOptions {
   readonly personalWalletStore?: PersonalWalletMemoryStore;
   readonly rustMemoryClient?: RustMemoryClient;
   readonly httpBackend?: CatalogHttpBackend;
+  readonly rampService?: CatalogServiceFetcher;
+  readonly fxService?: CatalogServiceFetcher;
+  readonly approvalService?: CatalogServiceFetcher;
   readonly transcribeAudio?: CatalogAudioTranscriber;
+  readonly parseMediaDocument?: CatalogMediaDocumentParser;
+  readonly providers?: CatalogProviderConfig;
   readonly workerLoader?: WorkerLoaderBinding;
   readonly onBackendCall?: (toolName: string) => void;
   readonly sandboxTimeoutMs?: number;
@@ -68,6 +84,8 @@ export interface McpAppOptions {
   };
 }
 
+export type CreateMcpAppOptions = McpAppOptions;
+
 function parseReadOnlyFlag(raw: string | undefined): boolean {
   if (!raw) return false;
   const normalized = raw.trim().toLowerCase();
@@ -78,9 +96,37 @@ function parseScopeHeader(raw: string | undefined): HarnessScope {
   return raw?.trim().toLowerCase() === 'personal' ? 'personal' : 'workspace';
 }
 
-export function createMcpApp(options: McpAppOptions = {}) {
+function settlementProgressPercent(status: string): number {
+  switch (status.toLowerCase()) {
+    case 'quoted':
+      return 15;
+    case 'awaiting_approval':
+    case 'staged':
+      return 30;
+    case 'wallet_submitted':
+      return 55;
+    case 'fx_converted':
+      return 70;
+    case 'circle_mint_redeemed':
+      return 85;
+    case 'bank_payout_pending':
+    case 'processing':
+      return 90;
+    case 'paid':
+    case 'confirmed':
+    case 'completed':
+      return 100;
+    default:
+      return 50;
+  }
+}
+
+export function createMcpApp(options: CreateMcpAppOptions = {}) {
   const store = options.store ?? createMemoryHarnessStore();
   let demoSeeded = Boolean(options.store);
+  const resolvedAuthSecret = options.authSecret?.trim() || undefined;
+  const resolvedHmacSecret = options.hmacSecret?.trim() || resolvedAuthSecret;
+  const authRequired = options.requireAuth === true || Boolean(resolvedAuthSecret);
 
   async function ensureStoreReady(): Promise<void> {
     if (!demoSeeded) {
@@ -95,7 +141,12 @@ export function createMcpApp(options: McpAppOptions = {}) {
     personalWalletStore: options.personalWalletStore,
     rustMemoryClient: options.rustMemoryClient,
     httpBackend: options.httpBackend,
+    rampService: options.rampService,
+    fxService: options.fxService,
+    approvalService: options.approvalService,
     transcribeAudio: options.transcribeAudio,
+    parseMediaDocument: options.parseMediaDocument,
+    providers: options.providers,
     workerLoader: options.workerLoader,
     onBackendCall: options.onBackendCall,
     sandboxTimeoutMs: options.sandboxTimeoutMs,
@@ -131,6 +182,136 @@ export function createMcpApp(options: McpAppOptions = {}) {
     };
   }
 
+  async function authenticateMcpCaller(input: {
+    readonly reqUrl: string;
+    readonly headers: Headers;
+    readonly rawBody: string;
+    readonly queryReadOnly: boolean;
+    readonly queryToolsets?: readonly KnownToolset[];
+    readonly env?: McpAppEnv;
+  }): Promise<
+    | { readonly ok: true; readonly caller: McpCallerScope; readonly traceparent: string }
+    | {
+        readonly ok: false;
+        readonly status: 401 | 403;
+        readonly reason: string;
+        readonly wwwAuthenticate?: string;
+      }
+  > {
+    const origin = new URL(input.reqUrl).origin;
+    const wwwAuthenticate = `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
+    const trace = extractOrCreateTraceContext(input.headers);
+    const sessionId =
+      input.headers.get('mcp-session-id') ?? input.headers.get('x-session-id') ?? undefined;
+    const channel = input.headers.get('x-channel') ?? 'mcp';
+    const stellarOverrides = resolveCallerStellarOverrides(input.env);
+
+    const authHeader = input.headers.get('authorization') ?? undefined;
+    const hmacHeader = input.headers.get(HARNESS_SIGNATURE_HEADER) ?? undefined;
+
+    if (authRequired) {
+      if (authHeader && resolvedAuthSecret) {
+        const bearer = await verifyMcpBearerToken(authHeader, resolvedAuthSecret);
+        if (bearer.ok) {
+          const claims = bearer.claims;
+          const readOnly = claims.readOnly || input.queryReadOnly;
+          let toolsets: readonly KnownToolset[] | undefined = claims.toolsets;
+          if (input.queryToolsets && input.queryToolsets.length > 0) {
+            if (claims.toolsets && claims.toolsets.length > 0) {
+              const claimSet = new Set<KnownToolset>(claims.toolsets);
+              const intersected = input.queryToolsets.filter((t) => claimSet.has(t));
+              if (intersected.length === 0) {
+                return {
+                  ok: false,
+                  status: 403,
+                  reason: 'Requested toolsets are outside bearer token scope.',
+                };
+              }
+              toolsets = intersected;
+            } else {
+              toolsets = input.queryToolsets;
+            }
+          }
+          return {
+            ok: true,
+            traceparent: trace.traceparent,
+            caller: {
+              workspaceId: claims.workspaceId,
+              actorId: claims.sub,
+              scope: claims.scope,
+              readOnly,
+              toolsets,
+              sessionId,
+              traceId: trace.traceId,
+              channel,
+              ...stellarOverrides,
+            },
+          };
+        }
+        return {
+          ok: false,
+          status: 401,
+          reason: `Bearer authentication failed (${bearer.reason}).`,
+          wwwAuthenticate,
+        };
+      }
+
+      if (hmacHeader && resolvedHmacSecret) {
+        const verified = await verifyHmacPayload(input.rawBody, hmacHeader, resolvedHmacSecret);
+        if (verified.ok) {
+          return {
+            ok: true,
+            traceparent: trace.traceparent,
+            caller: {
+              workspaceId:
+                input.headers.get('x-workspace-id') ??
+                options.defaultWorkspaceId ??
+                DEMO_WORKSPACE_ID,
+              actorId: input.headers.get('x-actor-id') ?? options.defaultActorId ?? DEMO_USER_ID,
+              scope: parseScopeHeader(input.headers.get('x-harness-scope') ?? undefined),
+              readOnly: input.queryReadOnly,
+              toolsets: input.queryToolsets,
+              sessionId,
+              traceId: trace.traceId,
+              channel,
+              ...stellarOverrides,
+            },
+          };
+        }
+        return {
+          ok: false,
+          status: 401,
+          reason: `HMAC signature verification failed (${verified.reason}).`,
+          wwwAuthenticate,
+        };
+      }
+
+      return {
+        ok: false,
+        status: 401,
+        reason: 'Missing or invalid MCP Bearer token or internal HMAC signature.',
+        wwwAuthenticate,
+      };
+    }
+
+    return {
+      ok: true,
+      traceparent: trace.traceparent,
+      caller: {
+        workspaceId:
+          input.headers.get('x-workspace-id') ?? options.defaultWorkspaceId ?? DEMO_WORKSPACE_ID,
+        actorId: input.headers.get('x-actor-id') ?? options.defaultActorId ?? DEMO_USER_ID,
+        scope: parseScopeHeader(input.headers.get('x-harness-scope') ?? undefined),
+        readOnly: input.queryReadOnly,
+        toolsets: input.queryToolsets,
+        sessionId,
+        traceId: trace.traceId,
+        channel,
+        ...stellarOverrides,
+      },
+    };
+  }
+
   app.get(
     '/health',
     defineHandler(() => ({
@@ -153,6 +334,151 @@ export function createMcpApp(options: McpAppOptions = {}) {
     });
   });
 
+  app.get('/mcp', async (c) => {
+    await ensureStoreReady();
+
+    const accept = c.req.header('accept') ?? '';
+    const streamParam = parseReadOnlyFlag(c.req.query('stream'));
+    if (!accept.includes('text/event-stream') && !streamParam) {
+      return c.json(
+        {
+          error: 'Streamable HTTP SSE requires Accept: text/event-stream or ?stream=true.',
+        },
+        406
+      );
+    }
+
+    const parsedToolsets = parseToolsetsParam(c.req.query('toolsets'));
+    if (!parsedToolsets.ok) {
+      return c.json(
+        {
+          error: 'Unknown toolset(s) in query parameter.',
+          unknownToolsets: parsedToolsets.unknownToolsets,
+          allowedToolsets: parsedToolsets.allowedToolsets,
+        },
+        400
+      );
+    }
+
+    const auth = await authenticateMcpCaller({
+      reqUrl: c.req.url,
+      headers: c.req.raw.headers,
+      rawBody: '',
+      queryReadOnly: parseReadOnlyFlag(c.req.query('read_only')),
+      queryToolsets: parsedToolsets.toolsets,
+      env: c.env,
+    });
+    if (!auth.ok) {
+      if (auth.wwwAuthenticate) {
+        c.header('WWW-Authenticate', auth.wwwAuthenticate);
+      }
+      return c.json({ error: auth.reason }, auth.status);
+    }
+
+    const { caller, traceparent } = auth;
+    const [settlements, fxConversions, inboundDeposits, triggeredAlerts] = await Promise.all([
+      store.listRemittanceSettlements(caller.actorId, 20),
+      store.listFxConversions(20),
+      store.listInboundDeposits(caller.actorId, 10),
+      store.listFxRateAlerts({ customerId: caller.actorId, status: 'triggered' }),
+    ]);
+
+    const notifications: Array<Record<string, unknown>> = [];
+
+    for (const s of settlements) {
+      if (s.workspaceId !== caller.workspaceId) continue;
+      if (s.status === 'paid' || s.status === 'failed') continue;
+      notifications.push({
+        jsonrpc: '2.0',
+        method: 'notifications/progress',
+        params: {
+          progressToken: s.settlementId,
+          progress: settlementProgressPercent(s.status),
+          total: 100,
+          message: `Remittance ${s.referenceCode} (${s.corridor}) status: ${s.status}`,
+        },
+      });
+    }
+
+    for (const fx of fxConversions) {
+      const p = fx.payload;
+      const fxCustomer = typeof p['customerId'] === 'string' ? p['customerId'] : undefined;
+      const fxWorkspace = typeof p['workspaceId'] === 'string' ? p['workspaceId'] : undefined;
+      if (fxCustomer && fxCustomer !== caller.actorId) continue;
+      if (fxWorkspace && fxWorkspace !== caller.workspaceId) continue;
+      const status = typeof p['status'] === 'string' ? p['status'] : 'processing';
+      if (status === 'completed' || status === 'settled' || status === 'failed') continue;
+      notifications.push({
+        jsonrpc: '2.0',
+        method: 'notifications/progress',
+        params: {
+          progressToken: fx.conversionId,
+          progress: settlementProgressPercent(status),
+          total: 100,
+          message: `FX conversion ${fx.conversionId} status: ${status}`,
+        },
+      });
+    }
+
+    for (const deposit of inboundDeposits) {
+      if (deposit.workspaceId !== caller.workspaceId) continue;
+      notifications.push({
+        jsonrpc: '2.0',
+        method: 'notifications/resources/updated',
+        params: {
+          uri: 'pasillo://wallet/balance',
+          depositId: deposit.id,
+          currency: deposit.currency,
+          amountDisplayCents: deposit.amountDisplayCents,
+          txHash: deposit.txHash,
+        },
+      });
+    }
+
+    for (const alert of triggeredAlerts) {
+      if (alert.workspaceId !== caller.workspaceId) continue;
+      notifications.push({
+        jsonrpc: '2.0',
+        method: 'notifications/resources/updated',
+        params: {
+          uri: 'pasillo://corridors',
+          alertId: alert.id,
+          pair: `${alert.baseCurrency}/${alert.quoteCurrency}`,
+          direction: alert.direction,
+          targetRateMicros: alert.targetRateMicros,
+        },
+      });
+    }
+
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (notifications.length === 0) {
+          controller.enqueue(encoder.encode(': connected\n\n'));
+        } else {
+          for (let i = 0; i < notifications.length; i += 1) {
+            const payload = JSON.stringify(notifications[i]);
+            controller.enqueue(
+              encoder.encode(`id: ${i + 1}\nevent: message\ndata: ${payload}\n\n`)
+            );
+          }
+        }
+        controller.close();
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        traceparent,
+        'x-trace-id': caller.traceId ?? '',
+      },
+    });
+  });
+
   app.post('/mcp', async (c) => {
     await ensureStoreReady();
 
@@ -168,18 +494,25 @@ export function createMcpApp(options: McpAppOptions = {}) {
       );
     }
 
-    const readOnly = parseReadOnlyFlag(c.req.query('read_only'));
-    const trace = extractOrCreateTraceContext(c.req.raw.headers);
-    const workspaceId =
-      c.req.header('x-workspace-id') ?? options.defaultWorkspaceId ?? DEMO_WORKSPACE_ID;
-    const actorId = c.req.header('x-actor-id') ?? options.defaultActorId ?? DEMO_USER_ID;
-    const scope = parseScopeHeader(c.req.header('x-harness-scope'));
-    const sessionId = c.req.header('mcp-session-id') ?? c.req.header('x-session-id') ?? undefined;
-    const channel = c.req.header('x-channel') ?? 'mcp';
+    const rawBody = await c.req.text();
+    const auth = await authenticateMcpCaller({
+      reqUrl: c.req.url,
+      headers: c.req.raw.headers,
+      rawBody,
+      queryReadOnly: parseReadOnlyFlag(c.req.query('read_only')),
+      queryToolsets: parsedToolsets.toolsets,
+      env: c.env,
+    });
+    if (!auth.ok) {
+      if (auth.wwwAuthenticate) {
+        c.header('WWW-Authenticate', auth.wwwAuthenticate);
+      }
+      return c.json({ error: auth.reason }, auth.status);
+    }
 
     let body: JsonRpcRequest;
     try {
-      body = (await c.req.json()) as JsonRpcRequest;
+      body = JSON.parse(rawBody) as JsonRpcRequest;
     } catch {
       return c.json(
         {
@@ -202,32 +535,24 @@ export function createMcpApp(options: McpAppOptions = {}) {
       );
     }
 
-    const caller: McpCallerScope = {
-      workspaceId,
-      actorId,
-      scope,
-      readOnly,
-      toolsets: parsedToolsets.toolsets,
-      sessionId,
-      traceId: trace.traceId,
-      channel,
-      ...resolveCallerStellarOverrides(c.env),
-    };
+    const { caller, traceparent } = auth;
 
     const response = await runWithPostHogContext(
       {
-        distinctId: actorId,
-        sessionId,
-        traceId: trace.traceId,
-        workspaceId,
-        channel,
+        distinctId: caller.actorId,
+        sessionId: caller.sessionId,
+        traceId: caller.traceId,
+        workspaceId: caller.workspaceId,
+        channel: caller.channel,
         ...options.posthog,
       },
       () => server.handleJsonRpc(body, caller)
     );
 
-    c.header('traceparent', trace.traceparent);
-    c.header('x-trace-id', trace.traceId);
+    c.header('traceparent', traceparent);
+    if (caller.traceId) {
+      c.header('x-trace-id', caller.traceId);
+    }
     return c.json(response, 200);
   });
 
@@ -235,10 +560,10 @@ export function createMcpApp(options: McpAppOptions = {}) {
     rawBody: string,
     signatureHeader: string | undefined
   ): Promise<{ ok: true } | { ok: false; reason: string }> {
-    if (!options.requireHmacOnInternal || !options.hmacSecret) {
+    if (!options.requireHmacOnInternal || !resolvedHmacSecret) {
       return { ok: true };
     }
-    const verified = await verifyHmacPayload(rawBody, signatureHeader, options.hmacSecret);
+    const verified = await verifyHmacPayload(rawBody, signatureHeader, resolvedHmacSecret);
     if (!verified.ok) {
       return { ok: false, reason: verified.reason };
     }

@@ -1,3 +1,10 @@
+import {
+  CANONICAL_TOOL_CATALOG,
+  type CanonicalToolDescriptor,
+  isKnownToolset,
+  type KnownToolset,
+  searchCanonicalCatalog,
+} from '@stellar-whatsapp/harness';
 import { formatTemplate, getMessages, resolveLanguageCode } from '@stellar-whatsapp/i18n';
 import {
   assessStellarCounterpartyRisk,
@@ -24,260 +31,38 @@ import {
   type WalletContactAlias,
 } from './wallet-profile';
 
-export interface IntelligenceCatalogDescriptor {
-  readonly name: string;
-  readonly toolset: 'whatsapp' | 'approvals' | 'memory' | 'session';
-  readonly readOnly: boolean;
-  readonly description: string;
+export type IntelligenceCatalogDescriptor = CanonicalToolDescriptor;
+
+export const INTELLIGENCE_CATALOG_DESCRIPTORS: readonly IntelligenceCatalogDescriptor[] =
+  CANONICAL_TOOL_CATALOG;
+
+export interface SearchIntelligenceCatalogInput {
+  readonly query: string;
+  readonly toolsets?: readonly string[];
+  readonly readOnly?: boolean;
+  readonly limit?: number;
 }
 
-export const INTELLIGENCE_CATALOG_DESCRIPTORS: readonly IntelligenceCatalogDescriptor[] = [
-  {
-    name: 'whatsapp.list_threads',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description: 'List linked WhatsApp threads and identities for the workspace.',
-  },
-  {
-    name: 'whatsapp.list_items',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description: 'List workspace WhatsApp payment requests and message drafts.',
-  },
-  {
-    name: 'whatsapp.get_summary',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description: 'Aggregate workspace linked WhatsApp threads, items, and pending approvals.',
-  },
-  {
-    name: 'whatsapp.get_wallet',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'Get customer Pasillo wallet account details, Stellar smart account deposit address (C...), Arc address (0x...), explorer URLs, deployment status, and funding/receive info.',
-  },
-  {
-    name: 'whatsapp.get_balance',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'Read customer multicurrency wallet balances (USD, EUR, etc.) and account summary.',
-  },
-  {
-    name: 'whatsapp.draft_message',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description: 'Create a non-sending WhatsApp message draft item.',
-  },
-  {
-    name: 'whatsapp.stage_transfer',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Stage a remittance or Stellar payment over WhatsApp for HITL biometric approval. Args: amountCents (or amount), currency, recipientDisplayName, bankDisplayName?, destinationCity?, recipientAddress?, handle?, kind?.',
-  },
-  {
-    name: 'whatsapp.stage_fx_convert',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Stage a multicurrency FX conversion (e.g. USD to EUR/MXN) for HITL biometric approval. Args: amountCents (or amount), fromCurrency, toCurrency.',
-  },
-  {
-    name: 'whatsapp.stage_outbound',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description: 'Stage an outbound WhatsApp Cloud API message for HITL approval.',
-  },
-  {
-    name: 'wallet.screen_counterparty',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'Screen a Stellar address, handle, or recipient against personal security policy, saved handles, and Stellar Raven counterparty risk intelligence. Args: address?, handle?, counterparty?, amountCents?, currency?, memo?.',
-  },
-  {
-    name: 'wallet.explain_activity',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'Look up a Stellar transaction hash and return a localized 2-sentence plain-language explanation with zero crypto jargon. Args: txHash, accountAddress?, network?.',
-  },
-  {
-    name: 'wallet.resolve_handle',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'Resolve a Stellar SEP-2 federation handle (name*domain) or Soroban .xlm domain and flag if the destination changed from a saved contact. Args: handle, network?.',
-  },
-  {
-    name: 'wallet.discover_anchors',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'List verified Stellar SEP-24 cash-in/cash-out anchors and optionally inspect a live anchor domain stellar.toml and SEP-24 capabilities. Args: network?, domain?.',
-  },
-  {
-    name: 'wallet.list_savings_vaults',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'List pinned Stellar savings vaults (DeFindex, Blend) with estimated APY and the customer active savings positions. Args: network?.',
-  },
-  {
-    name: 'wallet.get_spending_policy',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'Read the customer on-chain spending limit policy and personal Rust memory security policy.',
-  },
-  {
-    name: 'wallet.list_guardians',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description: 'List configured social recovery guardians for the customer passkey wallet.',
-  },
-  {
-    name: 'wallet.list_payment_links',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description: 'List claimable payment links and payment requests created by the customer.',
-  },
-  {
-    name: 'wallet.list_rate_alerts',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'List FX rate alerts configured for the customer. Args: status?, baseCurrency?, quoteCurrency?.',
-  },
-  {
-    name: 'wallet.quote_stellar_fx',
-    toolset: 'whatsapp',
-    readOnly: true,
-    description:
-      'Quote a live Stellar-native DEX path payment for supported Stellar pairs (USDC, XLM, EURC). Args: sourceAsset, destinationAsset, sourceAmount (or amountCents), network?.',
-  },
-  {
-    name: 'wallet.stage_payment_link',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Stage a claimable payment link or payment request for Face ID approval. Args: kind?, amountCents (or amount), currency?, recipientName?.',
-  },
-  {
-    name: 'wallet.stage_spending_limit',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Stage an on-chain spending policy update for Face ID approval. Args: dailyLimitCents, singleTxLimitCents?, currency?.',
-  },
-  {
-    name: 'wallet.stage_guardian',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Stage adding a social recovery guardian for Face ID approval. Args: guardianLabel, guardianWaId?, signerKey, threshold?.',
-  },
-  {
-    name: 'wallet.stage_recovery_request',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Stage a timelocked passkey wallet recovery request (timelockSeconds >= 86400) for HITL approval. Args: reason, guardianApprovals?, timelockSeconds?.',
-  },
-  {
-    name: 'wallet.stage_anchor_cashout',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Stage a Stellar SEP-24 anchor cash-out session for Face ID approval. Args: anchorDomain, amountCents (or amount), currency?, destinationCity?.',
-  },
-  {
-    name: 'wallet.stage_savings_deposit',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Stage a deposit into a pinned Stellar savings vault (DeFindex or Blend) for Face ID approval. Args: vaultId, amountCents (or amount), currency?, network?.',
-  },
-  {
-    name: 'wallet.stage_savings_withdraw',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Stage a withdrawal from a pinned Stellar savings vault for Face ID approval. Args: vaultId, amountCents (or amount), currency?, network?.',
-  },
-  {
-    name: 'wallet.set_rate_alert',
-    toolset: 'whatsapp',
-    readOnly: false,
-    description:
-      'Save an FX rate alert in the store and persist a summary note in personal wallet memory. Args: baseCurrency, quoteCurrency, direction, targetRate (or targetRateMicros).',
-  },
-  {
-    name: 'approvals.list_pending',
-    toolset: 'approvals',
-    readOnly: true,
-    description: 'List pending workspace approvals.',
-  },
-  {
-    name: 'approvals.get_status',
-    toolset: 'approvals',
-    readOnly: true,
-    description: 'Check one approval record status.',
-  },
-  {
-    name: 'approvals.cancel_own',
-    toolset: 'approvals',
-    readOnly: false,
-    description: 'Cancel a pending approval you created.',
-  },
-  {
-    name: 'memory.recall',
-    toolset: 'memory',
-    readOnly: true,
-    description: 'Recall scoped memories.',
-  },
-  {
-    name: 'memory.remember',
-    toolset: 'memory',
-    readOnly: false,
-    description: 'Store scoped memory.',
-  },
-  {
-    name: 'wallet.get_preferences',
-    toolset: 'memory',
-    readOnly: true,
-    description:
-      'Read the user personal agent wallet profile (language, locale, voice/text reply mode, tone, familiar contacts/addresses, and adversary security guardrails) from Rust memory.',
-  },
-  {
-    name: 'wallet.set_preference',
-    toolset: 'memory',
-    readOnly: false,
-    description:
-      'Update personal agent wallet preferences in Rust memory with owner-correction superseding. Args: language?, locale?, responseMode?, responseStyle?, displayCurrency?, warnOnUnfamiliarAddress?, requireExplicitConfirmAboveCents?, communicationNote?, guardrailLabel?, guardrailRule?, blockTermOrAddress?, unblockTermOrAddress?, removeSlotKey?.',
-  },
-  {
-    name: 'wallet.save_contact',
-    toolset: 'memory',
-    readOnly: false,
-    description:
-      'Save or update a familiar recipient alias, address, Stellar handle, or watched/blocked counterparty in Rust memory and entity graph. Args: alias, displayName?, trust?, bankDisplayName?, destinationCity?, stellarAddress?, arcAddress?, federationHandle?, sorobanDomain?, notes?.',
-  },
-  {
-    name: 'session.context',
-    toolset: 'session',
-    readOnly: true,
-    description: 'Inspect caller context.',
-  },
-  {
-    name: 'session.self_test',
-    toolset: 'session',
-    readOnly: true,
-    description: 'Zero-side-effect check.',
-  },
-] as const;
+export function searchIntelligenceCatalog(
+  input: SearchIntelligenceCatalogInput
+): Array<IntelligenceCatalogDescriptor & { readonly score: number }> {
+  const rawToolsets = input.toolsets;
+  let validToolsets: KnownToolset[] | undefined;
+
+  if (rawToolsets && rawToolsets.length > 0) {
+    validToolsets = rawToolsets.filter((value): value is KnownToolset => isKnownToolset(value));
+    if (validToolsets.length === 0) {
+      return [];
+    }
+  }
+
+  return searchCanonicalCatalog(INTELLIGENCE_CATALOG_DESCRIPTORS, {
+    query: input.query,
+    ...(validToolsets ? { toolsets: validToolsets } : {}),
+    readOnly: input.readOnly,
+    limit: input.limit,
+  });
+}
 
 export const STELLAR_HANDLE_TOKEN_RE =
   /(?:^|[\s,(])([^\s*@,()]+\*[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.xlm)(?=$|[\s,!?);:])/iu;

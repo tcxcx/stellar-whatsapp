@@ -1,3 +1,4 @@
+import type { BeneficiaryDeliveryRail } from '@stellar-whatsapp/db';
 import {
   getMessages,
   resolveLanguageCode,
@@ -209,13 +210,391 @@ export const PASILLO_WHATSAPP_FLOWS: readonly PasilloFlowSpec[] = [
   },
 ] as const;
 
+export interface WhatsAppTemplateTextParameter {
+  readonly type: 'text';
+  readonly text: string;
+}
+
+export type WhatsAppTemplateComponent =
+  | {
+      readonly type: 'body';
+      readonly parameters: readonly WhatsAppTemplateTextParameter[];
+    }
+  | {
+      readonly type: 'button';
+      readonly sub_type: 'url' | 'copy_code';
+      readonly index: number;
+      readonly parameters: readonly WhatsAppTemplateTextParameter[];
+    };
+
+export interface WhatsAppTemplatePayload {
+  readonly messaging_product: 'whatsapp';
+  readonly recipient_type: 'individual';
+  readonly to: string;
+  readonly type: 'template';
+  readonly template: {
+    readonly name: string;
+    readonly language: { readonly code: PasilloLocale };
+    readonly components: readonly WhatsAppTemplateComponent[];
+  };
+}
+
+export interface WhatsAppFlowInteractivePayload {
+  readonly messaging_product: 'whatsapp';
+  readonly recipient_type: 'individual';
+  readonly to: string;
+  readonly type: 'interactive';
+  readonly interactive: {
+    readonly type: 'flow';
+    readonly header?: { readonly type: 'text'; readonly text: string };
+    readonly body: { readonly text: string };
+    readonly footer?: { readonly text: string };
+    readonly action: {
+      readonly name: 'flow';
+      readonly parameters: {
+        readonly flow_message_version: '3';
+        readonly flow_token: string;
+        readonly flow_id: string;
+        readonly flow_cta: string;
+        readonly flow_action: 'navigate';
+        readonly mode?: 'draft' | 'published';
+        readonly flow_action_payload: {
+          readonly screen: string;
+          readonly data?: Readonly<Record<string, unknown>>;
+        };
+      };
+    };
+  };
+}
+
+export interface BuildPasilloFlowInteractivePayloadInput {
+  readonly to: string;
+  readonly flowKey: PasilloFlowKey;
+  readonly flowId: string;
+  readonly flowToken: string;
+  readonly locale?: string;
+  readonly mode?: 'draft' | 'published';
+  readonly initialScreenData?: Readonly<Record<string, unknown>>;
+}
+
+export interface FelixInteractiveCopy {
+  readonly welcomeTitle: string;
+  readonly welcomeBody: string;
+  readonly welcomeSendButton: string;
+  readonly welcomeRequestButton: string;
+  readonly welcomeReferralButton: string;
+  readonly welcomeFooter: string;
+  readonly quickAmountTitle: string;
+  readonly quickAmountBody: string;
+  readonly quickAmountFooter: string;
+  readonly beneficiariesHeader: string;
+  readonly beneficiariesBody: string;
+  readonly beneficiariesButton: string;
+  readonly beneficiariesSectionTitle: string;
+  readonly beneficiariesNewTitle: string;
+  readonly beneficiariesNewDesc: string;
+  readonly beneficiariesFooter: string;
+  readonly railTitle: string;
+  readonly railBodyTemplate: string;
+  readonly railBankButton: string;
+  readonly railWalletButton: string;
+  readonly railCashButton: string;
+  readonly railFooter: string;
+  readonly confirmTitle: string;
+  readonly confirmBodyTemplate: string;
+  readonly confirmYesButton: string;
+  readonly confirmEditButton: string;
+  readonly confirmFooter: string;
+  readonly confirmRateFieldLabel: string;
+  readonly confirmRailFieldLabel: string;
+  readonly confirmEtaFieldLabel: string;
+  readonly editQuoteTitle: string;
+  readonly editQuoteBodyTemplate: string;
+  readonly editQuoteOtherRecipientButton: string;
+  readonly editQuoteFooter: string;
+  readonly requestMoneyPrompt: string;
+  readonly newBeneficiaryPrompt: string;
+  readonly referralBodyTemplate: string;
+  readonly receiptProactivePromiseTemplate: string;
+  readonly receiptEtaTemplate: string;
+  readonly receiptReferralTemplate: string;
+}
+
+const FELIX_COPY_BY_BASE_LOCALE: Readonly<Record<'es' | 'en' | 'pt', FelixInteractiveCopy>> = {
+  es: {
+    welcomeTitle: 'Pasillo · Menú principal',
+    welcomeBody: '¿Cómo te ayudo hoy? Elige una opción o escríbeme directamente.',
+    welcomeSendButton: 'Enviar dinero',
+    welcomeRequestButton: 'Cobrar / Pedir',
+    welcomeReferralButton: 'Recomienda y gana',
+    welcomeFooter: 'Envíos rápidos y seguros por WhatsApp',
+    quickAmountTitle: '¿Cuánto quieres enviar?',
+    quickAmountBody:
+      'Elige un monto rápido o escribe cuánto quieres enviar o cuánto debe recibir tu destinatario.',
+    quickAmountFooter: 'O escribe cualquier monto a enviar o recibir',
+    beneficiariesHeader: '¿A quién le envías?',
+    beneficiariesBody: 'Elige un destinatario guardado o agrega uno nuevo para continuar.',
+    beneficiariesButton: 'Opciones',
+    beneficiariesSectionTitle: 'Destinatarios',
+    beneficiariesNewTitle: 'Nuevo beneficiario',
+    beneficiariesNewDesc: 'Agregar cuenta bancaria, billetera o retiro en efectivo',
+    beneficiariesFooter: 'Toca Opciones para elegir destinatario',
+    railTitle: '¿Cómo recibe el dinero?',
+    railBodyTemplate: 'Elige cómo prefiere recibir el dinero {recipientName}.',
+    railBankButton: 'Cuenta bancaria',
+    railWalletButton: 'Billetera',
+    railCashButton: 'Efectivo',
+    railFooter: 'Entrega rápida sin comisiones ocultas',
+    confirmTitle: 'Confirma tu envío',
+    confirmBodyTemplate:
+      'Revisa el resumen para {recipientName} en {destination}. ¿Todo se ve bien?',
+    confirmYesButton: 'Sí, correcto',
+    confirmEditButton: 'Cambiar algo',
+    confirmFooter: 'Revisa los datos antes de aprobar',
+    confirmRateFieldLabel: 'Tipo de cambio',
+    confirmRailFieldLabel: 'Entrega',
+    confirmEtaFieldLabel: 'Tiempo estimado',
+    editQuoteTitle: 'Ajustar cotización',
+    editQuoteBodyTemplate:
+      '¿Qué quieres cambiar del envío ({quoteId})? Escribe el nuevo monto, destinatario o método de entrega, o toca una opción rápida.',
+    editQuoteOtherRecipientButton: 'Otro destinatario',
+    editQuoteFooter: 'Escribe lo que quieras cambiar',
+    requestMoneyPrompt:
+      'Para cobrar o pedir dinero, dime el monto y quién paga (por ejemplo: "Crear solicitud de cobro de $50 USD para Ana"). También puedes consultar tus enlaces activos.',
+    newBeneficiaryPrompt:
+      'Envíame el nombre completo, país y datos bancarios o de billetera del nuevo destinatario. También puedes enviar una foto del comprobante bancario.',
+    referralBodyTemplate:
+      'Tu código de referido Pasillo es *{code}*.\n\nCompártelo con amigos y familia: cuando completen su primer envío, ambos reciben una recompensa.',
+    receiptProactivePromiseTemplate: 'Te notificaremos cuando {recipientName} reciba su dinero.',
+    receiptEtaTemplate: 'Entrega estimada: ~{etaMinutes} min.',
+    receiptReferralTemplate: 'Comparte tu código {referralCode} y gana en tu próximo envío.',
+  },
+  en: {
+    welcomeTitle: 'Pasillo · Main menu',
+    welcomeBody: 'How can I help today? Pick an option or message me directly.',
+    welcomeSendButton: 'Send money',
+    welcomeRequestButton: 'Request money',
+    welcomeReferralButton: 'Refer & earn',
+    welcomeFooter: 'Fast, secure transfers on WhatsApp',
+    quickAmountTitle: 'How much to send?',
+    quickAmountBody:
+      'Pick a quick amount or type how much you want to send or how much your recipient should receive.',
+    quickAmountFooter: 'Or type any send or receive amount',
+    beneficiariesHeader: 'Who are you sending to?',
+    beneficiariesBody: 'Pick a saved recipient or add a new one to continue.',
+    beneficiariesButton: 'Options',
+    beneficiariesSectionTitle: 'Recipients',
+    beneficiariesNewTitle: 'New recipient',
+    beneficiariesNewDesc: 'Add a bank account, mobile wallet, or cash pickup',
+    beneficiariesFooter: 'Tap Options to pick a recipient',
+    railTitle: 'How should they receive?',
+    railBodyTemplate: 'Choose how {recipientName} should receive the money.',
+    railBankButton: 'Bank account',
+    railWalletButton: 'Mobile wallet',
+    railCashButton: 'Cash pickup',
+    railFooter: 'Fast payout with clear upfront fees',
+    confirmTitle: 'Confirm your transfer',
+    confirmBodyTemplate:
+      'Review the summary for {recipientName} in {destination}. Does everything look right?',
+    confirmYesButton: 'Yes, looks good',
+    confirmEditButton: 'Change something',
+    confirmFooter: 'Review the details before approving',
+    confirmRateFieldLabel: 'Exchange rate',
+    confirmRailFieldLabel: 'Delivery',
+    confirmEtaFieldLabel: 'Estimated time',
+    editQuoteTitle: 'Edit transfer quote',
+    editQuoteBodyTemplate:
+      'What would you like to change on quote ({quoteId})? Type the new amount, recipient, or delivery method, or tap a quick option.',
+    editQuoteOtherRecipientButton: 'Change recipient',
+    editQuoteFooter: 'Type anything you want to change',
+    requestMoneyPrompt:
+      'To request money, tell me the amount and who is paying (for example: "Create a $50 USD payment request for Ana"). You can also check your active payment links.',
+    newBeneficiaryPrompt:
+      'Send me the new recipient full name, country, and bank or mobile wallet details. You can also send a photo of a bank slip.',
+    referralBodyTemplate:
+      'Your Pasillo referral code is *{code}*.\n\nShare it with friends and family: when they complete their first transfer, you both earn a reward.',
+    receiptProactivePromiseTemplate:
+      'We will notify you when {recipientName} receives their money.',
+    receiptEtaTemplate: 'Estimated delivery: ~{etaMinutes} min.',
+    receiptReferralTemplate: 'Share code {referralCode} to earn on your next transfer.',
+  },
+  pt: {
+    welcomeTitle: 'Pasillo · Menu principal',
+    welcomeBody: 'Como posso ajudar hoje? Escolha uma opção ou escreva diretamente.',
+    welcomeSendButton: 'Enviar dinheiro',
+    welcomeRequestButton: 'Cobrar / Pedir',
+    welcomeReferralButton: 'Indique e ganhe',
+    welcomeFooter: 'Envios rápidos e seguros no WhatsApp',
+    quickAmountTitle: 'Quanto quer enviar?',
+    quickAmountBody:
+      'Escolha um valor rápido ou digite quanto quer enviar ou quanto o destinatário deve receber.',
+    quickAmountFooter: 'Ou digite qualquer valor para enviar ou receber',
+    beneficiariesHeader: 'Para quem vai enviar?',
+    beneficiariesBody: 'Escolha um destinatário salvo ou adicione um novo para continuar.',
+    beneficiariesButton: 'Opções',
+    beneficiariesSectionTitle: 'Destinatários',
+    beneficiariesNewTitle: 'Novo beneficiário',
+    beneficiariesNewDesc: 'Adicionar conta bancária, carteira ou saque em dinheiro',
+    beneficiariesFooter: 'Toque em Opções para escolher destinatário',
+    railTitle: 'Como recebe o dinheiro?',
+    railBodyTemplate: 'Escolha como {recipientName} prefere receber o dinheiro.',
+    railBankButton: 'Conta bancária',
+    railWalletButton: 'Carteira',
+    railCashButton: 'Dinheiro',
+    railFooter: 'Entrega rápida sem taxas ocultas',
+    confirmTitle: 'Confirme seu envio',
+    confirmBodyTemplate: 'Revise o resumo para {recipientName} em {destination}. Está tudo certo?',
+    confirmYesButton: 'Sim, correto',
+    confirmEditButton: 'Alterar algo',
+    confirmFooter: 'Revise os dados antes de aprovar',
+    confirmRateFieldLabel: 'Taxa de câmbio',
+    confirmRailFieldLabel: 'Entrega',
+    confirmEtaFieldLabel: 'Tempo estimado',
+    editQuoteTitle: 'Ajustar cotação',
+    editQuoteBodyTemplate:
+      'O que deseja alterar no envio ({quoteId})? Digite o novo valor, destinatário ou método de entrega, ou toque em uma opção rápida.',
+    editQuoteOtherRecipientButton: 'Outro destinatário',
+    editQuoteFooter: 'Digite o que deseja alterar',
+    requestMoneyPrompt:
+      'Para cobrar ou pedir dinheiro, diga o valor e quem vai pagar (por exemplo: "Criar cobrança de $50 USD para Ana").',
+    newBeneficiaryPrompt:
+      'Envie o nome completo, país e dados bancários ou de carteira do novo destinatário. Você também pode enviar uma foto do comprovante bancário.',
+    referralBodyTemplate:
+      'Seu código de indicação Pasillo é *{code}*.\n\nCompartilhe com amigos e família: quando concluírem o primeiro envio, ambos ganham uma recompensa.',
+    receiptProactivePromiseTemplate: 'Avisaremos assim que {recipientName} receber o dinheiro.',
+    receiptEtaTemplate: 'Entrega estimada: ~{etaMinutes} min.',
+    receiptReferralTemplate: 'Compartilhe seu código {referralCode} e ganhe no próximo envio.',
+  },
+};
+
+export function getFelixInteractiveCopy(locale?: string): FelixInteractiveCopy {
+  const lang = resolveLanguageCode(locale, 'es');
+  if (lang === 'es' || lang === 'pt') {
+    return FELIX_COPY_BY_BASE_LOCALE[lang];
+  }
+  return FELIX_COPY_BY_BASE_LOCALE.en;
+}
+
 export const PASILLO_ACTION_IDS = {
   balance: 'pasillo::balance',
   wallet: 'pasillo::wallet',
   sendGuide: 'pasillo::send_guide',
   fxGuide: 'pasillo::fx_guide',
   approvals: 'pasillo::approvals',
+  requestMoney: 'pasillo::request_money',
+  referral: 'pasillo::referral',
+  beneficiaryNew: 'pasillo::beneficiary:new',
+  amountPrefix: 'pasillo::amount:',
+  beneficiaryPrefix: 'pasillo::beneficiary:',
+  railPrefix: 'pasillo::rail:',
+  confirmQuotePrefix: 'pasillo::confirm_quote:',
+  editQuotePrefix: 'pasillo::edit_quote:',
 } as const;
+
+const VALID_DELIVERY_RAILS: ReadonlySet<string> = new Set<BeneficiaryDeliveryRail>([
+  'bank_deposit',
+  'mobile_wallet',
+  'cash_pickup',
+]);
+
+export function buildQuickAmountActionId(amountCents: number): string {
+  const normalized = Math.max(1, Math.trunc(amountCents));
+  return `${PASILLO_ACTION_IDS.amountPrefix}${normalized}`;
+}
+
+export function buildBeneficiaryActionId(beneficiaryId: string): string {
+  return `${PASILLO_ACTION_IDS.beneficiaryPrefix}${beneficiaryId.trim()}`;
+}
+
+export function buildDeliveryRailActionId(rail: BeneficiaryDeliveryRail): string {
+  return `${PASILLO_ACTION_IDS.railPrefix}${rail}`;
+}
+
+export function buildConfirmQuoteActionId(quoteId: string): string {
+  return `${PASILLO_ACTION_IDS.confirmQuotePrefix}${quoteId.trim()}`;
+}
+
+export function buildEditQuoteActionId(quoteId: string): string {
+  return `${PASILLO_ACTION_IDS.editQuotePrefix}${quoteId.trim()}`;
+}
+
+export type ParsedPasilloAction =
+  | { readonly kind: 'balance' }
+  | { readonly kind: 'wallet' }
+  | { readonly kind: 'approvals' }
+  | { readonly kind: 'send_guide' }
+  | { readonly kind: 'fx_guide' }
+  | { readonly kind: 'request_money' }
+  | { readonly kind: 'referral' }
+  | { readonly kind: 'beneficiary_new' }
+  | { readonly kind: 'beneficiary_select'; readonly beneficiaryId: string }
+  | { readonly kind: 'quick_amount'; readonly amountCents: number }
+  | { readonly kind: 'delivery_rail'; readonly rail: BeneficiaryDeliveryRail }
+  | { readonly kind: 'confirm_quote'; readonly quoteId: string }
+  | { readonly kind: 'edit_quote'; readonly quoteId: string };
+
+export function parsePasilloInteractiveAction(
+  actionId: string | undefined
+): ParsedPasilloAction | null {
+  const trimmed = actionId?.trim();
+  if (!trimmed) return null;
+
+  switch (trimmed) {
+    case PASILLO_ACTION_IDS.balance:
+      return { kind: 'balance' };
+    case PASILLO_ACTION_IDS.wallet:
+      return { kind: 'wallet' };
+    case PASILLO_ACTION_IDS.approvals:
+      return { kind: 'approvals' };
+    case PASILLO_ACTION_IDS.sendGuide:
+      return { kind: 'send_guide' };
+    case PASILLO_ACTION_IDS.fxGuide:
+      return { kind: 'fx_guide' };
+    case PASILLO_ACTION_IDS.requestMoney:
+      return { kind: 'request_money' };
+    case PASILLO_ACTION_IDS.referral:
+      return { kind: 'referral' };
+    case PASILLO_ACTION_IDS.beneficiaryNew:
+      return { kind: 'beneficiary_new' };
+    default:
+      break;
+  }
+
+  if (trimmed.startsWith(PASILLO_ACTION_IDS.amountPrefix)) {
+    const raw = trimmed.slice(PASILLO_ACTION_IDS.amountPrefix.length);
+    if (!/^\d+$/.test(raw)) return null;
+    const cents = Number.parseInt(raw, 10);
+    if (!Number.isSafeInteger(cents) || cents <= 0 || cents > 100_000_000) return null;
+    return { kind: 'quick_amount', amountCents: cents };
+  }
+
+  if (trimmed.startsWith(PASILLO_ACTION_IDS.beneficiaryPrefix)) {
+    const beneficiaryId = trimmed.slice(PASILLO_ACTION_IDS.beneficiaryPrefix.length).trim();
+    if (!beneficiaryId) return null;
+    if (beneficiaryId === 'new') return { kind: 'beneficiary_new' };
+    return { kind: 'beneficiary_select', beneficiaryId };
+  }
+
+  if (trimmed.startsWith(PASILLO_ACTION_IDS.railPrefix)) {
+    const rail = trimmed.slice(PASILLO_ACTION_IDS.railPrefix.length).trim();
+    if (!VALID_DELIVERY_RAILS.has(rail)) return null;
+    return { kind: 'delivery_rail', rail: rail as BeneficiaryDeliveryRail };
+  }
+
+  if (trimmed.startsWith(PASILLO_ACTION_IDS.confirmQuotePrefix)) {
+    const quoteId = trimmed.slice(PASILLO_ACTION_IDS.confirmQuotePrefix.length).trim();
+    if (!quoteId) return null;
+    return { kind: 'confirm_quote', quoteId };
+  }
+
+  if (trimmed.startsWith(PASILLO_ACTION_IDS.editQuotePrefix)) {
+    const quoteId = trimmed.slice(PASILLO_ACTION_IDS.editQuotePrefix.length).trim();
+    if (!quoteId) return null;
+    return { kind: 'edit_quote', quoteId };
+  }
+
+  return null;
+}
 
 export function buildPasilloActionListMenu(locale?: string): WhatsAppListMenuSpec {
   const menu = getMessages(locale, 'es').whatsapp.menu;
@@ -287,6 +666,200 @@ export function buildPasilloOtpTemplatePayload(input: {
           parameters: [{ type: 'text' as const, text: input.code }],
         },
       ],
+    },
+  } satisfies WhatsAppTemplatePayload;
+}
+
+export function buildPasilloTransferSettledTemplatePayload(input: {
+  readonly to: string;
+  readonly recipientName: string;
+  readonly amountDisplay: string;
+  readonly referenceCode: string;
+  readonly txHashOrPath?: string;
+  readonly language?: string;
+}): WhatsAppTemplatePayload {
+  const language = resolveLanguageCode(input.language, 'es');
+  const components: WhatsAppTemplateComponent[] = [
+    {
+      type: 'body',
+      parameters: [
+        { type: 'text', text: input.recipientName },
+        { type: 'text', text: input.amountDisplay },
+        { type: 'text', text: input.referenceCode },
+      ],
+    },
+  ];
+  const buttonSuffix = input.txHashOrPath?.trim();
+  if (buttonSuffix) {
+    components.push({
+      type: 'button',
+      sub_type: 'url',
+      index: 0,
+      parameters: [{ type: 'text', text: buttonSuffix }],
+    });
+  }
+  return {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: input.to,
+    type: 'template',
+    template: {
+      name: 'pasillo_transfer_settled_v1',
+      language: { code: language },
+      components,
+    },
+  };
+}
+
+export function buildPasilloFxCompletedTemplatePayload(input: {
+  readonly to: string;
+  readonly fromAmountDisplay: string;
+  readonly toAmountDisplay: string;
+  readonly rateSummary: string;
+  readonly language?: string;
+}): WhatsAppTemplatePayload {
+  const language = resolveLanguageCode(input.language, 'es');
+  return {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: input.to,
+    type: 'template',
+    template: {
+      name: 'pasillo_fx_completed_v1',
+      language: { code: language },
+      components: [
+        {
+          type: 'body',
+          parameters: [
+            { type: 'text', text: input.fromAmountDisplay },
+            { type: 'text', text: input.toAmountDisplay },
+            { type: 'text', text: input.rateSummary },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+export function buildPasilloApprovalNeededTemplatePayload(input: {
+  readonly to: string;
+  readonly actionSummary: string;
+  readonly amountDisplay: string;
+  readonly approvalPathSuffix?: string;
+  readonly language?: string;
+}): WhatsAppTemplatePayload {
+  const language = resolveLanguageCode(input.language, 'es');
+  const components: WhatsAppTemplateComponent[] = [
+    {
+      type: 'body',
+      parameters: [
+        { type: 'text', text: input.actionSummary },
+        { type: 'text', text: input.amountDisplay },
+      ],
+    },
+  ];
+  const buttonSuffix = input.approvalPathSuffix?.trim();
+  if (buttonSuffix) {
+    components.push({
+      type: 'button',
+      sub_type: 'url',
+      index: 0,
+      parameters: [{ type: 'text', text: buttonSuffix }],
+    });
+  }
+  return {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: input.to,
+    type: 'template',
+    template: {
+      name: 'pasillo_approval_needed_v1',
+      language: { code: language },
+      components,
+    },
+  };
+}
+
+export function buildPasilloKycStatusTemplatePayload(input: {
+  readonly to: string;
+  readonly customerName: string;
+  readonly statusSummary: string;
+  readonly language?: string;
+}): WhatsAppTemplatePayload {
+  const language = resolveLanguageCode(input.language, 'es');
+  return {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: input.to,
+    type: 'template',
+    template: {
+      name: 'pasillo_kyc_status_v1',
+      language: { code: language },
+      components: [
+        {
+          type: 'body',
+          parameters: [
+            { type: 'text', text: input.customerName },
+            { type: 'text', text: input.statusSummary },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+export function buildPasilloFlowInteractivePayload(
+  input: BuildPasilloFlowInteractivePayloadInput
+): WhatsAppFlowInteractivePayload {
+  const to = input.to.trim();
+  if (!to) {
+    throw new Error('Recipient "to" must be non-empty for WhatsApp Flow payloads.');
+  }
+  const flowId = input.flowId.trim();
+  if (!flowId) {
+    throw new Error(`WhatsApp Flow "${input.flowKey}" requires a non-empty flowId.`);
+  }
+  const flowToken = input.flowToken.trim();
+  if (!flowToken) {
+    throw new Error(`WhatsApp Flow "${input.flowKey}" requires a non-empty flowToken.`);
+  }
+
+  const spec = PASILLO_WHATSAPP_FLOWS.find((item) => item.key === input.flowKey);
+  if (!spec) {
+    throw new Error(`Unknown Pasillo WhatsApp Flow key: "${input.flowKey}".`);
+  }
+
+  const lang = resolveLanguageCode(input.locale, 'es');
+  const headerText = spec.header[lang].slice(0, WHATSAPP_META_LIMITS.maxHeaderChars);
+  const bodyText = spec.body[lang].slice(0, WHATSAPP_META_LIMITS.maxBodyChars);
+  const footerText = spec.footer[lang].slice(0, WHATSAPP_META_LIMITS.maxFooterChars);
+  const ctaText = spec.ctaLabel[lang].slice(0, WHATSAPP_META_LIMITS.maxFlowCtaChars);
+
+  return {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'flow',
+      ...(headerText ? { header: { type: 'text', text: headerText } } : {}),
+      body: { text: bodyText },
+      ...(footerText ? { footer: { text: footerText } } : {}),
+      action: {
+        name: 'flow',
+        parameters: {
+          flow_message_version: '3',
+          flow_token: flowToken,
+          flow_id: flowId,
+          flow_cta: ctaText,
+          flow_action: 'navigate',
+          ...(input.mode ? { mode: input.mode } : {}),
+          flow_action_payload: {
+            screen: spec.entryScreenId,
+            ...(input.initialScreenData ? { data: input.initialScreenData } : {}),
+          },
+        },
+      },
     },
   };
 }
@@ -361,6 +934,55 @@ export function validatePasilloWhatsAppCatalog(): readonly string[] {
       errors.push(
         `menu.${locale} total rows ${totalRows} exceeds ${WHATSAPP_META_LIMITS.maxListRowsTotal}`
       );
+    }
+
+    const felix = getFelixInteractiveCopy(locale);
+    const felixButtons: ReadonlyArray<readonly [string, string]> = [
+      ['felix.welcomeSendButton', felix.welcomeSendButton],
+      ['felix.welcomeRequestButton', felix.welcomeRequestButton],
+      ['felix.welcomeReferralButton', felix.welcomeReferralButton],
+      ['felix.beneficiariesButton', felix.beneficiariesButton],
+      ['felix.railBankButton', felix.railBankButton],
+      ['felix.railWalletButton', felix.railWalletButton],
+      ['felix.railCashButton', felix.railCashButton],
+      ['felix.confirmYesButton', felix.confirmYesButton],
+      ['felix.confirmEditButton', felix.confirmEditButton],
+      ['felix.editQuoteOtherRecipientButton', felix.editQuoteOtherRecipientButton],
+    ];
+    for (const [labelKey, labelValue] of felixButtons) {
+      if (labelValue.length > WHATSAPP_META_LIMITS.maxButtonLabelChars) {
+        errors.push(
+          `whatsapp.${locale}.${labelKey} exceeds ${WHATSAPP_META_LIMITS.maxButtonLabelChars}`
+        );
+      }
+    }
+    const felixHeadersAndFooters: ReadonlyArray<readonly [string, string]> = [
+      ['felix.welcomeTitle', felix.welcomeTitle],
+      ['felix.welcomeFooter', felix.welcomeFooter],
+      ['felix.quickAmountTitle', felix.quickAmountTitle],
+      ['felix.quickAmountFooter', felix.quickAmountFooter],
+      ['felix.beneficiariesHeader', felix.beneficiariesHeader],
+      ['felix.beneficiariesFooter', felix.beneficiariesFooter],
+      ['felix.railTitle', felix.railTitle],
+      ['felix.railFooter', felix.railFooter],
+      ['felix.confirmTitle', felix.confirmTitle],
+      ['felix.confirmFooter', felix.confirmFooter],
+      ['felix.editQuoteTitle', felix.editQuoteTitle],
+      ['felix.editQuoteFooter', felix.editQuoteFooter],
+    ];
+    for (const [key, value] of felixHeadersAndFooters) {
+      if (value.length > WHATSAPP_META_LIMITS.maxHeaderChars) {
+        errors.push(`whatsapp.${locale}.${key} exceeds ${WHATSAPP_META_LIMITS.maxHeaderChars}`);
+      }
+    }
+    if (felix.beneficiariesSectionTitle.length > WHATSAPP_META_LIMITS.maxListSectionTitleChars) {
+      errors.push(`whatsapp.${locale}.felix.beneficiariesSectionTitle too long`);
+    }
+    if (felix.beneficiariesNewTitle.length > WHATSAPP_META_LIMITS.maxListRowTitleChars) {
+      errors.push(`whatsapp.${locale}.felix.beneficiariesNewTitle too long`);
+    }
+    if (felix.beneficiariesNewDesc.length > WHATSAPP_META_LIMITS.maxListRowDescriptionChars) {
+      errors.push(`whatsapp.${locale}.felix.beneficiariesNewDesc too long`);
     }
   }
 

@@ -226,6 +226,8 @@ export interface DownloadWhatsAppMediaInput {
   readonly apiVersion?: string;
   readonly maxBytes?: number;
   readonly graphOrigin?: string;
+  readonly normalizeMime?: 'audio' | 'raw';
+  readonly mediaLabel?: string;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -244,7 +246,8 @@ export type DownloadWhatsAppMediaResult =
 
 async function readResponseBytesWithLimit(
   response: Response,
-  maxBytes: number
+  maxBytes: number,
+  mediaLabel = 'Audio'
 ): Promise<
   | { readonly ok: true; readonly bytes: Uint8Array }
   | { readonly ok: false; readonly reason: 'too_large' | 'download_failed'; readonly error: string }
@@ -257,7 +260,7 @@ async function readResponseBytesWithLimit(
       return {
         ok: false,
         reason: 'too_large',
-        error: `Audio exceeds ${maxBytes} bytes (${declared} bytes declared).`,
+        error: `${mediaLabel} exceeds ${maxBytes} bytes (${declared} bytes declared).`,
       };
     }
   }
@@ -281,7 +284,7 @@ async function readResponseBytesWithLimit(
           return {
             ok: false,
             reason: 'download_failed',
-            error: 'Downloaded audio payload is empty.',
+            error: `Downloaded ${mediaLabel.toLowerCase()} payload is empty.`,
           };
         }
         const merged = new Uint8Array(total);
@@ -299,7 +302,7 @@ async function readResponseBytesWithLimit(
         return {
           ok: false,
           reason: 'too_large',
-          error: `Audio exceeds ${maxBytes} bytes.`,
+          error: `${mediaLabel} exceeds ${maxBytes} bytes.`,
         };
       }
       chunks.push(chunk);
@@ -318,11 +321,15 @@ async function readResponseBytesWithLimit(
     return {
       ok: false,
       reason: 'too_large',
-      error: `Audio exceeds ${maxBytes} bytes (${raw.byteLength} bytes).`,
+      error: `${mediaLabel} exceeds ${maxBytes} bytes (${raw.byteLength} bytes).`,
     };
   }
   if (raw.byteLength === 0) {
-    return { ok: false, reason: 'download_failed', error: 'Downloaded audio payload is empty.' };
+    return {
+      ok: false,
+      reason: 'download_failed',
+      error: `Downloaded ${mediaLabel.toLowerCase()} payload is empty.`,
+    };
   }
   return { ok: true, bytes: raw };
 }
@@ -343,6 +350,8 @@ export async function downloadWhatsAppMedia(
   const maxBytes = input.maxBytes ?? MAX_WHATSAPP_AUDIO_BYTES;
   const apiVersion = input.apiVersion?.trim() || DEFAULT_WHATSAPP_GRAPH_API_VERSION;
   const graphOrigin = (input.graphOrigin?.trim() || DEFAULT_GRAPH_ORIGIN).replace(/\/+$/, '');
+  const normalizeMime = input.normalizeMime ?? 'audio';
+  const mediaLabel = input.mediaLabel?.trim() || 'Audio';
   const fetchFn = wrapFetch(input.fetchImpl);
 
   const metaUrl = `${graphOrigin}/${encodeURIComponent(apiVersion)}/${encodeURIComponent(mediaId)}`;
@@ -384,7 +393,7 @@ export async function downloadWhatsAppMedia(
         return {
           ok: false,
           reason: 'too_large',
-          error: `Audio exceeds ${maxBytes} bytes (${fileSize} bytes).`,
+          error: `${mediaLabel} exceeds ${maxBytes} bytes (${fileSize} bytes).`,
         };
       }
 
@@ -485,19 +494,23 @@ export async function downloadWhatsAppMedia(
         };
       }
 
-      const bodyResult = await readResponseBytesWithLimit(mediaRes, maxBytes);
+      const bodyResult = await readResponseBytesWithLimit(mediaRes, maxBytes, mediaLabel);
       if (!bodyResult.ok) {
         return bodyResult;
       }
 
       const metaMime = typeof metaJson.mime_type === 'string' ? metaJson.mime_type : undefined;
       const headerMime = mediaRes.headers.get('content-type') ?? undefined;
-      const normalized = normalizeWhatsAppAudioMimeType(metaMime ?? headerMime);
+      const rawMime = (metaMime ?? headerMime)?.split(';')[0]?.trim().toLowerCase() ?? '';
+      const resolvedMimeType =
+        normalizeMime === 'raw'
+          ? rawMime || 'application/octet-stream'
+          : normalizeWhatsAppAudioMimeType(metaMime ?? headerMime).mimeType;
 
       return {
         ok: true,
         bytes: bodyResult.bytes,
-        mimeType: normalized.mimeType,
+        mimeType: resolvedMimeType,
         sizeBytes: bodyResult.bytes.byteLength,
       };
     });

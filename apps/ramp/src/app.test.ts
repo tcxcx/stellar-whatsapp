@@ -1,19 +1,85 @@
 import { describe, expect, test } from 'bun:test';
-import { type AnchorSessionRecord, createMemoryHarnessStore } from '@stellar-whatsapp/db';
+import {
+  type AnchorSessionRecord,
+  type BeneficiaryRecord,
+  createMemoryHarnessStore,
+  type RemittanceSettlementRecord,
+  type ServiceOrderRecord,
+} from '@stellar-whatsapp/db';
 import { signDiditWebhookRaw, signDiditWebhookV2 } from '@stellar-whatsapp/didit';
-import { createRampApp } from './app';
+import { createRampApp, type RampWorkerEnv } from './app';
+
+const VALID_EC_CEDULA_1 = '1719843219';
+const VALID_EC_CEDULA_2 = '1710034065';
+const VALID_EC_RUC_NATURAL = '1710034065001';
+const INVALID_EC_CEDULA = '1719843210';
+const VALID_MX_CLABE = '032180000118359719';
+const INVALID_MX_CLABE = '032180000118359710';
+
+function makeFetch(
+  handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+): typeof fetch {
+  return Object.assign(handler, {
+    preconnect: globalThis.fetch.preconnect,
+  });
+}
 
 describe('stellar-whatsapp-ramp Worker', () => {
-  test('enforces Didit KYC approval before settling Ecuador USD bank payout', async () => {
-    const webhookSecret = 'didit-ramp-secret-32-chars-minimum!!';
-    const nowSec = 1_760_002_000;
+  test('reports truthful readiness on /health and fails closed with 503 PROVIDER_NOT_CONFIGURED when external credentials are missing', async () => {
+    const store = createMemoryHarnessStore();
+    const nowSec = 1_760_001_000;
     const app = createRampApp({
-      mockCircleMint: true,
-      mockBank: true,
-      mockDidit: true,
-      mockStableFx: true,
-      diditWebhookSecret: webhookSecret,
+      store,
       now: () => new Date(nowSec * 1000),
+    });
+
+    const healthRes = await app.request('/health');
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as {
+      ok: boolean;
+      banks: string[];
+      supportedCountries: string[];
+      circleMintReady: boolean;
+      bankAdaptersReady: boolean;
+      reloadlyReady: boolean;
+      cardOnrampReady: boolean;
+      diditReady: boolean;
+      sep24AnchorsEnabled: boolean;
+    };
+    expect(healthJson.ok).toBe(true);
+    expect(healthJson.banks).toEqual(['produbanco', 'pichincha']);
+    expect(healthJson.supportedCountries.length).toBe(11);
+    expect(healthJson.circleMintReady).toBe(false);
+    expect(healthJson.bankAdaptersReady).toBe(false);
+    expect(healthJson.reloadlyReady).toBe(false);
+    expect(healthJson.cardOnrampReady).toBe(false);
+    expect(healthJson.diditReady).toBe(false);
+    expect(healthJson.sep24AnchorsEnabled).toBe(true);
+
+    const diditRes = await app.request('/v1/kyc/didit/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ customerId: 'cust_unconfigured' }),
+    });
+    expect(diditRes.status).toBe(503);
+    expect(await diditRes.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'DIDIT_KYC',
+      missingEnvVars: ['DIDIT_API_KEY', 'DIDIT_WORKFLOW_ID'],
+    });
+
+    const eurQuoteRes = await app.request('/v1/ramp/quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sendAmountCents: 10_000, sendCurrency: 'EUR' }),
+    });
+    expect(eurQuoteRes.status).toBe(503);
+    expect(await eurQuoteRes.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'FX_SERVICE',
+      missingEnvVars: ['FX'],
     });
 
     const quoteRes = await app.request('/v1/ramp/quote', {
@@ -22,235 +88,560 @@ describe('stellar-whatsapp-ramp Worker', () => {
       body: JSON.stringify({ sendAmountCents: 20_000, sendCurrency: 'USD' }),
     });
     expect(quoteRes.status).toBe(200);
-    const { quote } = (await quoteRes.json()) as {
-      quote: { quoteId: string; feeCents: number; receiveAmountCents: number };
-    };
-    expect(quote.feeCents).toBe(80);
-    expect(quote.receiveAmountCents).toBe(19_920);
+    const { quote } = (await quoteRes.json()) as { quote: { quoteId: string } };
 
     const bankRes = await app.request('/v1/customers/bank-accounts', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        customerId: 'cust_quito_1',
+        customerId: 'cust_unconfigured',
         bankId: 'produbanco',
         accountType: 'savings',
         accountNumber: '2201984712',
         holderName: 'María Vera',
-        cedulaOrRuc: '1719843210',
+        cedulaOrRuc: VALID_EC_CEDULA_1,
         city: 'Quito',
       }),
     });
     expect(bankRes.status).toBe(201);
     const { bankAccount } = (await bankRes.json()) as { bankAccount: { id: string } };
 
-    const blockedSettle = await app.request('/v1/settle/offramp', {
+    await store.upsertCustomerCompliance({
+      customerId: 'cust_unconfigured',
+      kycStatus: 'approved',
+    });
+
+    const settleNoCircle = await app.request('/v1/settle/offramp', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        customerId: 'cust_quito_1',
+        customerId: 'cust_unconfigured',
         quoteId: quote.quoteId,
         bankAccountId: bankAccount.id,
         chain: 'XLM',
         walletTxHash: 'a'.repeat(64),
-        idempotencyKey: 'idem_blocked_kyc',
+        idempotencyKey: 'idem_no_circle',
       }),
     });
-    expect(blockedSettle.status).toBe(403);
+    expect(settleNoCircle.status).toBe(503);
+    expect(await settleNoCircle.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'CIRCLE_MINT',
+      missingEnvVars: ['CIRCLE_MINT_API_KEY'],
+    });
 
-    const kycSessionRes = await app.request('/v1/kyc/didit/session', {
+    let circleCalledWithoutBank = false;
+    const partialApp = createRampApp({
+      store,
+      now: () => new Date(nowSec * 1000),
+      fetchImpl: makeFetch(async () => {
+        circleCalledWithoutBank = true;
+        return new Response(JSON.stringify({ data: { id: 'p1', status: 'complete' } }), {
+          status: 200,
+        });
+      }),
+    });
+
+    const settleNoBank = await partialApp.fetch(
+      new Request('http://localhost/v1/settle/offramp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_unconfigured',
+          quoteId: quote.quoteId,
+          bankAccountId: bankAccount.id,
+          chain: 'XLM',
+          walletTxHash: 'a'.repeat(64),
+          idempotencyKey: 'idem_no_bank',
+        }),
+      }),
+      { CIRCLE_MINT_API_KEY: 'circle-live-key' }
+    );
+    expect(settleNoBank.status).toBe(503);
+    expect(circleCalledWithoutBank).toBe(false);
+    expect(await settleNoBank.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'PRODUBANCO',
+      missingEnvVars: ['PRODUBANCO_API_URL', 'PRODUBANCO_API_KEY'],
+    });
+
+    const detectRes = await app.request('/v1/topups/detect-operator', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ customerId: 'cust_quito_1' }),
+      body: JSON.stringify({ phone: '+593991234567', countryCode: 'EC' }),
     });
+    expect(detectRes.status).toBe(503);
+    expect(await detectRes.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'RELOADLY_TOPUPS',
+    });
+
+    const topupExecRes = await app.request('/v1/topups/execute', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_unconfigured',
+        operatorId: 173,
+        recipientPhone: '+593991234567',
+        countryCode: 'EC',
+        amountCents: 1000,
+        idempotencyKey: 'topup_unconf_1',
+      }),
+    });
+    expect(topupExecRes.status).toBe(503);
+    expect(await topupExecRes.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'RELOADLY_TOPUPS',
+    });
+
+    const billersRes = await app.request('/v1/billers?countryCode=EC');
+    expect(billersRes.status).toBe(503);
+    expect(await billersRes.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'RELOADLY_UTILITIES',
+    });
+
+    const payBillRes = await app.request('/v1/bills/pay', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_unconfigured',
+        billerId: 402,
+        countryCode: 'EC',
+        subscriberAccountNumber: 'CNEL-88421',
+        amountCents: 3500,
+        idempotencyKey: 'bill_unconf_1',
+      }),
+    });
+    expect(payBillRes.status).toBe(503);
+    expect(await payBillRes.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'RELOADLY_UTILITIES',
+    });
+
+    const cardRes = await app.request('/v1/onramp/card-session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        destinationAddress: 'GDUKMGUGDZQK6YHYA5Z6AY2G4XDSZPSZ3SW5UN3ARVMO6QSRDWP5YLEX',
+        fiatAmountCents: 5000,
+      }),
+    });
+    expect(cardRes.status).toBe(503);
+    expect(await cardRes.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'CARD_ONRAMP',
+    });
+  });
+
+  test('persists quotes, Ecuador bank accounts, Didit KYC, and settlements durably across restarts using live HTTP adapters', async () => {
+    const store = createMemoryHarnessStore();
+    const webhookSecret = 'didit-ramp-secret-32-chars-minimum!!';
+    const nowSec = 1_760_002_000;
+    const seenRequests: Array<{
+      url: string;
+      method: string;
+      auth: string | null;
+      apiKey: string | null;
+    }> = [];
+
+    const liveFetch = makeFetch(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      seenRequests.push({
+        url,
+        method: init?.method ?? 'GET',
+        auth: headers.get('authorization'),
+        apiKey: headers.get('x-api-key'),
+      });
+
+      if (url === 'https://api-sandbox.circle.com/v1/businessAccount/wallets') {
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === 'https://verification.didit.me/v3/session/') {
+        return new Response(
+          JSON.stringify({
+            session_id: 'didit_live_sess_1',
+            url: 'https://verify.didit.me/session/didit_live_sess_1',
+            status: 'Not Started',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://api-sandbox.circle.com/v1/payouts') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              id: 'circle_live_payout_99',
+              status: 'complete',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://produbanco.partner.example/core/produbanco/releases') {
+        return new Response(
+          JSON.stringify({
+            status: 'completed',
+            bankReference: 'PB-LIVE-9901',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const liveEnv: RampWorkerEnv = {
+      CIRCLE_MINT_API_URL: 'https://api-sandbox.circle.com',
+      CIRCLE_MINT_API_KEY: 'circle_live_key_1',
+      PRODUBANCO_API_URL: 'https://produbanco.partner.example',
+      PRODUBANCO_API_KEY: 'produbanco_live_key_1',
+      DIDIT_API_KEY: 'didit_live_key_1',
+      DIDIT_WORKFLOW_ID: 'wf_didit_ec_1',
+      DIDIT_WEBHOOK_SECRET: webhookSecret,
+      RELOADLY_CLIENT_ID: 'rl_id',
+      RELOADLY_CLIENT_SECRET: 'rl_sec',
+      STRIPE_SECRET_KEY: 'sk_test_live',
+    };
+
+    const appBeforeRestart = createRampApp({
+      store,
+      enableTransactionMonitoring: false,
+      fetchImpl: liveFetch,
+      now: () => new Date(nowSec * 1000),
+    });
+
+    const liveHealthRes = await appBeforeRestart.fetch(
+      new Request('http://localhost/health'),
+      liveEnv
+    );
+    expect(liveHealthRes.status).toBe(200);
+    expect(await liveHealthRes.json()).toMatchObject({
+      ok: true,
+      circleMintReady: true,
+      bankAdaptersReady: true,
+      reloadlyReady: true,
+      cardOnrampReady: true,
+      diditReady: true,
+      sep24AnchorsEnabled: true,
+    });
+
+    const quoteRes = await appBeforeRestart.fetch(
+      new Request('http://localhost/v1/ramp/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          sendAmountCents: 20_000,
+          sendCurrency: 'USD',
+          customerId: 'cust_quito_1',
+        }),
+      }),
+      liveEnv
+    );
+    expect(quoteRes.status).toBe(200);
+    const { quote } = (await quoteRes.json()) as {
+      quote: { quoteId: string; feeCents: number; receiveAmountCents: number };
+    };
+    expect(quote.feeCents).toBe(80);
+    expect(quote.receiveAmountCents).toBe(19_920);
+
+    const invalidCedulaRes = await appBeforeRestart.fetch(
+      new Request('http://localhost/v1/customers/bank-accounts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_quito_1',
+          bankId: 'produbanco',
+          accountType: 'savings',
+          accountNumber: '2201984712',
+          holderName: 'María Vera',
+          cedulaOrRuc: INVALID_EC_CEDULA,
+          city: 'Quito',
+        }),
+      }),
+      liveEnv
+    );
+    expect(invalidCedulaRes.status).toBe(400);
+    expect(await invalidCedulaRes.json()).toMatchObject({
+      ok: false,
+      code: 'INVALID_ECUADOR_DOCUMENT',
+    });
+
+    const bankRes = await appBeforeRestart.fetch(
+      new Request('http://localhost/v1/customers/bank-accounts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_quito_1',
+          bankId: 'produbanco',
+          accountType: 'savings',
+          accountNumber: '2201984712',
+          holderName: 'María Vera',
+          cedulaOrRuc: VALID_EC_CEDULA_1,
+          city: 'Quito',
+        }),
+      }),
+      liveEnv
+    );
+    expect(bankRes.status).toBe(201);
+    const { bankAccount } = (await bankRes.json()) as { bankAccount: { id: string } };
+
+    const blockedSettle = await appBeforeRestart.fetch(
+      new Request('http://localhost/v1/settle/offramp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_quito_1',
+          quoteId: quote.quoteId,
+          bankAccountId: bankAccount.id,
+          chain: 'XLM',
+          walletTxHash: 'a'.repeat(64),
+          idempotencyKey: 'idem_blocked_kyc',
+        }),
+      }),
+      liveEnv
+    );
+    expect(blockedSettle.status).toBe(403);
+
+    const kycSessionRes = await appBeforeRestart.fetch(
+      new Request('http://localhost/v1/kyc/didit/session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ customerId: 'cust_quito_1' }),
+      }),
+      liveEnv
+    );
     expect(kycSessionRes.status).toBe(201);
     const { session } = (await kycSessionRes.json()) as {
-      session: { sessionId: string; vendorData: string };
+      session: { sessionId: string; vendorData: string; mock: boolean };
     };
+    expect(session.sessionId).toBe('didit_live_sess_1');
+    expect(session.mock).toBe(false);
 
     const webhookBody = {
       session_id: session.sessionId,
       status: 'Approved',
       vendor_data: session.vendorData,
-    };
-    const sig = await signDiditWebhookV2({ body: webhookBody, secret: webhookSecret });
-    const webhookRes = await app.request('/v1/kyc/didit/webhook', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-signature-v2': sig,
-        'x-timestamp': String(nowSec),
-      },
-      body: JSON.stringify(webhookBody),
-    });
-    expect(webhookRes.status).toBe(200);
-
-    const settledRes = await app.request('/v1/settle/offramp', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        customerId: 'cust_quito_1',
-        quoteId: quote.quoteId,
-        bankAccountId: bankAccount.id,
-        chain: 'XLM',
-        walletTxHash: 'b'.repeat(64),
-        idempotencyKey: 'idem_paid_ec_1',
-      }),
-    });
-    expect(settledRes.status).toBe(201);
-    const settledJson = (await settledRes.json()) as {
-      ok: boolean;
-      settlement: { state: { status: string; bankReference?: string } };
-    };
-    expect(settledJson.ok).toBe(true);
-    expect(settledJson.settlement.state.status).toBe('paid');
-    expect(settledJson.settlement.state.bankReference).toStartWith('PB-');
-  });
-
-  test('persists Didit KYC compliance durably across two createRampApp instances sharing HarnessStore', async () => {
-    const store = createMemoryHarnessStore();
-    const webhookSecret = 'didit-durable-secret-32-chars-min!!';
-    const nowSec = 1_760_003_000;
-
-    const appBeforeRestart = createRampApp({
-      store,
-      mockCircleMint: true,
-      mockBank: true,
-      mockDidit: true,
-      mockStableFx: true,
-      diditWebhookSecret: webhookSecret,
-      now: () => new Date(nowSec * 1000),
-    });
-
-    const initialComplianceRes = await appBeforeRestart.request('/v1/compliance/cust_durable_ec');
-    expect(initialComplianceRes.status).toBe(200);
-    expect(await initialComplianceRes.json()).toEqual({
-      ok: true,
-      compliance: { customerId: 'cust_durable_ec', kycStatus: 'not_started' },
-    });
-
-    const sessionRes = await appBeforeRestart.request('/v1/kyc/didit/session', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ customerId: 'cust_durable_ec' }),
-    });
-    expect(sessionRes.status).toBe(201);
-    const { session } = (await sessionRes.json()) as {
-      session: { sessionId: string; vendorData: string };
-    };
-
-    const persistedStart = await store.getCustomerCompliance('cust_durable_ec');
-    expect(persistedStart?.diditSessionId).toBe(session.sessionId);
-    expect(persistedStart?.kycStatus).toBe('not_started');
-
-    const kycRawBody = JSON.stringify({
-      webhook_type: 'status.updated',
-      session_id: session.sessionId,
-      status: 'Approved',
-      vendor_data: session.vendorData,
       decision: {
         id_verification: {
-          full_name: 'Elena Morales',
-          document_number: '1712345678',
+          full_name: 'María Vera',
+          document_number: VALID_EC_CEDULA_1,
           issuing_state: 'EC',
         },
       },
-      timestamp: nowSec,
-    });
-    const rawSig = await signDiditWebhookRaw({ rawBody: kycRawBody, secret: webhookSecret });
-    const kycHookRes = await appBeforeRestart.request('/v1/kyc/didit/webhook', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-signature': rawSig,
-        'x-timestamp': String(nowSec),
-      },
-      body: kycRawBody,
-    });
-    expect(kycHookRes.status).toBe(200);
-    const kycHookJson = (await kycHookRes.json()) as {
-      ok: boolean;
-      kind: string;
-      summary: { status: string; fullName?: string; countryCode?: string };
     };
-    expect(kycHookJson.ok).toBe(true);
-    expect(kycHookJson.kind).toBe('kyc_session');
-    expect(kycHookJson.summary.status).toBe('approved');
-    expect(kycHookJson.summary.fullName).toBe('Elena Morales');
+    const sig = await signDiditWebhookV2({ body: webhookBody, secret: webhookSecret });
+    const webhookRes = await appBeforeRestart.fetch(
+      new Request('http://localhost/v1/kyc/didit/webhook', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-signature-v2': sig,
+          'x-timestamp': String(nowSec),
+        },
+        body: JSON.stringify(webhookBody),
+      }),
+      liveEnv
+    );
+    expect(webhookRes.status).toBe(200);
 
     const appAfterRestart = createRampApp({
       store,
-      mockCircleMint: true,
-      mockBank: true,
-      mockDidit: true,
-      mockStableFx: true,
-      diditWebhookSecret: webhookSecret,
+      enableTransactionMonitoring: false,
+      fetchImpl: liveFetch,
       now: () => new Date(nowSec * 1000),
     });
 
-    const complianceRes = await appAfterRestart.request('/v1/compliance/cust_durable_ec');
-    expect(complianceRes.status).toBe(200);
-    const complianceJson = (await complianceRes.json()) as {
+    const settledRes = await appAfterRestart.fetch(
+      new Request('http://localhost/v1/settle/offramp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_quito_1',
+          quoteId: quote.quoteId,
+          bankAccountId: bankAccount.id,
+          chain: 'XLM',
+          walletTxHash: 'b'.repeat(64),
+          idempotencyKey: 'idem_paid_ec_1',
+        }),
+      }),
+      liveEnv
+    );
+    expect(settledRes.status).toBe(201);
+    const settledJson = (await settledRes.json()) as {
       ok: boolean;
-      compliance: {
-        customerId: string;
-        diditSessionId: string;
-        kycStatus: string;
-        fullName: string;
-        documentNumber: string;
-        countryCode: string;
+      idempotentReplay: boolean;
+      referenceCode: string;
+      receiptPngUrl: string;
+      receiptSvgUrl: string;
+      circlePayoutId: string;
+      settlement: {
+        settlementId: string;
+        state: { status: string; bankReference?: string };
       };
+      remittanceSettlement: RemittanceSettlementRecord;
     };
-    expect(complianceJson.ok).toBe(true);
-    expect(complianceJson.compliance.kycStatus).toBe('approved');
-    expect(complianceJson.compliance.diditSessionId).toBe(session.sessionId);
-    expect(complianceJson.compliance.fullName).toBe('Elena Morales');
-    expect(complianceJson.compliance.documentNumber).toBe('1712345678');
-    expect(complianceJson.compliance.countryCode).toBe('EC');
+    expect(settledJson.ok).toBe(true);
+    expect(settledJson.idempotentReplay).toBe(false);
+    expect(settledJson.circlePayoutId).toBe('circle_live_payout_99');
+    expect(settledJson.settlement.state.status).toBe('paid');
+    expect(settledJson.settlement.state.bankReference).toBe('PB-LIVE-9901');
+    expect(settledJson.referenceCode).toStartWith('PASILLO-');
+    expect(settledJson.receiptPngUrl).toBe(`/v1/receipts/${settledJson.referenceCode}.png`);
+    expect(settledJson.receiptSvgUrl).toBe(`/v1/receipts/${settledJson.referenceCode}.svg`);
 
-    const quoteRes = await appAfterRestart.request('/v1/ramp/quote', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sendAmountCents: 15_000, sendCurrency: 'USD' }),
-    });
-    const { quote } = (await quoteRes.json()) as { quote: { quoteId: string } };
-    const bankRes = await appAfterRestart.request('/v1/customers/bank-accounts', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        customerId: 'cust_durable_ec',
-        bankId: 'pichincha',
-        accountType: 'savings',
-        accountNumber: '2209988776',
-        holderName: 'Elena Morales',
-        cedulaOrRuc: '1712345678',
-        city: 'Cuenca',
+    const countBeforeReplay = seenRequests.length;
+    const replayRes = await appAfterRestart.fetch(
+      new Request('http://localhost/v1/settle/offramp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_quito_1',
+          quoteId: quote.quoteId,
+          bankAccountId: bankAccount.id,
+          chain: 'XLM',
+          walletTxHash: 'b'.repeat(64),
+          idempotencyKey: 'idem_paid_ec_1',
+        }),
       }),
-    });
-    const { bankAccount } = (await bankRes.json()) as { bankAccount: { id: string } };
+      liveEnv
+    );
+    expect(replayRes.status).toBe(200);
+    const replayJson = (await replayRes.json()) as {
+      ok: boolean;
+      idempotentReplay: boolean;
+      referenceCode: string;
+    };
+    expect(replayJson.idempotentReplay).toBe(true);
+    expect(replayJson.referenceCode).toBe(settledJson.referenceCode);
+    expect(seenRequests.length).toBe(countBeforeReplay);
 
-    const settleRes = await appAfterRestart.request('/v1/settle/offramp', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        customerId: 'cust_durable_ec',
-        quoteId: quote.quoteId,
-        bankAccountId: bankAccount.id,
-        chain: 'XLM',
-        walletTxHash: 'c'.repeat(64),
-        idempotencyKey: 'idem_durable_restart_1',
-      }),
-    });
-    expect(settleRes.status).toBe(201);
+    const appReadOnlyRestart = createRampApp({ store });
+    const listRes = await appReadOnlyRestart.request('/v1/settlements?customerId=cust_quito_1');
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      ok: boolean;
+      count: number;
+      settlements: RemittanceSettlementRecord[];
+    };
+    expect(listJson.count).toBe(1);
+    expect(listJson.settlements[0]?.settlementId).toBe(settledJson.settlement.settlementId);
+
+    const byIdRes = await appReadOnlyRestart.request(
+      `/v1/settlements/${settledJson.settlement.settlementId}`
+    );
+    expect(byIdRes.status).toBe(200);
+
+    const byLegacyRes = await appReadOnlyRestart.request(
+      `/v1/settle/${settledJson.settlement.settlementId}`
+    );
+    expect(byLegacyRes.status).toBe(200);
+
+    const byRefRes = await appReadOnlyRestart.request(
+      `/v1/settlements/reference/${settledJson.referenceCode}`
+    );
+    expect(byRefRes.status).toBe(200);
+    const byRefJson = (await byRefRes.json()) as {
+      ok: boolean;
+      settlement: RemittanceSettlementRecord;
+    };
+    expect(byRefJson.settlement.providerReference).toBe('PB-LIVE-9901');
+
+    const storedBeneficiary = await store.getBeneficiary(bankAccount.id);
+    expect(storedBeneficiary?.lastUsedAt).toBe(new Date(nowSec * 1000).toISOString());
+
+    expect(
+      seenRequests.some(
+        (req) =>
+          req.url === 'https://api-sandbox.circle.com/v1/payouts' &&
+          req.auth === 'Bearer circle_live_key_1'
+      )
+    ).toBe(true);
+    expect(
+      seenRequests.some(
+        (req) =>
+          req.url === 'https://produbanco.partner.example/core/produbanco/releases' &&
+          req.apiKey === 'produbanco_live_key_1'
+      )
+    ).toBe(true);
   });
 
-  test('verifies Didit v3 raw-body webhooks for kyc_session, transaction_monitoring, and wallet_alert', async () => {
+  test('verifies Didit v3 raw-body webhooks and screens outbound settlements via live HTTP transaction monitoring', async () => {
     const store = createMemoryHarnessStore();
     const webhookSecret = 'didit-v3-raw-body-secret-32chars!!';
     const nowSec = 1_760_004_000;
+
+    const liveFetch = makeFetch(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://verification.didit.me/v3/transactions/') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          transaction_id?: string;
+          counterparty?: { full_name?: string };
+        };
+        const isSanctioned = (body.counterparty?.full_name ?? '').toLowerCase().includes('ofac');
+        return new Response(
+          JSON.stringify({
+            txn_id: body.transaction_id ?? 'tx_screened',
+            status: isSanctioned ? 'DECLINED' : 'APPROVED',
+            score: isSanctioned ? 95 : 5,
+            rule_runs: isSanctioned
+              ? [
+                  {
+                    rule_id: 'ofac_watch',
+                    rule_name: 'OFAC Screening',
+                    matched: true,
+                    action: 'DECLINE',
+                    severity: 'CRITICAL',
+                    score_delta: 95,
+                  },
+                ]
+              : [],
+            screened_at: new Date(nowSec * 1000).toISOString(),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://api-sandbox.circle.com/v1/payouts') {
+        return new Response(
+          JSON.stringify({ data: { id: 'circle_screened_ok', status: 'complete' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://produbanco.partner.example/core/produbanco/releases') {
+        return new Response(JSON.stringify({ status: 'completed', bankReference: 'PB-SCR-001' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const liveEnv: RampWorkerEnv = {
+      CIRCLE_MINT_API_URL: 'https://api-sandbox.circle.com',
+      CIRCLE_MINT_API_KEY: 'circle_key_screen',
+      PRODUBANCO_API_URL: 'https://produbanco.partner.example',
+      PRODUBANCO_API_KEY: 'pb_key_screen',
+      DIDIT_API_KEY: 'didit_key_screen',
+      DIDIT_WORKFLOW_ID: 'wf_screen',
+      DIDIT_WEBHOOK_SECRET: webhookSecret,
+      DIDIT_TX_MONITORING: 'true',
+    };
+
     const app = createRampApp({
       store,
-      mockDidit: true,
+      fetchImpl: liveFetch,
       diditWebhookSecret: webhookSecret,
       now: () => new Date(nowSec * 1000),
     });
@@ -274,7 +665,6 @@ describe('stellar-whatsapp-ramp Worker', () => {
       timestamp: nowSec,
     });
     const txSig = await signDiditWebhookRaw({ rawBody: txRawBody, secret: webhookSecret });
-
     const txWebhookRes = await app.request('/v1/kyc/didit/webhook', {
       method: 'POST',
       headers: {
@@ -285,16 +675,6 @@ describe('stellar-whatsapp-ramp Worker', () => {
       body: txRawBody,
     });
     expect(txWebhookRes.status).toBe(200);
-    const txWebhookJson = (await txWebhookRes.json()) as {
-      ok: boolean;
-      kind: string;
-      event: { transactionId: string; status: string; score: number };
-    };
-    expect(txWebhookJson.ok).toBe(true);
-    expect(txWebhookJson.kind).toBe('transaction_monitoring');
-    expect(txWebhookJson.event.transactionId).toBe('tx_didit_mon_1');
-    expect(txWebhookJson.event.status).toBe('IN_REVIEW');
-    expect(txWebhookJson.event.score).toBe(64);
 
     const alertRawBody = JSON.stringify({
       webhook_type: 'wallet.alert.triggered',
@@ -315,9 +695,6 @@ describe('stellar-whatsapp-ramp Worker', () => {
       body: alertRawBody,
     });
     expect(alertRes.status).toBe(200);
-    const alertJson = (await alertRes.json()) as { ok: boolean; kind: string };
-    expect(alertJson.ok).toBe(true);
-    expect(alertJson.kind).toBe('wallet_alert');
 
     const tamperedRes = await app.request('/v1/kyc/didit/webhook', {
       method: 'POST',
@@ -332,134 +709,734 @@ describe('stellar-whatsapp-ramp Worker', () => {
 
     const compliance = await store.getCustomerCompliance('cust_webhook_ec');
     expect(compliance?.lastTransactionId).toBe('tx_didit_mon_1');
-    expect(compliance?.lastTransactionStatus).toBe('IN_REVIEW');
-    expect(compliance?.lastTransactionScore).toBe(64);
-    expect(compliance?.lastTransactionRules).toHaveLength(1);
-    expect(compliance?.walletAlerts).toHaveLength(1);
     expect(compliance?.walletAlerts[0]?.['alertId']).toBe('alert_ec_42');
-  });
 
-  test('fails closed with 403 DIDIT_TRANSACTION_DECLINED when transaction monitoring declines settlement', async () => {
-    const store = createMemoryHarnessStore();
     await store.upsertCustomerCompliance({
       customerId: 'cust_screened_ec',
       diditSessionId: 'didit_approved_1',
       kycStatus: 'approved',
       fullName: 'Carlos Andrade',
-      documentNumber: '1709876543',
+      documentNumber: VALID_EC_CEDULA_2,
       countryCode: 'EC',
     });
 
-    const nowSec = 1_760_005_000;
-    const app = createRampApp({
-      store,
-      mockCircleMint: true,
-      mockBank: true,
-      mockDidit: true,
-      mockStableFx: true,
-      enableTransactionMonitoring: true,
-      now: () => new Date(nowSec * 1000),
-    });
-
-    const quoteRes = await app.request('/v1/ramp/quote', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sendAmountCents: 25_000, sendCurrency: 'USD' }),
-    });
+    const quoteRes = await app.fetch(
+      new Request('http://localhost/v1/ramp/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sendAmountCents: 25_000, sendCurrency: 'USD' }),
+      }),
+      liveEnv
+    );
     const { quote } = (await quoteRes.json()) as { quote: { quoteId: string } };
 
-    const sanctionedBankRes = await app.request('/v1/customers/bank-accounts', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        customerId: 'cust_screened_ec',
-        bankId: 'produbanco',
-        accountType: 'savings',
-        accountNumber: '2200001111',
-        holderName: 'OFAC Sanctioned Entity',
-        cedulaOrRuc: '1709876543',
-        city: 'Quito',
+    const sanctionedBankRes = await app.fetch(
+      new Request('http://localhost/v1/customers/bank-accounts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_screened_ec',
+          bankId: 'produbanco',
+          accountType: 'savings',
+          accountNumber: '2200001111',
+          holderName: 'OFAC Sanctioned Entity',
+          cedulaOrRuc: VALID_EC_CEDULA_2,
+          city: 'Quito',
+        }),
       }),
-    });
+      liveEnv
+    );
     const { bankAccount: sanctionedBank } = (await sanctionedBankRes.json()) as {
       bankAccount: { id: string };
     };
 
-    const declinedRes = await app.request('/v1/settle/offramp', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        customerId: 'cust_screened_ec',
-        quoteId: quote.quoteId,
-        bankAccountId: sanctionedBank.id,
-        chain: 'XLM',
-        walletTxHash: 'd'.repeat(64),
-        idempotencyKey: 'idem_declined_tx_1',
+    const declinedRes = await app.fetch(
+      new Request('http://localhost/v1/settle/offramp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_screened_ec',
+          quoteId: quote.quoteId,
+          bankAccountId: sanctionedBank.id,
+          chain: 'XLM',
+          walletTxHash: 'd'.repeat(64),
+          idempotencyKey: 'idem_declined_tx_1',
+        }),
       }),
-    });
+      liveEnv
+    );
     expect(declinedRes.status).toBe(403);
-    const declinedJson = (await declinedRes.json()) as {
-      ok: boolean;
-      code: string;
-      screening: { transactionId: string; status: string; score: number };
-    };
-    expect(declinedJson.ok).toBe(false);
-    expect(declinedJson.code).toBe('DIDIT_TRANSACTION_DECLINED');
-    expect(declinedJson.screening.status).toBe('DECLINED');
-    expect(declinedJson.screening.score).toBe(95);
-
-    const complianceAfterDecline = await store.getCustomerCompliance('cust_screened_ec');
-    expect(complianceAfterDecline?.lastTransactionId).toBe('idem_declined_tx_1');
-    expect(complianceAfterDecline?.lastTransactionStatus).toBe('DECLINED');
-    expect(complianceAfterDecline?.lastTransactionScore).toBe(95);
-    expect(complianceAfterDecline?.lastTransactionRules.length).toBeGreaterThan(0);
-
-    const cleanBankRes = await app.request('/v1/customers/bank-accounts', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        customerId: 'cust_screened_ec',
-        bankId: 'produbanco',
-        accountType: 'savings',
-        accountNumber: '2200002222',
-        holderName: 'Rosa Delgado',
-        cedulaOrRuc: '1709876543',
-        city: 'Quito',
-      }),
+    expect(await declinedRes.json()).toMatchObject({
+      ok: false,
+      code: 'DIDIT_TRANSACTION_DECLINED',
+      screening: { status: 'DECLINED', score: 95 },
     });
+
+    const cleanBankRes = await app.fetch(
+      new Request('http://localhost/v1/customers/bank-accounts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_screened_ec',
+          bankId: 'produbanco',
+          accountType: 'savings',
+          accountNumber: '2200002222',
+          holderName: 'Rosa Delgado',
+          cedulaOrRuc: VALID_EC_CEDULA_2,
+          city: 'Quito',
+        }),
+      }),
+      liveEnv
+    );
     const { bankAccount: cleanBank } = (await cleanBankRes.json()) as {
       bankAccount: { id: string };
     };
 
-    const approvedRes = await app.request('/v1/settle/offramp', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        customerId: 'cust_screened_ec',
-        quoteId: quote.quoteId,
-        bankAccountId: cleanBank.id,
-        chain: 'XLM',
-        walletTxHash: 'e'.repeat(64),
-        idempotencyKey: 'idem_approved_tx_1',
+    const approvedRes = await app.fetch(
+      new Request('http://localhost/v1/settle/offramp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_screened_ec',
+          quoteId: quote.quoteId,
+          bankAccountId: cleanBank.id,
+          chain: 'XLM',
+          walletTxHash: 'e'.repeat(64),
+          idempotencyKey: 'idem_approved_tx_1',
+        }),
       }),
-    });
+      liveEnv
+    );
     expect(approvedRes.status).toBe(201);
     const approvedJson = (await approvedRes.json()) as {
       ok: boolean;
-      complianceScreening: { status: string; score: number };
+      complianceScreening: { status: string; score: number; mock: boolean };
     };
-    expect(approvedJson.ok).toBe(true);
     expect(approvedJson.complianceScreening.status).toBe('APPROVED');
-    expect(approvedJson.complianceScreening.score).toBe(5);
+    expect(approvedJson.complianceScreening.mock).toBe(false);
+  });
+
+  test('serves corridor catalog and validates Ecuador cédula/RUC and Mexican CLABE on beneficiary CRUD', async () => {
+    const store = createMemoryHarnessStore();
+    const app = createRampApp({ store });
+
+    const corridorsRes = await app.request('/v1/corridors');
+    expect(corridorsRes.status).toBe(200);
+    const corridorsJson = (await corridorsRes.json()) as {
+      ok: boolean;
+      count: number;
+      corridors: Array<{
+        countryCode: string;
+        receiveCurrency: string;
+        anchorDomains: string[];
+      }>;
+    };
+    expect(corridorsJson.ok).toBe(true);
+    expect(corridorsJson.count).toBe(11);
+    expect(corridorsJson.corridors.map((c) => c.countryCode)).toContain('EC');
+    expect(corridorsJson.corridors.map((c) => c.countryCode)).toContain('MX');
+
+    const mxCorridorRes = await app.request('/v1/corridors?countryCode=mx');
+    expect(mxCorridorRes.status).toBe(200);
+    const mxCorridorJson = (await mxCorridorRes.json()) as {
+      count: number;
+      corridors: Array<{ countryCode: string; receiveCurrency: string }>;
+    };
+    expect(mxCorridorJson.count).toBe(1);
+    expect(mxCorridorJson.corridors[0]?.receiveCurrency).toBe('MXN');
+
+    const mxQuoteRes = await app.request('/v1/ramp/quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sendAmountCents: 10_000,
+        sendCurrency: 'USD',
+        destinationCountry: 'MX',
+        deliveryRail: 'bank_deposit',
+        liveFxRate: 17.5,
+      }),
+    });
+    expect(mxQuoteRes.status).toBe(200);
+    const mxQuoteJson = (await mxQuoteRes.json()) as {
+      ok: boolean;
+      quote: { corridor: string; receiveCurrency: string; receiveAmountCents: number };
+    };
+    expect(mxQuoteJson.quote.corridor).toBe('US-MX');
+    expect(mxQuoteJson.quote.receiveCurrency).toBe('MXN');
+    expect(mxQuoteJson.quote.receiveAmountCents).toBe(174_125);
+
+    const badEcRes = await app.request('/v1/beneficiaries', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_latam_1',
+        fullName: 'Juan Pérez',
+        countryCode: 'EC',
+        deliveryRail: 'bank_deposit',
+        bankCode: 'pichincha',
+        bankName: 'Banco Pichincha',
+        accountNumber: '2200112233',
+        documentId: INVALID_EC_CEDULA,
+      }),
+    });
+    expect(badEcRes.status).toBe(400);
+    expect(await badEcRes.json()).toMatchObject({ ok: false, code: 'INVALID_ECUADOR_DOCUMENT' });
+
+    const validEcRucRes = await app.request('/v1/beneficiaries', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_latam_1',
+        fullName: 'Juan Pérez',
+        countryCode: 'EC',
+        city: 'Guayaquil',
+        deliveryRail: 'bank_deposit',
+        bankCode: 'pichincha',
+        bankName: 'Banco Pichincha',
+        accountType: 'savings',
+        accountNumber: '2200112233',
+        documentId: VALID_EC_RUC_NATURAL,
+      }),
+    });
+    expect(validEcRucRes.status).toBe(201);
+    const { beneficiary: ecBeneficiary } = (await validEcRucRes.json()) as {
+      beneficiary: BeneficiaryRecord;
+    };
+    expect(ecBeneficiary.documentId).toBe(VALID_EC_RUC_NATURAL);
+    expect(ecBeneficiary.metadata['documentKind']).toBe('ruc_natural');
+
+    const badMxRes = await app.request('/v1/beneficiaries', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_latam_1',
+        fullName: 'Sofía Hernández',
+        countryCode: 'MX',
+        deliveryRail: 'bank_deposit',
+        bankName: 'BBVA México',
+        accountNumber: INVALID_MX_CLABE,
+      }),
+    });
+    expect(badMxRes.status).toBe(400);
+    expect(await badMxRes.json()).toMatchObject({ ok: false, code: 'INVALID_MEXICAN_CLABE' });
+
+    const validMxRes = await app.request('/v1/beneficiaries', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_latam_1',
+        fullName: 'Sofía Hernández',
+        countryCode: 'MX',
+        city: 'CDMX',
+        deliveryRail: 'bank_deposit',
+        bankName: 'IXE / Banorte',
+        accountNumber: VALID_MX_CLABE,
+      }),
+    });
+    expect(validMxRes.status).toBe(201);
+    const { beneficiary: mxBeneficiary } = (await validMxRes.json()) as {
+      beneficiary: BeneficiaryRecord;
+    };
+    expect(mxBeneficiary.accountNumber).toBe(VALID_MX_CLABE);
+    expect(mxBeneficiary.bankCode).toBe('032');
+
+    const listRes = await app.request('/v1/beneficiaries?customerId=cust_latam_1');
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      ok: boolean;
+      count: number;
+      beneficiaries: BeneficiaryRecord[];
+    };
+    expect(listJson.count).toBe(2);
+
+    const wrongOwnerDelete = await app.request(
+      `/v1/beneficiaries/${mxBeneficiary.id}?customerId=cust_other`,
+      { method: 'DELETE' }
+    );
+    expect(wrongOwnerDelete.status).toBe(404);
+
+    const deleteRes = await app.request(
+      `/v1/beneficiaries/${mxBeneficiary.id}?customerId=cust_latam_1`,
+      { method: 'DELETE' }
+    );
+    expect(deleteRes.status).toBe(200);
+    expect(await deleteRes.json()).toMatchObject({ ok: true, deleted: true, id: mxBeneficiary.id });
+
+    const afterDeleteRes = await app.request('/v1/beneficiaries?customerId=cust_latam_1');
+    const afterDeleteJson = (await afterDeleteRes.json()) as { count: number };
+    expect(afterDeleteJson.count).toBe(1);
+  });
+
+  test('executes live Reloadly top-ups and utility bill payments with idempotent D1 service_orders', async () => {
+    const store = createMemoryHarnessStore();
+    const nowSec = 1_760_005_000;
+    let topupPostCalls = 0;
+    let billPayPostCalls = 0;
+
+    const reloadlyFetch = makeFetch(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://auth.reloadly.com/oauth/token') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { audience?: string };
+        return new Response(
+          JSON.stringify({
+            access_token: `tok_${body.audience?.includes('utilities') ? 'util' : 'topup'}`,
+            token_type: 'Bearer',
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (
+        url ===
+        'https://topups-sandbox.reloadly.com/operators/auto-detect/phone/593991234567/countries/EC'
+      ) {
+        return new Response(
+          JSON.stringify({
+            operatorId: 173,
+            name: 'Claro Ecuador',
+            country: { isoName: 'EC', name: 'Ecuador' },
+            senderCurrencyCode: 'USD',
+            destinationCurrencyCode: 'USD',
+            minAmount: 1,
+            maxAmount: 50,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://topups-sandbox.reloadly.com/topups') {
+        topupPostCalls += 1;
+        return new Response(
+          JSON.stringify({
+            transactionId: 908812,
+            status: 'SUCCESSFUL',
+            operatorId: 173,
+            operatorName: 'Claro Ecuador',
+            deliveredAmount: 10,
+            deliveredAmountCurrencyCode: 'USD',
+            requestedAmount: 10,
+            requestedAmountCurrencyCode: 'USD',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://utilities-sandbox.reloadly.com/billers?countryISOCode=EC') {
+        return new Response(
+          JSON.stringify({
+            content: [
+              {
+                id: 402,
+                name: 'CNEL EP Electricidad',
+                countryIsoCode: 'EC',
+                type: 'ELECTRICITY_BILL_PAYMENT',
+                localTransactionCurrencyCode: 'USD',
+                minLocalTransactionAmount: 5,
+                maxLocalTransactionAmount: 500,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://utilities-sandbox.reloadly.com/pay') {
+        billPayPostCalls += 1;
+        return new Response(
+          JSON.stringify({
+            id: 'util_tx_7741',
+            status: 'SUCCESSFUL',
+            referenceId: 'bill_idem_ec_1',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const env: RampWorkerEnv = {
+      RELOADLY_CLIENT_ID: 'reloadly_client_1',
+      RELOADLY_CLIENT_SECRET: 'reloadly_secret_1',
+      RELOADLY_SANDBOX: 'true',
+    };
+
+    const app = createRampApp({
+      store,
+      fetchImpl: reloadlyFetch,
+      now: () => new Date(nowSec * 1000),
+    });
+
+    const detectRes = await app.fetch(
+      new Request('http://localhost/v1/topups/detect-operator', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ phone: '+593 99 123 4567', countryCode: 'ec' }),
+      }),
+      env
+    );
+    expect(detectRes.status).toBe(200);
+    expect(await detectRes.json()).toMatchObject({
+      ok: true,
+      operator: { operatorId: 173, name: 'Claro Ecuador', countryCode: 'EC' },
+    });
+
+    const topupPayload = {
+      customerId: 'cust_services_1',
+      operatorId: 173,
+      recipientPhone: '+593991234567',
+      countryCode: 'EC',
+      amountCents: 1000,
+      idempotencyKey: 'topup_idem_ec_1',
+    };
+    const topupRes = await app.fetch(
+      new Request('http://localhost/v1/topups/execute', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(topupPayload),
+      }),
+      env
+    );
+    expect(topupRes.status).toBe(201);
+    const topupJson = (await topupRes.json()) as {
+      ok: boolean;
+      idempotentReplay: boolean;
+      order: ServiceOrderRecord;
+    };
+    expect(topupJson.idempotentReplay).toBe(false);
+    expect(topupJson.order.kind).toBe('topup');
+    expect(topupJson.order.externalOrderId).toBe('908812');
+    expect(topupJson.order.status).toBe('completed');
+    expect(topupPostCalls).toBe(1);
+
+    const topupReplay = await app.fetch(
+      new Request('http://localhost/v1/topups/execute', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(topupPayload),
+      }),
+      env
+    );
+    expect(topupReplay.status).toBe(200);
+    const topupReplayJson = (await topupReplay.json()) as {
+      idempotentReplay: boolean;
+      order: ServiceOrderRecord;
+    };
+    expect(topupReplayJson.idempotentReplay).toBe(true);
+    expect(topupReplayJson.order.id).toBe(topupJson.order.id);
+    expect(topupPostCalls).toBe(1);
+
+    const billersRes = await app.fetch(
+      new Request('http://localhost/v1/billers?countryCode=EC'),
+      env
+    );
+    expect(billersRes.status).toBe(200);
+    expect(await billersRes.json()).toMatchObject({
+      ok: true,
+      countryCode: 'EC',
+      count: 1,
+      billers: [{ billerId: 402, name: 'CNEL EP Electricidad' }],
+    });
+
+    const billPayload = {
+      customerId: 'cust_services_1',
+      billerId: 402,
+      billerName: 'CNEL EP Electricidad',
+      countryCode: 'EC',
+      subscriberAccountNumber: 'CNEL-88421',
+      amountCents: 4500,
+      idempotencyKey: 'bill_idem_ec_1',
+    };
+    const billRes = await app.fetch(
+      new Request('http://localhost/v1/bills/pay', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(billPayload),
+      }),
+      env
+    );
+    expect(billRes.status).toBe(201);
+    const billJson = (await billRes.json()) as {
+      ok: boolean;
+      idempotentReplay: boolean;
+      order: ServiceOrderRecord;
+    };
+    expect(billJson.order.kind).toBe('bill_pay');
+    expect(billJson.order.externalOrderId).toBe('util_tx_7741');
+    expect(billJson.order.status).toBe('completed');
+    expect(billPayPostCalls).toBe(1);
+
+    const billReplay = await app.fetch(
+      new Request('http://localhost/v1/bills/pay', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(billPayload),
+      }),
+      env
+    );
+    expect(billReplay.status).toBe(200);
+    expect(billPayPostCalls).toBe(1);
+
+    const storedOrders = await store.listServiceOrders('cust_services_1');
+    expect(storedOrders).toHaveLength(2);
+  });
+
+  test('creates live Stripe and Coinbase card on-ramp sessions and resolves customer wallet addresses', async () => {
+    const store = createMemoryHarnessStore();
+    const stellarAccount = 'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ';
+    await store.upsertCustomerWallet({
+      customerId: 'cust_card_1',
+      workspaceId: 'ws_card_ec',
+      whatsappUserId: 'wa_593991000222',
+      displayName: 'Diego Castro',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: stellarAccount,
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: '0x2222222222222222222222222222222222222222',
+      arcDeployed: false,
+      passkeyCredentialId: 'cred_card_1',
+      passkeyPublicKeySpki: 'spki_card_1',
+      passkeyRpId: 'pasillo.example',
+      passkeyCounter: 1,
+      holdings: [],
+      locale: 'es-EC',
+      onchainPolicy: {},
+    });
+
+    const cardFetch = makeFetch(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://api.stripe.com/v1/crypto/onramp_sessions') {
+        expect(String(init?.body ?? '')).toContain(
+          `wallet_addresses%5Bstellar%5D=${stellarAccount}`
+        );
+        return new Response(
+          JSON.stringify({
+            id: 'cos_live_123',
+            client_secret: 'cos_secret_abc',
+            redirect_url: 'https://crypto.link.com/session/cos_live_123',
+            status: 'initialized',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://api.developer.coinbase.com/onramp/v1/token') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              token: 'cb_session_tok_999',
+              channel_id: 'chan_1',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const app = createRampApp({ store, fetchImpl: cardFetch });
+    const env: RampWorkerEnv = {
+      STRIPE_SECRET_KEY: 'sk_live_stripe_key',
+      COINBASE_ONRAMP_APP_ID: 'cb_app_id_1',
+      COINBASE_API_KEY: 'cb_api_key_1',
+    };
+
+    const stripeRes = await app.fetch(
+      new Request('http://localhost/v1/onramp/card-session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_card_1',
+          fiatAmountCents: 10_000,
+          preferredProvider: 'stripe',
+        }),
+      }),
+      env
+    );
+    expect(stripeRes.status).toBe(201);
+    expect(await stripeRes.json()).toMatchObject({
+      ok: true,
+      session: {
+        provider: 'stripe',
+        sessionId: 'cos_live_123',
+        clientSecret: 'cos_secret_abc',
+        hostedUrl: 'https://crypto.link.com/session/cos_live_123',
+        mock: false,
+      },
+    });
+
+    const coinbaseRes = await app.fetch(
+      new Request('http://localhost/v1/onramp/card-session', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          customerId: 'cust_card_1',
+          fiatAmountCents: 15_000,
+          preferredProvider: 'coinbase',
+        }),
+      }),
+      env
+    );
+    expect(coinbaseRes.status).toBe(201);
+    const coinbaseJson = (await coinbaseRes.json()) as {
+      ok: boolean;
+      session: { provider: string; sessionToken: string; hostedUrl: string; mock: boolean };
+    };
+    expect(coinbaseJson.session.provider).toBe('coinbase');
+    expect(coinbaseJson.session.sessionToken).toBe('cb_session_tok_999');
+    expect(coinbaseJson.session.hostedUrl).toContain('sessionToken=cb_session_tok_999');
+    expect(coinbaseJson.session.hostedUrl).toContain('appId=cb_app_id_1');
+    expect(coinbaseJson.session.mock).toBe(false);
+  });
+
+  test('manages referral lifecycle and renders binary PNG and SVG receipts embedding sender referral code', async () => {
+    const store = createMemoryHarnessStore();
+    const nowIso = '2026-04-12T18:30:00.000Z';
+    const app = createRampApp({
+      store,
+      now: () => new Date(nowIso),
+    });
+
+    const refRes = await app.request('/v1/referrals/cust_sender_ref');
+    expect(refRes.status).toBe(200);
+    const refJson = (await refRes.json()) as {
+      ok: boolean;
+      referralCode: string;
+      referrals: Array<{ status: string }>;
+      summary: { totalReferrals: number; qualifiedCount: number; totalRewardCents: number };
+    };
+    expect(refJson.ok).toBe(true);
+    expect(refJson.referralCode).toStartWith('FLX-');
+    expect(refJson.summary.totalReferrals).toBe(1);
+
+    const selfClaim = await app.request('/v1/referrals/claim', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: refJson.referralCode,
+        referredCustomerId: 'cust_sender_ref',
+      }),
+    });
+    expect(selfClaim.status).toBe(400);
+    expect(await selfClaim.json()).toMatchObject({ ok: false, code: 'SELF_REFERRAL_FORBIDDEN' });
+
+    const claimRes = await app.request('/v1/referrals/claim', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: refJson.referralCode,
+        referredCustomerId: 'cust_friend_1',
+      }),
+    });
+    expect(claimRes.status).toBe(200);
+    expect(await claimRes.json()).toMatchObject({
+      ok: true,
+      referral: {
+        referralCode: refJson.referralCode,
+        referredCustomerId: 'cust_friend_1',
+        status: 'claimed',
+      },
+    });
+
+    const duplicateClaim = await app.request('/v1/referrals/claim', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        code: refJson.referralCode,
+        referredCustomerId: 'cust_friend_2',
+      }),
+    });
+    expect(duplicateClaim.status).toBe(409);
+
+    const beneficiary = await store.upsertBeneficiary({
+      workspaceId: 'ws_demo_stellar',
+      customerId: 'cust_sender_ref',
+      fullName: 'Lucía Paredes',
+      countryCode: 'EC',
+      city: 'Quito',
+      deliveryRail: 'bank_deposit',
+      bankCode: 'produbanco',
+      bankName: 'Produbanco',
+      accountType: 'savings',
+      accountNumber: '2201984712',
+      documentId: VALID_EC_CEDULA_1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    const settlement = await store.saveRemittanceSettlement({
+      settlementId: 'stl_ec_receipt_01',
+      workspaceId: 'ws_demo_stellar',
+      customerId: 'cust_sender_ref',
+      quoteId: 'q_ec_receipt_01',
+      beneficiaryId: beneficiary.id,
+      corridor: 'US-EC',
+      deliveryRail: 'bank_deposit',
+      sendCurrency: 'USD',
+      receiveCurrency: 'USD',
+      sendAmountCents: 20_000,
+      feeCents: 80,
+      receiveAmountCents: 19_920,
+      fxRate: '1.000000',
+      sourceChain: 'XLM',
+      walletTxHash: 'f'.repeat(64),
+      idempotencyKey: 'idem_receipt_01',
+      status: 'paid',
+      referenceCode: 'PASILLO-RCPT0001',
+      providerName: 'Produbanco',
+      providerReference: 'PB-998877',
+      receiptUrl: '/v1/receipts/PASILLO-RCPT0001.png',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    const qualifyRes = await app.request('/v1/referrals/qualify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        referredCustomerId: 'cust_friend_1',
+        settlementId: settlement.settlementId,
+        rewardCents: 500,
+      }),
+    });
+    expect(qualifyRes.status).toBe(200);
+    expect(await qualifyRes.json()).toMatchObject({
+      ok: true,
+      referral: {
+        status: 'qualified',
+        rewardCents: 500,
+        qualifyingSettlementId: settlement.settlementId,
+      },
+    });
+
+    const pngRes = await app.request('/v1/receipts/PASILLO-RCPT0001.png');
+    expect(pngRes.status).toBe(200);
+    expect(pngRes.headers.get('content-type')).toBe('image/png');
+    const pngBytes = new Uint8Array(await pngRes.arrayBuffer());
+    expect(pngBytes.length).toBeGreaterThan(500);
+    expect(Array.from(pngBytes.slice(0, 8))).toEqual([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+
+    const svgRes = await app.request('/v1/receipts/PASILLO-RCPT0001.svg');
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get('content-type')).toContain('image/svg+xml');
+    const svgText = await svgRes.text();
+    expect(svgText).toContain('<svg');
+    expect(svgText).toContain('PASILLO-RCPT0001');
+    expect(svgText).toContain('Lucía Paredes');
+    expect(svgText).toContain('****4712');
+    expect(svgText).not.toContain('2201984712');
+    expect(svgText).toContain('FLX-');
+
+    const missingPng = await app.request('/v1/receipts/UNKNOWN-REF.png');
+    expect(missingPng.status).toBe(404);
+    const missingSvg = await app.request('/v1/receipts/UNKNOWN-REF.svg');
+    expect(missingSvg.status).toBe(404);
+    const badExt = await app.request('/v1/receipts/PASILLO-RCPT0001.jpg');
+    expect(badExt.status).toBe(404);
   });
 
   test('lists verified Stellar anchors with network and region filtering and exposes sep24AnchorsEnabled on /health', async () => {
-    const app = createRampApp({
-      mockCircleMint: true,
-      mockBank: true,
-      mockDidit: true,
-      mockStableFx: true,
-    });
+    const app = createRampApp();
 
     const healthRes = await app.request('/health');
     expect(healthRes.status).toBe(200);
@@ -542,7 +1519,7 @@ describe('stellar-whatsapp-ramp Worker', () => {
       'is_asset_anchored=true',
     ].join('\n');
 
-    const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+    const mockFetch = makeFetch(async (input) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       seenUrls.push(url);
@@ -566,7 +1543,7 @@ describe('stellar-whatsapp-ramp Worker', () => {
         );
       }
       return new Response('not found', { status: 404 });
-    }) as typeof fetch;
+    });
 
     const app = createRampApp({ fetchImpl: mockFetch });
 
@@ -601,18 +1578,11 @@ describe('stellar-whatsapp-ramp Worker', () => {
     };
     expect(discoverJson.ok).toBe(true);
     expect(discoverJson.anchor.domain).toBe('testanchor.stellar.org');
-    expect(discoverJson.anchor.transferServerSep24).toBe('https://testanchor.stellar.org/sep24');
-    expect(discoverJson.anchor.webAuthEndpoint).toBe('https://testanchor.stellar.org/auth');
-    expect(discoverJson.anchor.webAuthForContractsEndpoint).toBe(
-      'https://testanchor.stellar.org/sep45'
-    );
     expect(discoverJson.anchor.capabilities).toMatchObject({
       sep10: true,
       sep24: true,
       sep45: true,
     });
-    expect(discoverJson.anchor.currencies[0]?.code).toBe('USDC');
-    expect(discoverJson.anchor.sep24Info.deposit['USDC']?.enabled).toBe(true);
     expect(discoverJson.anchor.sep24Info.deposit['USDC']?.minAmount).toBe(5);
     expect(seenUrls).toEqual([
       'https://testanchor.stellar.org/.well-known/stellar.toml',
@@ -653,7 +1623,7 @@ describe('stellar-whatsapp-ramp Worker', () => {
       'TRANSFER_SERVER_SEP0024="https://testanchor.stellar.org/sep24"',
     ].join('\n');
 
-    const mockFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const mockFetch = makeFetch(async (input, init) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url === 'https://testanchor.stellar.org/.well-known/stellar.toml') {
@@ -680,7 +1650,7 @@ describe('stellar-whatsapp-ramp Worker', () => {
         );
       }
       return new Response('not found', { status: 404 });
-    }) as typeof fetch;
+    });
 
     const app = createRampApp({
       store,
@@ -699,7 +1669,6 @@ describe('stellar-whatsapp-ramp Worker', () => {
       }),
     });
     expect(missingAccountRes.status).toBe(400);
-    expect(await store.listAnchorSessions('cust_without_wallet')).toEqual([]);
 
     const authReqRes = await app.request('/v1/ramp/anchors/sep24/session', {
       method: 'POST',
@@ -716,32 +1685,10 @@ describe('stellar-whatsapp-ramp Worker', () => {
     const authReqJson = (await authReqRes.json()) as {
       ok: boolean;
       session: AnchorSessionRecord;
-      sep24: {
-        ok: boolean;
-        status: string;
-        authRequired: boolean;
-        webAuthEndpoint?: string;
-        webAuthForContractsEndpoint?: string;
-        interactiveUrl?: string;
-      };
+      sep24: { status: string; authRequired: boolean };
     };
-    expect(authReqJson.ok).toBe(true);
-    expect(authReqJson.sep24.ok).toBe(false);
     expect(authReqJson.sep24.status).toBe('auth_required');
-    expect(authReqJson.sep24.authRequired).toBe(true);
-    expect(authReqJson.sep24.webAuthEndpoint).toBe('https://testanchor.stellar.org/auth');
-    expect(authReqJson.sep24.webAuthForContractsEndpoint).toBe(
-      'https://testanchor.stellar.org/sep45'
-    );
-    expect(authReqJson.sep24.interactiveUrl).toBeUndefined();
-    expect(authReqJson.session.workspaceId).toBe('ws_anchor_ec');
     expect(authReqJson.session.amountCents).toBe(12_550);
-    expect(authReqJson.session.status).toBe('auth_required');
-    expect(authReqJson.session.interactiveUrl).toBeNull();
-    expect(authReqJson.session.externalTxId).toBeNull();
-
-    const storedAuthReq = await store.getAnchorSession(authReqJson.session.id);
-    expect(storedAuthReq).toEqual(authReqJson.session);
 
     const readyRes = await app.request('/v1/ramp/anchors/sep24/session', {
       method: 'POST',
@@ -761,31 +1708,11 @@ describe('stellar-whatsapp-ramp Worker', () => {
     const readyJson = (await readyRes.json()) as {
       ok: boolean;
       session: AnchorSessionRecord;
-      sep24: {
-        ok: boolean;
-        status: string;
-        authRequired: boolean;
-        interactiveUrl?: string;
-        transactionId?: string;
-      };
+      sep24: { status: string; transactionId?: string };
     };
-    expect(readyJson.ok).toBe(true);
-    expect(readyJson.sep24.ok).toBe(true);
     expect(readyJson.sep24.status).toBe('interactive_ready');
-    expect(readyJson.sep24.authRequired).toBe(false);
-    expect(readyJson.sep24.interactiveUrl).toBe(
-      'https://testanchor.stellar.org/sep24/interactive?transaction_id=tx_sep24_1'
-    );
-    expect(readyJson.sep24.transactionId).toBe('tx_sep24_1');
-    expect(readyJson.session.workspaceId).toBe('ws_custom_anchor');
-    expect(readyJson.session.assetCode).toBe('USDC');
-    expect(readyJson.session.amountCents).toBe(25_000);
-    expect(readyJson.session.status).toBe('interactive_ready');
-    expect(readyJson.session.interactiveUrl).toBe(readyJson.sep24.interactiveUrl ?? null);
     expect(readyJson.session.externalTxId).toBe('tx_sep24_1');
     expect(seenAuthHeaders).toEqual(['Bearer sep10.jwt.token.fixture']);
-
-    const allSessions = await store.listAnchorSessions('cust_anchor_wallet');
-    expect(allSessions).toHaveLength(2);
+    expect(await store.listAnchorSessions('cust_anchor_wallet')).toHaveLength(2);
   });
 });

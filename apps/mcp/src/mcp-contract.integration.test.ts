@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import {
+  CANONICAL_TOOL_CATALOG,
   createHarnessClient,
   HARNESS_SIGNATURE_HEADER,
+  issueMcpBearerToken,
   isWriteOrStagingToolName,
   MAX_DECODED_STRING_BYTES,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
+import { MCP_APP_HTML_MIME_TYPE } from '@stellar-whatsapp/ui/mcp-app-html';
 import { createMcpApp } from './app';
 import { CATALOG_TOOLS, KNOWN_TOOLSETS } from './catalog';
 import workerEntry, { createServiceBindingHttpBackend } from './index';
@@ -49,28 +52,28 @@ function assertStrictSchemaRecursive(node: unknown, path = '$'): void {
   }
 }
 
-describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
-  async function rpc(
-    app: ReturnType<typeof createMcpApp>,
-    path: string,
-    method: string,
-    params?: Record<string, unknown>,
-    headers: Record<string, string> = {}
-  ): Promise<{ status: number; body: JsonRpcResultEnvelope; headers: Headers }> {
-    const res = await app.request(path, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-workspace-id': DEMO_WORKSPACE_ID,
-        'x-actor-id': DEMO_USER_ID,
-        ...headers,
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    });
-    const body = (await res.json()) as JsonRpcResultEnvelope;
-    return { status: res.status, body, headers: res.headers };
-  }
+async function rpc(
+  app: ReturnType<typeof createMcpApp>,
+  path: string,
+  method: string,
+  params?: Record<string, unknown>,
+  headers: Record<string, string> = {}
+): Promise<{ status: number; body: JsonRpcResultEnvelope; headers: Headers }> {
+  const res = await app.request(path, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-workspace-id': DEMO_WORKSPACE_ID,
+      'x-actor-id': DEMO_USER_ID,
+      ...headers,
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const body = (await res.json()) as JsonRpcResultEnvelope;
+  return { status: res.status, body, headers: res.headers };
+}
 
+describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
   test('enforces 4-tool budget, RFC 9728 metadata, strict schemas, annotations, zero-unknown signatures, and WhatsApp caller scoping', async () => {
     const store = createMemoryHarnessStore();
     await store.seedDemoWorkspace();
@@ -160,17 +163,22 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
 
     const waOnlySearch = await rpc(app, '/mcp?toolsets=whatsapp', 'tools/call', {
       name: 'search',
-      arguments: { query: '*', includeTypes: true },
+      arguments: { query: '*', limit: 20, includeTypes: true },
     });
     const waPayload = JSON.parse(getFirstContentText(waOnlySearch.body) || '{}') as {
       tools: Array<{ name: string; toolset: string }>;
     };
-    expect(waPayload.tools.length).toBe(9);
+    expect(CATALOG_TOOLS.length).toBe(CANONICAL_TOOL_CATALOG.length);
+    expect(CATALOG_TOOLS.length).toBe(62);
+    expect(waPayload.tools.length).toBe(12);
     expect(waPayload.tools.every((t) => t.toolset === 'whatsapp')).toBe(true);
     expect(waPayload.tools.map((t) => t.name)).toEqual([
       'whatsapp.list_threads',
       'whatsapp.list_items',
       'whatsapp.get_summary',
+      'whatsapp.get_wallet',
+      'whatsapp.get_balance',
+      'whatsapp.parse_media_document',
       'whatsapp.draft_message',
       'whatsapp.stage_transfer',
       'whatsapp.stage_outbound',
@@ -430,13 +438,40 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
     })) as { count: number };
     expect(directRes.count).toBe(1);
 
+    const unauthWorkerRes = await workerEntry.fetch(
+      new Request('https://mcp.stellar-whatsapp.example/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 41, method: 'tools/list' }),
+      }),
+      {
+        API: apiBinding,
+        HARNESS_HMAC_SECRET: hmacSecret,
+      }
+    );
+    expect(unauthWorkerRes.status).toBe(401);
+    expect(unauthWorkerRes.headers.get('www-authenticate')).toBe(
+      'Bearer resource_metadata="https://mcp.stellar-whatsapp.example/.well-known/oauth-protected-resource"'
+    );
+
+    const issued = await issueMcpBearerToken(
+      {
+        sub: DEMO_USER_ID,
+        workspaceId: DEMO_WORKSPACE_ID,
+        scope: 'workspace',
+        readOnly: false,
+      },
+      hmacSecret
+    );
+
     const workerRes = await workerEntry.fetch(
       new Request('https://mcp.stellar-whatsapp.example/mcp', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-workspace-id': DEMO_WORKSPACE_ID,
-          'x-actor-id': DEMO_USER_ID,
+          authorization: `Bearer ${issued.token}`,
+          'x-workspace-id': 'ws_forged_ignored',
+          'x-actor-id': 'usr_forged_ignored',
         },
         body: JSON.stringify({
           jsonrpc: '2.0',
@@ -503,6 +538,7 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
 
     const found = await client.searchTools<{ tools: Array<{ name: string }> }>({
       query: 'whatsapp',
+      limit: 20,
     });
     expect(found.tools.some((t) => t.name === 'whatsapp.list_threads')).toBe(true);
     expect(found.tools.some((t) => t.name === 'whatsapp.stage_transfer')).toBe(true);
@@ -808,6 +844,769 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
       baseCurrency: 'USD',
       quoteCurrency: 'EUR',
       targetRateMicros: 930_000,
+    });
+  });
+
+  test('enforces Bearer token auth, rejects missing/tampered/expired tokens with WWW-Authenticate, binds verified claims over forged headers, and intersects toolsets fail-closed', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const secret = 'prod-mcp-auth-secret-2026';
+    const app = createMcpApp({ store, authSecret: secret, requireAuth: true });
+
+    const missing = await app.request('https://mcp.pasillo.example/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(missing.status).toBe(401);
+    expect(missing.headers.get('www-authenticate')).toBe(
+      'Bearer resource_metadata="https://mcp.pasillo.example/.well-known/oauth-protected-resource"'
+    );
+
+    const validToken = await issueMcpBearerToken(
+      {
+        sub: DEMO_USER_ID,
+        workspaceId: DEMO_WORKSPACE_ID,
+        scope: 'personal',
+        readOnly: false,
+        toolsets: ['session', 'wallet'],
+        ttlSeconds: 300,
+      },
+      secret
+    );
+
+    const tampered = `${validToken.token.slice(0, -1)}${validToken.token.endsWith('A') ? 'B' : 'A'}`;
+    const tamperedRes = await app.request('https://mcp.pasillo.example/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${tampered}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    });
+    expect(tamperedRes.status).toBe(401);
+
+    const expiredToken = await issueMcpBearerToken(
+      {
+        sub: DEMO_USER_ID,
+        workspaceId: DEMO_WORKSPACE_ID,
+        scope: 'workspace',
+        readOnly: true,
+        ttlSeconds: 60,
+      },
+      secret,
+      1_600_000_000
+    );
+    const expiredRes = await app.request('https://mcp.pasillo.example/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${expiredToken.token}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
+    });
+    expect(expiredRes.status).toBe(401);
+
+    const ctxRes = await rpc(
+      app,
+      'https://mcp.pasillo.example/mcp?read_only=true&toolsets=session',
+      'tools/call',
+      { name: 'execute_read', arguments: { tool: 'session.context' } },
+      {
+        authorization: `Bearer ${validToken.token}`,
+        'x-workspace-id': 'ws_attacker_forged',
+        'x-actor-id': 'usr_attacker_forged',
+        'x-harness-scope': 'workspace',
+      }
+    );
+    expect(ctxRes.status).toBe(200);
+    expect(ctxRes.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(ctxRes.body))).toMatchObject({
+      workspaceId: DEMO_WORKSPACE_ID,
+      actorId: DEMO_USER_ID,
+      scope: 'personal',
+      readOnly: true,
+    });
+
+    const disjointRes = await app.request('https://mcp.pasillo.example/mcp?toolsets=whatsapp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${validToken.token}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
+    });
+    expect(disjointRes.status).toBe(403);
+  });
+
+  test('persists durable D1 LOOP_DETECTED across stateless HTTP instances and stashes >32 KB outputs for exact chunked resources/read reassembly', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+
+    const instanceA = createMcpApp({ store });
+    const instanceB = createMcpApp({ store });
+    const instanceC = createMcpApp({ store });
+    const headers = { 'mcp-session-id': 'stateless-loop-sess' };
+
+    const call1 = await rpc(
+      instanceA,
+      '/mcp',
+      'tools/call',
+      { name: 'execute_read', arguments: { tool: 'session.self_test' } },
+      headers
+    );
+    const call2 = await rpc(
+      instanceB,
+      '/mcp',
+      'tools/call',
+      { name: 'execute_read', arguments: { tool: 'session.self_test' } },
+      headers
+    );
+    const call3 = await rpc(
+      instanceC,
+      '/mcp',
+      'tools/call',
+      { name: 'execute_read', arguments: { tool: 'session.self_test' } },
+      headers
+    );
+    expect(call1.body.result?.['isError']).toBe(false);
+    expect(call2.body.result?.['isError']).toBe(false);
+    expect(call3.body.result?.['isError']).toBe(true);
+    expect(getFirstContentText(call3.body)).toContain('LOOP_DETECTED');
+
+    const fullBlob = 'PASILLO_STASH_CHUNK_'.repeat(2_600);
+    const stashApp = createMcpApp({
+      store,
+      httpBackend: {
+        async execute() {
+          return { marker: 'exact-reassembly', blob: fullBlob };
+        },
+      },
+    });
+
+    const bigCall = await rpc(stashApp, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: { tool: 'whatsapp.get_summary' },
+    });
+    expect(bigCall.body.result?.['isError']).toBe(false);
+    const envelopeText = getFirstContentText(bigCall.body);
+    expect(new TextEncoder().encode(envelopeText).byteLength).toBeLessThanOrEqual(
+      MAX_TOOL_RESPONSE_BYTES
+    );
+
+    const envelope = JSON.parse(envelopeText) as {
+      stashed: boolean;
+      truncated: boolean;
+      stashId: string;
+      resourceUri: string;
+      originalBytes: number;
+      maxBytes: number;
+      preview: string;
+    };
+    expect(envelope.stashed).toBe(true);
+    expect(envelope.truncated).toBe(true);
+    expect(envelope.resourceUri).toBe(`pasillo://stash/${envelope.stashId}`);
+
+    let reassembled = '';
+    let rounds = 0;
+
+    async function readNextChunk(offset: number): Promise<void> {
+      if (rounds >= 20) return;
+      rounds += 1;
+      const chunkRes = await rpc(stashApp, '/mcp', 'resources/read', {
+        uri: `${envelope.resourceUri}?offset=${offset}&limit=12000`,
+      });
+      const contents = (chunkRes.body.result?.['contents'] ?? []) as Array<{ text: string }>;
+      expect(contents).toHaveLength(1);
+      const chunkPayload = JSON.parse(contents[0]!.text) as {
+        chunk: string;
+        nextOffset: number | null;
+        hasMore: boolean;
+      };
+      reassembled += chunkPayload.chunk;
+      if (!chunkPayload.hasMore || chunkPayload.nextOffset === null) return;
+      await readNextChunk(chunkPayload.nextOffset);
+    }
+
+    await readNextChunk(0);
+    expect(rounds).toBeGreaterThan(2);
+    expect(JSON.parse(reassembled)).toEqual({ marker: 'exact-reassembly', blob: fullBlob });
+
+    const crossTenant = await rpc(
+      stashApp,
+      '/mcp',
+      'resources/read',
+      { uri: envelope.resourceUri },
+      { 'x-workspace-id': 'ws_other_tenant' }
+    );
+    expect(crossTenant.body.error?.code).toBe(-32002);
+  });
+
+  test('supports multilingual BM25 search, MCP resources/prompts, MCP App HTML rendering, _meta.ui.resourceUri, and Streamable HTTP SSE', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const app = createMcpApp({ store });
+
+    const init = await rpc(app, '/mcp', 'initialize');
+    expect(init.body.result?.['capabilities']).toEqual({
+      tools: { listChanged: false },
+      resources: { subscribe: true, listChanged: false },
+      prompts: { listChanged: false },
+    });
+
+    const esRemit = await rpc(app, '/mcp', 'tools/call', {
+      name: 'search',
+      arguments: { query: 'enviar plata', limit: 5 },
+    });
+    const esRemitNames = (
+      JSON.parse(getFirstContentText(esRemit.body)) as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(esRemitNames.slice(0, 3)).toContain('wallet.prepare_remittance');
+
+    const esTopup = await rpc(app, '/mcp', 'tools/call', {
+      name: 'search',
+      arguments: { query: 'recarga claro', limit: 5 },
+    });
+    const esTopupNames = (
+      JSON.parse(getFirstContentText(esTopup.body)) as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(new Set(esTopupNames.slice(0, 2))).toEqual(
+      new Set(['wallet.stage_topup', 'wallet.detect_topup_operator'])
+    );
+
+    const kycSearch = await rpc(app, '/mcp', 'tools/call', {
+      name: 'search',
+      arguments: { query: 'kyc', limit: 5 },
+    });
+    const kycNames = (
+      JSON.parse(getFirstContentText(kycSearch.body)) as { tools: Array<{ name: string }> }
+    ).tools.map((t) => t.name);
+    expect(new Set(kycNames.slice(0, 2))).toEqual(
+      new Set(['wallet.start_kyc', 'wallet.get_kyc_status'])
+    );
+
+    const quoteCall = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'wallet.quote_remittance',
+        argsJson: JSON.stringify({ sendAmountCents: 10_000, sendCurrency: 'USD' }),
+      },
+    });
+    expect(quoteCall.body.result?.['isError']).toBe(false);
+    expect(quoteCall.body.result?.['_meta']).toEqual({
+      ui: { resourceUri: 'ui://pasillo/quote-card' },
+    });
+
+    const resList = await rpc(app, '/mcp', 'resources/list');
+    const uris = ((resList.body.result?.['resources'] ?? []) as Array<{ uri: string }>).map(
+      (r) => r.uri
+    );
+    expect(uris).toContain('pasillo://corridors');
+    expect(uris).toContain('pasillo://wallet/balance');
+    expect(uris).toContain('pasillo://beneficiaries');
+    expect(uris).toContain('ui://pasillo/quote-card');
+    expect(uris).toContain('ui://pasillo/receipt');
+    expect(uris).toContain('ui://pasillo/transfer-tracker');
+    expect(uris).toContain('ui://pasillo/approval-preview');
+
+    const tplList = await rpc(app, '/mcp', 'resources/templates/list');
+    const templates = (
+      (tplList.body.result?.['resourceTemplates'] ?? []) as Array<{ uriTemplate: string }>
+    ).map((t) => t.uriTemplate);
+    expect(templates).toContain('pasillo://stash/{stashId}');
+
+    const corridorsRead = await rpc(app, '/mcp', 'resources/read', { uri: 'pasillo://corridors' });
+    const corridorsList = (corridorsRead.body.result?.['contents'] ?? []) as Array<{
+      mimeType: string;
+      text: string;
+    }>;
+    const corridorsContent = corridorsList[0]!;
+    expect(corridorsContent.mimeType).toBe('application/json');
+    expect(JSON.parse(corridorsContent.text).count).toBeGreaterThanOrEqual(11);
+
+    const quoteHtmlRead = await rpc(app, '/mcp', 'resources/read', {
+      uri: 'ui://pasillo/quote-card?sendAmountCents=15000&recipientName=Maria',
+    });
+    const quoteHtmlList = (quoteHtmlRead.body.result?.['contents'] ?? []) as Array<{
+      mimeType: string;
+      text: string;
+    }>;
+    const quoteHtml = quoteHtmlList[0]!;
+    expect(quoteHtml.mimeType).toBe(MCP_APP_HTML_MIME_TYPE);
+    expect(quoteHtml.text).toContain('<!DOCTYPE html>');
+    expect(quoteHtml.text).toContain('data-block-type="QuoteCard"');
+    expect(quoteHtml.text).toContain('Maria');
+
+    const promptsList = await rpc(app, '/mcp', 'prompts/list');
+    const promptNames = (
+      (promptsList.body.result?.['prompts'] ?? []) as Array<{ name: string }>
+    ).map((p) => p.name);
+    expect(promptNames).toEqual([
+      'send_remittance',
+      'convert_fx',
+      'send_topup',
+      'pay_bill',
+      'complete_kyc',
+      'delegate_session_key',
+    ]);
+
+    const promptGet = await rpc(app, '/mcp', 'prompts/get', {
+      name: 'send_remittance',
+      arguments: { recipientName: 'Mamá', amount: '120.00', countryCode: 'EC' },
+    });
+    const promptMsgs = (promptGet.body.result?.['messages'] ?? []) as Array<{
+      content: { text: string };
+    }>;
+    expect(promptMsgs[0]?.content.text).toContain('Mamá');
+    expect(promptMsgs[0]?.content.text).toContain('wallet.prepare_remittance');
+
+    await store.saveRemittanceSettlement({
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId: DEMO_USER_ID,
+      quoteId: 'q_sse_1',
+      corridor: 'US-EC',
+      sendCurrency: 'USD',
+      receiveCurrency: 'USD',
+      sendAmountCents: 10_000,
+      feeCents: 40,
+      receiveAmountCents: 9_960,
+      idempotencyKey: 'idem_sse_1',
+      status: 'bank_payout_pending',
+      referenceCode: 'PAS-SSE001',
+    });
+    await store.recordInboundDepositIfNew({
+      customerId: DEMO_USER_ID,
+      workspaceId: DEMO_WORKSPACE_ID,
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      amountMinor: '250000000',
+      amountDisplayCents: 2_500,
+      currency: 'USD',
+      txHash: 'b'.repeat(64),
+      source: 'stellar_rpc_poll',
+    });
+    await store.createFxRateAlert({
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId: DEMO_USER_ID,
+      baseCurrency: 'USD',
+      quoteCurrency: 'EUR',
+      direction: 'above',
+      targetRateMicros: 920_000,
+      status: 'triggered',
+    });
+
+    const sseRes = await app.request('/mcp', {
+      method: 'GET',
+      headers: {
+        accept: 'text/event-stream',
+        'x-workspace-id': DEMO_WORKSPACE_ID,
+        'x-actor-id': DEMO_USER_ID,
+      },
+    });
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get('content-type')).toContain('text/event-stream');
+    const sseBody = await sseRes.text();
+    expect(sseBody).toContain('notifications/progress');
+    expect(sseBody).toContain('PAS-SSE001');
+    expect(sseBody).toContain('notifications/resources/updated');
+    expect(sseBody).toContain('pasillo://wallet/balance');
+    expect(sseBody).toContain('pasillo://corridors');
+  });
+
+  test('kills fake $500/$125 balances, queries live Stellar/Arc balances, enforces fail-closed PROVIDER_NOT_CONFIGURED, and executes real D1 Felix Pago workflows', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+
+    const stellarClassicG = 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N';
+    const arcAddr = '0x1111111111111111111111111111111111111111';
+
+    const app = createMcpApp({
+      store,
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes(`/accounts/${stellarClassicG}`)) {
+          return Response.json({
+            balances: [
+              {
+                asset_type: 'credit_alphanum4',
+                asset_code: 'USDC',
+                asset_issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+                balance: '73.5000000',
+              },
+            ],
+          });
+        }
+        if (url.includes('arc.io') && init?.method === 'POST') {
+          const parsedBody = JSON.parse(String(init.body ?? '{}')) as {
+            params?: Array<{ to?: string }>;
+          };
+          const to = parsedBody.params?.[0]?.to?.toLowerCase() ?? '';
+          // EURC = 21.25 (21_250_000 in 6 decimals = 0x1444190), USDC on Arc = 0
+          const hexVal = to === '0x89b50855aa3be2f677cd6303cec089b5f319d72a' ? '0x1444190' : '0x0';
+          return Response.json({ jsonrpc: '2.0', id: 1, result: hexVal });
+        }
+        return new Response('{}', { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+
+    const unlinkedBal = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: { tool: 'wallet.get_fiat_balance' },
+    });
+    expect(unlinkedBal.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(unlinkedBal.body))).toMatchObject({
+      walletLinked: false,
+      totalAvailableCents: 0,
+      currencies: [],
+    });
+
+    await store.upsertCustomerWallet({
+      customerId: DEMO_USER_ID,
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '593980668984',
+      displayName: 'Demo Founder',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: stellarClassicG,
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: arcAddr,
+      arcDeployed: true,
+      passkeyCredentialId: 'cred_demo_1',
+      passkeyPublicKeySpki: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE',
+      passkeyRpId: 'approve.pasillo.app',
+      passkeyCounter: 1,
+      holdings: [],
+    });
+
+    const liveBal = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'wallet.get_fiat_balance',
+        argsJson: JSON.stringify({ primaryCurrency: 'USD' }),
+      },
+    });
+    expect(liveBal.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(liveBal.body))).toMatchObject({
+      walletLinked: true,
+      primaryCurrency: 'USD',
+      totalAvailableCents: 7_350,
+      currencies: [
+        { currency: 'USD', availableCents: 7_350 },
+        { currency: 'EUR', availableCents: 2_125 },
+      ],
+    });
+
+    const walletRead = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: { tool: 'whatsapp.get_wallet' },
+    });
+    expect(walletRead.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(walletRead.body))).toMatchObject({
+      available: true,
+      wallet: { stellarAddress: stellarClassicG, arcAddress: arcAddr },
+      totalDisplayUsdCents: 7_350,
+    });
+
+    const unconfiguredChecks = [
+      {
+        mcpTool: 'execute_read',
+        tool: 'wallet.detect_topup_operator',
+        args: { phoneNumber: '+593980668984', countryCode: 'EC' },
+        expectedCode: 'PROVIDER_NOT_CONFIGURED',
+      },
+      {
+        mcpTool: 'execute',
+        tool: 'wallet.stage_topup',
+        args: { phoneNumber: '+593980668984', amountCents: 500, countryCode: 'EC' },
+        expectedCode: 'PROVIDER_NOT_CONFIGURED',
+      },
+      {
+        mcpTool: 'execute_read',
+        tool: 'wallet.list_billers',
+        args: { countryCode: 'EC' },
+        expectedCode: 'PROVIDER_NOT_CONFIGURED',
+      },
+      {
+        mcpTool: 'execute',
+        tool: 'wallet.stage_bill_payment',
+        args: { billerId: '101', accountReference: 'CNEL-9988', amountCents: 2500 },
+        expectedCode: 'PROVIDER_NOT_CONFIGURED',
+      },
+      {
+        mcpTool: 'execute',
+        tool: 'wallet.stage_card_onramp',
+        args: { amountCents: 2000, currency: 'USD' },
+        expectedCode: 'PROVIDER_NOT_CONFIGURED',
+      },
+      {
+        mcpTool: 'execute',
+        tool: 'wallet.start_kyc',
+        args: { countryCode: 'EC' },
+        expectedCode: 'PROVIDER_NOT_CONFIGURED',
+      },
+      {
+        mcpTool: 'execute_read',
+        tool: 'whatsapp.parse_media_document',
+        args: { mediaId: 'media_doc_999' },
+        expectedCode: 'VISION_NOT_CONFIGURED',
+      },
+    ];
+    const unconfiguredResponses = await Promise.all(
+      unconfiguredChecks.map((unconfiguredCall) =>
+        rpc(app, '/mcp', 'tools/call', {
+          name: unconfiguredCall.mcpTool,
+          arguments: {
+            tool: unconfiguredCall.tool,
+            argsJson: JSON.stringify(unconfiguredCall.args),
+          },
+        }).then((res) => ({ res, expectedCode: unconfiguredCall.expectedCode }))
+      )
+    );
+    for (const { res, expectedCode } of unconfiguredResponses) {
+      expect(res.body.result?.['isError']).toBe(true);
+      expect(getFirstContentText(res.body)).toContain(expectedCode);
+    }
+
+    const badCedula = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.save_beneficiary',
+        argsJson: JSON.stringify({
+          fullName: 'Invalid Cedula',
+          countryCode: 'EC',
+          payoutMethod: 'bank_deposit',
+          bankName: 'Produbanco',
+          documentId: '1710034069',
+        }),
+      },
+    });
+    expect(badCedula.body.result?.['isError']).toBe(true);
+    expect(getFirstContentText(badCedula.body)).toContain('VALIDATION_ERROR');
+
+    const badClabe = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.save_beneficiary',
+        argsJson: JSON.stringify({
+          fullName: 'Invalid CLABE',
+          countryCode: 'MX',
+          payoutMethod: 'bank_deposit',
+          accountType: 'clabe',
+          accountNumber: '032180000118359710',
+        }),
+      },
+    });
+    expect(badClabe.body.result?.['isError']).toBe(true);
+    expect(getFirstContentText(badClabe.body)).toContain('VALIDATION_ERROR');
+
+    const savedEc = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.save_beneficiary',
+        argsJson: JSON.stringify({
+          fullName: 'Carmen Cordero',
+          alias: 'Mamá',
+          countryCode: 'EC',
+          payoutMethod: 'bank_deposit',
+          bankName: 'Produbanco',
+          documentId: '1710034065',
+          accountNumber: '2001998877',
+          city: 'Quito',
+        }),
+      },
+    });
+    expect(savedEc.body.result?.['isError']).toBe(false);
+    const savedEcData = JSON.parse(getFirstContentText(savedEc.body)) as {
+      beneficiary: { id: string; fullName: string; accountLast4: string };
+    };
+    expect(savedEcData.beneficiary.accountLast4).toBe('8877');
+
+    const savedMx = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.save_beneficiary',
+        argsJson: JSON.stringify({
+          fullName: 'Carlos Rivera',
+          countryCode: 'MX',
+          payoutMethod: 'bank_deposit',
+          accountType: 'clabe',
+          accountNumber: '032180000118359719',
+        }),
+      },
+    });
+    expect(savedMx.body.result?.['isError']).toBe(false);
+    const savedMxId = (
+      JSON.parse(getFirstContentText(savedMx.body)) as { beneficiary: { id: string } }
+    ).beneficiary.id;
+
+    const listBen = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: { tool: 'wallet.list_beneficiaries' },
+    });
+    expect(JSON.parse(getFirstContentText(listBen.body)).count).toBe(2);
+
+    const simRes = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'wallet.simulate_remittance',
+        argsJson: JSON.stringify({
+          sendAmountCents: 5_000,
+          sendCurrency: 'USD',
+          beneficiaryId: savedEcData.beneficiary.id,
+        }),
+      },
+    });
+    expect(simRes.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(simRes.body))).toMatchObject({
+      allowed: true,
+      policyCode: 'ALLOW',
+      kycStatus: 'not_started',
+      kycRequired: false,
+      balanceSufficient: true,
+      corridor: 'US-EC',
+    });
+
+    const prepRes = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.prepare_remittance',
+        argsJson: JSON.stringify({
+          recipientName: 'Carmen Cordero',
+          bankName: 'Produbanco',
+          sendAmountCents: 5_000,
+          beneficiaryId: savedEcData.beneficiary.id,
+        }),
+      },
+    });
+    expect(prepRes.body.result?.['isError']).toBe(false);
+    expect(prepRes.body.result?.['_meta']).toEqual({
+      ui: { resourceUri: 'ui://pasillo/approval-preview' },
+    });
+    const prepData = JSON.parse(getFirstContentText(prepRes.body)) as {
+      elicitation: { mode: string; ceremony: string; url: string; intentId: string };
+      whatsappCard: { title: string; actions: Array<{ url: string }> };
+    };
+    expect(prepData.elicitation).toMatchObject({
+      mode: 'url',
+      ceremony: 'webauthn_passkey',
+    });
+    expect(prepData.elicitation.url).toContain(`/approve/${prepData.elicitation.intentId}?token=`);
+    expect(prepData.whatsappCard.actions[0]?.url).toBe(prepData.elicitation.url);
+
+    const reqRes = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.stage_payment_request',
+        argsJson: JSON.stringify({ amountCents: 1_500, payerName: 'Diego', memo: 'Cena' }),
+      },
+    });
+    expect(reqRes.body.result?.['isError']).toBe(false);
+    const reqData = JSON.parse(getFirstContentText(reqRes.body)) as {
+      requestId: string;
+      payUrl: string;
+      elicitation: { mode: string; ceremony: string };
+    };
+    expect(reqData.payUrl).toContain(`/pay/${reqData.requestId}`);
+    expect(reqData.elicitation.mode).toBe('url');
+
+    const settlement = await store.saveRemittanceSettlement({
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId: DEMO_USER_ID,
+      quoteId: 'q_receipt_1',
+      beneficiaryId: savedEcData.beneficiary.id,
+      corridor: 'US-EC',
+      sendCurrency: 'USD',
+      receiveCurrency: 'USD',
+      sendAmountCents: 5_000,
+      feeCents: 25,
+      receiveAmountCents: 4_975,
+      idempotencyKey: 'idem_receipt_1',
+      status: 'paid',
+      referenceCode: 'PAS-REC001',
+    });
+
+    const receiptRes = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'wallet.get_receipt',
+        argsJson: JSON.stringify({ receiptId: settlement.referenceCode }),
+      },
+    });
+    expect(receiptRes.body.result?.['isError']).toBe(false);
+    expect(receiptRes.body.result?.['_meta']).toEqual({
+      ui: { resourceUri: 'ui://pasillo/receipt' },
+    });
+    const receiptData = JSON.parse(getFirstContentText(receiptRes.body)) as {
+      found: boolean;
+      receipt: { referenceCode: string; referralCode: string; pngUrl: string; svgUrl: string };
+      uiSpec: { blocks: Array<{ type: string }> };
+    };
+    expect(receiptData.found).toBe(true);
+    expect(receiptData.receipt.referenceCode).toBe('PAS-REC001');
+    expect(receiptData.receipt.referralCode).toMatch(/^FLX-/);
+    expect(receiptData.receipt.pngUrl).toBe('/v1/receipts/PAS-REC001.png');
+    expect(receiptData.receipt.svgUrl).toBe('/v1/receipts/PAS-REC001.svg');
+    expect(receiptData.uiSpec.blocks[0]?.type).toBe('ReceiptCard');
+
+    const refSummary = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: { tool: 'wallet.get_referral_summary' },
+    });
+    expect(JSON.parse(getFirstContentText(refSummary.body))).toMatchObject({
+      customerId: DEMO_USER_ID,
+      referralCode: receiptData.receipt.referralCode,
+    });
+
+    const delStage = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.stage_session_delegation',
+        argsJson: JSON.stringify({
+          delegateLabel: 'Weekly Topups',
+          maxPerTxCents: 1_000,
+          maxDailyCents: 3_000,
+          allowedActions: ['topup'],
+        }),
+      },
+    });
+    expect(delStage.body.result?.['isError']).toBe(false);
+    const delId = (JSON.parse(getFirstContentText(delStage.body)) as { delegationId: string })
+      .delegationId;
+
+    const delList = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'wallet.list_session_delegations',
+        argsJson: JSON.stringify({ status: 'pending' }),
+      },
+    });
+    expect(JSON.parse(getFirstContentText(delList.body)).count).toBe(1);
+
+    const delRevoke = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.revoke_session_delegation',
+        argsJson: JSON.stringify({ delegationId: delId, reason: 'No longer needed' }),
+      },
+    });
+    expect(delRevoke.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(delRevoke.body))).toMatchObject({
+      revoked: true,
+      delegationId: delId,
+      status: 'revoked',
+    });
+
+    const delBen = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.delete_beneficiary',
+        argsJson: JSON.stringify({ beneficiaryId: savedMxId }),
+      },
+    });
+    expect(JSON.parse(getFirstContentText(delBen.body))).toEqual({
+      deleted: true,
+      beneficiaryId: savedMxId,
     });
   });
 });

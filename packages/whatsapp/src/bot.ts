@@ -1,6 +1,7 @@
-import type { HarnessStore, PendingApprovalRecord } from '@stellar-whatsapp/db';
+import type { BeneficiaryRecord, HarnessStore, PendingApprovalRecord } from '@stellar-whatsapp/db';
 import {
   detectMessageLocale,
+  formatTemplate,
   getMessages,
   resolveLanguageCode,
   type SupportedLanguageCode,
@@ -27,13 +28,27 @@ import {
   synthesizeWhatsAppVoiceNote,
   transcribeWhatsAppAudio,
 } from './audio';
-import { buildPasilloActionListMenu, PASILLO_ACTION_IDS } from './catalog';
+import {
+  buildPasilloActionListMenu,
+  getFelixInteractiveCopy,
+  getPasilloFlowCopy,
+  parsePasilloInteractiveAction,
+  type ParsedPasilloAction,
+  type PasilloFlowKey,
+} from './catalog';
+import { formatFiatMinorUnits } from './money';
 import {
   ChannelOnboardingCore,
   type MintedApprovalIntent,
   type OtpDeliveryPayload,
 } from './onboarding';
 import { classifyInboundReaction, OUTCOME_EMOJI_MAP } from './reactions';
+import {
+  buildEditQuoteCard,
+  buildQuickAmountButtonsCard,
+  buildSavedBeneficiariesListMenu,
+  formatDeliveryRailLabel,
+} from './remittance-card';
 import { createMemoryWebhookReplayStore, type WebhookReplayStore } from './replay';
 import type {
   ChannelAdapterConfig,
@@ -46,9 +61,16 @@ import type {
   OutboundChannelReply,
   OutboundDeliveryResult,
   OutboundVoiceNote,
+  PasilloFlowIdsConfig,
   WhatsAppAudioConfig,
+  WhatsAppVisionConfig,
   WhatsAppVoiceLocale,
 } from './types';
+import {
+  extractWhatsAppMediaVision,
+  type ExtractWhatsAppVisionResult,
+  formatVisionExtractionContext,
+} from './vision';
 
 export interface ChannelAgentTurnResult {
   readonly text: string;
@@ -102,6 +124,17 @@ export type InboundAudioTranscriber = (
   input: InboundAudioTranscriptionInput
 ) => Promise<InboundAudioTranscriptionOutcome>;
 
+export interface InboundVisionExtractionInput {
+  readonly message: InboundChannelMessage;
+  readonly attachment: ChannelAttachment;
+  readonly adapterConfig: ChannelAdapterConfig;
+  readonly visionConfig?: WhatsAppVisionConfig;
+}
+
+export type InboundVisionExtractor = (
+  input: InboundVisionExtractionInput
+) => Promise<ExtractWhatsAppVisionResult>;
+
 export type AgentTurnRunner = (input: RunAgentTurnInput) => Promise<ChannelAgentTurnResult>;
 
 export type PasilloOnboardingOutcome =
@@ -139,6 +172,8 @@ export interface ChannelBotDeps {
   readonly appBaseUrl?: string;
   readonly adapterConfig?: ChannelAdapterConfig;
   readonly audioConfig?: WhatsAppAudioConfig;
+  readonly visionConfig?: WhatsAppVisionConfig;
+  readonly flowIds?: PasilloFlowIdsConfig;
   readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
@@ -147,6 +182,7 @@ export interface ChannelBotDeps {
   readonly dispatchOutboundReply?: boolean;
   readonly sendReplyImpl?: typeof sendWhatsAppCloudReply;
   readonly transcribeInboundAudioImpl?: InboundAudioTranscriber;
+  readonly extractInboundVisionImpl?: InboundVisionExtractor;
   readonly synthesizeVoiceNoteImpl?: typeof synthesizeWhatsAppVoiceNote;
   readonly sendVoiceNoteImpl?: typeof sendWhatsAppVoiceNote;
   readonly pasilloHooks?: PasilloChannelHooks;
@@ -263,19 +299,91 @@ async function defaultTranscribeInboundAudio(
   });
 }
 
-function mapActionIdToTurnMessage(
-  actionId: string | undefined,
+const WHATSAPP_HISTORY_LIMIT = 8;
+
+async function defaultExtractInboundVision(
+  input: InboundVisionExtractionInput
+): Promise<ExtractWhatsAppVisionResult> {
+  const accessToken = input.adapterConfig.whatsappAccessToken?.trim();
+  const mediaId = input.attachment.mediaId?.trim();
+  if (!input.visionConfig?.googleApiKey?.trim() && !input.visionConfig?.openaiApiKey?.trim()) {
+    return {
+      ok: false,
+      reason: 'vision_not_configured',
+      error:
+        'Vision OCR is not configured (GOOGLE_GENERATIVE_AI_API_KEY or OPENAI_API_KEY required).',
+    };
+  }
+  if (!accessToken || !mediaId) {
+    return {
+      ok: false,
+      reason: 'missing_credentials',
+      error: 'Missing WhatsApp access token or mediaId for Vision OCR.',
+    };
+  }
+
+  return extractWhatsAppMediaVision({
+    mediaId,
+    accessToken,
+    mimeType: input.attachment.mimeType,
+    filename: input.attachment.filename,
+    config: input.visionConfig,
+  });
+}
+
+function buildBeneficiaryCorridorLabel(record: BeneficiaryRecord, locale?: string): string {
+  const provider =
+    record.bankName?.trim() ||
+    record.walletProvider?.trim() ||
+    record.pickupPartner?.trim() ||
+    formatDeliveryRailLabel(record.deliveryRail, locale);
+  const location = record.city?.trim()
+    ? `${record.city.trim()}, ${record.countryCode.toUpperCase()}`
+    : record.countryCode.toUpperCase();
+  return `${record.fullName} · ${provider} (${location})`;
+}
+
+function buildFlowToken(flowKey: PasilloFlowKey, threadId: string, nowMs: number): string {
+  const safeThread = threadId.replace(/[^a-zA-Z0-9_-]/g, '').slice(-16) || 'thread';
+  return `${flowKey}:${safeThread}:${nowMs}`;
+}
+
+function mapActionToTurnMessage(
+  parsedAction: ParsedPasilloAction | null,
   fallbackText: string,
   locale?: string
 ): string {
-  const bot = getMessages(locale, 'es').whatsapp.bot;
-  switch (actionId) {
-    case PASILLO_ACTION_IDS.balance:
+  if (!parsedAction) return fallbackText;
+  const lang = resolveLanguageCode(locale, 'es');
+  const bot = getMessages(lang, 'es').whatsapp.bot;
+  switch (parsedAction.kind) {
+    case 'balance':
       return bot.queryBalance;
-    case PASILLO_ACTION_IDS.wallet:
+    case 'wallet':
       return bot.queryDeposit;
-    case PASILLO_ACTION_IDS.approvals:
+    case 'approvals':
       return bot.queryApprovals;
+    case 'quick_amount': {
+      const formatted = formatFiatMinorUnits(parsedAction.amountCents, 'USD', 'en-US');
+      if (lang === 'es') return `Quiero enviar ${formatted} USD.`;
+      if (lang === 'pt') return `Quero enviar ${formatted} USD.`;
+      return `I want to send ${formatted} USD.`;
+    }
+    case 'delivery_rail': {
+      const railLabel = formatDeliveryRailLabel(parsedAction.rail, lang);
+      if (lang === 'es') return `Prefiero entrega por ${railLabel}.`;
+      if (lang === 'pt') return `Prefiro entrega por ${railLabel}.`;
+      return `I prefer delivery via ${railLabel}.`;
+    }
+    case 'confirm_quote': {
+      if (lang === 'es') {
+        return `Sí, confirmo la cotización ${parsedAction.quoteId}. Prepara el envío para mi aprobación.`;
+      }
+      if (lang === 'pt') {
+        return `Sim, confirmo a cotação ${parsedAction.quoteId}. Prepare o envio para minha aprovação.`;
+      }
+      return `Yes, I confirm quote ${parsedAction.quoteId}. Prepare the transfer for my approval.`;
+    }
     default:
       return fallbackText;
   }
@@ -296,9 +404,67 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
   const replayTtlSeconds = deps.replayTtlSeconds ?? 86_400;
   const sendReply = deps.sendReplyImpl ?? sendWhatsAppCloudReply;
   const transcribeInboundAudio = deps.transcribeInboundAudioImpl ?? defaultTranscribeInboundAudio;
+  const extractInboundVision = deps.extractInboundVisionImpl ?? defaultExtractInboundVision;
   const synthesizeVoiceNote = deps.synthesizeVoiceNoteImpl ?? synthesizeWhatsAppVoiceNote;
   const sendVoiceNote = deps.sendVoiceNoteImpl ?? sendWhatsAppVoiceNote;
   const pasilloHooks = deps.pasilloHooks;
+
+  const effectiveVisionConfig: WhatsAppVisionConfig | undefined =
+    deps.visionConfig !== undefined
+      ? deps.visionConfig
+      : deps.audioConfig?.googleApiKey?.trim() || deps.audioConfig?.openaiApiKey?.trim()
+        ? {
+            ...(deps.audioConfig.googleApiKey
+              ? { googleApiKey: deps.audioConfig.googleApiKey }
+              : {}),
+            ...(deps.audioConfig.openaiApiKey
+              ? { openaiApiKey: deps.audioConfig.openaiApiKey }
+              : {}),
+            ...(deps.audioConfig.fetchImpl ? { fetchImpl: deps.audioConfig.fetchImpl } : {}),
+          }
+        : undefined;
+
+  async function persistTurnPairBestEffort(params: {
+    readonly workspaceId: string;
+    readonly threadId: string;
+    readonly userContent: string;
+    readonly assistantContent: string;
+    readonly externalMessageId: string;
+    readonly interactiveActionId?: string;
+  }): Promise<void> {
+    const userText = params.userContent.trim();
+    const assistantText = params.assistantContent.trim();
+    if (!userText && !assistantText) return;
+    try {
+      const timestampIso = nowFn().toISOString();
+      const baseMeta: Record<string, unknown> = {
+        externalMessageId: params.externalMessageId,
+        ...(params.interactiveActionId ? { interactiveActionId: params.interactiveActionId } : {}),
+      };
+      if (userText) {
+        await deps.store.appendWhatsAppTurn({
+          workspaceId: params.workspaceId,
+          channelThreadId: params.threadId,
+          role: 'user',
+          content: userText,
+          metadata: baseMeta,
+          createdAt: timestampIso,
+        });
+      }
+      if (assistantText) {
+        await deps.store.appendWhatsAppTurn({
+          workspaceId: params.workspaceId,
+          channelThreadId: params.threadId,
+          role: 'assistant',
+          content: assistantText,
+          metadata: baseMeta,
+          createdAt: timestampIso,
+        });
+      }
+    } catch {
+      return;
+    }
+  }
 
   async function handleMessage(message: InboundChannelMessage): Promise<{
     readonly reply: OutboundChannelReply;
@@ -411,7 +577,53 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       inboundText = transcribed.transcript.trim();
     }
 
+    const visionAttachment = message.attachments.find(
+      (att) =>
+        (att.kind === 'image' || att.kind === 'pdf' || att.kind === 'file') &&
+        Boolean(att.mediaId?.trim())
+    );
+    const hasVisionProvider = Boolean(
+      deps.extractInboundVisionImpl ||
+      effectiveVisionConfig?.googleApiKey?.trim() ||
+      effectiveVisionConfig?.openaiApiKey?.trim()
+    );
+    if (visionAttachment && hasVisionProvider) {
+      const visionResult = await extractInboundVision({
+        message,
+        attachment: visionAttachment,
+        adapterConfig,
+        visionConfig: effectiveVisionConfig,
+      });
+      if (visionResult.ok) {
+        inboundText = formatVisionExtractionContext(visionResult.extraction, inboundText);
+      } else if (visionResult.reason === 'too_large' && !inboundText.trim()) {
+        const errorLocale = defaultCallerLocale;
+        const tooLargeText =
+          errorLocale === 'es'
+            ? 'La imagen o documento supera el límite de 5 MB. Envíalo más ligero o escribe los datos directamente.'
+            : errorLocale === 'pt'
+              ? 'A imagem ou documento excede o limite de 5 MB. Envie um arquivo menor ou digite os dados.'
+              : 'That image or document exceeds the 5 MB limit. Send a smaller file or type the details directly.';
+        const errorReply: OutboundChannelReply = {
+          channel: message.channel,
+          threadId: message.threadId,
+          text: tooLargeText,
+          locale: errorLocale,
+          receiveReactionEmoji: reactionPlan.receiveEmoji,
+          outcomeReaction: 'error',
+          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.error,
+        };
+        return {
+          reply: errorReply,
+          rendered: adapter.renderReply(errorReply),
+        };
+      }
+    }
+
     const inboundLocale = resolveMessageLocale(inboundText, defaultCallerLocale);
+    const parsedAction = parsePasilloInteractiveAction(message.interactiveActionId);
+    const customerId = caller.customerId ?? caller.userId;
+    const felixCopy = getFelixInteractiveCopy(inboundLocale);
 
     if (MENU_COMMAND_RE.test(inboundText) && !message.interactiveActionId) {
       const listMenu = buildPasilloActionListMenu(inboundLocale);
@@ -431,13 +643,58 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       };
     }
 
-    if (message.interactiveActionId === PASILLO_ACTION_IDS.sendGuide) {
+    if (parsedAction?.kind === 'send_guide') {
+      const sendFlowId = deps.flowIds?.sendMoney?.trim();
+      if (sendFlowId) {
+        const flowCopy = getPasilloFlowCopy('pasillo_send_money_v1', inboundLocale);
+        const reply: OutboundChannelReply = {
+          channel: message.channel,
+          threadId: message.threadId,
+          text: flowCopy.body,
+          locale: inboundLocale,
+          flowLaunch: {
+            flowKey: 'pasillo_send_money_v1',
+            flowId: sendFlowId,
+            flowToken: buildFlowToken('pasillo_send_money_v1', message.threadId, nowFn().getTime()),
+            locale: inboundLocale,
+            ...(deps.flowIds?.mode ? { mode: deps.flowIds.mode } : {}),
+          },
+          receiveReactionEmoji: '💸',
+          outcomeReaction: 'done',
+          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
+        };
+        return { reply, rendered: adapter.renderReply(reply) };
+      }
+
+      const savedBeneficiaries = await deps.store
+        .listBeneficiaries(customerId, caller.workspaceId)
+        .catch(() => [] as BeneficiaryRecord[]);
+      if (savedBeneficiaries.length > 0) {
+        const listMenu = buildSavedBeneficiariesListMenu({
+          locale: inboundLocale,
+          beneficiaries: savedBeneficiaries,
+        });
+        const reply: OutboundChannelReply = {
+          channel: message.channel,
+          threadId: message.threadId,
+          text: listMenu.body,
+          locale: inboundLocale,
+          listMenu,
+          receiveReactionEmoji: '💸',
+          outcomeReaction: 'done',
+          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
+        };
+        return { reply, rendered: adapter.renderReply(reply) };
+      }
+
       const guideText = getMessages(inboundLocale, 'es').whatsapp.bot.sendGuide;
+      const quickAmountCard = buildQuickAmountButtonsCard({ locale: inboundLocale });
       const reply: OutboundChannelReply = {
         channel: message.channel,
         threadId: message.threadId,
         text: guideText,
         locale: inboundLocale,
+        card: quickAmountCard,
         receiveReactionEmoji: '💸',
         outcomeReaction: 'done',
         outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
@@ -445,7 +702,29 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       return { reply, rendered: adapter.renderReply(reply) };
     }
 
-    if (message.interactiveActionId === PASILLO_ACTION_IDS.fxGuide) {
+    if (parsedAction?.kind === 'fx_guide') {
+      const fxFlowId = deps.flowIds?.fxConvert?.trim();
+      if (fxFlowId) {
+        const flowCopy = getPasilloFlowCopy('pasillo_fx_convert_v1', inboundLocale);
+        const reply: OutboundChannelReply = {
+          channel: message.channel,
+          threadId: message.threadId,
+          text: flowCopy.body,
+          locale: inboundLocale,
+          flowLaunch: {
+            flowKey: 'pasillo_fx_convert_v1',
+            flowId: fxFlowId,
+            flowToken: buildFlowToken('pasillo_fx_convert_v1', message.threadId, nowFn().getTime()),
+            locale: inboundLocale,
+            ...(deps.flowIds?.mode ? { mode: deps.flowIds.mode } : {}),
+          },
+          receiveReactionEmoji: '💱',
+          outcomeReaction: 'done',
+          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
+        };
+        return { reply, rendered: adapter.renderReply(reply) };
+      }
+
       const guideText = getMessages(inboundLocale, 'es').whatsapp.bot.fxGuide;
       const reply: OutboundChannelReply = {
         channel: message.channel,
@@ -459,11 +738,144 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       return { reply, rendered: adapter.renderReply(reply) };
     }
 
-    const effectiveMessageText = mapActionIdToTurnMessage(
-      message.interactiveActionId,
-      inboundText,
-      inboundLocale
-    );
+    if (parsedAction?.kind === 'request_money') {
+      const reply: OutboundChannelReply = {
+        channel: message.channel,
+        threadId: message.threadId,
+        text: felixCopy.requestMoneyPrompt,
+        locale: inboundLocale,
+        receiveReactionEmoji: '💸',
+        outcomeReaction: 'clarify',
+        outcomeReactionEmoji: OUTCOME_EMOJI_MAP.clarify,
+      };
+      await persistTurnPairBestEffort({
+        workspaceId: caller.workspaceId,
+        threadId: message.threadId,
+        userContent: inboundText || felixCopy.welcomeRequestButton,
+        assistantContent: reply.text,
+        externalMessageId: message.externalMessageId,
+        interactiveActionId: message.interactiveActionId,
+      });
+      return { reply, rendered: adapter.renderReply(reply) };
+    }
+
+    if (parsedAction?.kind === 'referral') {
+      const referral = await deps.store.getOrCreateReferralCode(caller.workspaceId, customerId);
+      const referralText = formatTemplate(felixCopy.referralBodyTemplate, {
+        code: referral.referralCode,
+      });
+      const reply: OutboundChannelReply = {
+        channel: message.channel,
+        threadId: message.threadId,
+        text: referralText,
+        locale: inboundLocale,
+        receiveReactionEmoji: '🎁',
+        outcomeReaction: 'celebrate',
+        outcomeReactionEmoji: OUTCOME_EMOJI_MAP.celebrate,
+      };
+      await persistTurnPairBestEffort({
+        workspaceId: caller.workspaceId,
+        threadId: message.threadId,
+        userContent: inboundText || felixCopy.welcomeReferralButton,
+        assistantContent: reply.text,
+        externalMessageId: message.externalMessageId,
+        interactiveActionId: message.interactiveActionId,
+      });
+      return { reply, rendered: adapter.renderReply(reply) };
+    }
+
+    if (parsedAction?.kind === 'beneficiary_new') {
+      const reply: OutboundChannelReply = {
+        channel: message.channel,
+        threadId: message.threadId,
+        text: felixCopy.newBeneficiaryPrompt,
+        locale: inboundLocale,
+        receiveReactionEmoji: '💸',
+        outcomeReaction: 'clarify',
+        outcomeReactionEmoji: OUTCOME_EMOJI_MAP.clarify,
+      };
+      await persistTurnPairBestEffort({
+        workspaceId: caller.workspaceId,
+        threadId: message.threadId,
+        userContent: inboundText || felixCopy.beneficiariesNewTitle,
+        assistantContent: reply.text,
+        externalMessageId: message.externalMessageId,
+        interactiveActionId: message.interactiveActionId,
+      });
+      return { reply, rendered: adapter.renderReply(reply) };
+    }
+
+    if (parsedAction?.kind === 'beneficiary_select') {
+      const beneficiary = await deps.store
+        .getBeneficiary(parsedAction.beneficiaryId)
+        .catch(() => null);
+      if (
+        beneficiary &&
+        beneficiary.workspaceId === caller.workspaceId &&
+        beneficiary.customerId === customerId
+      ) {
+        const corridorLabel = buildBeneficiaryCorridorLabel(beneficiary, inboundLocale);
+        const quickAmountCard = buildQuickAmountButtonsCard({
+          locale: inboundLocale,
+          corridorLabel,
+        });
+        const reply: OutboundChannelReply = {
+          channel: message.channel,
+          threadId: message.threadId,
+          text: quickAmountCard.body,
+          locale: inboundLocale,
+          card: quickAmountCard,
+          receiveReactionEmoji: '💸',
+          outcomeReaction: 'done',
+          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
+        };
+        await persistTurnPairBestEffort({
+          workspaceId: caller.workspaceId,
+          threadId: message.threadId,
+          userContent: `Beneficiary selected: ${corridorLabel} (id=${beneficiary.id})`,
+          assistantContent: reply.text,
+          externalMessageId: message.externalMessageId,
+          interactiveActionId: message.interactiveActionId,
+        });
+        return { reply, rendered: adapter.renderReply(reply) };
+      }
+    }
+
+    if (parsedAction?.kind === 'edit_quote') {
+      const editCard = buildEditQuoteCard({
+        locale: inboundLocale,
+        quoteId: parsedAction.quoteId,
+      });
+      const reply: OutboundChannelReply = {
+        channel: message.channel,
+        threadId: message.threadId,
+        text: editCard.body,
+        locale: inboundLocale,
+        card: editCard,
+        receiveReactionEmoji: '💸',
+        outcomeReaction: 'clarify',
+        outcomeReactionEmoji: OUTCOME_EMOJI_MAP.clarify,
+      };
+      await persistTurnPairBestEffort({
+        workspaceId: caller.workspaceId,
+        threadId: message.threadId,
+        userContent: inboundText || `Edit quote ${parsedAction.quoteId}`,
+        assistantContent: reply.text,
+        externalMessageId: message.externalMessageId,
+        interactiveActionId: message.interactiveActionId,
+      });
+      return { reply, rendered: adapter.renderReply(reply) };
+    }
+
+    const effectiveMessageText = mapActionToTurnMessage(parsedAction, inboundText, inboundLocale);
+
+    const priorTurns = await deps.store
+      .listWhatsAppTurnHistory(caller.workspaceId, message.threadId, WHATSAPP_HISTORY_LIMIT)
+      .catch(() => []);
+    const history = priorTurns.map((turnRecord) => ({
+      role: turnRecord.role,
+      content: turnRecord.content,
+    }));
 
     const turn = await runTurn({
       message: effectiveMessageText,
@@ -476,6 +888,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       channel: message.channel,
       sessionId: `${message.channel}:${message.threadId}`,
       threadId: message.threadId,
+      history,
     });
 
     const profileLocale = turn.personalProfile?.language ?? turn.personalProfile?.locale;
@@ -584,6 +997,15 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       outcomeReactionEmoji: OUTCOME_EMOJI_MAP[outcome],
       traceId: turn.traceId,
     };
+
+    await persistTurnPairBestEffort({
+      workspaceId: caller.workspaceId,
+      threadId: message.threadId,
+      userContent: inboundText.trim() || effectiveMessageText,
+      assistantContent: replyText,
+      externalMessageId: message.externalMessageId,
+      interactiveActionId: message.interactiveActionId,
+    });
 
     return {
       reply,

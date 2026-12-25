@@ -1083,4 +1083,180 @@ describe('stellar-whatsapp-fx Worker', () => {
     expect(xlmJson.stellarNativePath.ok).toBe(true);
     expect(xlmJson.stellarNativePath.destinationAmount).toBe('412.5000000');
   });
+
+  test('routes through live LI.FI and falls through to live Horizon DEX without fake StableFX or simulated RFQ fills when STABLEFX_MOCK is false', async () => {
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://li.quest/v1/quote')) {
+        if (url.includes('fromAmount=250000000')) {
+          return new Response(
+            JSON.stringify({
+              id: 'lifi-live-quote-250',
+              tool: 'fly',
+              action: {
+                fromAmount: '250000000',
+                fromChainId: 5042002,
+                toChainId: 5042002,
+              },
+              estimate: {
+                toAmount: '271250000',
+                toAmountMin: '269893750',
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ message: 'No route available on LI.FI' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.startsWith('https://horizon-testnet.stellar.org/paths/strict-send')) {
+        return new Response(
+          JSON.stringify({
+            _embedded: {
+              records: [{ destination_amount: '108.4200000', path: [] }],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const app = createFxApp({
+      chainId: 5042002,
+      fetchImpl: mockFetch,
+    });
+
+    const liveEnv = {
+      STABLEFX_MOCK: 'false',
+      LIFI_ENABLED: 'true',
+      LIFI_API_URL: 'https://li.quest/v1',
+      CCTP_LIVE: 'true',
+    };
+
+    const healthRes = await app.fetch(new Request('http://localhost/health'), liveEnv);
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as {
+      ok: boolean;
+      mock: boolean;
+      providers: string[];
+    };
+    expect(healthJson.ok).toBe(true);
+    expect(healthJson.mock).toBe(false);
+    expect(healthJson.providers).toEqual(['lifi', 'arc-dex', 'stablefx']);
+
+    const lifiRes = await app.fetch(
+      new Request('http://localhost/v1/fx/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          fromAsset: 'EURC',
+          toAsset: 'USDC',
+          fromAmount: '250.00',
+        }),
+      }),
+      liveEnv
+    );
+    expect(lifiRes.status).toBe(200);
+    const lifiJson = (await lifiRes.json()) as {
+      ok: boolean;
+      providerId: string;
+      simulated: boolean;
+      quote: { quoteId: string };
+    };
+    expect(lifiJson.providerId).toBe('lifi');
+    expect(lifiJson.simulated).toBe(false);
+
+    const execWithoutSigner = await app.fetch(
+      new Request('http://localhost/v1/fx/execute', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          quoteId: lifiJson.quote.quoteId,
+          idempotencyKey: 'lifi_no_signer_live_1',
+        }),
+      }),
+      liveEnv
+    );
+    expect(execWithoutSigner.status).toBe(503);
+    expect(await execWithoutSigner.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_UNAVAILABLE',
+    });
+
+    const horizonFallbackRes = await app.fetch(
+      new Request('http://localhost/v1/fx/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          fromAsset: 'EURC',
+          toAsset: 'USDC',
+          fromAmount: '100.00',
+        }),
+      }),
+      liveEnv
+    );
+    expect(horizonFallbackRes.status).toBe(200);
+    const horizonJson = (await horizonFallbackRes.json()) as {
+      ok: boolean;
+      providerId: string;
+      executionMode: string;
+      simulated: boolean;
+      rate?: string;
+      recommendedRoute: string;
+      stellarNativePath: { ok: boolean; destinationAmount: string };
+      attempts: Array<{ providerId: string; ok: boolean; code?: string }>;
+    };
+    expect(horizonJson.ok).toBe(true);
+    expect(horizonJson.providerId).toBe('stellar-native-dex');
+    expect(horizonJson.executionMode).toBe('stellar_native_path');
+    expect(horizonJson.simulated).toBe(false);
+    expect(horizonJson.rate).toBe('1.084200');
+    expect(horizonJson.stellarNativePath.destinationAmount).toBe('108.4200000');
+    expect(horizonJson.attempts.map((a) => a.providerId)).toEqual(['lifi', 'arc-dex', 'stablefx']);
+    expect(horizonJson.attempts[2]).toMatchObject({
+      providerId: 'stablefx',
+      ok: false,
+      code: 'KYB_REQUIRED',
+    });
+
+    const nonStellarNoLiquidity = await app.fetch(
+      new Request('http://localhost/v1/fx/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          fromAsset: 'USDC',
+          toAsset: 'PHPC',
+          fromAmount: '100.00',
+        }),
+      }),
+      liveEnv
+    );
+    expect(nonStellarNoLiquidity.status).toBe(403);
+    const nonStellarJson = (await nonStellarNoLiquidity.json()) as {
+      ok: boolean;
+      code: string;
+      attempts: Array<{ providerId: string }>;
+    };
+    expect(nonStellarJson.ok).toBe(false);
+    expect(nonStellarJson.attempts.map((a) => a.providerId)).not.toContain('simulated-rfq');
+
+    const explicitSimRes = await app.fetch(
+      new Request('http://localhost/v1/fx/quote', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          fromAsset: 'EURC',
+          toAsset: 'USDC',
+          fromAmount: '100.00',
+          provider: 'simulated-rfq',
+        }),
+      }),
+      liveEnv
+    );
+    expect(explicitSimRes.status).toBe(503);
+  });
 });

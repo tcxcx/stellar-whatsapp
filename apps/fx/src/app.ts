@@ -273,7 +273,7 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
 
   function resolveMock(env: FxWorkerEnv | undefined): boolean {
     if (options.mock !== undefined) return options.mock;
-    return env?.STABLEFX_MOCK !== 'false';
+    return env?.STABLEFX_MOCK === 'true';
   }
 
   function resolveLiveCctp(env: FxWorkerEnv | undefined): boolean {
@@ -529,6 +529,7 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
         apiKey: lifiApiKey,
         integrator: options.lifiIntegrator,
         enabled: !lifiExplicitlyDisabled,
+        allowQuotedExecutionFallback: mock,
         fetchImpl: options.fetchImpl,
         registries,
         defaultChainId,
@@ -551,12 +552,16 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
         allowInstitutionalPrincipalFlow: allowPrincipal,
         now: nowFn,
       }),
-      createSimulatedRfqProvider({
-        registries,
-        defaultChainId,
-        executionSlippageBps: options.executionSlippageBps,
-        now: nowFn,
-      }),
+      ...(mock
+        ? [
+            createSimulatedRfqProvider({
+              registries,
+              defaultChainId,
+              executionSlippageBps: options.executionSlippageBps,
+              now: nowFn,
+            }),
+          ]
+        : []),
     ];
 
     const defaultPreference: readonly FxProviderId[] =
@@ -612,6 +617,7 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
 
   app.get('/health', async (c) => {
     const chainId = resolveChainId(c.env);
+    const mock = resolveMock(c.env);
     const registry = await resolveRegistry(c.env, chainId);
     return c.json({
       ok: true,
@@ -620,8 +626,10 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
       network: chainId === 5042 ? 'arc-mainnet' : 'arc-testnet',
       supportedAssets: registry.assetList.map((asset) => asset.symbol),
       pairCount: registry.pairs.length,
-      providers: ['lifi', 'arc-dex', 'stablefx', 'simulated-rfq'],
-      mock: resolveMock(c.env),
+      providers: mock
+        ? ['lifi', 'arc-dex', 'stablefx', 'simulated-rfq']
+        : ['lifi', 'arc-dex', 'stablefx'],
+      mock,
       stellarNativePathEnabled: true,
     });
   });
@@ -771,13 +779,41 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     });
 
     if (!outcome.ok) {
+      if (
+        !stellarNativePath &&
+        !resolveMock(c.env) &&
+        parsed.data.provider === 'auto' &&
+        isStellarPathAsset(fromAsset) &&
+        isStellarPathAsset(toAsset)
+      ) {
+        const stellarNetwork =
+          parsed.data.chainId !== undefined
+            ? parsed.data.chainId === 5042
+              ? 'stellar-mainnet'
+              : 'stellar-testnet'
+            : resolveStellarNetwork(c.env, chainId);
+        stellarNativePath = await probeNativeStellarPath(c.env, {
+          network: stellarNetwork,
+          sourceAsset: fromAsset,
+          destinationAsset: toAsset,
+          sourceAmount: parsed.data.fromAmount,
+        });
+      }
+
       if (stellarNativePath?.ok && parsed.data.provider === 'auto') {
+        const fromNumeric = Number.parseFloat(parsed.data.fromAmount);
+        const destNumeric = Number.parseFloat(stellarNativePath.destinationAmount);
+        const computedRate =
+          Number.isFinite(fromNumeric) && fromNumeric > 0 && Number.isFinite(destNumeric)
+            ? (destNumeric / fromNumeric).toFixed(6)
+            : undefined;
         return c.json(
           {
             ok: true,
             providerId: 'stellar-native-dex',
             executionMode: 'stellar_native_path',
             minReceiveAmount: stellarNativePath.destinationAmount,
+            ...(computedRate ? { rate: computedRate } : {}),
             simulated: false,
             stellarNativePath,
             recommendedRoute: 'stellar_native_path' as const,

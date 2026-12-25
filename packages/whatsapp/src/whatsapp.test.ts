@@ -3,7 +3,11 @@ import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { getMessages, SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
 import {
   sendWhatsAppCloudReply,
+  sendWhatsAppFlowMessage,
+  sendWhatsAppImageMessage,
   sendWhatsAppReaction,
+  sendWhatsAppReply,
+  sendWhatsAppTemplateMessage,
   sendWhatsAppTextReceipt,
   sendWhatsAppTypingAndReadReceipt,
   signWhatsAppPayload,
@@ -14,13 +18,24 @@ import {
 import { shouldReplyWithWhatsAppVoice } from './audio';
 import { createWhatsAppBot, handleWhatsAppWebhookRequest } from './bot';
 import {
+  buildBeneficiaryActionId,
+  buildConfirmQuoteActionId,
+  buildDeliveryRailActionId,
+  buildEditQuoteActionId,
   buildPasilloActionListMenu,
+  buildPasilloApprovalNeededTemplatePayload,
+  buildPasilloFlowInteractivePayload,
+  buildPasilloFxCompletedTemplatePayload,
+  buildPasilloKycStatusTemplatePayload,
   buildPasilloOtpTemplatePayload,
+  buildPasilloTransferSettledTemplatePayload,
+  buildQuickAmountActionId,
   getPasilloFlowCopy,
   PASILLO_ACTION_IDS,
   PASILLO_WHATSAPP_FLOWS,
   PASILLO_WHATSAPP_TEMPLATES,
   validatePasilloWhatsAppCatalog,
+  WHATSAPP_META_LIMITS,
 } from './catalog';
 import { classifyWhatsAppDeliveryError } from './delivery-errors';
 import {
@@ -33,8 +48,14 @@ import { ChannelOnboardingCore, type OtpDeliveryPayload } from './onboarding';
 import { classifyInboundReaction, OUTCOME_EMOJI_MAP } from './reactions';
 import {
   assertFiatCustomerCopy,
+  buildDeliveryRailButtonsCard,
+  buildQuickAmountButtonsCard,
+  buildRemittanceConfirmSummaryCard,
   buildRemittanceQuoteCard,
+  buildSavedBeneficiariesListMenu,
+  buildSettlementReceiptCaption,
   buildSettlementReceiptCard,
+  buildWelcomeMenuCard,
 } from './remittance-card';
 import { createMemoryWebhookReplayStore } from './replay';
 import type { OutboundChannelReply } from './types';
@@ -1470,5 +1491,627 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
         `expected voice reply for "${phrase}"`
       ).toBe(true);
     }
+  });
+});
+
+describe('Multi-turn WhatsApp history persistence and forwarding', () => {
+  test('loads the last 8 turns as history into runTurn and persists user and assistant turns', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const capturedHistories: Array<ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>> =
+      [];
+
+    let tick = 1_750_000_000_000;
+    const bot = createWhatsAppBot({
+      store,
+      now: () => {
+        tick += 1000;
+        return new Date(tick);
+      },
+      pasilloHooks: {
+        ensureCustomerOnboarded: async () => ({
+          kind: 'ready',
+          workspaceId: workspace.id,
+          userId: user.id,
+          customerId: 'cust_hist_1',
+        }),
+      },
+      runTurn: async (input) => {
+        capturedHistories.push(input.history ?? []);
+        return { text: `Eco: ${input.message}` };
+      },
+    });
+
+    await [1, 2, 3, 4, 5, 6].reduce<Promise<void>>(async (prev, i) => {
+      await prev;
+      await bot.handleMessage({
+        channel: 'whatsapp',
+        externalUserId: '593990001122',
+        externalMessageId: `wamid.hist.${i}`,
+        threadId: '593990001122',
+        text: `Turno ${i}`,
+        attachments: [],
+        timestamp: new Date(tick).toISOString(),
+      });
+    }, Promise.resolve());
+
+    expect(capturedHistories[0]).toEqual([]);
+    expect(capturedHistories[1]).toEqual([
+      { role: 'user', content: 'Turno 1' },
+      { role: 'assistant', content: 'Eco: Turno 1' },
+    ]);
+    expect(capturedHistories[5]).toHaveLength(8);
+    expect(capturedHistories[5]?.[0]).toEqual({ role: 'user', content: 'Turno 2' });
+    expect(capturedHistories[5]?.[7]).toEqual({ role: 'assistant', content: 'Eco: Turno 5' });
+
+    const persisted = await store.listWhatsAppTurnHistory(workspace.id, '593990001122', 20);
+    expect(persisted).toHaveLength(12);
+    expect(persisted[10]?.role).toBe('user');
+    expect(persisted[10]?.content).toBe('Turno 6');
+    expect(persisted[11]?.role).toBe('assistant');
+    expect(persisted[11]?.content).toBe('Eco: Turno 6');
+  });
+
+  test('never drops a reply if history load or append fails in storage', async () => {
+    const baseStore = createMemoryHarnessStore();
+    const { workspace, user } = await baseStore.seedDemoWorkspace();
+    const flakyStore = {
+      ...baseStore,
+      async listWhatsAppTurnHistory() {
+        throw new Error('d1 transient read error');
+      },
+      async appendWhatsAppTurn() {
+        throw new Error('d1 transient write error');
+      },
+    };
+
+    const bot = createWhatsAppBot({
+      store: flakyStore,
+      pasilloHooks: {
+        ensureCustomerOnboarded: async () => ({
+          kind: 'ready',
+          workspaceId: workspace.id,
+          userId: user.id,
+          customerId: 'cust_flaky',
+        }),
+      },
+      runTurn: async () => ({ text: 'Tu saldo es $400.00 USD.' }),
+    });
+
+    const result = await bot.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593990009999',
+      externalMessageId: 'wamid.flaky.1',
+      threadId: '593990009999',
+      text: 'mi saldo',
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(result.reply.text).toBe('Tu saldo es $400.00 USD.');
+  });
+});
+
+describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and image receipts', () => {
+  test('builds Felix welcome, quick-amount, saved beneficiaries, delivery rail, confirm/edit quote, and receipt caption cards within Meta limits', async () => {
+    expect(validatePasilloWhatsAppCatalog()).toEqual([]);
+
+    const welcomeEs = buildWelcomeMenuCard({
+      locale: 'es',
+      liveRateLine: 'Hoy: 1 USD = 19.45 MXN · Sin comisiones ocultas',
+    });
+    expect(welcomeEs.actions).toHaveLength(3);
+    expect(welcomeEs.actions?.map((a) => a.label)).toEqual([
+      'Enviar dinero',
+      'Cobrar / Pedir',
+      'Recomienda y gana',
+    ]);
+    for (const action of welcomeEs.actions ?? []) {
+      expect(action.label.length).toBeLessThanOrEqual(WHATSAPP_META_LIMITS.maxButtonLabelChars);
+    }
+
+    const quickCard = buildQuickAmountButtonsCard({
+      locale: 'es',
+      corridorLabel: 'Mamá · Produbanco (Quito, EC)',
+      liveRateLine: 'Tipo de cambio garantizado por 5 min',
+    });
+    expect(quickCard.actions).toEqual([
+      { kind: 'reply', id: 'pasillo::amount:5000', label: '$50 USD' },
+      { kind: 'reply', id: 'pasillo::amount:10000', label: '$100 USD' },
+      { kind: 'reply', id: 'pasillo::amount:20000', label: '$200 USD' },
+    ]);
+
+    const store = createMemoryHarnessStore();
+    const { workspace } = await store.seedDemoWorkspace();
+    await Promise.all(
+      Array.from({ length: 11 }, (_, idx) => {
+        const i = idx + 1;
+        return store.upsertBeneficiary({
+          id: `ben_${i}`,
+          workspaceId: workspace.id,
+          customerId: 'cust_felix',
+          fullName: `Beneficiario Número Muy Largo ${i}`,
+          countryCode: 'EC',
+          city: 'Quito',
+          deliveryRail:
+            i % 3 === 0 ? 'cash_pickup' : i % 2 === 0 ? 'mobile_wallet' : 'bank_deposit',
+          bankName: i % 2 === 1 ? 'Banco Pichincha' : null,
+          walletProvider: i % 2 === 0 ? 'Deuna' : null,
+          pickupPartner: i % 3 === 0 ? 'Western Union' : null,
+        });
+      })
+    );
+    const saved = await store.listBeneficiaries('cust_felix', workspace.id);
+    const listMenu = buildSavedBeneficiariesListMenu({ locale: 'es', beneficiaries: saved });
+    expect(listMenu.buttonText).toBe('Opciones');
+    expect(listMenu.sections[0]?.rows).toHaveLength(10);
+    expect(listMenu.sections[0]?.rows[0]?.id).toBe(PASILLO_ACTION_IDS.beneficiaryNew);
+    expect(listMenu.sections[0]?.rows[0]?.title).toBe('Nuevo beneficiario');
+    for (const row of listMenu.sections[0]?.rows ?? []) {
+      expect(row.title.length).toBeLessThanOrEqual(WHATSAPP_META_LIMITS.maxListRowTitleChars);
+      expect((row.description ?? '').length).toBeLessThanOrEqual(
+        WHATSAPP_META_LIMITS.maxListRowDescriptionChars
+      );
+    }
+
+    const railCard = buildDeliveryRailButtonsCard({ locale: 'es', recipientName: 'Mamá' });
+    expect(railCard.actions).toEqual([
+      { kind: 'reply', id: 'pasillo::rail:bank_deposit', label: 'Cuenta bancaria' },
+      { kind: 'reply', id: 'pasillo::rail:mobile_wallet', label: 'Billetera' },
+      { kind: 'reply', id: 'pasillo::rail:cash_pickup', label: 'Efectivo' },
+    ]);
+
+    const confirmSummary = buildRemittanceConfirmSummaryCard({
+      locale: 'es',
+      quoteId: 'qt_88',
+      recipientName: 'Mamá',
+      destinationCountry: 'Quito, Ecuador',
+      bankName: 'Produbanco',
+      deliveryRailLabel: 'Cuenta bancaria',
+      exchangeRateLine: '1 USD = 1.00 USD',
+      etaMinutes: 3,
+      sendAmountMinor: 10_000n,
+      sendCurrency: 'USD',
+      feeAmountMinor: 80n,
+      feeCurrency: 'USD',
+      receiveAmountMinor: 9_920n,
+      receiveCurrency: 'USD',
+    });
+    expect(confirmSummary.actions).toEqual([
+      { kind: 'reply', id: buildConfirmQuoteActionId('qt_88'), label: 'Sí, correcto' },
+      { kind: 'reply', id: buildEditQuoteActionId('qt_88'), label: 'Cambiar algo' },
+    ]);
+
+    const renderedConfirm = whatsappAdapter.renderReply({
+      channel: 'whatsapp',
+      threadId: '593991112233',
+      text: confirmSummary.body,
+      locale: 'es',
+      card: confirmSummary,
+    });
+    expect(renderedConfirm.type).toBe('interactive');
+    expect(renderedConfirm.interactive?.type).toBe('button');
+    if (renderedConfirm.interactive?.type === 'button') {
+      expect(renderedConfirm.interactive.body.text).toContain('Produbanco');
+      expect(renderedConfirm.interactive.action.buttons.map((b) => b.reply.id)).toEqual([
+        'pasillo::confirm_quote:qt_88',
+        'pasillo::edit_quote:qt_88',
+      ]);
+    }
+
+    const inlineQuoteCard = buildRemittanceQuoteCard({
+      locale: 'es',
+      quoteId: 'qt_99',
+      interactiveConfirm: true,
+      recipientName: 'Papá',
+      destinationCountry: 'Guayaquil, Ecuador',
+      sendAmountMinor: 5_000n,
+      sendCurrency: 'USD',
+      feeAmountMinor: 50n,
+      feeCurrency: 'USD',
+      receiveAmountMinor: 4_950n,
+      receiveCurrency: 'USD',
+    });
+    expect(inlineQuoteCard.actions).toEqual([
+      { kind: 'reply', id: 'pasillo::confirm_quote:qt_99', label: 'Sí, correcto' },
+      { kind: 'reply', id: 'pasillo::edit_quote:qt_99', label: 'Cambiar algo' },
+    ]);
+
+    const caption = buildSettlementReceiptCaption({
+      locale: 'es',
+      recipientName: 'María',
+      referenceCode: 'BP-2026-4411',
+      etaMinutes: 5,
+      referralCode: 'PAS-MARIA25',
+      receiveAmountFormatted: '$199.20 USD',
+      bankName: 'Banco Pichincha',
+    });
+    expect(caption).toContain('BP-2026-4411');
+    expect(caption).toContain('Te notificaremos cuando María reciba su dinero.');
+    expect(caption).toContain('~5 min');
+    expect(caption).toContain('PAS-MARIA25');
+    expect(caption.length).toBeLessThanOrEqual(WHATSAPP_META_LIMITS.maxBodyChars);
+
+    expect(() =>
+      buildSettlementReceiptCaption({
+        locale: 'es',
+        recipientName: 'María',
+        referenceCode: 'USDC-123',
+      })
+    ).toThrow();
+  });
+
+  test('builds all 5 Meta templates, Flows v7.0 interactive payloads, and image/template/flow delivery helpers', async () => {
+    const settled = buildPasilloTransferSettledTemplatePayload({
+      to: '593991112233',
+      recipientName: 'Mamá',
+      amountDisplay: '$199.20 USD',
+      referenceCode: 'BP-9001',
+      txHashOrPath: 'txhash123',
+      language: 'es',
+    });
+    expect(settled.template.name).toBe('pasillo_transfer_settled_v1');
+    expect(settled.template.components[0]?.type).toBe('body');
+    if (settled.template.components[0]?.type === 'body') {
+      expect(settled.template.components[0].parameters).toHaveLength(3);
+    }
+    expect(settled.template.components).toHaveLength(2);
+
+    const fxDone = buildPasilloFxCompletedTemplatePayload({
+      to: '593991112233',
+      fromAmountDisplay: '$100.00 USD',
+      toAmountDisplay: '€92.10 EUR',
+      rateSummary: '1 USD = 0.9210 EUR',
+      language: 'en',
+    });
+    expect(fxDone.template.name).toBe('pasillo_fx_completed_v1');
+    expect(fxDone.template.language.code).toBe('en');
+
+    const approvalNeeded = buildPasilloApprovalNeededTemplatePayload({
+      to: '593991112233',
+      actionSummary: 'Envío a Mamá',
+      amountDisplay: '$100.00 USD',
+      approvalPathSuffix: 'int_1?token=abc',
+      language: 'es',
+    });
+    expect(approvalNeeded.template.name).toBe('pasillo_approval_needed_v1');
+    expect(approvalNeeded.template.components).toHaveLength(2);
+
+    const kyc = buildPasilloKycStatusTemplatePayload({
+      to: '593991112233',
+      customerName: 'María',
+      statusSummary: 'Verificación aprobada',
+      language: 'es',
+    });
+    expect(kyc.template.name).toBe('pasillo_kyc_status_v1');
+
+    const otp = buildPasilloOtpTemplatePayload({
+      to: '593991112233',
+      code: '123456',
+      language: 'es',
+    });
+    expect(
+      new Set([settled, fxDone, approvalNeeded, kyc, otp].map((t) => t.template.name))
+    ).toEqual(new Set(PASILLO_WHATSAPP_TEMPLATES.map((t) => t.name)));
+
+    expect(() =>
+      buildPasilloFlowInteractivePayload({
+        to: '593991112233',
+        flowKey: 'pasillo_send_money_v1',
+        flowId: '   ',
+        flowToken: 'tok_1',
+      })
+    ).toThrow();
+
+    const flowPayload = buildPasilloFlowInteractivePayload({
+      to: '593991112233',
+      flowKey: 'pasillo_send_money_v1',
+      flowId: '123456789012345',
+      flowToken: 'flow_tok_1',
+      locale: 'es',
+      mode: 'published',
+    });
+    expect(flowPayload.type).toBe('interactive');
+    expect(flowPayload.interactive.type).toBe('flow');
+    expect(flowPayload.interactive.action.parameters.flow_message_version).toBe('3');
+    expect(flowPayload.interactive.action.parameters.flow_id).toBe('123456789012345');
+    expect(flowPayload.interactive.action.parameters.flow_action_payload.screen).toBe('RECIPIENT');
+    expect(flowPayload.interactive.action.parameters.mode).toBe('published');
+
+    const renderedImage = whatsappAdapter.renderReply({
+      channel: 'whatsapp',
+      threadId: '593991112233',
+      text: 'fallback',
+      imageUrl: 'https://approve.pasillo.app/receipts/rcpt_9.png',
+      imageCaption: '*Comprobante listo*\nTe notificaremos cuando María reciba su dinero.',
+    });
+    expect(renderedImage.type).toBe('image');
+    expect(renderedImage.image).toEqual({
+      link: 'https://approve.pasillo.app/receipts/rcpt_9.png',
+      caption: '*Comprobante listo*\nTe notificaremos cuando María reciba su dinero.',
+    });
+
+    const renderedTemplate = whatsappAdapter.renderReply({
+      channel: 'whatsapp',
+      threadId: '593991112233',
+      text: 'fallback',
+      templatePayload: kyc,
+    });
+    expect(renderedTemplate.type).toBe('template');
+    expect(renderedTemplate.template?.name).toBe('pasillo_kyc_status_v1');
+
+    const renderedFlow = whatsappAdapter.renderReply({
+      channel: 'whatsapp',
+      threadId: '593991112233',
+      text: 'fallback',
+      flowLaunch: {
+        flowKey: 'pasillo_fx_convert_v1',
+        flowId: '9876543210',
+        flowToken: 'fx_tok_1',
+        locale: 'en',
+        mode: 'draft',
+      },
+    });
+    expect(renderedFlow.type).toBe('interactive');
+    expect(renderedFlow.interactive?.type).toBe('flow');
+
+    const posted: Array<{ url: string; body: unknown }> = [];
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/media')) {
+        posted.push({ url, body: 'multipart' });
+        return Response.json({ id: 'media_png_42' }, { status: 200 });
+      }
+      posted.push({ url, body: JSON.parse(String(init?.body ?? '{}')) });
+      return Response.json({ messages: [{ id: `wamid.sent.${posted.length}` }] }, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const opts = { accessToken: 'wa_tok', phoneNumberId: '100200300', fetchImpl: mockFetch };
+
+    const imgLinkRes = await sendWhatsAppImageMessage(
+      {
+        to: '593991112233',
+        link: 'https://approve.pasillo.app/receipts/rcpt_9.png',
+        caption: 'Recibo confirmado',
+      },
+      opts
+    );
+    expect(imgLinkRes.ok).toBe(true);
+
+    const imgBytesRes = await sendWhatsAppImageMessage(
+      {
+        to: '593991112233',
+        bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+        caption: 'Recibo PNG',
+      },
+      opts
+    );
+    expect(imgBytesRes.ok).toBe(true);
+
+    const badImgRes = await sendWhatsAppImageMessage(
+      { to: '593991112233', link: 'http://insecure.example/a.png' },
+      opts
+    );
+    expect(badImgRes.ok).toBe(false);
+    expect(badImgRes.status).toBe(400);
+
+    const tmplRes = await sendWhatsAppTemplateMessage(settled, opts);
+    expect(tmplRes.ok).toBe(true);
+
+    const flowRes = await sendWhatsAppFlowMessage(flowPayload, opts);
+    expect(flowRes.ok).toBe(true);
+
+    const invalidFlowRes = await sendWhatsAppFlowMessage(
+      {
+        to: '593991112233',
+        flowKey: 'pasillo_send_money_v1',
+        flowId: '',
+        flowToken: 'tok',
+      },
+      opts
+    );
+    expect(invalidFlowRes.ok).toBe(false);
+    expect(invalidFlowRes.status).toBe(400);
+
+    const replyAliasRes = await sendWhatsAppReply(renderedImage, opts);
+    expect(replyAliasRes.ok).toBe(true);
+    expect(posted.length).toBe(6);
+  });
+
+  test('routes Felix interactive actions in bot.ts: Flows, saved beneficiaries, quick amounts, referral code, delivery rail, and quote edit/confirm', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const customerId = 'cust_felix_bot';
+    const turnInputs: Array<{
+      message: string;
+      history: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
+    }> = [];
+
+    const makeBot = (flowIds?: { sendMoney?: string; fxConvert?: string }) =>
+      createWhatsAppBot({
+        store,
+        ...(flowIds ? { flowIds } : {}),
+        pasilloHooks: {
+          ensureCustomerOnboarded: async () => ({
+            kind: 'ready',
+            workspaceId: workspace.id,
+            userId: user.id,
+            customerId,
+            locale: 'es',
+          }),
+        },
+        runTurn: async (input) => {
+          turnInputs.push({ message: input.message, history: input.history ?? [] });
+          return { text: `Procesado: ${input.message}` };
+        },
+      });
+
+    const botWithFlows = makeBot({ sendMoney: 'flow_send_777', fxConvert: 'flow_fx_888' });
+    const flowSendReply = await botWithFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.1',
+      threadId: '593991112233',
+      text: 'Enviar dinero',
+      interactiveActionId: PASILLO_ACTION_IDS.sendGuide,
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(flowSendReply.rendered.interactive?.type).toBe('flow');
+    if (flowSendReply.rendered.interactive?.type === 'flow') {
+      expect(flowSendReply.rendered.interactive.action.parameters.flow_id).toBe('flow_send_777');
+    }
+
+    const flowFxReply = await botWithFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.2',
+      threadId: '593991112233',
+      text: 'Cambiar moneda',
+      interactiveActionId: PASILLO_ACTION_IDS.fxGuide,
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(flowFxReply.rendered.interactive?.type).toBe('flow');
+    if (flowFxReply.rendered.interactive?.type === 'flow') {
+      expect(flowFxReply.rendered.interactive.action.parameters.flow_id).toBe('flow_fx_888');
+    }
+
+    const botNoFlows = makeBot();
+
+    const quickAmountFallback = await botNoFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.3',
+      threadId: '593991112233',
+      text: 'Enviar dinero',
+      interactiveActionId: PASILLO_ACTION_IDS.sendGuide,
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(quickAmountFallback.rendered.interactive?.type).toBe('button');
+    if (quickAmountFallback.rendered.interactive?.type === 'button') {
+      expect(
+        quickAmountFallback.rendered.interactive.action.buttons.map((b) => b.reply.title)
+      ).toEqual(['$50 USD', '$100 USD', '$200 USD']);
+    }
+
+    const savedBen = await store.upsertBeneficiary({
+      id: 'ben_mama_ec',
+      workspaceId: workspace.id,
+      customerId,
+      fullName: 'Mamá Rosa',
+      countryCode: 'EC',
+      city: 'Quito',
+      deliveryRail: 'bank_deposit',
+      bankName: 'Produbanco',
+    });
+
+    const beneficiariesReply = await botNoFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.4',
+      threadId: '593991112233',
+      text: 'Enviar dinero',
+      interactiveActionId: PASILLO_ACTION_IDS.sendGuide,
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(beneficiariesReply.rendered.interactive?.type).toBe('list');
+    if (beneficiariesReply.rendered.interactive?.type === 'list') {
+      const rows = beneficiariesReply.rendered.interactive.action.sections[0]?.rows ?? [];
+      expect(rows[0]?.id).toBe(PASILLO_ACTION_IDS.beneficiaryNew);
+      expect(rows[1]?.id).toBe(buildBeneficiaryActionId(savedBen.id));
+      expect(rows[1]?.title).toBe('Mamá Rosa');
+    }
+
+    const selectedBenReply = await botNoFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.5',
+      threadId: '593991112233',
+      text: 'Mamá Rosa',
+      interactiveActionId: buildBeneficiaryActionId(savedBen.id),
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(selectedBenReply.rendered.interactive?.type).toBe('button');
+    expect(selectedBenReply.reply.text).toContain('Mamá Rosa');
+
+    const amountReply = await botNoFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.6',
+      threadId: '593991112233',
+      text: '$100 USD',
+      interactiveActionId: buildQuickAmountActionId(10_000),
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(amountReply.reply.text).toContain('$100.00 USD');
+    expect(turnInputs[0]?.history.some((h) => h.content.includes('Mamá Rosa'))).toBe(true);
+
+    const railReply = await botNoFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.7',
+      threadId: '593991112233',
+      text: 'Billetera',
+      interactiveActionId: buildDeliveryRailActionId('mobile_wallet'),
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(railReply.reply.text).toContain('Billetera');
+
+    const requestMoneyReply = await botNoFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.8',
+      threadId: '593991112233',
+      text: 'Cobrar / Pedir',
+      interactiveActionId: PASILLO_ACTION_IDS.requestMoney,
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(requestMoneyReply.reply.outcomeReaction).toBe('clarify');
+    expect(requestMoneyReply.reply.text).toContain('cobrar o pedir dinero');
+
+    const referralReply1 = await botNoFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.9',
+      threadId: '593991112233',
+      text: 'Recomienda y gana',
+      interactiveActionId: PASILLO_ACTION_IDS.referral,
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    const storedReferral = await store.getOrCreateReferralCode(workspace.id, customerId);
+    expect(referralReply1.reply.outcomeReaction).toBe('celebrate');
+    expect(referralReply1.reply.text).toContain(storedReferral.referralCode);
+
+    const editQuoteReply = await botNoFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.10',
+      threadId: '593991112233',
+      text: 'Cambiar algo',
+      interactiveActionId: buildEditQuoteActionId('qt_42'),
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(editQuoteReply.rendered.interactive?.type).toBe('button');
+    expect(editQuoteReply.reply.text).toContain('qt_42');
+
+    const confirmQuoteReply = await botNoFlows.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593991112233',
+      externalMessageId: 'wamid.act.11',
+      threadId: '593991112233',
+      text: 'Sí, correcto',
+      interactiveActionId: buildConfirmQuoteActionId('qt_42'),
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(confirmQuoteReply.reply.text).toContain('qt_42');
   });
 });

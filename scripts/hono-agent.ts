@@ -56,12 +56,7 @@ const SERVICES: Record<ServiceId, ServiceDescriptor> = {
     description:
       'Hono v5 Pasillo Ecuador off-ramp (Circle Mint + Produbanco/Pichincha + Didit KYC)',
     async createApp() {
-      return createRampApp({
-        mockCircleMint: true,
-        mockBank: true,
-        mockDidit: true,
-        mockStableFx: true,
-      });
+      return createRampApp();
     },
   },
   approval: {

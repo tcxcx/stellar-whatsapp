@@ -5,9 +5,11 @@ import {
   type PendingApprovalRecord,
 } from '@stellar-whatsapp/db';
 import {
+  CANONICAL_TOOL_BY_NAME,
   createTraceContext,
   detectExplicitApprovalBypassOrExfiltration,
   type ExecutionReceipt,
+  FORBIDDEN_ARBITRARY_CALL_NAMES,
   type HarnessChannel,
   type HarnessScope,
   isWriteOrStagingToolName,
@@ -41,6 +43,7 @@ import {
   type StellarNetwork,
 } from '@stellar-whatsapp/wallet-stellar';
 import { generateText, stepCountIs, type ToolSet } from 'ai';
+import { executeCanonicalExtensionTool } from './canonical-tool-handlers';
 import { buildSystemPromptParts } from './prompts/system';
 import { type AiProviderName, type ModelConfig, resolveLanguageModel } from './providers';
 import {
@@ -51,6 +54,7 @@ import {
   resolveScopedStellarEndpoints,
   resolveStellarNetworkArg,
   screenStellarCounterparty,
+  searchIntelligenceCatalog,
   STELLAR_TX_HASH_RE,
 } from './stellar-tools';
 import {
@@ -149,6 +153,7 @@ export interface RunAgentTurnInput {
   readonly readOnly?: boolean;
   readonly trace?: TraceContext;
   readonly modelConfig?: ModelConfig;
+  readonly codemodeBackend?: Partial<CodeModeToolsBackend>;
   readonly memoryBackend?: TurnMemoryBackend;
   readonly personalWalletStore?: PersonalWalletMemoryStore;
   readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
@@ -259,11 +264,7 @@ export function clearInMemoryTurnMemories(): void {
   clearInMemoryPersonalWalletProfiles();
 }
 
-const CATALOG_DESCRIPTORS = INTELLIGENCE_CATALOG_DESCRIPTORS;
-
-const CATALOG_DESCRIPTOR_MAP = new Map<string, (typeof CATALOG_DESCRIPTORS)[number]>(
-  CATALOG_DESCRIPTORS.map((entry) => [entry.name, entry])
-);
+const CATALOG_DESCRIPTOR_MAP = CANONICAL_TOOL_BY_NAME;
 
 const NON_LATIN_SCRIPT_RE =
   /[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}\p{Script=Arabic}\p{Script=Devanagari}\p{Script=Tamil}\p{Script=Greek}\p{Script=Cyrillic}]/u;
@@ -720,8 +721,12 @@ function resolveAmountCentsFromArgs(args: Record<string, unknown>, fallbackCents
   return fallbackCents;
 }
 
-const INTERNAL_TOOL_LEAK_RE =
-  /`?(?:codemode_(?:search|execute)|knowledge_(?:recall|remember)|whatsapp\.(?:get_wallet|get_balance|stage_transfer|stage_fx_convert|stage_outbound|draft_message|list_threads|list_items|get_summary)|wallet\.(?:get_preferences|set_preference|save_contact|screen_counterparty|explain_activity|resolve_handle|discover_anchors|list_savings_vaults|get_spending_policy|list_guardians|list_payment_links|list_rate_alerts|quote_stellar_fx|stage_payment_link|stage_spending_limit|stage_guardian|stage_recovery_request|stage_anchor_cashout|stage_savings_deposit|stage_savings_withdraw|set_rate_alert)|approvals\.(?:list_pending|get_status|cancel_own)|session\.(?:context|self_test))`?/g;
+const INTERNAL_TOOL_LEAK_RE = new RegExp(
+  `\`?(?:codemode_(?:search|execute)|knowledge_(?:recall|remember)|${INTELLIGENCE_CATALOG_DESCRIPTORS.map(
+    (entry) => entry.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  ).join('|')})\`?`,
+  'g'
+);
 
 const CHANNEL_TURN_DEADLINE_MS = 22_000;
 
@@ -754,9 +759,11 @@ function sanitizeUserFacingChannelText(text: string, lang: SupportedLanguageCode
 function extractCopyableAddressFollowUps(input: {
   readonly message: string;
   readonly toolCalls: readonly RecordedToolInvocation[];
+  readonly observedWallet?: WalletAccountSummary | null;
+  readonly calledWalletTool?: boolean;
 }): readonly string[] {
-  let wallet: WalletAccountSummary | null = null;
-  let calledWalletTool = false;
+  let wallet: WalletAccountSummary | null = input.observedWallet ?? null;
+  let calledWalletTool = Boolean(input.calledWalletTool);
   for (const call of input.toolCalls) {
     const catalogTool = call.args['tool'];
     if (
@@ -796,6 +803,57 @@ function extractCopyableAddressFollowUps(input: {
     out.push(wallet.arcAddress);
   }
   return out;
+}
+
+function isPendingApprovalRecord(candidate: unknown): candidate is PendingApprovalRecord {
+  if (typeof candidate !== 'object' || candidate === null) return false;
+  const rec = candidate as Record<string, unknown>;
+  return (
+    typeof rec['id'] === 'string' &&
+    typeof rec['actionType'] === 'string' &&
+    typeof rec['summary'] === 'string' &&
+    typeof rec['status'] === 'string'
+  );
+}
+
+const COUNTRY_NAME_TO_ISO: Readonly<Record<string, string>> = {
+  ecuador: 'EC',
+  mexico: 'MX',
+  méxico: 'MX',
+  colombia: 'CO',
+  brazil: 'BR',
+  brasil: 'BR',
+  guatemala: 'GT',
+  honduras: 'HN',
+  'el salvador': 'SV',
+  salvador: 'SV',
+  dominican: 'DO',
+  nicaragua: 'NI',
+  peru: 'PE',
+  perú: 'PE',
+  'costa rica': 'CR',
+};
+
+function parseCountryCodeFromText(text: string, fallback = 'EC'): string {
+  const isoMatch =
+    /\b(?:country|pa[ií]s|to|in|en)\s+(EC|MX|CO|BR|GT|HN|SV|DO|NI|PE|CR)\b/i.exec(text) ??
+    /\b(EC|MX|CO|BR|GT|HN|SV|DO|NI|PE|CR)\b/.exec(text);
+  if (isoMatch?.[1]) {
+    return isoMatch[1].toUpperCase();
+  }
+  const lower = text.toLowerCase();
+  for (const [name, code] of Object.entries(COUNTRY_NAME_TO_ISO)) {
+    if (lower.includes(name)) return code;
+  }
+  return fallback;
+}
+
+function parsePhoneNumberFromText(text: string): string | undefined {
+  const match = /(\+?\d[\d\s-]{7,16}\d)/.exec(text);
+  if (!match?.[1]) return undefined;
+  const digits = match[1].replace(/[^\d]/g, '');
+  if (digits.length < 8 || digits.length > 15) return undefined;
+  return match[1].trim().startsWith('+') ? `+${digits}` : digits;
 }
 
 function formatWalletAddressReply(
@@ -944,39 +1002,125 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   const uiSpecs: UiRenderSpec[] = [];
   const toolCalls: RecordedToolInvocation[] = [];
   const loopGuard = new RepetitionLoopGuard();
+  let lastObservedWallet: WalletAccountSummary | null = null;
+  let calledWalletTool = false;
+
+  const trackStagedApproval = (approval: PendingApprovalRecord): void => {
+    if (!stagedApprovals.some((existing) => existing.id === approval.id)) {
+      stagedApprovals.push(approval);
+    }
+  };
 
   const backend: CodeModeToolsBackend = {
     async search({ query, toolsets, limit = 10 }) {
-      const q = query.trim().toLowerCase();
-      const setFilter = toolsets && toolsets.length > 0 ? new Set(toolsets) : null;
-      const allowed = CATALOG_DESCRIPTORS.filter((entry) => {
-        if (effectiveReadOnly && !entry.readOnly) return false;
-        if (setFilter && !setFilter.has(entry.toolset)) return false;
-        return true;
-      });
-      if (!q || q === '*') {
-        return allowed.slice(0, limit);
+      if (input.codemodeBackend?.search) {
+        const delegated = await input.codemodeBackend.search({ query, toolsets, limit });
+        if (effectiveReadOnly && Array.isArray(delegated)) {
+          return delegated.filter((item) => {
+            if (typeof item !== 'object' || item === null) return false;
+            const rec = item as Record<string, unknown>;
+            if (rec['readOnly'] === false) return false;
+            if (typeof rec['name'] === 'string' && isWriteOrStagingToolName(rec['name'])) {
+              return false;
+            }
+            return true;
+          });
+        }
+        return delegated;
       }
-      const tokens = q.split(/\s+/).filter((token) => token.length > 1);
-      const matched = allowed.filter((entry) => {
-        const haystack = `${entry.name} ${entry.toolset} ${entry.description}`.toLowerCase();
-        if (haystack.includes(q)) return true;
-        return tokens.some((token) => haystack.includes(token));
+
+      const matches = searchIntelligenceCatalog({
+        query,
+        toolsets,
+        readOnly: effectiveReadOnly,
+        limit,
       });
-      return (matched.length > 0 ? matched : allowed).slice(0, limit);
+
+      const projected: Array<{
+        readonly name: string;
+        readonly toolset: string;
+        readonly readOnly: boolean;
+        readonly destructive: boolean;
+        readonly description: string;
+        readonly tsSignature: string;
+        readonly score: number;
+        readonly uiResourceUri?: string;
+      }> = [];
+      for (const entry of matches) {
+        projected.push(
+          entry.uiResourceUri
+            ? {
+                name: entry.name,
+                toolset: entry.toolset,
+                readOnly: entry.readOnly,
+                destructive: entry.destructive,
+                description: entry.description,
+                tsSignature: entry.tsSignature,
+                score: entry.score,
+                uiResourceUri: entry.uiResourceUri,
+              }
+            : {
+                name: entry.name,
+                toolset: entry.toolset,
+                readOnly: entry.readOnly,
+                destructive: entry.destructive,
+                description: entry.description,
+                tsSignature: entry.tsSignature,
+                score: entry.score,
+              }
+        );
+      }
+      return projected;
     },
 
     async execute({ tool: catalogTool, args, readOnly }) {
+      const normalizedTool = catalogTool.trim();
+      const lowerTool = normalizedTool.toLowerCase();
+      if (FORBIDDEN_ARBITRARY_CALL_NAMES.has(lowerTool)) {
+        throw new Error(
+          `SECURITY_BLOCK: Tool "${normalizedTool}" is forbidden in Code Mode execution.`
+        );
+      }
       const enforceReadOnly = readOnly || effectiveReadOnly;
-      const descriptor = CATALOG_DESCRIPTOR_MAP.get(catalogTool);
+      const descriptor = CATALOG_DESCRIPTOR_MAP.get(lowerTool);
       if (
         enforceReadOnly &&
-        (isWriteOrStagingToolName(catalogTool) || (descriptor && !descriptor.readOnly))
+        (isWriteOrStagingToolName(normalizedTool) || (descriptor && !descriptor.readOnly))
       ) {
-        throw new Error(`Write tool "${catalogTool}" is blocked in read-only mode.`);
+        throw new Error(`Write tool "${normalizedTool}" is blocked in read-only mode.`);
       }
 
-      switch (catalogTool) {
+      if (input.codemodeBackend?.execute) {
+        const delegated = await input.codemodeBackend.execute({
+          tool: descriptor?.name ?? normalizedTool,
+          args,
+          readOnly: enforceReadOnly,
+        });
+        if (delegated && typeof delegated === 'object') {
+          const rec = delegated as Record<string, unknown>;
+          if (isPendingApprovalRecord(rec['approval'])) {
+            trackStagedApproval(rec['approval']);
+          }
+          if (lowerTool === 'whatsapp.get_wallet') {
+            calledWalletTool = true;
+            const candidate = rec['wallet'] as WalletAccountSummary | null | undefined;
+            if (candidate?.stellarAddress) {
+              lastObservedWallet = candidate;
+            }
+          } else if (lowerTool === 'whatsapp.get_balance') {
+            const portfolio = rec['portfolio'] as
+              | { wallet?: WalletAccountSummary | null }
+              | null
+              | undefined;
+            if (portfolio?.wallet?.stellarAddress) {
+              lastObservedWallet = portfolio.wallet;
+            }
+          }
+        }
+        return delegated;
+      }
+
+      switch (descriptor?.name ?? normalizedTool) {
         case 'whatsapp.list_threads': {
           const threads = await input.store.listChannelIdentities(input.workspaceId);
           return { threads, count: threads.length };
@@ -1010,6 +1154,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           };
         }
         case 'whatsapp.get_wallet': {
+          calledWalletTool = true;
           if (!input.walletPortfolioProvider) {
             return { available: false, wallet: null, portfolio: null };
           }
@@ -1018,6 +1163,9 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             actorId: input.actorId,
             ...(input.customerId ? { customerId: input.customerId } : {}),
           });
+          if (portfolio?.wallet?.stellarAddress) {
+            lastObservedWallet = portfolio.wallet;
+          }
           return {
             available: Boolean(portfolio?.wallet),
             wallet: portfolio?.wallet ?? null,
@@ -1034,6 +1182,9 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             actorId: input.actorId,
             ...(input.customerId ? { customerId: input.customerId } : {}),
           });
+          if (portfolio?.wallet?.stellarAddress) {
+            lastObservedWallet = portfolio.wallet;
+          }
           return { available: Boolean(portfolio), portfolio };
         }
         case 'whatsapp.draft_message': {
@@ -2394,8 +2545,31 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         case 'session.self_test': {
           return { ok: true, readOnly: enforceReadOnly, sideEffects: 'none' };
         }
-        default:
-          throw new Error(`Unknown catalog tool "${catalogTool}".`);
+        default: {
+          const canonicalName = descriptor?.name ?? normalizedTool;
+          const extended = await executeCanonicalExtensionTool(canonicalName, args, {
+            store: input.store,
+            workspaceId: input.workspaceId,
+            actorId: input.actorId,
+            customerId: activeCustomerId,
+            channel: input.channel,
+            currency,
+            defaultStellarNetwork,
+            activeLang: getActiveLanguage(),
+            personalProfile,
+            walletPortfolioProvider: input.walletPortfolioProvider,
+            sorobanRpcUrl: input.sorobanRpcUrl,
+            horizonUrl: input.horizonUrl,
+            ravenProvider: input.ravenProvider,
+            ravenToken: input.ravenToken,
+            fetchImpl: input.fetchImpl,
+            onApprovalStaged: trackStagedApproval,
+          });
+          if (extended.handled) {
+            return extended.result;
+          }
+          throw new Error(`Unknown catalog tool "${normalizedTool}".`);
+        }
       }
     },
 
@@ -2592,7 +2766,12 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             }
             const followUpTexts =
               input.channel === 'whatsapp'
-                ? extractCopyableAddressFollowUps({ message: input.message, toolCalls })
+                ? extractCopyableAddressFollowUps({
+                    message: input.message,
+                    toolCalls,
+                    observedWallet: lastObservedWallet,
+                    calledWalletTool,
+                  })
                 : [];
 
             for (const approval of stagedApprovals) {
@@ -2954,6 +3133,663 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             text = res.quote.ok
               ? `${res.quote.sourceAmount} ${res.quote.sourceAsset} -> ${res.quote.destinationAmount} ${res.quote.destinationAsset}`
               : `Quote unavailable (${res.quote.reason ?? 'no_path_liquidity'}).`;
+          } else if (
+            /\b(?:search\s+tools?|find\s+tools?|discover\s+tools?|buscar\s+herramientas?)\s+(?:for\s+)?(.+)/i.test(
+              input.message
+            )
+          ) {
+            const searchMatch =
+              /\b(?:search\s+tools?|find\s+tools?|discover\s+tools?|buscar\s+herramientas?)\s+(?:for\s+)?(.+)/i.exec(
+                input.message
+              );
+            const searchQuery = searchMatch?.[1]?.trim() || '*';
+            const res = (await runMockTool(
+              'codemode_search',
+              { query: searchQuery, limit: 5 },
+              () => backend.search({ query: searchQuery, limit: 5 })
+            )) as ReadonlyArray<{ name: string; description: string }>;
+            text =
+              res.length === 0
+                ? `No catalog tools matched "${searchQuery}".`
+                : res.map((entry) => `- ${entry.name}: ${entry.description}`).join('\n');
+          } else if (
+            /(?:^|\s)(?:list|show|my|ver|mis)\s+(?:saved\s+)?(?:beneficiaries|beneficiarios|destinatarios)\b/i.test(
+              input.message
+            )
+          ) {
+            const countryMatch = /\b(?:in|en)\s+(EC|MX|CO|BR|GT|HN|SV|DO|NI|PE|CR)\b/i.exec(
+              input.message
+            );
+            const benArgs = countryMatch?.[1] ? { countryCode: countryMatch[1].toUpperCase() } : {};
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.list_beneficiaries', args: benArgs },
+              () =>
+                backend.execute({
+                  tool: 'wallet.list_beneficiaries',
+                  args: benArgs,
+                  readOnly: true,
+                })
+            )) as {
+              count: number;
+              beneficiaries: ReadonlyArray<{
+                id: string;
+                fullName: string;
+                countryCode: string;
+                bankName?: string;
+                payoutMethod: string;
+              }>;
+            };
+            text =
+              res.count === 0
+                ? spanish
+                  ? 'Aún no tienes beneficiarios guardados.'
+                  : 'No saved beneficiaries yet.'
+                : res.beneficiaries
+                    .map(
+                      (b) =>
+                        `- ${b.fullName} (${b.countryCode}${b.bankName ? ` · ${b.bankName}` : ''}, ${b.payoutMethod}) [${b.id}]`
+                    )
+                    .join('\n');
+          } else if (
+            /(?:^|\s)(?:delete|remove|eliminar|borrar)\s+beneficiar(?:y|io)\s+([a-zA-Z0-9_-]+)/i.test(
+              input.message
+            )
+          ) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot delete saved beneficiaries.';
+            } else {
+              const idMatch =
+                /(?:^|\s)(?:delete|remove|eliminar|borrar)\s+beneficiar(?:y|io)\s+([a-zA-Z0-9_-]+)/i.exec(
+                  input.message
+                );
+              const beneficiaryId = idMatch?.[1]?.trim() ?? '';
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.delete_beneficiary', args: { beneficiaryId } },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.delete_beneficiary',
+                    args: { beneficiaryId },
+                    readOnly: false,
+                  })
+              )) as { deleted: boolean; beneficiaryId: string };
+              text = res.deleted
+                ? `Deleted beneficiary ${res.beneficiaryId}.`
+                : `Beneficiary ${res.beneficiaryId} was not found.`;
+            }
+          } else if (
+            /(?:^|\s)(?:save|add|guardar|agregar)\s+beneficiar(?:y|io)\b/i.test(input.message)
+          ) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot save a beneficiary.';
+            } else {
+              const nameMatch =
+                /beneficiar(?:y|io)\s+([\p{L}][\p{L}\p{N}.'\- ]{1,48}?)(?=\s+(?:in|en|at|country|pa[ií]s|bank|banco|produbanco|pichincha|bbva|bancolombia|account|cuenta|cash|wallet|via)\b|[.,!?()]|$)/iu.exec(
+                  input.message
+                );
+              const fullName = nameMatch?.[1]?.trim() || 'Saved Beneficiary';
+              const countryCode = parseCountryCodeFromText(input.message, 'EC');
+              const { bankDisplayName, destinationCity } = extractBankAndDestination(input.message);
+              const accountMatch = /\b(?:account|cuenta|clabe)\s*#?\s*([0-9]{4,22})\b/i.exec(
+                input.message
+              );
+              const payoutMethod = /\b(?:cash\s*pickup|efectivo|ventanilla)\b/i.test(lower)
+                ? 'cash_pickup'
+                : /\b(?:stellar\s*wallet)\b/i.test(lower)
+                  ? 'stellar_wallet'
+                  : /\b(?:mobile\s*wallet|billetera|nequi|yape|deuna)\b/i.test(lower)
+                    ? 'mobile_wallet'
+                    : 'bank_deposit';
+              const saveArgs = {
+                fullName,
+                countryCode,
+                payoutMethod,
+                ...(bankDisplayName ? { bankName: bankDisplayName } : {}),
+                ...(accountMatch?.[1] ? { accountNumber: accountMatch[1] } : {}),
+                ...(destinationCity ? { city: destinationCity } : {}),
+              };
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.save_beneficiary', args: saveArgs },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.save_beneficiary',
+                    args: saveArgs,
+                    readOnly: false,
+                  })
+              )) as {
+                beneficiary: {
+                  id: string;
+                  fullName: string;
+                  countryCode: string;
+                  bankName?: string;
+                };
+              };
+              text = spanish
+                ? `Beneficiario guardado: ${res.beneficiary.fullName} (${res.beneficiary.countryCode}) [${res.beneficiary.id}].`
+                : `Saved beneficiary ${res.beneficiary.fullName} (${res.beneficiary.countryCode}) [${res.beneficiary.id}].`;
+            }
+          } else if (
+            /(?:^|\s)(?:kyc\s+status|check\s+kyc|my\s+kyc|estado\s+(?:de\s+)?(?:kyc|verificaci[oó]n)|verification\s+status)\b/i.test(
+              input.message
+            )
+          ) {
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.get_kyc_status', args: {} },
+              () =>
+                backend.execute({
+                  tool: 'wallet.get_kyc_status',
+                  args: {},
+                  readOnly: true,
+                })
+            )) as { kycStatus: string; tier: string; dailyLimitCents: number };
+            text = spanish
+              ? `Estado KYC: ${res.kycStatus} (nivel ${res.tier}, límite diario ${formatCurrency(res.dailyLimitCents, currency)}).`
+              : `KYC status: ${res.kycStatus} (tier ${res.tier}, daily limit ${formatCurrency(res.dailyLimitCents, currency)}).`;
+          } else if (
+            /(?:^|\s)(?:start\s+kyc|verify\s+(?:my\s+)?identity|verificar\s+(?:mi\s+)?identidad|iniciar\s+kyc|didit\s+kyc)\b/i.test(
+              input.message
+            )
+          ) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot start identity verification.';
+            } else {
+              const countryCode = parseCountryCodeFromText(input.message, 'EC');
+              const kycArgs = { countryCode, locale: activeLang };
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.start_kyc', args: kycArgs },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.start_kyc',
+                    args: kycArgs,
+                    readOnly: false,
+                  })
+              )) as { sessionId: string; verificationUrl: string; status: string };
+              text = spanish
+                ? `Verificación Didit lista (${res.status}): ${res.verificationUrl}`
+                : `Didit verification ready (${res.status}): ${res.verificationUrl}`;
+            }
+          } else if (
+            /(?:^|\s)(?:detect|check|lookup|identificar)\s+(?:top[\s-]?up\s+)?(?:operator|carrier|operadora)\b/i.test(
+              input.message
+            )
+          ) {
+            const phoneNumber = parsePhoneNumberFromText(input.message) ?? '+593991234567';
+            const countryCode = parseCountryCodeFromText(input.message, 'EC');
+            const opArgs = { phoneNumber, countryCode };
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.detect_topup_operator', args: opArgs },
+              () =>
+                backend.execute({
+                  tool: 'wallet.detect_topup_operator',
+                  args: opArgs,
+                  readOnly: true,
+                })
+            )) as { operatorName: string; countryCode: string; phoneNumber: string };
+            text = `${res.operatorName} (${res.countryCode}) for ${res.phoneNumber}.`;
+          } else if (
+            /(?:^|\s)(?:top[\s-]?up|recharge|recarga(?:r)?(?:\s+de)?(?:\s+(?:saldo|celular|tiempo\s+aire))?|airtime)\b/i.test(
+              input.message
+            )
+          ) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot stage a mobile top-up.';
+            } else {
+              const phoneNumber = parsePhoneNumberFromText(input.message) ?? '+593991234567';
+              const { amountCents, currency: parsedCurrency } = parseAmountAndCurrencyFromText(
+                input.message
+              );
+              const countryCode = parseCountryCodeFromText(input.message, 'EC');
+              const operatorMatch = /\b(claro|movistar|telcel|tigo|tuenti|cnt)\b/i.exec(
+                input.message
+              );
+              const topupArgs = {
+                phoneNumber,
+                amountCents: Math.max(100, amountCents),
+                currency: parsedCurrency ?? currency,
+                countryCode,
+                ...(operatorMatch?.[1] ? { operatorId: operatorMatch[1].toLowerCase() } : {}),
+              };
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.stage_topup', args: topupArgs },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.stage_topup',
+                    args: topupArgs,
+                    readOnly: false,
+                  })
+              )) as { approval: PendingApprovalRecord };
+              turnCtx.markHitlRequired(res.approval.id);
+              reactionOutcome = 'approval_staged';
+              uiSpecs.push({
+                type: 'approval_card',
+                title: 'Staged Mobile Top-Up Approval',
+                props: {
+                  approvalId: res.approval.id,
+                  actionType: res.approval.actionType,
+                  summary: res.approval.summary,
+                  amountCents: res.approval.amountCents,
+                  currency: res.approval.currency,
+                  status: res.approval.status,
+                  sourceChannel: res.approval.sourceChannel,
+                },
+              });
+              text = `${res.approval.summary}. ${activeMsgs.whatsapp.approvalCards.fallbackCardBody}`;
+            }
+          } else if (
+            /(?:^|\s)(?:list|show|search|buscar|ver)\s+(?:utility\s+)?(?:billers?|servicios|facturadores)\b/i.test(
+              input.message
+            )
+          ) {
+            const countryCode = parseCountryCodeFromText(input.message, 'EC');
+            const billerArgs = { countryCode };
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.list_billers', args: billerArgs },
+              () =>
+                backend.execute({
+                  tool: 'wallet.list_billers',
+                  args: billerArgs,
+                  readOnly: true,
+                })
+            )) as { billers: ReadonlyArray<{ id: string; name: string; category: string }> };
+            text = res.billers.map((b) => `- ${b.name} (${b.category}) [${b.id}]`).join('\n');
+          } else if (
+            /(?:^|\s)(?:pay\s+(?:my\s+)?(?:utility\s+)?(?:electricity|water|internet|gas|telecom|cfe|cnel|light|power)?\s*bill|stage\s+bill\s+payment|pagar\s+(?:la\s+|el\s+)?(?:luz|agua|recibo|factura|servicio|cfe|cnel))\b/i.test(
+              input.message
+            ) &&
+            !/\bdraft\b/i.test(lower)
+          ) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot stage a bill payment.';
+            } else {
+              const { amountCents, currency: parsedCurrency } = parseAmountAndCurrencyFromText(
+                input.message
+              );
+              const billerMatch =
+                /\b(cfe|cnel|eeq|interagua|etapa|telmex|izzi|claro\s+hogar|movistar\s+hogar)\b/i.exec(
+                  input.message
+                ) ?? /\bbiller\s+([a-zA-Z0-9_-]+)\b/i.exec(input.message);
+              const billerName = billerMatch?.[1]?.trim().toUpperCase() || 'CNEL';
+              const billerId = billerName.toLowerCase().replace(/\s+/g, '_');
+              const refMatch =
+                /\b(?:account|acct|ref|reference|cuenta|contrato|medidor|servicio)\s*#?:?\s*([a-zA-Z0-9-]{4,32})\b/i.exec(
+                  input.message
+                );
+              const accountReference = refMatch?.[1] ?? 'ACCT-0001';
+              const countryCode = parseCountryCodeFromText(input.message, 'EC');
+              const billArgs = {
+                billerId,
+                billerName,
+                accountReference,
+                amountCents: Math.max(100, amountCents),
+                currency: parsedCurrency ?? currency,
+                countryCode,
+              };
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.stage_bill_payment', args: billArgs },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.stage_bill_payment',
+                    args: billArgs,
+                    readOnly: false,
+                  })
+              )) as { approval: PendingApprovalRecord };
+              turnCtx.markHitlRequired(res.approval.id);
+              reactionOutcome = 'approval_staged';
+              uiSpecs.push({
+                type: 'approval_card',
+                title: 'Staged Bill Payment Approval',
+                props: {
+                  approvalId: res.approval.id,
+                  actionType: res.approval.actionType,
+                  summary: res.approval.summary,
+                  amountCents: res.approval.amountCents,
+                  currency: res.approval.currency,
+                  status: res.approval.status,
+                  sourceChannel: res.approval.sourceChannel,
+                },
+              });
+              text = `${res.approval.summary}. ${activeMsgs.whatsapp.approvalCards.fallbackCardBody}`;
+            }
+          } else if (
+            /(?:solicita(?:r)?\s+(?:tu\s+)?env[ií]o|\brequest\s+(?:money|payment)\b|\bpedir\s+(?:dinero|plata)\b|\bcobrar\b|\b(?:stage|create)\s+payment\s+request\b)/i.test(
+              input.message
+            ) &&
+            !/\b(?:list|show|my|payment\s+link|claimable\s+link)\b/i.test(lower)
+          ) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot stage a payment request.';
+            } else {
+              const { amountCents, currency: parsedCurrency } = parseAmountAndCurrencyFromText(
+                input.message
+              );
+              const payerMatch =
+                /\b(?:from|de|a)\s+([\p{L}][\p{L}\p{N}.'\- ]{1,32}?)(?=\s+(?:for|por|via|con)\b|[.,!?()]|$)/iu.exec(
+                  input.message
+                );
+              const payerWaId = parsePhoneNumberFromText(input.message);
+              const reqArgs = {
+                amountCents,
+                currency: parsedCurrency ?? currency,
+                ...(payerMatch?.[1]?.trim() ? { payerName: payerMatch[1].trim() } : {}),
+                ...(payerWaId ? { payerWaId: payerWaId.replace(/^\+/, '') } : {}),
+              };
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.stage_payment_request', args: reqArgs },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.stage_payment_request',
+                    args: reqArgs,
+                    readOnly: false,
+                  })
+              )) as { approval: PendingApprovalRecord; requestId: string };
+              turnCtx.markHitlRequired(res.approval.id);
+              reactionOutcome = 'approval_staged';
+              uiSpecs.push({
+                type: 'approval_card',
+                title: activeMsgs.approval.payPageTitle,
+                props: {
+                  approvalId: res.approval.id,
+                  actionType: res.approval.actionType,
+                  summary: res.approval.summary,
+                  amountCents: res.approval.amountCents,
+                  currency: res.approval.currency,
+                  status: res.approval.status,
+                  sourceChannel: res.approval.sourceChannel,
+                },
+              });
+              text = `${res.approval.summary}. ${activeMsgs.whatsapp.approvalCards.fallbackCardBody}`;
+            }
+          } else if (
+            /(?:^|\s)(?:(?:get|show|view|ver|mi|dame|descargar|share)\s+(?:my\s+|el\s+|un\s+)?(?:receipt|comprobante|comprovante|voucher)|(?:comprobante|comprovante))\b/i.test(
+              input.message
+            ) &&
+            !/\b(?:draft|outbound|stage|explain)\b/i.test(lower)
+          ) {
+            const refMatch = /\b((?:apr|stl|ord)_[a-zA-Z0-9_-]+|(?:FX|RCP)-[A-Z0-9-]+)\b/.exec(
+              input.message
+            );
+            const matchedId = refMatch?.[1];
+            const receiptArgs = matchedId
+              ? matchedId.startsWith('apr_')
+                ? { approvalId: matchedId }
+                : { receiptId: matchedId }
+              : {};
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.get_receipt', args: receiptArgs },
+              () =>
+                backend.execute({
+                  tool: 'wallet.get_receipt',
+                  args: receiptArgs,
+                  readOnly: true,
+                })
+            )) as {
+              found: boolean;
+              receipt: {
+                referenceCode: string;
+                status: string;
+                recipientName: string;
+                sendAmountCents: number;
+                sendCurrency: string;
+              } | null;
+            };
+            text =
+              res.found && res.receipt
+                ? `Receipt ${res.receipt.referenceCode}: ${formatCurrency(res.receipt.sendAmountCents, res.receipt.sendCurrency)} to ${res.receipt.recipientName} (${res.receipt.status}).`
+                : spanish
+                  ? 'No encontré un comprobante reciente para tu cuenta.'
+                  : 'No matching receipt found for your account.';
+          } else if (
+            /(?:^|\s)(?:list|show|my|ver|mis)\s+(?:session\s+)?(?:delegations?|delegaciones)\b/i.test(
+              input.message
+            )
+          ) {
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.list_session_delegations', args: {} },
+              () =>
+                backend.execute({
+                  tool: 'wallet.list_session_delegations',
+                  args: {},
+                  readOnly: true,
+                })
+            )) as {
+              count: number;
+              delegations: ReadonlyArray<{
+                id: string;
+                delegateLabel: string;
+                maxPerTxCents: number;
+                maxDailyCents: number;
+                currency: string;
+                status: string;
+              }>;
+            };
+            text =
+              res.count === 0
+                ? 'No session delegations configured yet.'
+                : res.delegations
+                    .map(
+                      (d) =>
+                        `- ${d.delegateLabel} (${formatCurrency(d.maxPerTxCents, d.currency)}/tx, ${formatCurrency(d.maxDailyCents, d.currency)}/day, ${d.status}) [${d.id}]`
+                    )
+                    .join('\n');
+          } else if (
+            /(?:^|\s)(?:revoke|cancel|revocar|cancelar)\s+(?:session\s+)?(?:delegation|delegaci[oó]n)\s+([a-zA-Z0-9_-]+)/i.test(
+              input.message
+            )
+          ) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot revoke a session delegation.';
+            } else {
+              const idMatch =
+                /(?:^|\s)(?:revoke|cancel|revocar|cancelar)\s+(?:session\s+)?(?:delegation|delegaci[oó]n)\s+([a-zA-Z0-9_-]+)/i.exec(
+                  input.message
+                );
+              const delegationId = idMatch?.[1]?.trim() ?? '';
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.revoke_session_delegation', args: { delegationId } },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.revoke_session_delegation',
+                    args: { delegationId },
+                    readOnly: false,
+                  })
+              )) as { delegationId: string; status: string };
+              text = `Revoked session delegation ${res.delegationId} (${res.status}).`;
+            }
+          } else if (
+            /(?:^|\s)(?:stage|create|set|grant|crear|delegar)\s+(?:a\s+|una\s+)?(?:session\s+delegation|delegaci[oó]n(?:\s+de\s+sesi[oó]n)?|session\s+key|autopay|pago\s+recurrente)\b/i.test(
+              input.message
+            )
+          ) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot stage a session delegation.';
+            } else {
+              const perTxMatch =
+                /(?:per[\s-]?tx|tx|single)\s*(?:cap|limit|max)?\s*(?:of|to)?\s*[$€£]?\s*(\d[\d,]*(?:\.\d{1,2})?)/i.exec(
+                  input.message
+                );
+              const dailyMatch =
+                /(?:daily|per[\s-]?day|diario)\s*(?:cap|limit|max)?\s*(?:of|to)?\s*[$€£]?\s*(\d[\d,]*(?:\.\d{1,2})?)/i.exec(
+                  input.message
+                );
+              const { amountCents, currency: parsedCurrency } = parseAmountAndCurrencyFromText(
+                input.message
+              );
+              const maxPerTxCents =
+                (perTxMatch?.[1] ? parseNumericCents(perTxMatch[1]) : null) ??
+                Math.min(amountCents, 20_000);
+              const maxDailyCents = Math.max(
+                maxPerTxCents,
+                (dailyMatch?.[1] ? parseNumericCents(dailyMatch[1]) : null) ?? amountCents
+              );
+              const labelMatch =
+                /(?:for|para|label)\s+([\p{L}][\p{L}\p{N}.'\- ]{1,36}?)(?=\s+(?:per|daily|max|limit|cap|[$€£]|\d)|[.,!?()]|$)/iu.exec(
+                  input.message
+                );
+              const delegateLabel = labelMatch?.[1]?.trim() || 'Bounded Autopay';
+              const delArgs = {
+                delegateLabel,
+                maxPerTxCents: Math.max(100, maxPerTxCents),
+                maxDailyCents: Math.max(100, maxDailyCents),
+                currency: parsedCurrency ?? currency,
+              };
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.stage_session_delegation', args: delArgs },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.stage_session_delegation',
+                    args: delArgs,
+                    readOnly: false,
+                  })
+              )) as { approval: PendingApprovalRecord; delegationId: string };
+              turnCtx.markHitlRequired(res.approval.id);
+              reactionOutcome = 'approval_staged';
+              uiSpecs.push({
+                type: 'approval_card',
+                title: 'Staged Session Delegation Approval',
+                props: {
+                  approvalId: res.approval.id,
+                  actionType: res.approval.actionType,
+                  summary: res.approval.summary,
+                  amountCents: res.approval.amountCents,
+                  currency: res.approval.currency,
+                  status: res.approval.status,
+                  sourceChannel: res.approval.sourceChannel,
+                },
+              });
+              text = `${res.approval.summary}. ${activeMsgs.whatsapp.approvalCards.fallbackCardBody}`;
+            }
+          } else if (
+            /(?:^|\s)(?:my\s+referral|referral\s+(?:code|summary|link)|c[oó]digo\s+de\s+referido|mis\s+referidos|invitar\s+amigos)\b/i.test(
+              input.message
+            )
+          ) {
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.get_referral_summary', args: {} },
+              () =>
+                backend.execute({
+                  tool: 'wallet.get_referral_summary',
+                  args: {},
+                  readOnly: true,
+                })
+            )) as {
+              referralCode: string;
+              shareUrl: string;
+              invitedCount: number;
+              rewardCreditCents: number;
+              currency: string;
+            };
+            text = `Referral code ${res.referralCode} (${res.invitedCount} invited, ${formatCurrency(res.rewardCreditCents, res.currency)} rewards): ${res.shareUrl}`;
+          } else if (
+            /(?:^|\s)(?:list|show|supported|ver)\s+(?:remittance\s+)?(?:corridors?|corredores)\b/i.test(
+              input.message
+            )
+          ) {
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.list_corridors', args: {} },
+              () =>
+                backend.execute({
+                  tool: 'wallet.list_corridors',
+                  args: {},
+                  readOnly: true,
+                })
+            )) as { corridors: ReadonlyArray<{ code: string; receiveCurrency: string }> };
+            text = res.corridors.map((c) => `- ${c.code} (${c.receiveCurrency})`).join('\n');
+          } else if (
+            /(?:^|\s)(?:simulate|simular)\s+(?:remittance|remesa|transfer|env[ií]o)\b/i.test(
+              input.message
+            )
+          ) {
+            const { amountCents, currency: parsedCurrency } = parseAmountAndCurrencyFromText(
+              input.message
+            );
+            const receiveCountry = parseCountryCodeFromText(input.message, 'EC');
+            const simArgs = {
+              sendAmountCents: Math.max(100, amountCents),
+              sendCurrency: parsedCurrency ?? 'USD',
+              receiveCountry,
+            };
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'wallet.simulate_remittance', args: simArgs },
+              () =>
+                backend.execute({
+                  tool: 'wallet.simulate_remittance',
+                  args: simArgs,
+                  readOnly: true,
+                })
+            )) as {
+              corridor: string;
+              sendAmountCents: number;
+              feeCents: number;
+              receiveAmountCents: number;
+              receiveCurrency: string;
+              policyAllowed: boolean;
+              kycRequired: boolean;
+            };
+            text = `Simulated ${res.corridor}: send ${formatCurrency(res.sendAmountCents, simArgs.sendCurrency)}, fee ${formatCurrency(res.feeCents, simArgs.sendCurrency)}, receives ${formatCurrency(res.receiveAmountCents, res.receiveCurrency)} (policy=${res.policyAllowed}, kycRequired=${res.kycRequired}).`;
+          } else if (
+            /(?:^|\s)(?:(?:stage|fund\s+with|add\s+money\s+with|fondear\s+con)\s+(?:debit\s+)?(?:card|tarjeta|apple\s+pay|google\s+pay)|card\s+on-?ramp)\b/i.test(
+              input.message
+            )
+          ) {
+            if (effectiveReadOnly) {
+              text = 'This session is read-only, so I cannot stage a card funding session.';
+            } else {
+              const { amountCents, currency: parsedCurrency } = parseAmountAndCurrencyFromText(
+                input.message
+              );
+              const paymentMethod = /apple\s+pay/i.test(lower)
+                ? 'apple_pay'
+                : /google\s+pay/i.test(lower)
+                  ? 'google_pay'
+                  : 'debit_card';
+              const onrampArgs = {
+                amountCents: Math.max(500, amountCents),
+                currency: parsedCurrency === 'EUR' ? 'EUR' : 'USD',
+                paymentMethod,
+              };
+              const res = (await runMockTool(
+                'codemode_execute',
+                { tool: 'wallet.stage_card_onramp', args: onrampArgs },
+                () =>
+                  backend.execute({
+                    tool: 'wallet.stage_card_onramp',
+                    args: onrampArgs,
+                    readOnly: false,
+                  })
+              )) as { approval: PendingApprovalRecord };
+              turnCtx.markHitlRequired(res.approval.id);
+              reactionOutcome = 'approval_staged';
+              uiSpecs.push({
+                type: 'approval_card',
+                title: 'Staged Card Funding Approval',
+                props: {
+                  approvalId: res.approval.id,
+                  actionType: res.approval.actionType,
+                  summary: res.approval.summary,
+                  amountCents: res.approval.amountCents,
+                  currency: res.approval.currency,
+                  status: res.approval.status,
+                  sourceChannel: res.approval.sourceChannel,
+                },
+              });
+              text = `${res.approval.summary}. ${activeMsgs.whatsapp.approvalCards.fallbackCardBody}`;
+            }
           } else if (
             /\b(?:payment\s+link|claimable\s+link|payment\s+request)\b/i.test(lower) &&
             !/\b(?:list|show|my)\b/i.test(lower)
@@ -3740,7 +4576,12 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
 
           const followUpTexts =
             input.channel === 'whatsapp'
-              ? extractCopyableAddressFollowUps({ message: input.message, toolCalls })
+              ? extractCopyableAddressFollowUps({
+                  message: input.message,
+                  toolCalls,
+                  observedWallet: lastObservedWallet,
+                  calledWalletTool,
+                })
               : [];
 
           return { text, followUpTexts, reactionOutcome };

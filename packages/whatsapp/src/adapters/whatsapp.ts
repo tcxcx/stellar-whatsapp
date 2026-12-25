@@ -1,5 +1,12 @@
 import { getMessages } from '@stellar-whatsapp/i18n';
-import { WHATSAPP_META_LIMITS, type WhatsAppListMenuSpec } from '../catalog';
+import {
+  buildPasilloFlowInteractivePayload,
+  type BuildPasilloFlowInteractivePayloadInput,
+  WHATSAPP_META_LIMITS,
+  type WhatsAppFlowInteractivePayload,
+  type WhatsAppListMenuSpec,
+  type WhatsAppTemplatePayload,
+} from '../catalog';
 import {
   classifyWhatsAppDeliveryError,
   type WhatsAppDeliveryErrorClassification,
@@ -27,8 +34,12 @@ export interface WhatsAppInteractiveReplyPayload {
   readonly messaging_product: 'whatsapp';
   readonly recipient_type?: 'individual';
   readonly to: string;
-  readonly type: 'text' | 'interactive';
+  readonly type: 'text' | 'interactive' | 'image' | 'template';
   readonly text?: { readonly body: string; readonly preview_url?: boolean };
+  readonly image?:
+    | { readonly link: string; readonly caption?: string }
+    | { readonly id: string; readonly caption?: string };
+  readonly template?: WhatsAppTemplatePayload['template'];
   readonly interactive?:
     | {
         readonly type: 'cta_url';
@@ -68,7 +79,8 @@ export interface WhatsAppInteractiveReplyPayload {
             }>;
           }>;
         };
-      };
+      }
+    | WhatsAppFlowInteractivePayload['interactive'];
 }
 
 interface WhatsAppWebhookBody {
@@ -226,7 +238,11 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
       });
     }
     if (msg.image) {
-      attachments.push({ kind: 'image', mimeType: msg.image.mime_type });
+      attachments.push({
+        kind: 'image',
+        ...(msg.image.id ? { mediaId: msg.image.id } : {}),
+        ...(msg.image.mime_type ? { mimeType: msg.image.mime_type } : {}),
+      });
       if (!text && msg.image.caption) text = msg.image.caption;
     }
     if (msg.document) {
@@ -235,8 +251,9 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
         (msg.document.filename?.toLowerCase().endsWith('.pdf') ?? false);
       attachments.push({
         kind: isPdf ? 'pdf' : 'file',
-        mimeType: msg.document.mime_type,
-        filename: msg.document.filename,
+        ...(msg.document.id ? { mediaId: msg.document.id } : {}),
+        ...(msg.document.mime_type ? { mimeType: msg.document.mime_type } : {}),
+        ...(msg.document.filename ? { filename: msg.document.filename } : {}),
       });
       if (!text && msg.document.caption) text = msg.document.caption;
     }
@@ -264,6 +281,49 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
   },
 
   renderReply(reply: OutboundChannelReply): WhatsAppInteractiveReplyPayload {
+    if (reply.templatePayload) {
+      return {
+        ...reply.templatePayload,
+        to: reply.templatePayload.to.trim() || reply.threadId,
+      };
+    }
+
+    if (reply.flowLaunch) {
+      return buildPasilloFlowInteractivePayload({
+        to: reply.threadId,
+        flowKey: reply.flowLaunch.flowKey,
+        flowId: reply.flowLaunch.flowId,
+        flowToken: reply.flowLaunch.flowToken,
+        locale: reply.flowLaunch.locale ?? reply.locale,
+        mode: reply.flowLaunch.mode,
+        initialScreenData: reply.flowLaunch.initialScreenData,
+      });
+    }
+
+    const imageUrl = reply.imageUrl?.trim();
+    const imageMediaId = reply.imageMediaId?.trim();
+    if (imageUrl || imageMediaId) {
+      const rawCaption = reply.imageCaption ?? reply.text;
+      const formattedCaption = rawCaption
+        ? formatWhatsAppMarkdown(rawCaption).slice(0, WHATSAPP_META_LIMITS.maxBodyChars)
+        : '';
+      return {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to: reply.threadId,
+        type: 'image',
+        image: imageMediaId
+          ? {
+              id: imageMediaId,
+              ...(formattedCaption ? { caption: formattedCaption } : {}),
+            }
+          : {
+              link: imageUrl!,
+              ...(formattedCaption ? { caption: formattedCaption } : {}),
+            },
+      };
+    }
+
     if (reply.listMenu) {
       return renderWhatsAppListMenuPayload(reply.threadId, reply.listMenu);
     }
@@ -323,7 +383,11 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
       .slice(0, WHATSAPP_MAX_REPLY_BUTTONS);
 
     if (primaryCard && replyActions.length > 0) {
-      const formattedBody = formatWhatsAppMarkdown(primaryCard.body || reply.text);
+      const fieldsText = (primaryCard.fields ?? [])
+        .map((field) => `*${field.label}:* ${field.value}`)
+        .join('\n');
+      const formattedCardBody = formatWhatsAppMarkdown(primaryCard.body || reply.text);
+      const bodyText = [formattedCardBody, fieldsText].filter(Boolean).join('\n\n');
       const footerText = primaryCard.footer?.slice(0, WHATSAPP_META_LIMITS.maxFooterChars);
       return {
         messaging_product: 'whatsapp',
@@ -336,7 +400,7 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
             type: 'text',
             text: primaryCard.title.slice(0, WHATSAPP_META_LIMITS.maxHeaderChars),
           },
-          body: { text: formattedBody.slice(0, WHATSAPP_META_LIMITS.maxBodyChars) },
+          body: { text: bodyText.slice(0, WHATSAPP_META_LIMITS.maxBodyChars) },
           ...(footerText ? { footer: { text: footerText } } : {}),
           action: {
             buttons: replyActions.map((action) => ({
@@ -614,11 +678,182 @@ export async function sendWhatsAppTextReceipt(
   });
 }
 
+export const sendWhatsAppReply = sendWhatsAppCloudReply;
+
+export type SendWhatsAppImageMessageInput =
+  | {
+      readonly to: string;
+      readonly link: string;
+      readonly caption?: string;
+    }
+  | {
+      readonly to: string;
+      readonly mediaId: string;
+      readonly caption?: string;
+    }
+  | {
+      readonly to: string;
+      readonly bytes: Uint8Array;
+      readonly mimeType?: 'image/png' | 'image/jpeg' | 'image/webp';
+      readonly filename?: string;
+      readonly caption?: string;
+    };
+
+export async function sendWhatsAppImageMessage(
+  input: SendWhatsAppImageMessageInput,
+  options: SendWhatsAppCloudReplyOptions
+): Promise<SendWhatsAppCloudReplyResult> {
+  const to = input.to.trim();
+  if (!to) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Recipient "to" is required for WhatsApp image delivery.',
+    };
+  }
+
+  const caption = input.caption
+    ? formatWhatsAppMarkdown(input.caption).slice(0, WHATSAPP_META_LIMITS.maxBodyChars)
+    : undefined;
+
+  if ('bytes' in input) {
+    const upload = await uploadWhatsAppMediaBuffer(
+      {
+        bytes: input.bytes,
+        mimeType: input.mimeType ?? 'image/png',
+        filename: input.filename ?? 'pasillo-receipt.png',
+      },
+      options
+    );
+    if (!upload.ok) {
+      return {
+        ok: false,
+        status: upload.status,
+        error: upload.error,
+      };
+    }
+    return postWhatsAppGraphJson(
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'image',
+        image: {
+          id: upload.mediaId,
+          ...(caption ? { caption } : {}),
+        },
+      },
+      options
+    );
+  }
+
+  if ('mediaId' in input) {
+    const mediaId = input.mediaId.trim();
+    if (!mediaId) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Image "mediaId" must be non-empty.',
+      };
+    }
+    return postWhatsAppGraphJson(
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'image',
+        image: {
+          id: mediaId,
+          ...(caption ? { caption } : {}),
+        },
+      },
+      options
+    );
+  }
+
+  const link = input.link.trim();
+  if (!link || !/^https:\/\//i.test(link)) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Image "link" must be a valid HTTPS URL.',
+    };
+  }
+
+  return postWhatsAppGraphJson(
+    {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to,
+      type: 'image',
+      image: {
+        link,
+        ...(caption ? { caption } : {}),
+      },
+    },
+    options
+  );
+}
+
+export async function sendWhatsAppTemplateMessage(
+  payload: WhatsAppTemplatePayload,
+  options: SendWhatsAppCloudReplyOptions
+): Promise<SendWhatsAppCloudReplyResult> {
+  const to = payload.to.trim();
+  const templateName = payload.template.name.trim();
+  if (!to || !templateName) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Template message requires non-empty "to" and "template.name".',
+    };
+  }
+  return postWhatsAppGraphJson(payload, options);
+}
+
+export type SendWhatsAppFlowMessageInput =
+  | WhatsAppFlowInteractivePayload
+  | BuildPasilloFlowInteractivePayloadInput;
+
+export async function sendWhatsAppFlowMessage(
+  input: SendWhatsAppFlowMessageInput,
+  options: SendWhatsAppCloudReplyOptions
+): Promise<SendWhatsAppCloudReplyResult> {
+  let payload: WhatsAppFlowInteractivePayload;
+  if ('messaging_product' in input) {
+    if (!input.to.trim() || !input.interactive.action.parameters.flow_id.trim()) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Flow message requires non-empty "to" and "flow_id".',
+      };
+    }
+    payload = input;
+  } else {
+    try {
+      payload = buildPasilloFlowInteractivePayload(input);
+    } catch (err) {
+      return {
+        ok: false,
+        status: 400,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+  return postWhatsAppGraphJson(payload, options);
+}
+
 export type WhatsAppVoiceUploadMimeType = 'audio/ogg; codecs=opus' | 'audio/ogg' | 'audio/mpeg';
+export type WhatsAppUploadMimeType =
+  | WhatsAppVoiceUploadMimeType
+  | 'image/png'
+  | 'image/jpeg'
+  | 'image/webp'
+  | 'application/pdf';
 
 export interface UploadWhatsAppMediaBufferInput {
   readonly bytes: Uint8Array;
-  readonly mimeType: WhatsAppVoiceUploadMimeType;
+  readonly mimeType: WhatsAppUploadMimeType;
   readonly filename?: string;
 }
 

@@ -68,7 +68,6 @@
     "@stellar-whatsapp/wallet-approval": "workspace:*",
     "@stellar-whatsapp/wallet-core": "workspace:*",
     "@stellar-whatsapp/wallet-evm": "workspace:*",
-    "@stellar-whatsapp/wallet-mcp": "workspace:*",
     "@stellar-whatsapp/wallet-policy": "workspace:*",
     "@stellar-whatsapp/wallet-stellar": "workspace:*",
     "@stellar-whatsapp/whatsapp": "workspace:*",

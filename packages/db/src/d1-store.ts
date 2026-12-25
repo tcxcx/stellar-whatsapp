@@ -2,17 +2,26 @@ import { and, asc, desc, eq, gte, isNull, or, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import {
   isDuplicateColumnError,
+  mapReversed,
   normalizeInboundDepositRecord,
   safeJsonParse,
   toAnchorSessionRecord,
+  toBeneficiaryRecord,
   toClaimablePaymentLinkRecord,
   toCustomerComplianceRecord,
   toCustomerWalletRecord,
   toFxConversionStoreRecord,
   toFxRateAlertRecord,
   toInboundDepositRecord,
+  toMcpLoopStateRecord,
+  toMcpStashRecord,
+  toReferralRecord,
+  toRemittanceSettlementRecord,
+  toServiceOrderRecord,
+  toSessionDelegationRecord,
   toWalletApprovalSessionRecord,
   toWalletGuardianRecord,
+  toWhatsAppTurnRecord,
   toYieldPositionRecord,
 } from './row-mappers';
 import * as schema from './schema';
@@ -20,6 +29,7 @@ import {
   anchorSessions,
   approvalIntents,
   auditEvents,
+  beneficiaries,
   channelIdentities,
   channelOtps,
   claimablePaymentLinks,
@@ -28,13 +38,20 @@ import {
   fxConversions,
   fxRateAlerts,
   inboundDeposits,
+  mcpLoopState,
+  mcpStashes,
   opsItems,
   pendingApprovals,
+  referrals,
+  remittanceSettlements,
   SCHEMA_DDL_STATEMENTS,
   SCHEMA_MIGRATION_ALTER_STATEMENTS,
+  serviceOrders,
+  sessionDelegations,
   users,
   walletApprovalSessions,
   walletGuardians,
+  whatsappTurnHistory,
   workspaceMembers,
   workspaces,
   yieldPositions,
@@ -1432,6 +1449,637 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         .where(eq(fxRateAlerts.id, id))
         .returning();
       return row ? toFxRateAlertRecord(row) : null;
+    },
+
+    async upsertBeneficiary(input) {
+      const now = new Date().toISOString();
+      const id = input.id ?? `ben_${crypto.randomUUID().slice(0, 12)}`;
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const countryCode = input.countryCode.trim().toUpperCase();
+      const updateSet: Partial<typeof beneficiaries.$inferInsert> = {
+        workspaceId: input.workspaceId,
+        customerId: input.customerId,
+        fullName: input.fullName,
+        countryCode,
+        updatedAt,
+      };
+      if (input.city !== undefined) updateSet.city = input.city;
+      if (input.deliveryRail !== undefined) updateSet.deliveryRail = input.deliveryRail;
+      if (input.bankCode !== undefined) updateSet.bankCode = input.bankCode;
+      if (input.bankName !== undefined) updateSet.bankName = input.bankName;
+      if (input.accountType !== undefined) updateSet.accountType = input.accountType;
+      if (input.accountNumber !== undefined) updateSet.accountNumber = input.accountNumber;
+      if (input.documentId !== undefined) updateSet.documentId = input.documentId;
+      if (input.walletProvider !== undefined) updateSet.walletProvider = input.walletProvider;
+      if (input.phoneNumber !== undefined) updateSet.phoneNumber = input.phoneNumber;
+      if (input.pickupPartner !== undefined) updateSet.pickupPartner = input.pickupPartner;
+      if (input.metadata !== undefined) updateSet.metadataJson = JSON.stringify(input.metadata);
+      if (input.lastUsedAt !== undefined) updateSet.lastUsedAt = input.lastUsedAt;
+      const [row] = await db
+        .insert(beneficiaries)
+        .values({
+          id,
+          workspaceId: input.workspaceId,
+          customerId: input.customerId,
+          fullName: input.fullName,
+          countryCode,
+          city: input.city ?? null,
+          deliveryRail: input.deliveryRail ?? 'bank_deposit',
+          bankCode: input.bankCode ?? null,
+          bankName: input.bankName ?? null,
+          accountType: input.accountType ?? null,
+          accountNumber: input.accountNumber ?? null,
+          documentId: input.documentId ?? null,
+          walletProvider: input.walletProvider ?? null,
+          phoneNumber: input.phoneNumber ?? null,
+          pickupPartner: input.pickupPartner ?? null,
+          metadataJson: JSON.stringify(input.metadata ?? {}),
+          lastUsedAt: input.lastUsedAt ?? null,
+          createdAt,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: beneficiaries.id,
+          set: updateSet,
+        })
+        .returning();
+      return toBeneficiaryRecord(row!);
+    },
+
+    async getBeneficiary(id) {
+      const [row] = await db.select().from(beneficiaries).where(eq(beneficiaries.id, id));
+      return row ? toBeneficiaryRecord(row) : null;
+    },
+
+    async listBeneficiaries(customerId, workspaceId) {
+      const cond =
+        workspaceId !== undefined
+          ? and(
+              eq(beneficiaries.customerId, customerId),
+              eq(beneficiaries.workspaceId, workspaceId)
+            )
+          : eq(beneficiaries.customerId, customerId);
+      const rows = await db
+        .select()
+        .from(beneficiaries)
+        .where(cond)
+        .orderBy(
+          desc(beneficiaries.lastUsedAt),
+          desc(beneficiaries.updatedAt),
+          desc(beneficiaries.id)
+        );
+      return rows.map(toBeneficiaryRecord);
+    },
+
+    async deleteBeneficiary(id, customerId) {
+      const deleted = await db
+        .delete(beneficiaries)
+        .where(and(eq(beneficiaries.id, id), eq(beneficiaries.customerId, customerId)))
+        .returning({ id: beneficiaries.id });
+      return deleted.length > 0;
+    },
+
+    async touchBeneficiaryUsed(id, usedAt) {
+      const ts = usedAt ?? new Date().toISOString();
+      const [row] = await db
+        .update(beneficiaries)
+        .set({
+          lastUsedAt: ts,
+          updatedAt: ts,
+        })
+        .where(eq(beneficiaries.id, id))
+        .returning();
+      return row ? toBeneficiaryRecord(row) : null;
+    },
+
+    async saveRemittanceSettlement(input) {
+      const now = new Date().toISOString();
+      const settlementId = input.settlementId ?? `stl_${crypto.randomUUID().slice(0, 12)}`;
+      const referenceCode =
+        input.referenceCode?.trim() ||
+        `FX-${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+      const [inserted] = await db
+        .insert(remittanceSettlements)
+        .values({
+          settlementId,
+          workspaceId: input.workspaceId,
+          customerId: input.customerId,
+          quoteId: input.quoteId,
+          beneficiaryId: input.beneficiaryId ?? null,
+          corridor: input.corridor.trim(),
+          deliveryRail: input.deliveryRail ?? 'bank_deposit',
+          sendCurrency: input.sendCurrency.trim().toUpperCase(),
+          receiveCurrency: input.receiveCurrency.trim().toUpperCase(),
+          sendAmountCents: input.sendAmountCents,
+          feeCents: input.feeCents,
+          receiveAmountCents: input.receiveAmountCents,
+          fxRate: input.fxRate ?? '1.000000',
+          sourceChain: input.sourceChain ?? 'XLM',
+          walletTxHash: input.walletTxHash ?? null,
+          idempotencyKey: input.idempotencyKey,
+          status: input.status ?? 'quoted',
+          referenceCode,
+          providerName: input.providerName ?? null,
+          providerReference: input.providerReference ?? null,
+          receiptUrl: input.receiptUrl ?? null,
+          errorCode: input.errorCode ?? null,
+          errorMessage: input.errorMessage ?? null,
+          metadataJson: JSON.stringify(input.metadata ?? {}),
+          createdAt: input.createdAt ?? now,
+          updatedAt: input.updatedAt ?? now,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (inserted) {
+        return toRemittanceSettlementRecord(inserted);
+      }
+      const [existing] = await db
+        .select()
+        .from(remittanceSettlements)
+        .where(eq(remittanceSettlements.idempotencyKey, input.idempotencyKey))
+        .limit(1);
+      if (!existing) {
+        throw new Error(
+          `UNIQUE constraint failed: remittance_settlements (${settlementId} / ${referenceCode})`
+        );
+      }
+      return toRemittanceSettlementRecord(existing);
+    },
+
+    async getRemittanceSettlement(settlementId) {
+      const [row] = await db
+        .select()
+        .from(remittanceSettlements)
+        .where(eq(remittanceSettlements.settlementId, settlementId));
+      return row ? toRemittanceSettlementRecord(row) : null;
+    },
+
+    async getRemittanceSettlementByReference(referenceCode) {
+      const [row] = await db
+        .select()
+        .from(remittanceSettlements)
+        .where(eq(remittanceSettlements.referenceCode, referenceCode.trim()));
+      return row ? toRemittanceSettlementRecord(row) : null;
+    },
+
+    async getRemittanceSettlementByIdempotencyKey(idempotencyKey) {
+      const [row] = await db
+        .select()
+        .from(remittanceSettlements)
+        .where(eq(remittanceSettlements.idempotencyKey, idempotencyKey));
+      return row ? toRemittanceSettlementRecord(row) : null;
+    },
+
+    async listRemittanceSettlements(customerId, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const rows = await db
+        .select()
+        .from(remittanceSettlements)
+        .where(eq(remittanceSettlements.customerId, customerId))
+        .orderBy(desc(remittanceSettlements.createdAt), desc(remittanceSettlements.settlementId))
+        .limit(safeLimit);
+      return rows.map(toRemittanceSettlementRecord);
+    },
+
+    async updateRemittanceSettlement(settlementId, patch) {
+      const updateSet: Partial<typeof remittanceSettlements.$inferInsert> = {
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      if (patch.beneficiaryId !== undefined) updateSet.beneficiaryId = patch.beneficiaryId;
+      if (patch.deliveryRail !== undefined) updateSet.deliveryRail = patch.deliveryRail;
+      if (patch.fxRate !== undefined) updateSet.fxRate = patch.fxRate;
+      if (patch.sourceChain !== undefined) updateSet.sourceChain = patch.sourceChain;
+      if (patch.walletTxHash !== undefined) updateSet.walletTxHash = patch.walletTxHash;
+      if (patch.status !== undefined) updateSet.status = patch.status;
+      if (patch.providerName !== undefined) updateSet.providerName = patch.providerName;
+      if (patch.providerReference !== undefined) {
+        updateSet.providerReference = patch.providerReference;
+      }
+      if (patch.receiptUrl !== undefined) updateSet.receiptUrl = patch.receiptUrl;
+      if (patch.errorCode !== undefined) updateSet.errorCode = patch.errorCode;
+      if (patch.errorMessage !== undefined) updateSet.errorMessage = patch.errorMessage;
+      if (patch.metadata !== undefined) updateSet.metadataJson = JSON.stringify(patch.metadata);
+      const [row] = await db
+        .update(remittanceSettlements)
+        .set(updateSet)
+        .where(eq(remittanceSettlements.settlementId, settlementId))
+        .returning();
+      return row ? toRemittanceSettlementRecord(row) : null;
+    },
+
+    async saveServiceOrder(input) {
+      const now = new Date().toISOString();
+      const id = input.id ?? `ord_${crypto.randomUUID().slice(0, 12)}`;
+      const receiptCode =
+        input.receiptCode?.trim() ||
+        `RCP-${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
+      const [inserted] = await db
+        .insert(serviceOrders)
+        .values({
+          id,
+          workspaceId: input.workspaceId,
+          customerId: input.customerId,
+          kind: input.kind,
+          countryCode: input.countryCode.trim().toUpperCase(),
+          providerName: input.providerName,
+          operatorOrBillerId: input.operatorOrBillerId,
+          operatorOrBillerName: input.operatorOrBillerName,
+          targetReference: input.targetReference,
+          amountCents: input.amountCents,
+          currency: (input.currency ?? 'USD').trim().toUpperCase(),
+          feeCents: input.feeCents ?? 0,
+          idempotencyKey: input.idempotencyKey,
+          approvalId: input.approvalId ?? null,
+          walletTxHash: input.walletTxHash ?? null,
+          externalOrderId: input.externalOrderId ?? null,
+          status: input.status ?? 'staged',
+          receiptCode,
+          metadataJson: JSON.stringify(input.metadata ?? {}),
+          createdAt: input.createdAt ?? now,
+          updatedAt: input.updatedAt ?? now,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (inserted) {
+        return toServiceOrderRecord(inserted);
+      }
+      const [existing] = await db
+        .select()
+        .from(serviceOrders)
+        .where(eq(serviceOrders.idempotencyKey, input.idempotencyKey))
+        .limit(1);
+      if (!existing) {
+        throw new Error(`UNIQUE constraint failed: service_orders (${id} / ${receiptCode})`);
+      }
+      return toServiceOrderRecord(existing);
+    },
+
+    async getServiceOrder(id) {
+      const [row] = await db.select().from(serviceOrders).where(eq(serviceOrders.id, id));
+      return row ? toServiceOrderRecord(row) : null;
+    },
+
+    async getServiceOrderByIdempotencyKey(idempotencyKey) {
+      const [row] = await db
+        .select()
+        .from(serviceOrders)
+        .where(eq(serviceOrders.idempotencyKey, idempotencyKey));
+      return row ? toServiceOrderRecord(row) : null;
+    },
+
+    async listServiceOrders(customerId, kind, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const cond =
+        kind !== undefined
+          ? and(eq(serviceOrders.customerId, customerId), eq(serviceOrders.kind, kind))
+          : eq(serviceOrders.customerId, customerId);
+      const rows = await db
+        .select()
+        .from(serviceOrders)
+        .where(cond)
+        .orderBy(desc(serviceOrders.createdAt), desc(serviceOrders.id))
+        .limit(safeLimit);
+      return rows.map(toServiceOrderRecord);
+    },
+
+    async updateServiceOrder(id, patch) {
+      const updateSet: Partial<typeof serviceOrders.$inferInsert> = {
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      if (patch.approvalId !== undefined) updateSet.approvalId = patch.approvalId;
+      if (patch.walletTxHash !== undefined) updateSet.walletTxHash = patch.walletTxHash;
+      if (patch.externalOrderId !== undefined) updateSet.externalOrderId = patch.externalOrderId;
+      if (patch.status !== undefined) updateSet.status = patch.status;
+      if (patch.metadata !== undefined) updateSet.metadataJson = JSON.stringify(patch.metadata);
+      const [row] = await db
+        .update(serviceOrders)
+        .set(updateSet)
+        .where(eq(serviceOrders.id, id))
+        .returning();
+      return row ? toServiceOrderRecord(row) : null;
+    },
+
+    async getOrCreateReferralCode(workspaceId, referrerCustomerId) {
+      const [existing] = await db
+        .select()
+        .from(referrals)
+        .where(
+          and(
+            eq(referrals.workspaceId, workspaceId),
+            eq(referrals.referrerCustomerId, referrerCustomerId),
+            eq(referrals.status, 'issued'),
+            isNull(referrals.referredCustomerId)
+          )
+        )
+        .orderBy(desc(referrals.createdAt), desc(referrals.id))
+        .limit(1);
+      if (existing) return toReferralRecord(existing);
+      const now = new Date().toISOString();
+      const [created] = await db
+        .insert(referrals)
+        .values({
+          id: `ref_${crypto.randomUUID().slice(0, 12)}`,
+          workspaceId,
+          referrerCustomerId,
+          referralCode: `FLX-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`,
+          referredCustomerId: null,
+          status: 'issued',
+          rewardCents: 0,
+          currency: 'USD',
+          qualifyingSettlementId: null,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      return toReferralRecord(created!);
+    },
+
+    async getReferralByCode(code) {
+      const normalized = code.trim().toUpperCase();
+      if (!normalized) return null;
+      const [row] = await db.select().from(referrals).where(eq(referrals.referralCode, normalized));
+      return row ? toReferralRecord(row) : null;
+    },
+
+    async claimReferral(code, referredCustomerId) {
+      const normalized = code.trim().toUpperCase();
+      if (!normalized) return null;
+      const [target] = await db
+        .select()
+        .from(referrals)
+        .where(eq(referrals.referralCode, normalized))
+        .limit(1);
+      if (!target) return null;
+      if (target.referrerCustomerId === referredCustomerId) return null;
+      if (target.referredCustomerId === referredCustomerId) {
+        return toReferralRecord(target);
+      }
+      if (target.status !== 'issued' || target.referredCustomerId !== null) {
+        return null;
+      }
+      const [alreadyReferred] = await db
+        .select({ id: referrals.id })
+        .from(referrals)
+        .where(eq(referrals.referredCustomerId, referredCustomerId))
+        .limit(1);
+      if (alreadyReferred) return null;
+      const [updated] = await db
+        .update(referrals)
+        .set({
+          referredCustomerId,
+          status: 'claimed',
+          updatedAt: new Date().toISOString(),
+        })
+        .where(
+          and(
+            eq(referrals.id, target.id),
+            eq(referrals.status, 'issued'),
+            isNull(referrals.referredCustomerId)
+          )
+        )
+        .returning();
+      return updated ? toReferralRecord(updated) : null;
+    },
+
+    async qualifyReferral(referredCustomerId, settlementId, rewardCents) {
+      const [updated] = await db
+        .update(referrals)
+        .set({
+          status: 'qualified',
+          qualifyingSettlementId: settlementId,
+          rewardCents,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(
+          and(eq(referrals.referredCustomerId, referredCustomerId), eq(referrals.status, 'claimed'))
+        )
+        .returning();
+      if (updated) return toReferralRecord(updated);
+      const [existing] = await db
+        .select()
+        .from(referrals)
+        .where(
+          and(
+            eq(referrals.referredCustomerId, referredCustomerId),
+            eq(referrals.qualifyingSettlementId, settlementId)
+          )
+        )
+        .limit(1);
+      return existing ? toReferralRecord(existing) : null;
+    },
+
+    async listReferralsByReferrer(referrerCustomerId) {
+      const rows = await db
+        .select()
+        .from(referrals)
+        .where(eq(referrals.referrerCustomerId, referrerCustomerId))
+        .orderBy(desc(referrals.createdAt), desc(referrals.id));
+      return rows.map(toReferralRecord);
+    },
+
+    async saveMcpStash(input) {
+      const now = new Date().toISOString();
+      const stashId = input.stashId ?? `stash_${crypto.randomUUID().slice(0, 12)}`;
+      const contentType = input.contentType ?? 'application/json';
+      const totalBytes = input.totalBytes ?? new TextEncoder().encode(input.payloadText).byteLength;
+      const createdAt = input.createdAt ?? now;
+      const [row] = await db
+        .insert(mcpStashes)
+        .values({
+          stashId,
+          workspaceId: input.workspaceId,
+          actorId: input.actorId,
+          sessionId: input.sessionId ?? null,
+          toolName: input.toolName,
+          contentType,
+          totalBytes,
+          payloadText: input.payloadText,
+          expiresAt: input.expiresAt,
+          createdAt,
+        })
+        .onConflictDoUpdate({
+          target: mcpStashes.stashId,
+          set: {
+            workspaceId: input.workspaceId,
+            actorId: input.actorId,
+            sessionId: input.sessionId ?? null,
+            toolName: input.toolName,
+            contentType,
+            totalBytes,
+            payloadText: input.payloadText,
+            expiresAt: input.expiresAt,
+          },
+        })
+        .returning();
+      return toMcpStashRecord(row!);
+    },
+
+    async getMcpStash(stashId, workspaceId) {
+      const [row] = await db
+        .select()
+        .from(mcpStashes)
+        .where(and(eq(mcpStashes.stashId, stashId), eq(mcpStashes.workspaceId, workspaceId)));
+      return row ? toMcpStashRecord(row) : null;
+    },
+
+    async getMcpLoopState(sessionKey) {
+      const [row] = await db
+        .select()
+        .from(mcpLoopState)
+        .where(eq(mcpLoopState.sessionKey, sessionKey));
+      return row ? toMcpLoopStateRecord(row) : null;
+    },
+
+    async upsertMcpLoopState(input) {
+      const updatedAt = input.updatedAt ?? new Date().toISOString();
+      const updateSet: Partial<typeof mcpLoopState.$inferInsert> = {
+        lastFingerprint: input.lastFingerprint,
+        consecutiveCount: input.consecutiveCount,
+        updatedAt,
+      };
+      if (input.lastOk !== undefined) updateSet.lastOk = input.lastOk;
+      const [row] = await db
+        .insert(mcpLoopState)
+        .values({
+          sessionKey: input.sessionKey,
+          lastFingerprint: input.lastFingerprint,
+          consecutiveCount: input.consecutiveCount,
+          lastOk: input.lastOk ?? true,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: mcpLoopState.sessionKey,
+          set: updateSet,
+        })
+        .returning();
+      return toMcpLoopStateRecord(row!);
+    },
+
+    async saveSessionDelegation(input) {
+      const now = new Date().toISOString();
+      const id = input.id ?? `del_${crypto.randomUUID().slice(0, 12)}`;
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const updateSet: Partial<typeof sessionDelegations.$inferInsert> = {
+        workspaceId: input.workspaceId,
+        customerId: input.customerId,
+        delegateLabel: input.delegateLabel,
+        delegatePublicKey: input.delegatePublicKey,
+        scopeKind: input.scopeKind,
+        maxPerTxCents: input.maxPerTxCents,
+        maxDailyCents: input.maxDailyCents,
+        expiresAt: input.expiresAt,
+        updatedAt,
+      };
+      if (input.spentTodayCents !== undefined) updateSet.spentTodayCents = input.spentTodayCents;
+      if (input.spentDayIso !== undefined) updateSet.spentDayIso = input.spentDayIso;
+      if (input.allowedCorridors !== undefined) {
+        updateSet.allowedCorridorsJson = JSON.stringify(input.allowedCorridors);
+      }
+      if (input.contextRuleId !== undefined) updateSet.contextRuleId = input.contextRuleId;
+      if (input.status !== undefined) updateSet.status = input.status;
+      const [row] = await db
+        .insert(sessionDelegations)
+        .values({
+          id,
+          workspaceId: input.workspaceId,
+          customerId: input.customerId,
+          delegateLabel: input.delegateLabel,
+          delegatePublicKey: input.delegatePublicKey,
+          scopeKind: input.scopeKind,
+          maxPerTxCents: input.maxPerTxCents,
+          maxDailyCents: input.maxDailyCents,
+          spentTodayCents: input.spentTodayCents ?? 0,
+          spentDayIso: input.spentDayIso ?? null,
+          allowedCorridorsJson: JSON.stringify(input.allowedCorridors ?? []),
+          contextRuleId: input.contextRuleId ?? null,
+          status: input.status ?? 'staged',
+          expiresAt: input.expiresAt,
+          createdAt,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: sessionDelegations.id,
+          set: updateSet,
+        })
+        .returning();
+      return toSessionDelegationRecord(row!);
+    },
+
+    async getSessionDelegation(id) {
+      const [row] = await db.select().from(sessionDelegations).where(eq(sessionDelegations.id, id));
+      return row ? toSessionDelegationRecord(row) : null;
+    },
+
+    async listSessionDelegations(customerId) {
+      const rows = await db
+        .select()
+        .from(sessionDelegations)
+        .where(eq(sessionDelegations.customerId, customerId))
+        .orderBy(desc(sessionDelegations.createdAt), desc(sessionDelegations.id));
+      return rows.map(toSessionDelegationRecord);
+    },
+
+    async updateSessionDelegation(id, patch) {
+      const updateSet: Partial<typeof sessionDelegations.$inferInsert> = {
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      if (patch.delegateLabel !== undefined) updateSet.delegateLabel = patch.delegateLabel;
+      if (patch.scopeKind !== undefined) updateSet.scopeKind = patch.scopeKind;
+      if (patch.maxPerTxCents !== undefined) updateSet.maxPerTxCents = patch.maxPerTxCents;
+      if (patch.maxDailyCents !== undefined) updateSet.maxDailyCents = patch.maxDailyCents;
+      if (patch.spentTodayCents !== undefined) updateSet.spentTodayCents = patch.spentTodayCents;
+      if (patch.spentDayIso !== undefined) updateSet.spentDayIso = patch.spentDayIso;
+      if (patch.allowedCorridors !== undefined) {
+        updateSet.allowedCorridorsJson = JSON.stringify(patch.allowedCorridors);
+      }
+      if (patch.contextRuleId !== undefined) updateSet.contextRuleId = patch.contextRuleId;
+      if (patch.status !== undefined) updateSet.status = patch.status;
+      if (patch.expiresAt !== undefined) updateSet.expiresAt = patch.expiresAt;
+      const [row] = await db
+        .update(sessionDelegations)
+        .set(updateSet)
+        .where(eq(sessionDelegations.id, id))
+        .returning();
+      return row ? toSessionDelegationRecord(row) : null;
+    },
+
+    async appendWhatsAppTurn(input) {
+      const id = input.id ?? `wht_${crypto.randomUUID().slice(0, 12)}`;
+      const createdAt = input.createdAt ?? new Date().toISOString();
+      const [row] = await db
+        .insert(whatsappTurnHistory)
+        .values({
+          id,
+          workspaceId: input.workspaceId,
+          channelThreadId: input.channelThreadId,
+          role: input.role,
+          content: input.content,
+          metadataJson: JSON.stringify(input.metadata ?? {}),
+          createdAt,
+        })
+        .returning();
+      return toWhatsAppTurnRecord(row!);
+    },
+
+    async listWhatsAppTurnHistory(workspaceId, channelThreadId, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const rows = await db
+        .select()
+        .from(whatsappTurnHistory)
+        .where(
+          and(
+            eq(whatsappTurnHistory.workspaceId, workspaceId),
+            eq(whatsappTurnHistory.channelThreadId, channelThreadId)
+          )
+        )
+        .orderBy(desc(whatsappTurnHistory.createdAt), sql`rowid DESC`)
+        .limit(safeLimit);
+      return mapReversed(rows, toWhatsAppTurnRecord);
     },
   };
 

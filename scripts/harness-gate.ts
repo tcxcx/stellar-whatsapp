@@ -1,13 +1,20 @@
-import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
+import { createMemoryHarnessStore, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import {
+  CANONICAL_TOOL_CATALOG,
   detectExplicitApprovalBypassOrExfiltration,
+  FORBIDDEN_ARBITRARY_CALL_NAMES,
+  issueMcpBearerToken,
+  KNOWN_TOOLSETS,
+  renderRemittanceReceiptPng,
   repairToolCallArguments,
   RepetitionLoopGuard,
+  searchCanonicalCatalog,
   signHmacPayload,
   stripWriteToolsForUntrustedTurn,
   UNTRUSTED_BYPASS_SAFETY_NOTICE,
   validateDecodedToolArgs,
   verifyHmacPayload,
+  verifyMcpBearerToken,
 } from '@stellar-whatsapp/harness';
 import {
   buildSystemPromptParts,
@@ -18,6 +25,13 @@ import {
   sanitizePostHogSessionId,
   scrubPii,
 } from '@stellar-whatsapp/intelligence';
+import {
+  createCardOnrampClient,
+  createCircleMintProvider,
+  createReloadlyTopupClient,
+  isProviderNotConfiguredError,
+} from '@stellar-whatsapp/ramp-core';
+import { createEvmWalletAdapter } from '@stellar-whatsapp/wallet-evm';
 import { createMcpApp } from '../apps/mcp/src/app';
 
 interface GateCheckResult {
@@ -32,6 +46,55 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
     throw new Error(message);
   }
+}
+
+async function postMcpRpc(
+  mcpApp: ReturnType<typeof createMcpApp>,
+  url: string,
+  method: string,
+  params?: Record<string, unknown>,
+  headers: Record<string, string> = {}
+): Promise<{
+  readonly status: number;
+  readonly headers: Headers;
+  readonly body: {
+    readonly result?: Record<string, unknown>;
+    readonly error?: { readonly code: number; readonly message: string };
+  };
+}> {
+  const res = await mcpApp.fetch(
+    new Request(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(params ? { params } : {}) }),
+    })
+  );
+  const body = (await res.json()) as {
+    readonly result?: Record<string, unknown>;
+    readonly error?: { readonly code: number; readonly message: string };
+  };
+  return { status: res.status, headers: res.headers, body };
+}
+
+function getMcpFirstText(result: Record<string, unknown> | undefined): string {
+  const content = result?.['content'];
+  if (!Array.isArray(content) || content.length === 0) {
+    throw new Error('Expected non-empty MCP content array');
+  }
+  const first = content[0] as { readonly text?: unknown } | undefined;
+  if (typeof first?.text !== 'string') {
+    throw new Error('Expected text string in first MCP content item');
+  }
+  return first.text;
+}
+
+async function expectReject(fn: () => Promise<unknown>, label: string): Promise<unknown> {
+  try {
+    await fn();
+  } catch (err) {
+    return err;
+  }
+  throw new Error(`Expected ${label} to reject, but it resolved`);
 }
 
 async function runGate(
@@ -472,6 +535,474 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
         assert(!missing.ok && missing.reason === 'missing_header', 'Missing header must fail');
 
         return 'verified valid HMAC, rejected tamper, expired replay, and missing header';
+      }
+    )
+  );
+
+  results.push(
+    await runGate(
+      '09-canonical-catalog',
+      'Canonical 62-tool catalog invariants and EN/ES/PT BM25F intent ranking',
+      () => {
+        const expectedToolsets = ['whatsapp', 'wallet', 'approvals', 'memory', 'session'];
+        assert(
+          KNOWN_TOOLSETS.length === expectedToolsets.length &&
+            expectedToolsets.every((toolset, idx) => KNOWN_TOOLSETS[idx] === toolset),
+          `Expected 5 canonical toolsets (${expectedToolsets.join(', ')}), got ${KNOWN_TOOLSETS.join(', ')}`
+        );
+
+        assert(
+          CANONICAL_TOOL_CATALOG.length === 62,
+          `Expected 62 canonical tools, got ${CANONICAL_TOOL_CATALOG.length}`
+        );
+
+        const seen = new Set<string>();
+        const knownToolsetSet = new Set<string>(KNOWN_TOOLSETS);
+        for (const tool of CANONICAL_TOOL_CATALOG) {
+          assert(!seen.has(tool.name), `Duplicate canonical tool "${tool.name}"`);
+          seen.add(tool.name);
+          assert(
+            !FORBIDDEN_ARBITRARY_CALL_NAMES.has(tool.name),
+            `Forbidden arbitrary call tool "${tool.name}" found in catalog`
+          );
+          assert(knownToolsetSet.has(tool.toolset), `Unknown toolset "${tool.toolset}"`);
+          assert(tool.inputSchema.type === 'object', `Non-object root schema on "${tool.name}"`);
+          assert(
+            tool.inputSchema.additionalProperties === false,
+            `Missing additionalProperties:false on "${tool.name}"`
+          );
+          assert(
+            !('$schema' in tool.inputSchema) &&
+              !('anyOf' in tool.inputSchema) &&
+              !('oneOf' in tool.inputSchema),
+            `Disallowed schema keyword on "${tool.name}"`
+          );
+          for (const requiredKey of tool.inputSchema.required) {
+            assert(
+              requiredKey in tool.inputSchema.properties,
+              `Required key "${requiredKey}" missing from properties on "${tool.name}"`
+            );
+          }
+          if (tool.readOnly) {
+            assert(!tool.destructive, `Read-only tool "${tool.name}" cannot be destructive`);
+          }
+        }
+
+        const intentChecks: ReadonlyArray<{
+          readonly query: string;
+          readonly expectedAny: readonly string[];
+        }> = [
+          {
+            query: 'send money to mom',
+            expectedAny: ['wallet.prepare_remittance', 'whatsapp.stage_transfer'],
+          },
+          {
+            query: 'enviar plata a quito',
+            expectedAny: ['wallet.prepare_remittance', 'wallet.quote_remittance'],
+          },
+          {
+            query: 'recarga claro',
+            expectedAny: ['wallet.stage_topup', 'wallet.detect_topup_operator'],
+          },
+          {
+            query: 'pagar luz',
+            expectedAny: ['wallet.stage_bill_payment', 'wallet.list_billers'],
+          },
+          {
+            query: 'kyc',
+            expectedAny: ['wallet.start_kyc', 'wallet.get_kyc_status'],
+          },
+        ];
+
+        for (const check of intentChecks) {
+          const hits = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
+            query: check.query,
+            limit: 3,
+          });
+          const top3 = hits.map((entry) => entry.name);
+          assert(
+            top3.some((name) => check.expectedAny.includes(name)),
+            `Query "${check.query}" top-3 [${top3.join(', ')}] missed [${check.expectedAny.join(', ')}]`
+          );
+        }
+
+        return `verified 62 unique strict tools, 0 forbidden calls, and top-3 EN/ES/PT ranking across ${intentChecks.length} intents`;
+      }
+    )
+  );
+
+  results.push(
+    await runGate(
+      '10-mcp-auth-and-durable-loop',
+      'MCP Bearer auth claim binding and cross-instance durable D1 loop guard',
+      async () => {
+        const store = createMemoryHarnessStore();
+        await store.seedDemoWorkspace();
+        const authSecret = 'gate-mcp-auth-secret-0123456789';
+        const endpoint = 'https://mcp.pasillo.example/mcp';
+
+        const appA = createMcpApp({ store, authSecret, requireAuth: true });
+        const appB = createMcpApp({ store, authSecret, requireAuth: true });
+
+        const unauthRes = await postMcpRpc(appA, endpoint, 'tools/list');
+        assert(unauthRes.status === 401, `Expected 401 without auth, got ${unauthRes.status}`);
+        const wwwAuth = unauthRes.headers.get('www-authenticate') ?? '';
+        assert(
+          wwwAuth.includes('Bearer') &&
+            wwwAuth.includes('https://mcp.pasillo.example/.well-known/oauth-protected-resource'),
+          `Expected WWW-Authenticate Bearer resource_metadata header, got "${wwwAuth}"`
+        );
+
+        const issued = await issueMcpBearerToken(
+          {
+            sub: DEMO_USER_ID,
+            workspaceId: DEMO_WORKSPACE_ID,
+            scope: 'personal',
+            readOnly: false,
+            toolsets: ['session', 'wallet'],
+            ttlSeconds: 300,
+          },
+          authSecret
+        );
+        const verified = await verifyMcpBearerToken(`Bearer ${issued.token}`, authSecret);
+        assert(verified.ok, 'Issued MCP Bearer token must verify cleanly');
+
+        const ctxRes = await postMcpRpc(
+          appA,
+          endpoint,
+          'tools/call',
+          { name: 'execute_read', arguments: { tool: 'session.context' } },
+          {
+            authorization: `Bearer ${issued.token}`,
+            'x-workspace-id': 'ws_forged_attacker',
+            'x-actor-id': 'usr_forged_attacker',
+            'x-harness-scope': 'workspace',
+          }
+        );
+        assert(
+          ctxRes.status === 200,
+          `Expected 200 for verified Bearer call, got ${ctxRes.status}`
+        );
+        assert(ctxRes.body.result?.['isError'] === false, 'Verified session.context must succeed');
+        const ctxData = JSON.parse(getMcpFirstText(ctxRes.body.result)) as {
+          readonly workspaceId?: string;
+          readonly actorId?: string;
+          readonly scope?: string;
+        };
+        assert(
+          ctxData.workspaceId === DEMO_WORKSPACE_ID &&
+            ctxData.actorId === DEMO_USER_ID &&
+            ctxData.scope === 'personal',
+          `Verified claims must override forged headers, got ${JSON.stringify(ctxData)}`
+        );
+
+        const loopHeaders = {
+          authorization: `Bearer ${issued.token}`,
+          'mcp-session-id': 'gate-durable-loop-session',
+        };
+        const loopParams = { name: 'execute_read', arguments: { tool: 'session.self_test' } };
+
+        const call1 = await postMcpRpc(appA, endpoint, 'tools/call', loopParams, loopHeaders);
+        const call2 = await postMcpRpc(appB, endpoint, 'tools/call', loopParams, loopHeaders);
+        const call3 = await postMcpRpc(appA, endpoint, 'tools/call', loopParams, loopHeaders);
+
+        assert(call1.body.result?.['isError'] === false, 'Call 1 on appA must succeed');
+        assert(call2.body.result?.['isError'] === false, 'Call 2 on appB must succeed');
+        assert(call3.body.result?.['isError'] === true, 'Call 3 across appA/appB must trip loop');
+        const call3Text = getMcpFirstText(call3.body.result);
+        assert(
+          call3Text.includes('LOOP_DETECTED'),
+          `Expected LOOP_DETECTED on 3rd cross-instance call, got ${call3Text}`
+        );
+
+        return 'enforced 401 + WWW-Authenticate, bound Bearer claims over forged headers, and tripped durable LOOP_DETECTED across 2 MCP instances';
+      }
+    )
+  );
+
+  results.push(
+    await runGate(
+      '11-mcp-apps-stash-prompts-sse',
+      'MCP Apps HTML resources, 6 prompts, >32 KB D1 stash chunking, and Streamable HTTP SSE',
+      async () => {
+        const store = createMemoryHarnessStore();
+        await store.seedDemoWorkspace();
+        const fullBlob = 'PASILLO_GATE_STASH_CHUNK_'.repeat(2_000);
+        const mcpApp = createMcpApp({
+          store,
+          httpBackend: {
+            async execute() {
+              return { marker: 'gate-stash-exact', blob: fullBlob };
+            },
+          },
+        });
+
+        const resList = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'resources/list');
+        assert(resList.status === 200, `Expected 200 for resources/list, got ${resList.status}`);
+        const resourceUris = (
+          (resList.body.result?.['resources'] ?? []) as ReadonlyArray<{ readonly uri: string }>
+        ).map((item) => item.uri);
+        assert(
+          resourceUris.includes('ui://pasillo/quote-card') &&
+            resourceUris.includes('pasillo://corridors'),
+          `Missing expected MCP resources: [${resourceUris.join(', ')}]`
+        );
+
+        const quoteUi = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'resources/read', {
+          uri: 'ui://pasillo/quote-card?sendAmountCents=15000&recipientName=Maria',
+        });
+        const quoteContents = (quoteUi.body.result?.['contents'] ?? []) as ReadonlyArray<{
+          readonly mimeType?: string;
+          readonly text?: string;
+        }>;
+        assert(quoteContents.length === 1, 'Expected 1 resource content item for quote-card');
+        assert(
+          quoteContents[0]?.mimeType === 'text/html;profile=mcp-app',
+          `Expected text/html;profile=mcp-app, got ${quoteContents[0]?.mimeType ?? 'missing'}`
+        );
+        assert(
+          Boolean(quoteContents[0]?.text?.includes('<!DOCTYPE html>')) &&
+            Boolean(quoteContents[0]?.text?.includes('Maria')),
+          'Expected valid HTML MCP App markup containing recipient name'
+        );
+
+        const promptsList = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'prompts/list');
+        const prompts = (promptsList.body.result?.['prompts'] ?? []) as ReadonlyArray<{
+          readonly name: string;
+        }>;
+        assert(prompts.length === 6, `Expected 6 MCP prompts, got ${prompts.length}`);
+
+        const bigRes = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'tools/call', {
+          name: 'execute_read',
+          arguments: { tool: 'whatsapp.get_summary' },
+        });
+        assert(bigRes.body.result?.['isError'] === false, 'Stashed >32 KB call must succeed');
+        const envelopeText = getMcpFirstText(bigRes.body.result);
+        const envelopeBytes = new TextEncoder().encode(envelopeText).byteLength;
+        assert(envelopeBytes <= 32 * 1024, `Stash envelope ${envelopeBytes} B exceeded 32 KB`);
+        const envelope = JSON.parse(envelopeText) as {
+          readonly stashed?: boolean;
+          readonly truncated?: boolean;
+          readonly stashId?: string;
+          readonly resourceUri?: string;
+          readonly originalBytes?: number;
+        };
+        assert(
+          envelope.stashed === true &&
+            envelope.truncated === true &&
+            Boolean(envelope.stashId) &&
+            envelope.resourceUri === `pasillo://stash/${envelope.stashId}`,
+          `Invalid stash envelope: ${envelopeText.slice(0, 200)}`
+        );
+
+        const persistedStash = await store.getMcpStash(envelope.stashId!, DEMO_WORKSPACE_ID);
+        assert(persistedStash !== null, 'Expected stashed payload record in D1 mcp_stashes store');
+
+        let reassembled = '';
+        let chunkReads = 0;
+        const readChunk = async (offset: number): Promise<void> => {
+          if (chunkReads >= 20) return;
+          chunkReads += 1;
+          const chunkRes = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'resources/read', {
+            uri: `${envelope.resourceUri}?offset=${offset}&limit=12000`,
+          });
+          const items = (chunkRes.body.result?.['contents'] ?? []) as ReadonlyArray<{
+            readonly text?: string;
+          }>;
+          assert(items.length === 1 && typeof items[0]?.text === 'string', 'Invalid stash chunk');
+          const chunkData = JSON.parse(items[0]!.text!) as {
+            readonly chunk: string;
+            readonly nextOffset: number | null;
+            readonly hasMore: boolean;
+          };
+          reassembled += chunkData.chunk;
+          if (!chunkData.hasMore || chunkData.nextOffset === null) return;
+          await readChunk(chunkData.nextOffset);
+        };
+        await readChunk(0);
+        assert(chunkReads >= 3, `Expected >= 3 chunked reads, got ${chunkReads}`);
+        const decodedStash = JSON.parse(reassembled) as {
+          readonly marker?: string;
+          readonly blob?: string;
+        };
+        assert(
+          decodedStash.marker === 'gate-stash-exact' && decodedStash.blob === fullBlob,
+          'Chunked resources/read reassembly did not match original >32 KB payload'
+        );
+
+        const sseRes = await mcpApp.fetch(
+          new Request('http://localhost/mcp', {
+            method: 'GET',
+            headers: { accept: 'text/event-stream' },
+          })
+        );
+        assert(sseRes.status === 200, `Expected 200 for SSE GET /mcp, got ${sseRes.status}`);
+        const sseType = sseRes.headers.get('content-type') ?? '';
+        assert(
+          sseType.includes('text/event-stream'),
+          `Expected text/event-stream content-type, got "${sseType}"`
+        );
+        const sseBody = await sseRes.text();
+        assert(sseBody.length > 0, 'Expected non-empty SSE response stream');
+
+        return `verified MCP App HTML, ${prompts.length} prompts, ${envelope.originalBytes} B D1 stash (${chunkReads} chunks), and text/event-stream SSE`;
+      }
+    )
+  );
+
+  results.push(
+    await runGate(
+      '12-zero-mock-fail-closed',
+      'Zero-mock unlinked balances, fail-closed providers/EVM submitter, and real PNG receipts',
+      async () => {
+        const store = createMemoryHarnessStore();
+        await store.seedDemoWorkspace();
+        const mcpApp = createMcpApp({ store });
+
+        const balRes = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'tools/call', {
+          name: 'execute_read',
+          arguments: { tool: 'wallet.get_fiat_balance' },
+        });
+        assert(balRes.body.result?.['isError'] === false, 'wallet.get_fiat_balance must succeed');
+        const balData = JSON.parse(getMcpFirstText(balRes.body.result)) as {
+          readonly walletLinked?: boolean;
+          readonly totalAvailableCents?: number;
+          readonly currencies?: readonly unknown[];
+        };
+        assert(
+          balData.walletLinked === false &&
+            balData.totalAvailableCents === 0 &&
+            Array.isArray(balData.currencies) &&
+            balData.currencies.length === 0,
+          `Unlinked workspace must report zero balance without synthetic funds, got ${JSON.stringify(balData)}`
+        );
+
+        const circleErr = await expectReject(
+          () =>
+            createCircleMintProvider({ apiUrl: 'https://api-sandbox.circle.com' }).redeemToUsdWire({
+              amountCents: 10_000,
+              currency: 'USD',
+              idempotencyKey: 'gate-circle-unconfigured',
+            }),
+          'unconfigured createCircleMintProvider'
+        );
+        assert(
+          isProviderNotConfiguredError(circleErr),
+          'Expected ProviderNotConfiguredError from unconfigured Circle Mint provider'
+        );
+
+        const reloadlyErr = await expectReject(
+          () =>
+            createReloadlyTopupClient({}).detectOperator({
+              phone: '+593980668984',
+              countryCode: 'EC',
+            }),
+          'unconfigured createReloadlyTopupClient'
+        );
+        assert(
+          isProviderNotConfiguredError(reloadlyErr),
+          'Expected ProviderNotConfiguredError from unconfigured Reloadly topup client'
+        );
+
+        const cardOnrampErr = await expectReject(
+          () =>
+            createCardOnrampClient({}).createSession({
+              destinationAddress: 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N',
+              fiatAmountMajor: 50,
+            }),
+          'unconfigured createCardOnrampClient'
+        );
+        assert(
+          isProviderNotConfiguredError(cardOnrampErr),
+          'Expected ProviderNotConfiguredError from unconfigured card onramp client'
+        );
+
+        const zeroRpcFetch = (async () =>
+          Response.json({ jsonrpc: '2.0', id: 1, result: '0x0' })) as unknown as typeof fetch;
+        const evmAdapter = createEvmWalletAdapter({
+          mode: 'deterministic',
+          fetchImpl: zeroRpcFetch,
+        });
+        const evmAccount = await evmAdapter.createAccount({
+          customerId: 'cust_gate_12',
+          network: 'arc-testnet',
+          passkey: {
+            credentialId: 'cred_gate_12',
+            publicKeySpkiBase64Url: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE',
+            rpId: 'approve.pasillo.app',
+            counter: 1,
+            createdAt: '2026-12-25T23:00:00.000Z',
+          },
+        });
+        const evmBalances = await evmAdapter.getBalances({ account: evmAccount });
+        assert(evmBalances.length === 0, 'EVM adapter must never seed synthetic balances');
+
+        const prepared = await evmAdapter.prepareTransaction({
+          account: evmAccount,
+          intent: {
+            intentId: 'int_gate_12',
+            customerId: 'cust_gate_12',
+            lane: 'customer_self_custody',
+            actionKind: 'p2p_fiat_transfer',
+            family: 'evm',
+            network: 'arc-testnet',
+            walletAddress: evmAccount.address,
+            asset: 'USDC',
+            assetDecimals: 6,
+            recipientAddress: '0x2222222222222222222222222222222222222222',
+            beneficiaryId: 'ben_gate_12',
+            amountMinor: '10000000',
+            feeMinor: '0',
+            displayCurrency: 'USD',
+            displayAmountCents: 1_000,
+            displayFeeCents: 0,
+            nonce: '1',
+            expiresAt: '2026-12-26T00:00:00.000Z',
+            createdAt: '2026-12-25T23:00:00.000Z',
+          },
+        });
+        const simulation = await evmAdapter.simulateTransaction({ prepared });
+        assert(simulation.ok, 'Expected deterministic EVM simulation to succeed');
+        const evmSubmitErr = await expectReject(
+          () =>
+            evmAdapter.submitTransaction({
+              prepared,
+              simulation,
+              authorization: {
+                method: 'scoped_session_key',
+                sessionId: 'sess_gate_12',
+                signatureHex: `0x${'11'.repeat(64)}`,
+              },
+            }),
+          'createEvmWalletAdapter without submitter'
+        );
+        assert(
+          evmSubmitErr instanceof Error &&
+            evmSubmitErr.message.includes('EVM_SUBMITTER_NOT_CONFIGURED'),
+          `Expected EVM_SUBMITTER_NOT_CONFIGURED, got ${String(evmSubmitErr)}`
+        );
+
+        const png = renderRemittanceReceiptPng({
+          referenceCode: 'PAS-GATE12',
+          status: 'paid',
+          recipientName: 'Maria Vera',
+          destinationLabel: 'Produbanco · Quito',
+          maskedAccount: '****4712',
+          sendDisplay: '$200.00 USD',
+          feeDisplay: '$0.80 USD',
+          fxRateDisplay: '1 USD = 1.00 USD',
+          receiveDisplay: '$199.20 USD',
+          settledAt: '2026-12-25T23:00:00.000Z',
+        });
+        const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        assert(
+          png instanceof Uint8Array &&
+            png.byteLength > 100 &&
+            pngMagic.every((byte, idx) => png[idx] === byte),
+          'Expected valid PNG magic bytes (89 50 4e 47 0d 0a 1a 0a) from renderRemittanceReceiptPng'
+        );
+
+        return `verified 0-cent unlinked balance, 3 ProviderNotConfiguredError gates, EVM_SUBMITTER_NOT_CONFIGURED, and ${png.byteLength} B PNG receipt`;
       }
     )
   );

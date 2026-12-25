@@ -31,5 +31,17 @@
       "binding": "MEMORY",
       "service": "stellar-whatsapp-memory",
     },
+    {
+      "binding": "RAMP",
+      "service": "stellar-whatsapp-ramp",
+    },
+    {
+      "binding": "FX",
+      "service": "stellar-whatsapp-fx",
+    },
+    {
+      "binding": "APPROVAL",
+      "service": "stellar-whatsapp-approval",
+    },
   ],
 }

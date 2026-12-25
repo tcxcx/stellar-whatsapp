@@ -3,10 +3,23 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInCodeModeSandbox, runInLocalSandbox } from './sandbox';
 
+function execLocalSandboxSnippet(code: string) {
+  return runInLocalSandbox({
+    code,
+    readOnly: true,
+    actorId: 'usr_test',
+    workspaceId: 'ws_test',
+    executeBatch: async () => [],
+  });
+}
+
 describe('Code Mode workerd-safe sandbox', () => {
   test('contains zero dynamic Function or AsyncFunction codegen calls', () => {
     const sandboxSrc = readFileSync(join(import.meta.dir, 'sandbox.ts'), 'utf8');
-    const interpreterSrc = readFileSync(join(import.meta.dir, 'code-mode-interpreter.ts'), 'utf8');
+    const interpreterSrc = readFileSync(
+      join(import.meta.dir, '../../../packages/harness/src/code-mode-interpreter.ts'),
+      'utf8'
+    );
     for (const src of [sandboxSrc, interpreterSrc]) {
       expect(src).not.toMatch(/\bnew\s+Function\b/);
       expect(src).not.toMatch(/\bnew\s+AsyncFunction/);
@@ -94,22 +107,17 @@ describe('Code Mode workerd-safe sandbox', () => {
   });
 
   test('blocks eval, Function, prototype escapes, forbidden globals, and infinite loops', async () => {
-    const exec = (code: string) =>
-      runInLocalSandbox({
-        code,
-        readOnly: true,
-        actorId: 'usr_test',
-        workspaceId: 'ws_test',
-        executeBatch: async () => [],
-      });
+    await expect(execLocalSandboxSnippet(`return eval('1 + 1')`)).rejects.toThrow(/forbidden/i);
+    await expect(execLocalSandboxSnippet(`return Function('return 1')()`)).rejects.toThrow(
+      /forbidden/i
+    );
+    await expect(execLocalSandboxSnippet(`return ({}).constructor`)).rejects.toThrow(/forbidden/i);
+    await expect(execLocalSandboxSnippet(`return ({})['__proto__']`)).rejects.toThrow(/forbidden/i);
+    await expect(execLocalSandboxSnippet(`while (true) {}`)).rejects.toThrow(/step limit/i);
 
-    await expect(exec(`return eval('1 + 1')`)).rejects.toThrow(/forbidden/i);
-    await expect(exec(`return Function('return 1')()`)).rejects.toThrow(/forbidden/i);
-    await expect(exec(`return ({}).constructor`)).rejects.toThrow(/forbidden/i);
-    await expect(exec(`return ({})['__proto__']`)).rejects.toThrow(/forbidden/i);
-    await expect(exec(`while (true) {}`)).rejects.toThrow(/step limit/i);
-
-    const shadowed = await exec(`return { hasProcess: typeof process, hasFetch: typeof fetch }`);
+    const shadowed = await execLocalSandboxSnippet(
+      `return { hasProcess: typeof process, hasFetch: typeof fetch }`
+    );
     expect(shadowed.result).toEqual({ hasProcess: 'undefined', hasFetch: 'undefined' });
   });
 });

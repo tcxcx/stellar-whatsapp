@@ -1,10 +1,12 @@
 import type { HarnessStore } from '@stellar-whatsapp/db';
 import {
+  canonicalizeJsonValue,
   type HarnessScope,
+  isKnownToolset,
   MAX_DECODED_STRING_BYTES,
   MAX_TOTAL_DECODED_ARGS_BYTES,
   repairToolCallArguments,
-  RepetitionLoopGuard,
+  searchCanonicalCatalog,
   validateDecodedToolArgs,
 } from '@stellar-whatsapp/harness';
 import {
@@ -15,11 +17,16 @@ import {
   type RustMemoryClient,
   type TurnMemoryBackend,
 } from '@stellar-whatsapp/intelligence';
+import { isProviderNotConfiguredError } from '@stellar-whatsapp/ramp-core';
 import type { StellarRavenKnowledgeProvider } from '@stellar-whatsapp/stellar-raven';
 import type { StellarNetwork } from '@stellar-whatsapp/wallet-stellar';
 import {
+  CATALOG_TOOLS,
   type CatalogAudioTranscriber,
   type CatalogHttpBackend,
+  type CatalogMediaDocumentParser,
+  type CatalogProviderConfig,
+  type CatalogServiceFetcher,
   createDefaultCatalogContext,
   executeCatalogTool,
   findCatalogTool,
@@ -30,6 +37,13 @@ import {
   type StrictFlatObjectSchema,
 } from './catalog';
 import {
+  getMcpPrompt,
+  MCP_PROMPTS,
+  MCP_RESOURCE_TEMPLATES,
+  MCP_STATIC_RESOURCES,
+  readMcpResource,
+} from './resources-prompts';
+import {
   type BatchToolCallOutcome,
   type BatchToolCallRequest,
   runInCodeModeSandbox,
@@ -38,6 +52,9 @@ import {
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MAX_TOOL_RESPONSE_BYTES = 32 * 1024;
+const LOOP_MAX_IDENTICAL_SUCCESSES = 3;
+const LOOP_MAX_IDENTICAL_ERRORS = 3;
+const STASH_TTL_MS = 60 * 60 * 1_000;
 
 const TEXT_ENCODER = new TextEncoder();
 const STRIPPED_BOILERPLATE_KEYS = new Set(['_internalMeta', '_debug']);
@@ -99,7 +116,12 @@ export interface CreateCodeModeMcpServerOptions {
   readonly personalWalletStore?: PersonalWalletMemoryStore;
   readonly rustMemoryClient?: RustMemoryClient;
   readonly httpBackend?: CatalogHttpBackend;
+  readonly rampService?: CatalogServiceFetcher;
+  readonly fxService?: CatalogServiceFetcher;
+  readonly approvalService?: CatalogServiceFetcher;
   readonly transcribeAudio?: CatalogAudioTranscriber;
+  readonly parseMediaDocument?: CatalogMediaDocumentParser;
+  readonly providers?: CatalogProviderConfig;
   readonly workerLoader?: WorkerLoaderBinding;
   readonly onBackendCall?: (toolName: string) => void;
   readonly sandboxTimeoutMs?: number;
@@ -216,31 +238,103 @@ export function serializeAndCapResponse(
     return { text: compact, truncated: false, byteLength: encoded.byteLength };
   }
 
-  const envelopeOverhead = 160;
-  const budget = Math.max(256, maxBytes - envelopeOverhead);
   const decoder = new TextDecoder('utf-8', { fatal: false });
-  const preview = decoder.decode(encoded.slice(0, budget));
-  const capped = JSON.stringify({
-    truncated: true,
-    originalBytes: encoded.byteLength,
-    maxBytes,
-    preview,
-  });
-
-  let finalBytes = TEXT_ENCODER.encode(capped);
-  if (finalBytes.byteLength > maxBytes) {
-    const tighterPreview = decoder.decode(encoded.slice(0, Math.max(64, budget - 256)));
-    const tighter = JSON.stringify({
+  let budget = Math.max(256, maxBytes - 200);
+  while (budget >= 64) {
+    const preview = decoder.decode(encoded.slice(0, budget));
+    const capped = JSON.stringify({
       truncated: true,
       originalBytes: encoded.byteLength,
       maxBytes,
-      preview: tighterPreview,
+      preview,
     });
-    finalBytes = TEXT_ENCODER.encode(tighter);
-    return { text: tighter, truncated: true, byteLength: finalBytes.byteLength };
+    const finalBytes = TEXT_ENCODER.encode(capped);
+    if (finalBytes.byteLength <= maxBytes) {
+      return { text: capped, truncated: true, byteLength: finalBytes.byteLength };
+    }
+    budget = Math.floor(budget * 0.75);
   }
 
-  return { text: capped, truncated: true, byteLength: finalBytes.byteLength };
+  const minimal = JSON.stringify({
+    truncated: true,
+    originalBytes: encoded.byteLength,
+    maxBytes,
+    preview: '',
+  });
+  return {
+    text: minimal,
+    truncated: true,
+    byteLength: TEXT_ENCODER.encode(minimal).byteLength,
+  };
+}
+
+function buildCappedStashEnvelope(input: {
+  readonly stashId: string;
+  readonly resourceUri: string;
+  readonly encodedFull: Uint8Array;
+  readonly maxBytes: number;
+}): { readonly text: string; readonly byteLength: number } {
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let budget = Math.max(256, input.maxBytes - 360);
+
+  while (budget >= 64) {
+    const preview = decoder.decode(input.encodedFull.slice(0, budget));
+    const text = JSON.stringify({
+      stashed: true,
+      truncated: true,
+      stashId: input.stashId,
+      resourceUri: input.resourceUri,
+      originalBytes: input.encodedFull.byteLength,
+      maxBytes: input.maxBytes,
+      preview,
+    });
+    const byteLength = TEXT_ENCODER.encode(text).byteLength;
+    if (byteLength <= input.maxBytes) {
+      return { text, byteLength };
+    }
+    budget = Math.floor(budget * 0.75);
+  }
+
+  const minimal = JSON.stringify({
+    stashed: true,
+    truncated: true,
+    stashId: input.stashId,
+    resourceUri: input.resourceUri,
+    originalBytes: input.encodedFull.byteLength,
+    maxBytes: input.maxBytes,
+    preview: '',
+  });
+  return { text: minimal, byteLength: TEXT_ENCODER.encode(minimal).byteLength };
+}
+
+async function computeLoopFingerprint(input: {
+  readonly toolName: string;
+  readonly args: unknown;
+  readonly ok: boolean;
+  readonly result?: unknown;
+  readonly errorMessage?: string;
+}): Promise<string> {
+  const canonicalArgs = canonicalizeJsonValue(input.args ?? {});
+  const raw = input.ok
+    ? `ok:${input.toolName}:${canonicalArgs}:${canonicalizeJsonValue(input.result ?? null)}`
+    : `err:${input.toolName}:${canonicalArgs}:${input.errorMessage ?? ''}`;
+  const digest = await crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(raw));
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `${input.ok ? 'ok' : 'err'}:${hex}`;
+}
+
+function extractStructuredErrorCode(err: unknown): string {
+  if (isProviderNotConfiguredError(err)) {
+    return err.code;
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  const prefixMatch = /^([A-Z][A-Z0-9_]{2,40}):\s/.exec(message);
+  if (prefixMatch?.[1]) {
+    return prefixMatch[1];
+  }
+  return 'EXECUTION_ERROR';
 }
 
 export function buildInitializeInstructions(caller: McpCallerScope): string {
@@ -250,16 +344,18 @@ export function buildInitializeInstructions(caller: McpCallerScope): string {
 
   if (caller.readOnly) {
     return [
-      `Stellar WhatsApp Code Mode MCP server (read-only session; active toolsets: ${setList}).`,
-      'Use search to discover whatsapp.* and approvals.* operations, describe to inspect parameters and TypeScript signatures (e.g. whatsapp.list_threads), and execute_read to run read-only queries or Promise.all batched reads.',
+      `Stellar WhatsApp / Pasillo Code Mode MCP server (read-only session; active toolsets: ${setList}).`,
+      'Use search (multilingual BM25F) to discover whatsapp.*, wallet.*, approvals.*, memory.*, and session.* operations, describe to inspect strict input schemas and TypeScript signatures (e.g. whatsapp.list_threads), and execute_read to run single or Promise.all batched reads.',
+      'Read resources via resources/read (pasillo://corridors, pasillo://wallet/balance, pasillo://beneficiaries, chunked pasillo://stash/{stashId} for >32 KB outputs, and ui://pasillo/* HTML MCP Apps) and inspect structured prompts via prompts/list.',
       'Write and staging operations are disabled in this read-only session.',
     ].join(' ');
   }
 
   return [
-    `Stellar WhatsApp Code Mode MCP server (read-write session; active toolsets: ${setList}).`,
-    'Use search to discover whatsapp.* operations, describe to inspect parameters and signatures (e.g. whatsapp.list_threads), execute_read for safe auto-approved reads, and execute for WhatsApp drafts or HITL approval staging.',
-    'All Stellar transfers (whatsapp.stage_transfer) and outbound WhatsApp messages (whatsapp.stage_outbound) stage pending human approvals and require human review before settlement or delivery.',
+    `Stellar WhatsApp / Pasillo Code Mode MCP server (read-write session; active toolsets: ${setList}).`,
+    'Use search (multilingual BM25F across EN/ES/PT) to discover whatsapp.*, wallet.*, approvals.*, memory.*, and session.* operations, describe to inspect schemas and signatures (e.g. whatsapp.list_threads), execute_read for safe auto-approved reads, and execute for drafts or HITL approval staging.',
+    'All transfers (whatsapp.stage_transfer, wallet.prepare_remittance), top-ups, bill payments, session delegations, and outbound WhatsApp messages stage pending human approvals and return URL-mode elicitation links (WebAuthn passkey, Didit KYC, or card onramp) rather than moving funds autonomously.',
+    'Outputs larger than 32 KB are automatically stashed in D1 and readable in chunks via resources/read on pasillo://stash/{stashId}; rich MCP App HTML previews live under ui://pasillo/*.',
   ].join(' ');
 }
 
@@ -274,7 +370,7 @@ export function buildMcpToolList(caller: McpCallerScope): readonly McpToolDefini
     {
       name: 'search',
       description:
-        'Find catalog tools by keyword or intent before running execute_read. Read-only; defaults to 10 results.',
+        'Find catalog tools by keyword or intent (EN/ES/PT BM25F) before execute_read. Read-only; default 10.',
       inputSchema: SEARCH_SCHEMA,
       annotations: {
         readOnlyHint: true,
@@ -286,7 +382,7 @@ export function buildMcpToolList(caller: McpCallerScope): readonly McpToolDefini
     {
       name: 'describe',
       description:
-        'Inspect one catalog tool input schema and TypeScript return signature before calling it. Read-only.',
+        'Inspect one catalog tool input schema, TypeScript return signature, and uiResourceUri. Read-only.',
       inputSchema: DESCRIBE_SCHEMA,
       annotations: {
         readOnlyHint: true,
@@ -313,7 +409,7 @@ export function buildMcpToolList(caller: McpCallerScope): readonly McpToolDefini
     tools.push({
       name: 'execute',
       description:
-        'Run mutating or staging catalog calls (writes stage HITL approvals). Use execute_read for pure queries.',
+        'Run mutating or staging catalog calls (writes stage HITL approvals + URL elicitation). Use execute_read for reads.',
       inputSchema: EXECUTE_WRITE_SCHEMA,
       annotations: {
         readOnlyHint: false,
@@ -393,43 +489,62 @@ function searchCatalogForScope(
   },
   caller: McpCallerScope
 ): Record<string, unknown> {
-  const visible = getCatalogToolsForScope({
-    readOnly: caller.readOnly,
-    toolsets: caller.toolsets,
-  });
-  const extraFilter =
-    args.toolsets && args.toolsets.length > 0
-      ? new Set(args.toolsets.map((s) => s.toLowerCase()))
-      : null;
-  const q = args.query.trim().toLowerCase();
   const limit = Math.min(50, Math.max(1, args.limit ?? 10));
+  const callerToolsets =
+    caller.toolsets && caller.toolsets.length > 0 ? caller.toolsets : undefined;
 
-  const matched = visible
-    .filter((entry) => {
-      if (extraFilter && !extraFilter.has(entry.toolset)) return false;
-      if (!q || q === '*') return true;
-      return (
-        entry.name.toLowerCase().includes(q) ||
-        entry.toolset.toLowerCase().includes(q) ||
-        entry.description.toLowerCase().includes(q)
-      );
-    })
-    .slice(0, limit)
-    .map((entry) => {
-      const item: Record<string, unknown> = {
-        name: entry.name,
-        toolset: entry.toolset,
-        readOnly: entry.readOnly,
-        destructive: entry.destructive,
-        description: entry.description,
-      };
-      if (args.includeTypes) {
-        item['tsSignature'] = entry.tsSignature;
+  let effectiveToolsets: readonly KnownToolset[] | undefined = callerToolsets;
+  if (args.toolsets && args.toolsets.length > 0) {
+    const requestedKnown = args.toolsets
+      .map((s) => s.trim().toLowerCase())
+      .filter((s): s is KnownToolset => isKnownToolset(s));
+    if (requestedKnown.length === 0) {
+      return { tools: [], count: 0, readOnly: caller.readOnly };
+    }
+    if (callerToolsets) {
+      const callerSet = new Set<KnownToolset>(callerToolsets);
+      const intersected = requestedKnown.filter((t) => callerSet.has(t));
+      if (intersected.length === 0) {
+        return { tools: [], count: 0, readOnly: caller.readOnly };
       }
-      return item;
-    });
+      effectiveToolsets = intersected;
+    } else {
+      effectiveToolsets = requestedKnown;
+    }
+  }
+
+  const matched = searchCanonicalCatalog(CATALOG_TOOLS, {
+    query: args.query,
+    toolsets: effectiveToolsets,
+    readOnly: caller.readOnly,
+    limit,
+  }).map((entry) => {
+    const item: Record<string, unknown> = {
+      name: entry.name,
+      toolset: entry.toolset,
+      readOnly: entry.readOnly,
+      destructive: entry.destructive,
+      description: entry.description,
+      score: entry.score,
+    };
+    if (entry.uiResourceUri) {
+      item['uiResourceUri'] = entry.uiResourceUri;
+    }
+    if (args.includeTypes) {
+      item['tsSignature'] = entry.tsSignature;
+    }
+    return item;
+  });
 
   return { tools: matched, count: matched.length, readOnly: caller.readOnly };
+}
+
+function makeToolErrorResult(code: string, message: string) {
+  const serialized = serializeAndCapResponse({ ok: false, error: { code, message } });
+  return {
+    isError: true,
+    content: [{ type: 'text' as const, text: serialized.text }],
+  };
 }
 
 export function createCodeModeMcpServer(
@@ -437,18 +552,63 @@ export function createCodeModeMcpServer(
 ): CodeModeMcpServer {
   const serverName = options.serverName ?? 'stellar-whatsapp-mcp';
   const serverVersion = options.serverVersion ?? '1.0.0';
-  const loopGuards = new Map<string, RepetitionLoopGuard>();
-
-  function getLoopGuard(sessionKey: string): RepetitionLoopGuard {
-    let guard = loopGuards.get(sessionKey);
-    if (!guard) {
-      guard = new RepetitionLoopGuard({ maxIdenticalSuccesses: 3, maxIdenticalErrors: 3 });
-      loopGuards.set(sessionKey, guard);
-    }
-    return guard;
-  }
 
   const searchCatalog = searchCatalogForScope;
+
+  async function recordAndCheckDurableLoop(input: {
+    readonly caller: McpCallerScope;
+    readonly toolName: string;
+    readonly args: unknown;
+    readonly ok: boolean;
+    readonly result?: unknown;
+    readonly errorMessage?: string;
+  }): Promise<
+    | { readonly tripped: false }
+    | {
+        readonly tripped: true;
+        readonly code: 'LOOP_DETECTED';
+        readonly reason: 'break_identical_success_loop' | 'break_identical_error_loop';
+        readonly message: string;
+      }
+  > {
+    const sessionKey = `${input.caller.workspaceId}:${input.caller.sessionId ?? input.caller.actorId}`;
+    const fingerprint = await computeLoopFingerprint({
+      toolName: input.toolName,
+      args: input.args,
+      ok: input.ok,
+      result: input.result,
+      errorMessage: input.errorMessage,
+    });
+
+    const previous = await options.store.getMcpLoopState(sessionKey);
+    const consecutiveCount =
+      previous && previous.lastFingerprint === fingerprint && previous.lastOk === input.ok
+        ? previous.consecutiveCount + 1
+        : 1;
+
+    await options.store.upsertMcpLoopState({
+      sessionKey,
+      lastFingerprint: fingerprint,
+      consecutiveCount,
+      lastOk: input.ok,
+    });
+
+    const threshold = input.ok ? LOOP_MAX_IDENTICAL_SUCCESSES : LOOP_MAX_IDENTICAL_ERRORS;
+    if (consecutiveCount >= threshold) {
+      const reason = input.ok ? 'break_identical_success_loop' : 'break_identical_error_loop';
+      const message = input.ok
+        ? `Loop detected: "${input.toolName}" returned identical succeeding results ${consecutiveCount} times with identical arguments.`
+        : `Loop detected: "${input.toolName}" failed ${consecutiveCount} consecutive times with identical arguments and error.`;
+      return {
+        tripped: true,
+        code: 'LOOP_DETECTED',
+        reason,
+        message,
+      };
+    }
+
+    return { tripped: false };
+  }
 
   async function executeDirectCatalogTool(
     toolName: string,
@@ -512,7 +672,12 @@ export function createCodeModeMcpServer(
       memoryBackend,
       personalWalletStore,
       httpBackend: options.httpBackend,
+      rampService: options.rampService,
+      fxService: options.fxService,
+      approvalService: options.approvalService,
       transcribeAudio: options.transcribeAudio,
+      parseMediaDocument: options.parseMediaDocument,
+      providers: options.providers,
       onBackendCall: options.onBackendCall,
       stellarNetwork: caller.stellarNetwork ?? options.stellarNetwork,
       sorobanRpcUrl: caller.sorobanRpcUrl ?? options.sorobanRpcUrl,
@@ -547,19 +712,42 @@ export function createCodeModeMcpServer(
     );
   }
 
-  function makeToolErrorResult(code: string, message: string) {
-    const serialized = serializeAndCapResponse({ ok: false, error: { code, message } });
-    return {
-      isError: true,
-      content: [{ type: 'text' as const, text: serialized.text }],
-    };
-  }
+  async function makeToolSuccessResult(
+    payload: unknown,
+    caller: McpCallerScope,
+    executedToolName: string,
+    uiResourceUri?: string
+  ) {
+    const cleaned = stripBoilerplateDeep(payload);
+    const compact = JSON.stringify(cleaned);
+    const encoded = TEXT_ENCODER.encode(compact);
 
-  function makeToolSuccessResult(payload: unknown) {
-    const serialized = serializeAndCapResponse(payload);
+    let text = compact;
+    if (encoded.byteLength > MAX_TOOL_RESPONSE_BYTES) {
+      const stash = await options.store.saveMcpStash({
+        workspaceId: caller.workspaceId,
+        actorId: caller.actorId,
+        sessionId: caller.sessionId ?? null,
+        toolName: executedToolName,
+        contentType: 'application/json',
+        totalBytes: encoded.byteLength,
+        payloadText: compact,
+        expiresAt: new Date(Date.now() + STASH_TTL_MS).toISOString(),
+      });
+      const resourceUri = `pasillo://stash/${stash.stashId}`;
+      const capped = buildCappedStashEnvelope({
+        stashId: stash.stashId,
+        resourceUri,
+        encodedFull: encoded,
+        maxBytes: MAX_TOOL_RESPONSE_BYTES,
+      });
+      text = capped.text;
+    }
+
     return {
       isError: false,
-      content: [{ type: 'text' as const, text: serialized.text }],
+      content: [{ type: 'text' as const, text }],
+      ...(uiResourceUri ? { _meta: { ui: { resourceUri: uiResourceUri } } } : {}),
     };
   }
 
@@ -570,6 +758,7 @@ export function createCodeModeMcpServer(
   ): Promise<{
     readonly isError: boolean;
     readonly content: ReadonlyArray<{ type: 'text'; text: string }>;
+    readonly _meta?: { readonly ui: { readonly resourceUri: string } };
   }> {
     const start = Date.now();
     const visibleTools = buildMcpToolList(caller);
@@ -617,11 +806,11 @@ export function createCodeModeMcpServer(
     }
 
     const args = argsObj as Record<string, unknown>;
-    const sessionKey = `${caller.workspaceId}:${caller.actorId}:${caller.sessionId ?? 'default'}`;
-    const loopGuard = getLoopGuard(sessionKey);
 
     try {
       let output: unknown;
+      let executedToolName: string = mcpTool.name;
+      let uiResourceUri: string | undefined;
 
       if (mcpTool.name === 'search') {
         const query = String(args['query'] ?? '');
@@ -652,6 +841,7 @@ export function createCodeModeMcpServer(
           readOnly: found.readOnly,
           destructive: found.destructive,
           tsSignature: found.tsSignature,
+          ...(found.uiResourceUri ? { uiResourceUri: found.uiResourceUri } : {}),
           ...(includeSchema ? { inputSchema: found.inputSchema } : {}),
         };
       } else {
@@ -676,7 +866,15 @@ export function createCodeModeMcpServer(
             workspaceId: caller.workspaceId,
             timeoutMs: options.sandboxTimeoutMs,
             workerLoader: options.workerLoader,
-            executeBatch: (calls) => executeCatalogBatch(calls, caller, forceReadOnly),
+            executeBatch: async (calls) => {
+              for (const call of calls) {
+                const candidate = getRawCatalogTool(call.tool);
+                if (candidate?.uiResourceUri) {
+                  uiResourceUri = candidate.uiResourceUri;
+                }
+              }
+              return executeCatalogBatch(calls, caller, forceReadOnly);
+            },
           });
           output = {
             result: sandboxResult.result,
@@ -685,6 +883,11 @@ export function createCodeModeMcpServer(
             runtime: sandboxResult.runtime,
           };
         } else {
+          executedToolName = directTool;
+          const rawCanonical = getRawCatalogTool(directTool);
+          if (rawCanonical?.uiResourceUri) {
+            uiResourceUri = rawCanonical.uiResourceUri;
+          }
           let parsedArgs: Record<string, unknown> = {};
           if (argsJsonRaw !== undefined) {
             const repaired = repairToolCallArguments(argsJsonRaw);
@@ -698,7 +901,8 @@ export function createCodeModeMcpServer(
         }
       }
 
-      const loopVerdict = loopGuard.recordAndCheck({
+      const loopVerdict = await recordAndCheckDurableLoop({
+        caller,
         toolName,
         args,
         ok: true,
@@ -713,16 +917,17 @@ export function createCodeModeMcpServer(
       }
 
       recordTelemetry(true, undefined, args);
-      return makeToolSuccessResult(output);
+      return await makeToolSuccessResult(output, caller, executedToolName, uiResourceUri);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      const loopVerdict = loopGuard.recordAndCheck({
+      const loopVerdict = await recordAndCheckDurableLoop({
+        caller,
         toolName,
         args,
         ok: false,
         errorMessage: message,
       });
-      const code = loopVerdict.tripped ? loopVerdict.code : 'EXECUTION_ERROR';
+      const code = loopVerdict.tripped ? loopVerdict.code : extractStructuredErrorCode(err);
       const finalMsg = loopVerdict.tripped
         ? `${loopVerdict.reason}: ${loopVerdict.message}`
         : message;
@@ -748,6 +953,8 @@ export function createCodeModeMcpServer(
               protocolVersion: MCP_PROTOCOL_VERSION,
               capabilities: {
                 tools: { listChanged: false },
+                resources: { subscribe: true, listChanged: false },
+                prompts: { listChanged: false },
               },
               serverInfo: {
                 name: serverName,
@@ -788,6 +995,116 @@ export function createCodeModeMcpServer(
             id,
             result,
           };
+        }
+
+        case 'resources/list':
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              resources: MCP_STATIC_RESOURCES,
+            },
+          };
+
+        case 'resources/templates/list':
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              resourceTemplates: MCP_RESOURCE_TEMPLATES,
+            },
+          };
+
+        case 'resources/subscribe':
+        case 'resources/unsubscribe':
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {},
+          };
+
+        case 'resources/read': {
+          const params = request.params ?? {};
+          const uri = typeof params['uri'] === 'string' ? params['uri'].trim() : '';
+          if (!uri) {
+            return {
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32602, message: 'Missing required params.uri for resources/read.' },
+            };
+          }
+          try {
+            const content = await readMcpResource(uri, {
+              store: options.store,
+              workspaceId: caller.workspaceId,
+              actorId: caller.actorId,
+              scope: caller.scope,
+              stellarNetwork: caller.stellarNetwork ?? options.stellarNetwork,
+              sorobanRpcUrl: caller.sorobanRpcUrl ?? options.sorobanRpcUrl,
+              horizonUrl: caller.horizonUrl ?? options.horizonUrl,
+              providers: options.providers,
+              fetchImpl: options.fetchImpl,
+            });
+            return {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                contents: [content],
+              },
+            };
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            return {
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32002,
+                message,
+              },
+            };
+          }
+        }
+
+        case 'prompts/list':
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              prompts: MCP_PROMPTS,
+            },
+          };
+
+        case 'prompts/get': {
+          const params = request.params ?? {};
+          const name = typeof params['name'] === 'string' ? params['name'].trim() : '';
+          if (!name) {
+            return {
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32602, message: 'Missing required params.name for prompts/get.' },
+            };
+          }
+          const promptArgs =
+            typeof params['arguments'] === 'object' && params['arguments'] !== null
+              ? (params['arguments'] as Record<string, unknown>)
+              : {};
+          try {
+            const result = getMcpPrompt(name, promptArgs);
+            return {
+              jsonrpc: '2.0',
+              id,
+              result,
+            };
+          } catch (err) {
+            return {
+              jsonrpc: '2.0',
+              id,
+              error: {
+                code: -32602,
+                message: err instanceof Error ? err.message : String(err),
+              },
+            };
+          }
         }
 
         default:

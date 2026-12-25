@@ -10,7 +10,9 @@
     "./receipt": "./src/receipt.ts",
     "./meta-guards": "./src/meta-guards.ts",
     "./security-guards": "./src/security-guards.ts",
-    "./client": "./src/client.ts"
+    "./client": "./src/client.ts",
+    "./tool-catalog": "./src/tool-catalog.ts",
+    "./mcp-auth": "./src/mcp-auth.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

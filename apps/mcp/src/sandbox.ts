@@ -1,4 +1,4 @@
-import { evaluateCodeModeSnippet } from './code-mode-interpreter';
+import { evaluateCodeModeSnippet } from '@stellar-whatsapp/harness';
 
 export interface BatchToolCallRequest {
   readonly tool: string;

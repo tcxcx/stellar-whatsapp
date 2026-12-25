@@ -10,10 +10,10 @@
   "vars": {
     "ENVIRONMENT": "production",
     "CIRCLE_MINT_API_URL": "https://api-sandbox.circle.com",
-    "CIRCLE_MINT_MOCK": "true",
-    "BANK_MOCK": "true",
+    "CIRCLE_MINT_MOCK": "false",
+    "BANK_MOCK": "false",
     "DIDIT_MOCK": "false",
-    "STABLEFX_MOCK": "true",
+    "STABLEFX_MOCK": "false",
   },
   "d1_databases": [
     {

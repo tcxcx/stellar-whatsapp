@@ -1,4 +1,54 @@
 import { z } from 'zod';
+import { ProviderNotConfiguredError } from './errors';
+
+export { isProviderNotConfiguredError, ProviderNotConfiguredError } from './errors';
+export {
+  isValidEcuadorCedulaOrRuc,
+  isValidMexicanClabe,
+  validateEcuadorCedulaOrRuc,
+  validateMexicanClabe,
+  type EcuadorDocumentKind,
+  type EcuadorDocumentValidationResult,
+  type MexicanClabeValidationResult,
+} from './validators';
+export {
+  CORRIDOR_CATALOG,
+  getCorridorSpec,
+  isRemittanceCountryCode,
+  listCorridors,
+  quoteRemittanceCorridor,
+  SUPPORTED_REMITTANCE_COUNTRIES,
+  type CorridorCatalogEntry,
+  type CorridorReceiveCurrency,
+  type CorridorSendCurrency,
+  type CorridorSettlementMode,
+  type DeliveryRail,
+  type QuoteRemittanceCorridorInput,
+  type RemittanceCorridorQuote,
+  type RemittanceCountryCode,
+  type VerifiedAnchorDomain,
+} from './corridors';
+export {
+  createCardOnrampClient,
+  createReloadlyBillPayClient,
+  createReloadlyTopupClient,
+  type CardOnrampClient,
+  type CardOnrampClientConfig,
+  type CardOnrampProviderKind,
+  type CardOnrampSessionResult,
+  type CreateCardOnrampSessionInput,
+  type DetectOperatorInput,
+  type ExecuteTopupInput,
+  type ListBillersInput,
+  type PayBillInput,
+  type ReloadlyBiller,
+  type ReloadlyBillPayClient,
+  type ReloadlyBillPayResult,
+  type ReloadlyClientConfig,
+  type ReloadlyOperatorInfo,
+  type ReloadlyTopupClient,
+  type ReloadlyTopupResult,
+} from './providers';
 
 export type EcuadorBankId = 'produbanco' | 'pichincha';
 export type SupportedCorridor = 'US-EC' | 'EU-EC' | 'EC-EC';
@@ -146,7 +196,6 @@ export interface CircleMintProviderConfig {
   readonly apiUrl: string;
   readonly apiKey?: string;
   readonly walletId?: string;
-  readonly mock?: boolean;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -168,44 +217,64 @@ export interface CircleMintProvider {
   }): Promise<{
     readonly payoutId: string;
     readonly status: 'pending' | 'completed';
-    readonly mock: boolean;
+    readonly mock: false;
   }>;
   transferAsset(input: CircleMintTransferInput): Promise<{
     readonly transferId: string;
     readonly status: 'pending' | 'completed' | 'failed';
     readonly txHash?: string;
-    readonly mock: boolean;
+    readonly mock: false;
   }>;
 }
+
+const CirclePayoutResponseSchema = z.object({
+  data: z.object({
+    id: z.string().min(1),
+    status: z.string().min(1),
+  }),
+});
+
+const CircleTransferResponseSchema = z.object({
+  data: z.object({
+    id: z.string().min(1),
+    status: z.string().min(1),
+    transactionHash: z.string().optional(),
+  }),
+});
 
 export function createCircleMintProvider(config: CircleMintProviderConfig): CircleMintProvider {
   const fetchImpl =
     config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
-  const isMock = config.mock === true;
+  const apiKey = config.apiKey?.trim();
+  const baseUrl = config.apiUrl.trim().replace(/\/+$/, '');
 
-  async function circleFetch<T>(path: string, init?: RequestInit): Promise<T> {
-    if (!config.apiKey) {
-      throw new Error('CIRCLE_MINT_API_KEY is required when CIRCLE_MINT_MOCK is not enabled.');
+  async function circleFetch(path: string, init?: RequestInit): Promise<unknown> {
+    if (!apiKey) {
+      throw new ProviderNotConfiguredError('CIRCLE_MINT', ['CIRCLE_MINT_API_KEY']);
     }
-    const response = await fetchImpl(`${config.apiUrl.replace(/\/+$/, '')}${path}`, {
+    const response = await fetchImpl(`${baseUrl}${path}`, {
       ...init,
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${config.apiKey}`,
+        authorization: `Bearer ${apiKey}`,
         ...init?.headers,
       },
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok) {
       const text = await response.text().catch(() => '');
-      throw new Error(`Circle Mint API ${response.status}: ${text.slice(0, 200)}`);
+      throw new Error(
+        `Circle Mint API ${response.status}: ${text.trim().slice(0, 500) || response.statusText || 'request failed'}`
+      );
     }
-    return (await response.json()) as T;
+    return response.json();
   }
 
   return {
     async healthCheck() {
-      if (isMock) return true;
+      if (!apiKey) {
+        return false;
+      }
       try {
         await circleFetch('/v1/businessAccount/wallets');
         return true;
@@ -215,14 +284,7 @@ export function createCircleMintProvider(config: CircleMintProviderConfig): Circ
     },
 
     async redeemToUsdWire(input) {
-      if (isMock) {
-        return {
-          payoutId: `cm_pay_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
-          status: 'completed',
-          mock: true,
-        };
-      }
-      const res = await circleFetch<{ data: { id: string; status: string } }>('/v1/payouts', {
+      const raw = await circleFetch('/v1/payouts', {
         method: 'POST',
         body: JSON.stringify({
           amount: {
@@ -233,6 +295,7 @@ export function createCircleMintProvider(config: CircleMintProviderConfig): Circ
           idempotencyKey: input.idempotencyKey,
         }),
       });
+      const res = CirclePayoutResponseSchema.parse(raw);
       return {
         payoutId: res.data.id,
         status: res.data.status === 'complete' ? 'completed' : 'pending',
@@ -246,18 +309,7 @@ export function createCircleMintProvider(config: CircleMintProviderConfig): Circ
           'Circle Mint classic Stellar payouts require a classic G... treasury address; route through Pasillo classic treasury hub then SAC transfer to user C... smart account.'
         );
       }
-      if (isMock) {
-        const suffix = crypto.randomUUID().replace(/-/g, '');
-        return {
-          transferId: `cm_tx_${suffix.slice(0, 16)}`,
-          status: 'completed',
-          txHash: input.chain === 'XLM' ? suffix.repeat(2).slice(0, 64) : `0x${suffix}${suffix}`,
-          mock: true,
-        };
-      }
-      const res = await circleFetch<{
-        data: { id: string; status: string; transactionHash?: string };
-      }>('/v1/businessAccount/transfers', {
+      const raw = await circleFetch('/v1/businessAccount/transfers', {
         method: 'POST',
         body: JSON.stringify({
           source: { type: 'wallet', id: config.walletId },
@@ -274,6 +326,7 @@ export function createCircleMintProvider(config: CircleMintProviderConfig): Circ
           idempotencyKey: input.idempotencyKey,
         }),
       });
+      const res = CircleTransferResponseSchema.parse(raw);
       return {
         transferId: res.data.id,
         status:
@@ -282,7 +335,7 @@ export function createCircleMintProvider(config: CircleMintProviderConfig): Circ
             : res.data.status === 'failed'
               ? 'failed'
               : 'pending',
-        txHash: res.data.transactionHash,
+        ...(res.data.transactionHash ? { txHash: res.data.transactionHash } : {}),
         mock: false,
       };
     },
@@ -304,7 +357,14 @@ export interface EcuadorBankReleaseResult {
   readonly bankId: EcuadorBankId;
   readonly status: 'pending' | 'completed' | 'failed';
   readonly bankReference: string;
-  readonly mock: boolean;
+  readonly mock: false;
+}
+
+export interface EcuadorBankAdapterConfig {
+  readonly bankId: EcuadorBankId;
+  readonly apiUrl?: string;
+  readonly apiKey?: string;
+  readonly fetchImpl?: typeof fetch;
 }
 
 const ProdubancoWebhookSchema = z.object({
@@ -325,6 +385,11 @@ const PichinchaWebhookSchema = z.object({
   fecha: z.string().optional(),
 });
 
+const EcuadorBankReleaseResponseSchema = z.object({
+  status: z.string().optional(),
+  bankReference: z.string().min(1).optional(),
+});
+
 export interface EcuadorBankAdapter {
   readonly bankId: EcuadorBankId;
   readonly bankName: 'Produbanco' | 'Banco Pichincha';
@@ -340,15 +405,14 @@ export interface EcuadorBankAdapter {
   };
 }
 
-export function createEcuadorBankAdapter(config: {
-  readonly bankId: EcuadorBankId;
-  readonly apiUrl?: string;
-  readonly apiKey?: string;
-  readonly mock?: boolean;
-  readonly fetchImpl?: typeof fetch;
-}): EcuadorBankAdapter {
+export function createEcuadorBankAdapter(config: EcuadorBankAdapterConfig): EcuadorBankAdapter {
   const bankName = config.bankId === 'produbanco' ? 'Produbanco' : 'Banco Pichincha';
   const prefix = config.bankId === 'produbanco' ? 'PB' : 'BP';
+  const providerCode = config.bankId.toUpperCase();
+  const urlEnv = `${providerCode}_API_URL`;
+  const keyEnv = `${providerCode}_API_KEY`;
+  const apiUrl = config.apiUrl?.trim();
+  const apiKey = config.apiKey?.trim();
   const fetchImpl =
     config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
 
@@ -357,25 +421,20 @@ export function createEcuadorBankAdapter(config: {
     bankName,
 
     async releaseUsd(instruction) {
-      if (config.mock === true || !config.apiUrl) {
-        const shouldFail =
-          instruction.recipientAccountNumber === 'REJECT' || instruction.amountCents % 100 === 13;
-        return {
-          releaseId: instruction.releaseId,
-          bankId: config.bankId,
-          status: shouldFail ? 'failed' : 'completed',
-          bankReference: `${prefix}-${instruction.releaseId.slice(0, 12).toUpperCase()}`,
-          mock: true,
-        };
+      if (!apiUrl || !apiKey) {
+        const missingEnvVars: string[] = [];
+        if (!apiUrl) missingEnvVars.push(urlEnv);
+        if (!apiKey) missingEnvVars.push(keyEnv);
+        throw new ProviderNotConfiguredError(providerCode, missingEnvVars);
       }
 
       const response = await fetchImpl(
-        `${config.apiUrl.replace(/\/+$/, '')}/core/${config.bankId}/releases`,
+        `${apiUrl.replace(/\/+$/, '')}/core/${config.bankId}/releases`,
         {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'x-api-key': config.apiKey ?? '',
+            'x-api-key': apiKey,
           },
           body: JSON.stringify({
             releaseId: instruction.releaseId,
@@ -388,19 +447,15 @@ export function createEcuadorBankAdapter(config: {
           signal: AbortSignal.timeout(15_000),
         }
       );
+
       if (!response.ok) {
-        return {
-          releaseId: instruction.releaseId,
-          bankId: config.bankId,
-          status: 'pending',
-          bankReference: `${prefix}-${instruction.releaseId.slice(0, 12).toUpperCase()}`,
-          mock: false,
-        };
+        const body = await response.text().catch(() => '');
+        throw new Error(
+          `${bankName} API ${response.status}: ${body.trim().slice(0, 500) || response.statusText || 'request failed'}`
+        );
       }
-      const data = (await response.json()) as {
-        status?: string;
-        bankReference?: string;
-      };
+
+      const data = EcuadorBankReleaseResponseSchema.parse(await response.json());
       return {
         releaseId: instruction.releaseId,
         bankId: config.bankId,

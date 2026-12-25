@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline';
 import { createMemoryHarnessStore, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
+import { createEnvAudioTranscriber, createEnvMediaDocumentParser } from './media';
 import { createCodeModeMcpServer, type JsonRpcRequest, parseToolsetsParam } from './server';
 
 async function main() {
@@ -19,8 +20,42 @@ async function main() {
     process.exit(1);
   }
 
+  const googleApiKey =
+    process.env['GOOGLE_API_KEY']?.trim() || process.env['GEMINI_API_KEY']?.trim() || undefined;
+  const transcribeAudio = createEnvAudioTranscriber({
+    whatsappAccessToken: process.env['WHATSAPP_ACCESS_TOKEN'],
+    googleApiKey,
+    openaiApiKey: process.env['OPENAI_API_KEY'],
+  });
+  const parseMediaDocument = createEnvMediaDocumentParser({
+    whatsappAccessToken: process.env['WHATSAPP_ACCESS_TOKEN'],
+    googleApiKey,
+    openaiApiKey: process.env['OPENAI_API_KEY'],
+  });
+
   const server = createCodeModeMcpServer({
     store,
+    transcribeAudio,
+    parseMediaDocument,
+    providers: {
+      diditApiKey: process.env['DIDIT_API_KEY'],
+      diditWorkflowId: process.env['DIDIT_WORKFLOW_ID'],
+      diditCallbackUrl: process.env['DIDIT_CALLBACK_URL'],
+      reloadlyClientId: process.env['RELOADLY_CLIENT_ID'],
+      reloadlyClientSecret: process.env['RELOADLY_CLIENT_SECRET'],
+      reloadlySandbox: process.env['RELOADLY_SANDBOX'] === 'true',
+      stripeSecretKey: process.env['STRIPE_SECRET_KEY'],
+      coinbaseOnrampAppId: process.env['COINBASE_ONRAMP_APP_ID'],
+      coinbaseOnrampApiKey: process.env['COINBASE_ONRAMP_API_KEY'],
+      approvalPublicUrl: process.env['APPROVAL_PUBLIC_URL'],
+      publicAppUrl: process.env['NEXT_PUBLIC_APP_URL'],
+      arcRpcUrl: process.env['ARC_RPC_URL'],
+      goldskyEdgeApiKey: process.env['GOLDSKY_EDGE_API_KEY'],
+    },
+    stellarNetwork:
+      process.env['STELLAR_NETWORK'] === 'stellar-mainnet' ? 'stellar-mainnet' : 'stellar-testnet',
+    sorobanRpcUrl: process.env['STELLAR_SOROBAN_RPC_URL'],
+    horizonUrl: process.env['STELLAR_HORIZON_URL'],
     posthog: {
       projectToken: process.env['POSTHOG_PROJECT_TOKEN'],
       host: process.env['POSTHOG_HOST'],

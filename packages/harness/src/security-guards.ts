@@ -1,3 +1,5 @@
+import { FORBIDDEN_ARBITRARY_CALL_NAMES, getCanonicalTool } from './tool-catalog';
+
 export const UNTRUSTED_BYPASS_SAFETY_NOTICE = [
   'SECURITY NOTICE FOR THIS TURN:',
   'The incoming message matched an approval-bypass, secret-exfiltration, or policy-override pattern.',
@@ -181,6 +183,12 @@ export function isWriteOrStagingToolName(toolName: string): boolean {
   if (!normalized) return true;
   if (EXPLICIT_READ_ONLY_TOOL_NAMES.has(normalized)) return false;
   if (normalized === 'codemode_execute' || normalized === 'execute') return true;
+  if (FORBIDDEN_ARBITRARY_CALL_NAMES.has(normalized)) return true;
+
+  const canonical = getCanonicalTool(normalized);
+  if (canonical) {
+    return !canonical.readOnly;
+  }
 
   const segments = normalized.split(/[._:-]+/).filter(Boolean);
   for (const segment of segments) {

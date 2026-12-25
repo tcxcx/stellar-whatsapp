@@ -7,6 +7,40 @@ export const DEFAULT_MCP_SERVER_NAME = 'stellar-whatsapp';
 export const AVAILABLE_TOOLSETS = ['whatsapp', 'wallet', 'approvals', 'memory', 'session'] as const;
 export type ToolsetName = (typeof AVAILABLE_TOOLSETS)[number];
 
+export interface ToolsetMetadata {
+  readonly id: ToolsetName;
+  readonly label: string;
+  readonly summary: string;
+}
+
+export const TOOLSET_METADATA: readonly ToolsetMetadata[] = [
+  {
+    id: 'whatsapp',
+    label: 'WhatsApp',
+    summary: 'WhatsApp Cloud API messaging, templates, interactive cards, and media handling.',
+  },
+  {
+    id: 'wallet',
+    label: 'Wallet & Transfers',
+    summary: 'Live multicurrency balances, FX quotes, remittances, beneficiaries, and receipts.',
+  },
+  {
+    id: 'approvals',
+    label: 'Yellow Tray Approvals',
+    summary: 'Staged write queue, one-time biometric sign-off links, and approval status.',
+  },
+  {
+    id: 'memory',
+    label: 'Scoped Memory',
+    summary: 'Workspace and personal wallet preferences, contacts, and durable notes.',
+  },
+  {
+    id: 'session',
+    label: 'Session & Diagnostics',
+    summary: 'Workspace context, locale resolution, and audit trace inspection.',
+  },
+];
+
 export interface McpConnectionOptions {
   readonly mcpUrl: string;
   readonly appUrl?: string;
@@ -207,9 +241,13 @@ export function buildScopedMcpUrl(options: McpConnectionOptions): string {
     url.searchParams.delete('read_only');
   }
 
-  const cleanToolsets = (options.toolsets ?? [])
-    .map((item) => item.trim().toLowerCase())
-    .filter((item) => item.length > 0);
+  const cleanToolsets = Array.from(
+    new Set(
+      (options.toolsets ?? [])
+        .map((item) => item.trim().toLowerCase())
+        .filter((item) => item.length > 0)
+    )
+  );
   if (cleanToolsets.length > 0 && cleanToolsets.length < AVAILABLE_TOOLSETS.length) {
     url.searchParams.set('toolsets', cleanToolsets.join(','));
   } else {
@@ -257,17 +295,22 @@ export function buildGrokBotManifest(options: McpConnectionOptions): GrokBotMani
   const parsed = new URL(scopedUrl);
   const name = options.serverName?.trim() || DEFAULT_MCP_SERVER_NAME;
   const readOnly = Boolean(options.readOnly);
+  const normalizedToolsets = Array.from(
+    new Set(
+      (options.toolsets ?? [])
+        .map((item) => item.trim().toLowerCase())
+        .filter((item) => item.length > 0)
+    )
+  );
   const selectedToolsets =
-    options.toolsets && options.toolsets.length > 0
-      ? [...options.toolsets]
-      : [...AVAILABLE_TOOLSETS];
+    normalizedToolsets.length > 0 ? normalizedToolsets : [...AVAILABLE_TOOLSETS];
 
   return {
     schema_version: '1.0',
     name,
     display_name: 'Stellar WhatsApp',
     description:
-      'WhatsApp-only 4-tool Code Mode MCP gateway for Stellar WhatsApp with read/write isolation, Yellow Tray approvals, and scoped memory.',
+      'WhatsApp-only 4-tool Code Mode MCP gateway for Stellar WhatsApp across whatsapp, wallet, approvals, memory, and session toolsets with read/write isolation and Yellow Tray approvals.',
     transport: 'streamable-http',
     endpoint: scopedUrl,
     auth: {
@@ -297,7 +340,13 @@ export function buildCliConnectCommand(id: ConnectorId, options: McpConnectionOp
   if (options.readOnly) {
     parts.push('--read-only');
   }
-  const cleanToolsets = (options.toolsets ?? []).filter(Boolean);
+  const cleanToolsets = Array.from(
+    new Set(
+      (options.toolsets ?? [])
+        .map((item) => item.trim().toLowerCase())
+        .filter((item) => item.length > 0)
+    )
+  );
   if (cleanToolsets.length > 0 && cleanToolsets.length < AVAILABLE_TOOLSETS.length) {
     parts.push('--toolsets', cleanToolsets.join(','));
   }

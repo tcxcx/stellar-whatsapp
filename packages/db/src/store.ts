@@ -1,12 +1,18 @@
 import type {
   ApprovalStatus,
+  BeneficiaryDeliveryRail,
   ChannelKind,
   FxRateAlertDirection,
   FxRateAlertStatus,
   InboundDepositNetwork,
   InboundDepositSource,
   OpsItemStatus,
+  ReferralStatus,
+  ServiceOrderKind,
+  SessionDelegationScopeKind,
+  SessionDelegationStatus,
   WalletApprovalSessionKind,
+  WhatsAppTurnRole,
   WorkspaceRole,
 } from './schema';
 
@@ -503,6 +509,309 @@ export interface UpdateFxRateAlertPatch {
   readonly updatedAt?: string;
 }
 
+export interface BeneficiaryRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly fullName: string;
+  readonly countryCode: string;
+  readonly city: string | null;
+  readonly deliveryRail: BeneficiaryDeliveryRail;
+  readonly bankCode: string | null;
+  readonly bankName: string | null;
+  readonly accountType: string | null;
+  readonly accountNumber: string | null;
+  readonly documentId: string | null;
+  readonly walletProvider: string | null;
+  readonly phoneNumber: string | null;
+  readonly pickupPartner: string | null;
+  readonly metadata: Record<string, unknown>;
+  readonly lastUsedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface UpsertBeneficiaryInput {
+  readonly id?: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly fullName: string;
+  readonly countryCode: string;
+  readonly city?: string | null;
+  readonly deliveryRail?: BeneficiaryDeliveryRail;
+  readonly bankCode?: string | null;
+  readonly bankName?: string | null;
+  readonly accountType?: string | null;
+  readonly accountNumber?: string | null;
+  readonly documentId?: string | null;
+  readonly walletProvider?: string | null;
+  readonly phoneNumber?: string | null;
+  readonly pickupPartner?: string | null;
+  readonly metadata?: Record<string, unknown>;
+  readonly lastUsedAt?: string | null;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface RemittanceSettlementRecord {
+  readonly settlementId: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly quoteId: string;
+  readonly beneficiaryId: string | null;
+  readonly corridor: string;
+  readonly deliveryRail: BeneficiaryDeliveryRail;
+  readonly sendCurrency: string;
+  readonly receiveCurrency: string;
+  readonly sendAmountCents: number;
+  readonly feeCents: number;
+  readonly receiveAmountCents: number;
+  readonly fxRate: string;
+  readonly sourceChain: string;
+  readonly walletTxHash: string | null;
+  readonly idempotencyKey: string;
+  readonly status: string;
+  readonly referenceCode: string;
+  readonly providerName: string | null;
+  readonly providerReference: string | null;
+  readonly receiptUrl: string | null;
+  readonly errorCode: string | null;
+  readonly errorMessage: string | null;
+  readonly metadata: Record<string, unknown>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface SaveRemittanceSettlementInput {
+  readonly settlementId?: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly quoteId: string;
+  readonly beneficiaryId?: string | null;
+  readonly corridor: string;
+  readonly deliveryRail?: BeneficiaryDeliveryRail;
+  readonly sendCurrency: string;
+  readonly receiveCurrency: string;
+  readonly sendAmountCents: number;
+  readonly feeCents: number;
+  readonly receiveAmountCents: number;
+  readonly fxRate?: string;
+  readonly sourceChain?: string;
+  readonly walletTxHash?: string | null;
+  readonly idempotencyKey: string;
+  readonly status?: string;
+  readonly referenceCode?: string;
+  readonly providerName?: string | null;
+  readonly providerReference?: string | null;
+  readonly receiptUrl?: string | null;
+  readonly errorCode?: string | null;
+  readonly errorMessage?: string | null;
+  readonly metadata?: Record<string, unknown>;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface UpdateRemittanceSettlementPatch {
+  readonly beneficiaryId?: string | null;
+  readonly deliveryRail?: BeneficiaryDeliveryRail;
+  readonly fxRate?: string;
+  readonly sourceChain?: string;
+  readonly walletTxHash?: string | null;
+  readonly status?: string;
+  readonly providerName?: string | null;
+  readonly providerReference?: string | null;
+  readonly receiptUrl?: string | null;
+  readonly errorCode?: string | null;
+  readonly errorMessage?: string | null;
+  readonly metadata?: Record<string, unknown>;
+  readonly updatedAt?: string;
+}
+
+export interface ServiceOrderRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly kind: ServiceOrderKind;
+  readonly countryCode: string;
+  readonly providerName: string;
+  readonly operatorOrBillerId: string;
+  readonly operatorOrBillerName: string;
+  readonly targetReference: string;
+  readonly amountCents: number;
+  readonly currency: string;
+  readonly feeCents: number;
+  readonly idempotencyKey: string;
+  readonly approvalId: string | null;
+  readonly walletTxHash: string | null;
+  readonly externalOrderId: string | null;
+  readonly status: string;
+  readonly receiptCode: string;
+  readonly metadata: Record<string, unknown>;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface SaveServiceOrderInput {
+  readonly id?: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly kind: ServiceOrderKind;
+  readonly countryCode: string;
+  readonly providerName: string;
+  readonly operatorOrBillerId: string;
+  readonly operatorOrBillerName: string;
+  readonly targetReference: string;
+  readonly amountCents: number;
+  readonly currency?: string;
+  readonly feeCents?: number;
+  readonly idempotencyKey: string;
+  readonly approvalId?: string | null;
+  readonly walletTxHash?: string | null;
+  readonly externalOrderId?: string | null;
+  readonly status?: string;
+  readonly receiptCode?: string;
+  readonly metadata?: Record<string, unknown>;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface UpdateServiceOrderPatch {
+  readonly approvalId?: string | null;
+  readonly walletTxHash?: string | null;
+  readonly externalOrderId?: string | null;
+  readonly status?: string;
+  readonly metadata?: Record<string, unknown>;
+  readonly updatedAt?: string;
+}
+
+export interface ReferralRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly referrerCustomerId: string;
+  readonly referralCode: string;
+  readonly referredCustomerId: string | null;
+  readonly status: ReferralStatus;
+  readonly rewardCents: number;
+  readonly currency: string;
+  readonly qualifyingSettlementId: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface McpStashRecord {
+  readonly stashId: string;
+  readonly workspaceId: string;
+  readonly actorId: string;
+  readonly sessionId: string | null;
+  readonly toolName: string;
+  readonly contentType: string;
+  readonly totalBytes: number;
+  readonly payloadText: string;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+}
+
+export interface SaveMcpStashInput {
+  readonly stashId?: string;
+  readonly workspaceId: string;
+  readonly actorId: string;
+  readonly sessionId?: string | null;
+  readonly toolName: string;
+  readonly contentType?: string;
+  readonly totalBytes?: number;
+  readonly payloadText: string;
+  readonly expiresAt: string;
+  readonly createdAt?: string;
+}
+
+export interface McpLoopStateRecord {
+  readonly sessionKey: string;
+  readonly lastFingerprint: string;
+  readonly consecutiveCount: number;
+  readonly lastOk: boolean;
+  readonly updatedAt: string;
+}
+
+export interface UpsertMcpLoopStateInput {
+  readonly sessionKey: string;
+  readonly lastFingerprint: string;
+  readonly consecutiveCount: number;
+  readonly lastOk?: boolean;
+  readonly updatedAt?: string;
+}
+
+export interface SessionDelegationRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly delegateLabel: string;
+  readonly delegatePublicKey: string;
+  readonly scopeKind: SessionDelegationScopeKind;
+  readonly maxPerTxCents: number;
+  readonly maxDailyCents: number;
+  readonly spentTodayCents: number;
+  readonly spentDayIso: string | null;
+  readonly allowedCorridors: ReadonlyArray<string>;
+  readonly contextRuleId: number | null;
+  readonly status: SessionDelegationStatus;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface SaveSessionDelegationInput {
+  readonly id?: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly delegateLabel: string;
+  readonly delegatePublicKey: string;
+  readonly scopeKind: SessionDelegationScopeKind;
+  readonly maxPerTxCents: number;
+  readonly maxDailyCents: number;
+  readonly spentTodayCents?: number;
+  readonly spentDayIso?: string | null;
+  readonly allowedCorridors?: ReadonlyArray<string>;
+  readonly contextRuleId?: number | null;
+  readonly status?: SessionDelegationStatus;
+  readonly expiresAt: string;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface UpdateSessionDelegationPatch {
+  readonly delegateLabel?: string;
+  readonly scopeKind?: SessionDelegationScopeKind;
+  readonly maxPerTxCents?: number;
+  readonly maxDailyCents?: number;
+  readonly spentTodayCents?: number;
+  readonly spentDayIso?: string | null;
+  readonly allowedCorridors?: ReadonlyArray<string>;
+  readonly contextRuleId?: number | null;
+  readonly status?: SessionDelegationStatus;
+  readonly expiresAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface WhatsAppTurnRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly channelThreadId: string;
+  readonly role: WhatsAppTurnRole;
+  readonly content: string;
+  readonly metadata: Record<string, unknown>;
+  readonly createdAt: string;
+}
+
+export interface AppendWhatsAppTurnInput {
+  readonly id?: string;
+  readonly workspaceId: string;
+  readonly channelThreadId: string;
+  readonly role: WhatsAppTurnRole;
+  readonly content: string;
+  readonly metadata?: Record<string, unknown>;
+  readonly createdAt?: string;
+}
+
 export interface HarnessStore {
   seedDemoWorkspace(): Promise<{ workspace: WorkspaceRecord; user: UserRecord }>;
   getWorkspace(workspaceId: string): Promise<WorkspaceRecord | null>;
@@ -679,6 +988,67 @@ export interface HarnessStore {
   createFxRateAlert(input: CreateFxRateAlertInput): Promise<FxRateAlertRecord>;
   listFxRateAlerts(filter?: ListFxRateAlertsFilter): Promise<FxRateAlertRecord[]>;
   updateFxRateAlert(id: string, patch: UpdateFxRateAlertPatch): Promise<FxRateAlertRecord | null>;
+  upsertBeneficiary(input: UpsertBeneficiaryInput): Promise<BeneficiaryRecord>;
+  getBeneficiary(id: string): Promise<BeneficiaryRecord | null>;
+  listBeneficiaries(customerId: string, workspaceId?: string): Promise<BeneficiaryRecord[]>;
+  deleteBeneficiary(id: string, customerId: string): Promise<boolean>;
+  touchBeneficiaryUsed(id: string, usedAt?: string): Promise<BeneficiaryRecord | null>;
+  saveRemittanceSettlement(
+    input: SaveRemittanceSettlementInput
+  ): Promise<RemittanceSettlementRecord>;
+  getRemittanceSettlement(settlementId: string): Promise<RemittanceSettlementRecord | null>;
+  getRemittanceSettlementByReference(
+    referenceCode: string
+  ): Promise<RemittanceSettlementRecord | null>;
+  getRemittanceSettlementByIdempotencyKey(
+    idempotencyKey: string
+  ): Promise<RemittanceSettlementRecord | null>;
+  listRemittanceSettlements(
+    customerId: string,
+    limit?: number
+  ): Promise<RemittanceSettlementRecord[]>;
+  updateRemittanceSettlement(
+    settlementId: string,
+    patch: UpdateRemittanceSettlementPatch
+  ): Promise<RemittanceSettlementRecord | null>;
+  saveServiceOrder(input: SaveServiceOrderInput): Promise<ServiceOrderRecord>;
+  getServiceOrder(id: string): Promise<ServiceOrderRecord | null>;
+  getServiceOrderByIdempotencyKey(idempotencyKey: string): Promise<ServiceOrderRecord | null>;
+  listServiceOrders(
+    customerId: string,
+    kind?: ServiceOrderKind,
+    limit?: number
+  ): Promise<ServiceOrderRecord[]>;
+  updateServiceOrder(
+    id: string,
+    patch: UpdateServiceOrderPatch
+  ): Promise<ServiceOrderRecord | null>;
+  getOrCreateReferralCode(workspaceId: string, referrerCustomerId: string): Promise<ReferralRecord>;
+  getReferralByCode(code: string): Promise<ReferralRecord | null>;
+  claimReferral(code: string, referredCustomerId: string): Promise<ReferralRecord | null>;
+  qualifyReferral(
+    referredCustomerId: string,
+    settlementId: string,
+    rewardCents: number
+  ): Promise<ReferralRecord | null>;
+  listReferralsByReferrer(referrerCustomerId: string): Promise<ReferralRecord[]>;
+  saveMcpStash(input: SaveMcpStashInput): Promise<McpStashRecord>;
+  getMcpStash(stashId: string, workspaceId: string): Promise<McpStashRecord | null>;
+  getMcpLoopState(sessionKey: string): Promise<McpLoopStateRecord | null>;
+  upsertMcpLoopState(input: UpsertMcpLoopStateInput): Promise<McpLoopStateRecord>;
+  saveSessionDelegation(input: SaveSessionDelegationInput): Promise<SessionDelegationRecord>;
+  getSessionDelegation(id: string): Promise<SessionDelegationRecord | null>;
+  listSessionDelegations(customerId: string): Promise<SessionDelegationRecord[]>;
+  updateSessionDelegation(
+    id: string,
+    patch: UpdateSessionDelegationPatch
+  ): Promise<SessionDelegationRecord | null>;
+  appendWhatsAppTurn(input: AppendWhatsAppTurnInput): Promise<WhatsAppTurnRecord>;
+  listWhatsAppTurnHistory(
+    workspaceId: string,
+    channelThreadId: string,
+    limit?: number
+  ): Promise<WhatsAppTurnRecord[]>;
 }
 
 export const DEMO_WORKSPACE_ID = 'ws_demo_stellar';

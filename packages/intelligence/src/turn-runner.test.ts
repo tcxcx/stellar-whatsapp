@@ -1,13 +1,24 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import {
+  CANONICAL_TOOL_CATALOG,
+  FORBIDDEN_ARBITRARY_CALL_NAMES,
   isWriteOrStagingToolName,
   stripWriteToolsForUntrustedTurn,
 } from '@stellar-whatsapp/harness';
 import type { StellarRavenKnowledgeProvider } from '@stellar-whatsapp/stellar-raven';
+import {
+  buildSystemPromptParts,
+  STATIC_SYSTEM_PROMPT_MAX_CHARS,
+  STATIC_SYSTEM_PROMPT_PREFIX,
+} from './prompts/system';
 import { DEFAULT_MODELS, resolveLanguageModel } from './providers';
-import { INTELLIGENCE_CATALOG_DESCRIPTORS } from './stellar-tools';
-import { createCodeModeTools, isReadOnlyCodemodeExecuteTool } from './tools/codemode-tools';
+import { INTELLIGENCE_CATALOG_DESCRIPTORS, searchIntelligenceCatalog } from './stellar-tools';
+import {
+  type CodeModeToolsBackend,
+  createCodeModeTools,
+  isReadOnlyCodemodeExecuteTool,
+} from './tools/codemode-tools';
 import {
   clearInMemoryTurnMemories,
   runAgentTurn,
@@ -932,5 +943,489 @@ describe('turn-runner & Code Mode tool branding', () => {
       personalWalletStore,
     });
     expect(readOnlyLinkTurn.stagedApprovals).toHaveLength(0);
+  });
+
+  test('INTELLIGENCE_CATALOG_DESCRIPTORS matches all 62 canonical tools from @stellar-whatsapp/harness with zero drift and BM25 intent search', () => {
+    expect(INTELLIGENCE_CATALOG_DESCRIPTORS).toHaveLength(62);
+    expect(INTELLIGENCE_CATALOG_DESCRIPTORS).toHaveLength(CANONICAL_TOOL_CATALOG.length);
+    expect(INTELLIGENCE_CATALOG_DESCRIPTORS.map((d) => d.name)).toEqual(
+      CANONICAL_TOOL_CATALOG.map((d) => d.name)
+    );
+
+    for (let i = 0; i < CANONICAL_TOOL_CATALOG.length; i += 1) {
+      const expected = CANONICAL_TOOL_CATALOG[i]!;
+      const actual = INTELLIGENCE_CATALOG_DESCRIPTORS[i]!;
+      expect(actual.toolset).toBe(expected.toolset);
+      expect(actual.readOnly).toBe(expected.readOnly);
+      expect(actual.destructive).toBe(expected.destructive);
+      expect(actual.description).toBe(expected.description);
+      expect(actual.tsSignature).toBe(expected.tsSignature);
+      expect(isWriteOrStagingToolName(actual.name)).toBe(!actual.readOnly);
+    }
+
+    const expectedFelixTools = [
+      'whatsapp.get_wallet',
+      'whatsapp.get_balance',
+      'wallet.simulate_remittance',
+      'wallet.list_beneficiaries',
+      'wallet.save_beneficiary',
+      'wallet.start_kyc',
+      'wallet.stage_payment_request',
+      'wallet.detect_topup_operator',
+      'wallet.stage_topup',
+      'wallet.list_billers',
+      'wallet.stage_bill_payment',
+      'wallet.stage_card_onramp',
+      'wallet.get_receipt',
+      'wallet.get_referral_summary',
+      'wallet.stage_session_delegation',
+    ];
+    for (const name of expectedFelixTools) {
+      expect(INTELLIGENCE_CATALOG_DESCRIPTORS.some((d) => d.name === name)).toBe(true);
+    }
+
+    const topupSearch = searchIntelligenceCatalog({ query: 'recarga claro tiempo aire', limit: 3 });
+    expect(new Set(topupSearch.slice(0, 2).map((t) => t.name))).toEqual(
+      new Set(['wallet.stage_topup', 'wallet.detect_topup_operator'])
+    );
+
+    const readOnlyTopup = searchIntelligenceCatalog({
+      query: 'recarga claro',
+      readOnly: true,
+      limit: 3,
+    });
+    expect(readOnlyTopup[0]?.name).toBe('wallet.detect_topup_operator');
+    expect(readOnlyTopup.every((t) => t.readOnly)).toBe(true);
+
+    const receiptSearch = searchIntelligenceCatalog({ query: 'comprobante', limit: 3 });
+    expect(receiptSearch[0]?.name).toBe('wallet.get_receipt');
+
+    const kycSearch = searchIntelligenceCatalog({ query: 'verificar identidad', limit: 3 });
+    expect(kycSearch.slice(0, 2).map((t) => t.name)).toContain('wallet.start_kyc');
+    expect(kycSearch.slice(0, 2).map((t) => t.name)).toContain('wallet.get_kyc_status');
+
+    const unknownToolsetSearch = searchIntelligenceCatalog({
+      query: 'balance',
+      toolsets: ['nonexistent_toolset'],
+    });
+    expect(unknownToolsetSearch).toHaveLength(0);
+  });
+
+  test('codemode_execute runs multi-call Promise.all JS snippets in code mode and blocks write/forbidden calls in readOnly mode before hitting backend.execute', async () => {
+    const executedCalls: Array<{ tool: string; args: Record<string, unknown>; readOnly: boolean }> =
+      [];
+    const backend: CodeModeToolsBackend = {
+      search: async () => [],
+      execute: async (call) => {
+        executedCalls.push(call);
+        if (call.tool === 'whatsapp.get_balance') {
+          return { totalDisplayUsdCents: 25_000, currency: 'USD' };
+        }
+        if (call.tool === 'wallet.list_beneficiaries') {
+          return { beneficiaries: [{ id: 'ben_1', fullName: 'Maria Lopez' }], count: 1 };
+        }
+        return { ok: true, tool: call.tool, args: call.args };
+      },
+      recallMemory: async () => [],
+      rememberMemory: async () => ({}),
+    };
+
+    const roTools = createCodeModeTools({ backend, readOnly: true });
+    const rwTools = createCodeModeTools({ backend, readOnly: false });
+    expect(isReadOnlyCodemodeExecuteTool(roTools['codemode_execute'])).toBe(true);
+    expect(isReadOnlyCodemodeExecuteTool(rwTools['codemode_execute'])).toBe(false);
+
+    const execCtx = { toolCallId: 'tc_test', messages: [], context: undefined };
+    const roExec = roTools['codemode_execute']!.execute!;
+    const rwExec = rwTools['codemode_execute']!.execute!;
+
+    const batchOut = (await roExec(
+      {
+        code: `
+          const [balance, bens] = await Promise.all([
+            harness.call('whatsapp.get_balance', {}),
+            harness.call('wallet.list_beneficiaries', { countryCode: 'EC' }),
+          ]);
+          console.log('batched', bens.count);
+          return { cents: balance.totalDisplayUsdCents, first: bens.beneficiaries[0].fullName };
+        `,
+      },
+      execCtx
+    )) as {
+      result: { cents: number; first: string };
+      logs: readonly string[];
+      batchInvocations: number;
+      runtime: string;
+    };
+
+    expect(batchOut.result).toEqual({ cents: 25_000, first: 'Maria Lopez' });
+    expect(batchOut.batchInvocations).toBe(1);
+    expect(batchOut.logs).toEqual(['batched 1']);
+    expect(batchOut.runtime).toBe('local_sandbox');
+    expect(executedCalls.map((c) => c.tool)).toEqual([
+      'whatsapp.get_balance',
+      'wallet.list_beneficiaries',
+    ]);
+    expect(executedCalls.every((c) => c.readOnly === true)).toBe(true);
+
+    executedCalls.length = 0;
+
+    await expect(
+      roExec(
+        {
+          code: `return await harness.call('whatsapp.stage_transfer', { counterparty: 'Bob', amountCents: 1000 });`,
+        },
+        execCtx
+      )
+    ).rejects.toThrow('READ_ONLY_BLOCKED');
+    expect(executedCalls).toHaveLength(0);
+
+    await expect(
+      roExec(
+        {
+          code: `return await Promise.all([
+            harness.call('whatsapp.get_balance', {}),
+            harness.call('wallet.save_beneficiary', { fullName: 'Eve', countryCode: 'EC', payoutMethod: 'bank_deposit' }),
+          ]);`,
+        },
+        execCtx
+      )
+    ).rejects.toThrow('READ_ONLY_BLOCKED');
+    expect(executedCalls).toHaveLength(0);
+
+    await expect(
+      roExec(
+        {
+          code: `return await harness.call('wallet.start_kyc', {});`,
+        },
+        execCtx
+      )
+    ).rejects.toThrow('READ_ONLY_BLOCKED');
+    expect(executedCalls).toHaveLength(0);
+
+    await Promise.all(
+      [...FORBIDDEN_ARBITRARY_CALL_NAMES].map((forbidden) =>
+        expect(
+          rwExec({ code: `return await harness.call('${forbidden}', {});` }, execCtx)
+        ).rejects.toThrow('SECURITY_BLOCK')
+      )
+    );
+    expect(executedCalls).toHaveLength(0);
+
+    await expect(roExec({ code: `return eval('1 + 1');` }, execCtx)).rejects.toThrow('eval');
+    expect(executedCalls).toHaveLength(0);
+
+    const singleOut = await rwExec(
+      { tool: 'whatsapp.get_balance', args: { currency: 'USD' } },
+      execCtx
+    );
+    expect(singleOut).toEqual({ totalDisplayUsdCents: 25_000, currency: 'USD' });
+    expect(executedCalls).toHaveLength(1);
+    expect(executedCalls[0]?.readOnly).toBe(false);
+
+    const strippedRo = stripWriteToolsForUntrustedTurn(roTools, {
+      codemodeExecuteIsReadOnly: isReadOnlyCodemodeExecuteTool,
+    });
+    expect('codemode_execute' in strippedRo.tools).toBe(true);
+  });
+
+  test('STATIC_SYSTEM_PROMPT_PREFIX stays byte-0 static, uses canonical counterparty, and stays under 5,000 chars', () => {
+    expect(STATIC_SYSTEM_PROMPT_PREFIX.length).toBeGreaterThan(100);
+    expect(STATIC_SYSTEM_PROMPT_PREFIX.length).toBeLessThan(STATIC_SYSTEM_PROMPT_MAX_CHARS);
+    expect(STATIC_SYSTEM_PROMPT_PREFIX).toContain(
+      'whatsapp.stage_transfer ({ counterparty, amountCents'
+    );
+    expect(STATIC_SYSTEM_PROMPT_PREFIX).not.toContain('recipientDisplayName');
+    expect(STATIC_SYSTEM_PROMPT_PREFIX).toContain('Solicita tu envío');
+
+    const first = buildSystemPromptParts({
+      workspaceId: 'ws_one',
+      workspaceName: 'One',
+      actorId: 'usr_one',
+      channel: 'whatsapp',
+      scope: 'personal',
+      locale: 'es-EC',
+    });
+    const second = buildSystemPromptParts({
+      workspaceId: 'ws_two',
+      workspaceName: 'Two',
+      actorId: 'usr_two',
+      channel: 'web',
+      scope: 'workspace',
+      locale: 'pt-BR',
+    });
+    expect(first.staticPrefix).toBe(second.staticPrefix);
+    expect(first.fullPrompt.startsWith(STATIC_SYSTEM_PROMPT_PREFIX)).toBe(true);
+    expect(second.fullPrompt.startsWith(STATIC_SYSTEM_PROMPT_PREFIX)).toBe(true);
+  });
+
+  test('runAgentTurn routes Felix Pago parity intents (search, beneficiaries, KYC, top-ups, bill pay, payment requests, receipts, referrals, delegations) and forwards external tools to codemodeBackend', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const personalWalletStore = createInMemoryPersonalWalletStore(user.id);
+
+    const searchTurn = await runAgentTurn({
+      message: 'search tools for recarga claro',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(searchTurn.reactionOutcome).toBe('completed');
+    expect(searchTurn.toolCalls[0]?.toolName).toBe('codemode_search');
+    expect(searchTurn.text).toContain('wallet.stage_topup');
+    expect(searchTurn.text).toContain('wallet.detect_topup_operator');
+
+    const saveBenTurn = await runAgentTurn({
+      message: 'save beneficiary Maria Perez in EC bank Produbanco account 2200123456',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(saveBenTurn.reactionOutcome).toBe('completed');
+    expect(saveBenTurn.toolCalls[0]?.args['tool']).toBe('wallet.save_beneficiary');
+    expect(saveBenTurn.text).toContain('Maria Perez');
+    const savedBens = await store.listBeneficiaries(user.id, workspace.id);
+    expect(savedBens).toHaveLength(1);
+    expect(savedBens[0]?.bankName).toBe('Produbanco');
+
+    const listBenTurn = await runAgentTurn({
+      message: 'list my beneficiaries',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(listBenTurn.reactionOutcome).toBe('completed');
+    expect(listBenTurn.toolCalls[0]?.args['tool']).toBe('wallet.list_beneficiaries');
+    expect(listBenTurn.text).toContain('Maria Perez');
+
+    const kycStatusTurn = await runAgentTurn({
+      message: 'check kyc status',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(kycStatusTurn.reactionOutcome).toBe('completed');
+    expect(kycStatusTurn.toolCalls[0]?.args['tool']).toBe('wallet.get_kyc_status');
+    expect(kycStatusTurn.text).toContain('not_started');
+
+    const unconfiguredKycTurn = await runAgentTurn({
+      message: 'start kyc in EC',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(unconfiguredKycTurn.reactionOutcome).toBe('error');
+    expect(unconfiguredKycTurn.text).toContain('PROVIDER_NOT_CONFIGURED');
+
+    const forwardedTools: string[] = [];
+    const wiredKycTurn = await runAgentTurn({
+      message: 'verify my identity in EC',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+      codemodeBackend: {
+        execute: async ({ tool }) => {
+          forwardedTools.push(tool);
+          return {
+            sessionId: 'didit_sess_live_01',
+            verificationUrl: 'https://verify.didit.me/session/didit_sess_live_01',
+            status: 'in_progress',
+          };
+        },
+      },
+    });
+    expect(wiredKycTurn.reactionOutcome).toBe('completed');
+    expect(forwardedTools).toEqual(['wallet.start_kyc']);
+    expect(wiredKycTurn.text).toContain('https://verify.didit.me/session/didit_sess_live_01');
+
+    const topupTurn = await runAgentTurn({
+      message: 'recarga $10 claro al +593991234567',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(topupTurn.reactionOutcome).toBe('approval_staged');
+    expect(topupTurn.stagedApprovals[0]?.actionType).toBe('wallet.mobile_topup');
+    expect(topupTurn.stagedApprovals[0]?.amountCents).toBe(1_000);
+    const topupOrders = await store.listServiceOrders(user.id, 'topup');
+    expect(topupOrders).toHaveLength(1);
+    expect(topupOrders[0]?.targetReference).toBe('+593991234567');
+
+    const billTurn = await runAgentTurn({
+      message: 'pay electricity bill CNEL $45 account 99887766',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(billTurn.reactionOutcome).toBe('approval_staged');
+    expect(billTurn.stagedApprovals[0]?.actionType).toBe('wallet.bill_payment');
+    expect(billTurn.stagedApprovals[0]?.amountCents).toBe(4_500);
+    const billOrders = await store.listServiceOrders(user.id, 'bill_pay');
+    expect(billOrders).toHaveLength(1);
+    expect(billOrders[0]?.targetReference).toBe('99887766');
+
+    const paymentReqTurn = await runAgentTurn({
+      message: 'Solicita tu envío de $60 a Carlos',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(paymentReqTurn.reactionOutcome).toBe('approval_staged');
+    expect(paymentReqTurn.stagedApprovals[0]?.actionType).toBe('wallet.payment_request');
+    expect(paymentReqTurn.stagedApprovals[0]?.amountCents).toBe(6_000);
+
+    const settlement = await store.saveRemittanceSettlement({
+      workspaceId: workspace.id,
+      customerId: user.id,
+      quoteId: 'q_ec_test001',
+      beneficiaryId: savedBens[0]!.id,
+      corridor: 'US-EC',
+      sendCurrency: 'USD',
+      receiveCurrency: 'USD',
+      sendAmountCents: 20_000,
+      feeCents: 80,
+      receiveAmountCents: 19_920,
+      idempotencyKey: 'idem_receipt_test_1',
+      status: 'paid',
+      referenceCode: 'FX-REC123456',
+    });
+
+    const receiptTurn = await runAgentTurn({
+      message: `ver comprobante ${settlement.referenceCode}`,
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(receiptTurn.reactionOutcome).toBe('completed');
+    expect(receiptTurn.toolCalls[0]?.args['tool']).toBe('wallet.get_receipt');
+    expect(receiptTurn.text).toContain('FX-REC123456');
+    expect(receiptTurn.text).toContain('Maria Perez');
+
+    const delegationTurn = await runAgentTurn({
+      message: 'stage session delegation for Weekly Topups per tx $25 daily $100',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(delegationTurn.reactionOutcome).toBe('approval_staged');
+    expect(delegationTurn.stagedApprovals[0]?.actionType).toBe('wallet.session_delegation');
+    expect(delegationTurn.stagedApprovals[0]?.payload['maxPerTxCents']).toBe(2_500);
+    expect(delegationTurn.stagedApprovals[0]?.payload['maxDailyCents']).toBe(10_000);
+
+    const listDelegationsTurn = await runAgentTurn({
+      message: 'list my session delegations',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(listDelegationsTurn.reactionOutcome).toBe('completed');
+    expect(listDelegationsTurn.toolCalls[0]?.args['tool']).toBe('wallet.list_session_delegations');
+    expect(listDelegationsTurn.text).toContain('Weekly Topups');
+
+    const savedDelegations = await store.listSessionDelegations(user.id);
+    expect(savedDelegations).toHaveLength(1);
+
+    const revokeTurn = await runAgentTurn({
+      message: `revoke session delegation ${savedDelegations[0]!.id}`,
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(revokeTurn.reactionOutcome).toBe('completed');
+    expect(revokeTurn.toolCalls[0]?.args['tool']).toBe('wallet.revoke_session_delegation');
+    expect(revokeTurn.text).toContain('revoked');
+
+    const referralTurn = await runAgentTurn({
+      message: 'my referral summary',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(referralTurn.reactionOutcome).toBe('completed');
+    expect(referralTurn.toolCalls[0]?.args['tool']).toBe('wallet.get_referral_summary');
+    expect(referralTurn.text).toContain('FLX-');
+
+    const simTurn = await runAgentTurn({
+      message: 'simulate remittance $200 to EC',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(simTurn.reactionOutcome).toBe('completed');
+    expect(simTurn.toolCalls[0]?.args['tool']).toBe('wallet.simulate_remittance');
+    expect(simTurn.text).toContain('US-EC');
+
+    const readOnlyDelegation = await runAgentTurn({
+      message: 'stage session delegation for Weekly Topups per tx $25 daily $100',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      readOnly: true,
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(readOnlyDelegation.stagedApprovals).toHaveLength(0);
   });
 });
