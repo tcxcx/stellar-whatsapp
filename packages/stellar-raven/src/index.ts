@@ -110,7 +110,8 @@ export function createStellarRavenKnowledgeProvider(
 ): StellarRavenKnowledgeProvider {
   const endpoint = config.endpoint?.trim() || STELLAR_RAVEN_MCP_URL;
   const timeoutMs = config.timeoutMs ?? 15_000;
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const nowFn = config.now ?? (() => new Date());
 
   async function postRpc<T>(method: string, params?: Record<string, unknown>): Promise<T> {

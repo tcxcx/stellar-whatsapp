@@ -489,7 +489,8 @@ export interface ArcDexProviderConfig {
 export function createArcDexProvider(config: ArcDexProviderConfig = {}): FxExecutionProvider {
   const defaultChainId: ArcChainId = config.defaultChainId ?? 5042002;
   const nowFn = config.now ?? (() => new Date());
-  const fetchFn = config.fetchImpl ?? globalThis.fetch;
+  const fetchFn =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const dexApiUrl = config.dexApiUrl?.trim().replace(/\/+$/, '');
   const quoteCache = new Map<string, FxQuoteResult>();
 
@@ -918,7 +919,8 @@ interface CachedLiFiQuote {
 export function createLiFiFxProvider(config: LiFiFxProviderConfig = {}): FxExecutionProvider {
   const defaultChainId: ArcChainId = config.defaultChainId ?? 5042002;
   const nowFn = config.now ?? (() => new Date());
-  const fetchFn = config.fetchImpl ?? globalThis.fetch;
+  const fetchFn =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const apiUrl = (config.apiUrl?.trim() || DEFAULT_LIFI_API_URL).replace(/\/+$/, '');
   const integrator = config.integrator?.trim() || DEFAULT_LIFI_INTEGRATOR;
   const defaultFromAddress = config.defaultFromAddress ?? DEFAULT_LIFI_FROM_ADDRESS;

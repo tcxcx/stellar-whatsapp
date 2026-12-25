@@ -28,6 +28,37 @@ function stripTagsAndAssets(html: string): string {
     .trim();
 }
 
+interface FakeDomElement {
+  textContent: string;
+  hidden: boolean;
+  disabled: boolean;
+  handlers: Record<string, () => Promise<void>>;
+  addEventListener: (ev: string, fn: () => Promise<void>) => void;
+}
+
+function makeFakeDomElement(textContent = '', hidden = false): FakeDomElement {
+  return {
+    textContent,
+    hidden,
+    disabled: false,
+    handlers: {},
+    addEventListener(ev, fn) {
+      this.handlers[ev] = fn;
+    },
+  };
+}
+
+function decodeBase64UrlToBuffer(val: string): ArrayBuffer {
+  const normalized = val.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = (4 - (normalized.length % 4)) % 4;
+  const bin = atob(normalized + '='.repeat(pad));
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
+  return arr.buffer;
+}
+
+function FakePublicKeyCredential() {}
+
 function encodeAsn1DerInteger(unsignedBigEndian: Uint8Array): Uint8Array {
   let start = 0;
   while (start < unsignedBigEndian.length - 1 && unsignedBigEndian[start] === 0x00) {
@@ -1825,5 +1856,275 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: payload,
     });
     expect(replayRes.status).toBe(409);
+  });
+
+  test('screens cctp_convert with wallet displayName fallback and category finance, and renders resilient 2-step Face ID retry UX', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const capturedScreeningInputs: ScreenTransactionInput[] = [];
+    const baseDidit = createDiditKycClient({ mock: true });
+    const spyDidit: DiditKycClient = {
+      ...baseDidit,
+      async screenTransaction(input) {
+        capturedScreeningInputs.push(input);
+        return {
+          transactionId: input.transactionId,
+          status: 'APPROVED',
+          score: 3,
+          ruleRuns: [],
+          mock: false,
+          screenedAt: '2026-12-25T20:00:00.000Z',
+        };
+      },
+    };
+
+    const app = createWalletApprovalApp({
+      store,
+      diditClient: spyDidit,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+
+    const onboardRes = await app.request('/v1/onboarding/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_cctp_didit',
+        workspaceId: DEMO_WORKSPACE_ID,
+        whatsappUserId: '593995556677',
+        displayName: 'Tomás Cordero',
+      }),
+    });
+    const onboard = (await onboardRes.json()) as { sessionId: string; token: string };
+    const credId = bytesToBase64Url(new TextEncoder().encode('cred_tomas_cctp'));
+    const completeRes = await app.request(`/v1/onboarding/${onboard.sessionId}/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: onboard.token,
+        passkey: {
+          credentialId: credId,
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+        },
+      }),
+    });
+    expect(completeRes.status).toBe(200);
+    const { wallet } = (await completeRes.json()) as {
+      wallet: { stellarAddress: string; arcAddress: string };
+    };
+
+    const prepStellar = createStellarWalletAdapter({ mode: 'deterministic' });
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_cctp_didit_5',
+      customerId: 'cust_cctp_didit',
+      lane: 'customer_self_custody',
+      actionKind: 'cross_chain_cctp_rebalance',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: wallet.stellarAddress,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+      beneficiaryId: 'ben_self_eur_didit',
+      amountMinor: '50000000',
+      feeMinor: '0',
+      displayCurrency: 'USD',
+      displayAmountCents: 500,
+      displayFeeCents: 0,
+      nonce: 'cctp_didit_nonce_5',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+    const preparedCctp = await prepStellar.prepareCctpBurnSteps({
+      account: {
+        accountId: 'swa_tomas',
+        customerId: 'cust_cctp_didit',
+        lane: 'customer_self_custody',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        address: wallet.stellarAddress,
+        contractVersion: 'oz-stellar-accounts@0.8.0',
+        codeHashOrWasmHash: STELLAR_PINNED_CONTRACTS.accountWasmHashV080,
+        primaryPasskeyId: credId,
+        recoveryGuardianIds: [],
+        deployed: true,
+        createdAt: new Date().toISOString(),
+      },
+      intent,
+      arcRecipientAddress: wallet.arcAddress,
+    });
+    const simulation = await prepStellar.simulateTransaction({ prepared: preparedCctp });
+
+    const stageRes = await app.request('/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_cctp_didit',
+        workspaceId: DEMO_WORKSPACE_ID,
+        sessionKind: 'cctp_convert',
+        recipientDisplayName: 'tu saldo en euros',
+        bankDisplayName: 'Cuenta multimoneda Pasillo',
+        destinationCity: 'Zona Euro',
+        prepared: {
+          intent: preparedCctp.intent,
+          intentHash: preparedCctp.intentHash,
+          unsignedPayload: preparedCctp.unsignedPayload,
+          payloadEncoding: preparedCctp.payloadEncoding,
+          sponsorMode: preparedCctp.sponsorMode,
+        },
+        simulation,
+        steps: preparedCctp.steps,
+        conversionMetadata: {
+          fromAsset: 'USDC',
+          toAsset: 'EURC',
+          fromAmount: '5.00',
+          arcWalletAddress: wallet.arcAddress,
+          chainId: 5042002,
+        },
+      }),
+    });
+    expect(stageRes.status).toBe(201);
+    const staged = (await stageRes.json()) as { intentId: string; token: string };
+
+    const htmlRes = await app.request(
+      `/approve/${staged.intentId}?token=${encodeURIComponent(staged.token)}`
+    );
+    expect(htmlRes.status).toBe(200);
+    const html = await htmlRes.text();
+    expect(html).toContain('cachedStepProofs');
+    expect(html).toContain('Toca de nuevo para confirmar el paso ');
+    expect(html).toContain('Confirmar paso ');
+    expect(html).toContain('Confirmando con Face ID...');
+    expect(html).toContain('Ejecutando cambio en Stellar y Arc (puede tardar 15-30 segundos)...');
+    expect(html).toContain('DIDIT_TRANSACTION_DECLINED');
+    expect(html).toContain('DIDIT_SCREENING_UNAVAILABLE');
+    expect(html).not.toContain('USDC');
+    expect(() => assertFiatCustomerCopy(stripTagsAndAssets(html))).not.toThrow();
+
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeDefined();
+
+    const elements: Record<string, FakeDomElement> = {
+      'approve-btn': makeFakeDomElement('Confirmar con huella o Face ID'),
+      'cancel-btn': makeFakeDomElement('Cancelar operación'),
+      'status-box': makeFakeDomElement('', true),
+      'error-box': makeFakeDomElement('', true),
+      'receipt-box': makeFakeDomElement('', true),
+      'receipt-summary': makeFakeDomElement(''),
+      'cancelled-box': makeFakeDomElement('', true),
+    };
+
+    const prepareRes = await app.request(
+      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
+    );
+    expect(prepareRes.status).toBe(200);
+    const prepPayload = (await prepareRes.json()) as {
+      steps: Array<{ stepIndex: number; kind: string; challengeBase64Url: string }>;
+    };
+
+    const rawStep0 = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: prepPayload.steps[0]!.challengeBase64Url,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+      format: 'der',
+    });
+    const rawStep1 = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: prepPayload.steps[1]!.challengeBase64Url,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 2,
+      format: 'der',
+    });
+
+    const credIdBuf = decodeBase64UrlToBuffer(credId);
+    let credGetCalls = 0;
+    const fakeNavigator = {
+      credentials: {
+        async get() {
+          credGetCalls += 1;
+          if (credGetCalls === 1) {
+            return {
+              rawId: credIdBuf,
+              response: {
+                clientDataJSON: decodeBase64UrlToBuffer(rawStep0.clientDataJSONBase64Url),
+                authenticatorData: decodeBase64UrlToBuffer(rawStep0.authenticatorDataBase64Url),
+                signature: decodeBase64UrlToBuffer(rawStep0.signatureBase64Url),
+              },
+            };
+          }
+          if (credGetCalls === 2) {
+            const err = new Error('The operation is not allowed.');
+            err.name = 'NotAllowedError';
+            throw err;
+          }
+          return {
+            rawId: credIdBuf,
+            response: {
+              clientDataJSON: decodeBase64UrlToBuffer(rawStep1.clientDataJSONBase64Url),
+              authenticatorData: decodeBase64UrlToBuffer(rawStep1.authenticatorDataBase64Url),
+              signature: decodeBase64UrlToBuffer(rawStep1.signatureBase64Url),
+            },
+          };
+        },
+      },
+    };
+    const fakeWindow = {
+      PublicKeyCredential: FakePublicKeyCredential,
+      location: { search: `?token=${encodeURIComponent(staged.token)}` },
+    };
+    const fakeDocument = {
+      getElementById(id: string) {
+        return elements[id];
+      },
+    };
+    const scriptRunner = new Function(
+      'window',
+      'document',
+      'navigator',
+      'fetch',
+      scriptMatch?.[1] ?? ''
+    );
+    scriptRunner(fakeWindow, fakeDocument, fakeNavigator, (input: string, init?: RequestInit) =>
+      app.request(input, init)
+    );
+
+    const onClick = elements['approve-btn']!.handlers['click']!;
+    await onClick();
+    expect(credGetCalls).toBe(2);
+    expect(elements['status-box']!.hidden).toBe(false);
+    expect(elements['status-box']!.textContent).toBe(
+      'Paso 1 de 2 confirmado. Toca de nuevo para confirmar el paso 2 de 2 con Face ID.'
+    );
+    expect(elements['approve-btn']!.textContent).toBe('Confirmar paso 2 de 2 con Face ID');
+    expect(elements['approve-btn']!.disabled).toBe(false);
+    expect(elements['error-box']!.hidden).toBe(true);
+
+    await onClick();
+    expect(credGetCalls).toBe(3);
+    expect(elements['receipt-box']!.hidden).toBe(false);
+    expect(elements['error-box']!.hidden).toBe(true);
+    expect(elements['status-box']!.hidden).toBe(true);
+
+    expect(capturedScreeningInputs).toHaveLength(1);
+    expect(capturedScreeningInputs[0]).toMatchObject({
+      transactionId: 'wint_cctp_didit_5',
+      customerId: 'cust_cctp_didit',
+      category: 'finance',
+      subjectFullName: 'Tomás Cordero',
+      amount: 5,
+      currency: 'USD',
+    });
   });
 });

@@ -211,7 +211,7 @@ describe('@stellar-whatsapp/didit', () => {
     expect(requests[0]?.headers.get('x-api-key')).toBe('test_api_key_value');
     expect(requests[0]?.body).toEqual({
       transaction_id: 'tx_live_42',
-      transaction_category: 'crypto',
+      transaction_category: 'finance',
       transaction_details: {
         direction: 'outbound',
         amount: 1200,
@@ -274,6 +274,106 @@ describe('@stellar-whatsapp/didit', () => {
         counterpartyName: 'Receiver',
       })
     ).rejects.toThrow('DIDIT_API_KEY');
+  });
+
+  test('defaults transaction_category to finance and populates subject.full_name fallback when omitted', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const client = createDiditKycClient({
+      apiKey: 'live_key_fallback',
+      mock: false,
+      fetchImpl: async (_input, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            txn_id: 'tx_fallback',
+            status: 'APPROVED',
+            score: 0,
+            rule_runs: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      },
+    });
+
+    await client.screenTransaction({
+      transactionId: 'tx_fallback_1',
+      customerId: 'cust_no_name',
+      direction: 'outbound',
+      amount: 5,
+      currency: 'USD',
+      counterpartyName: 'tu saldo en euros',
+      counterpartyWalletAddress: 'CTOKENMESSENGER',
+      chain: 'stellar-testnet',
+    });
+
+    await client.screenTransaction({
+      transactionId: 'tx_fallback_2',
+      customerId: '   ',
+      subjectFullName: '   ',
+      category: 'crypto',
+      direction: 'outbound',
+      amount: 5,
+      currency: 'USD',
+      counterpartyName: 'tu saldo en euros',
+    });
+
+    expect(capturedBodies).toHaveLength(2);
+    expect(capturedBodies[0]).toMatchObject({
+      transaction_id: 'tx_fallback_1',
+      transaction_category: 'finance',
+      subject: {
+        entity_type: 'individual',
+        vendor_data: 'pasillo:cust_no_name',
+        full_name: 'cust_no_name',
+      },
+    });
+    expect(capturedBodies[1]).toMatchObject({
+      transaction_id: 'tx_fallback_2',
+      transaction_category: 'finance',
+      subject: {
+        entity_type: 'individual',
+        full_name: 'Pasillo Customer',
+      },
+    });
+  });
+
+  test('invokes globalThis.fetch with globalThis receiver when fetchImpl is omitted', async () => {
+    const originalFetch = globalThis.fetch;
+    let calledWithGlobalThis = false;
+    globalThis.fetch = Object.assign(
+      async function (this: unknown) {
+        if (this !== globalThis) {
+          throw new TypeError('Illegal invocation');
+        }
+        calledWithGlobalThis = true;
+        return new Response(
+          JSON.stringify({
+            txn_id: 'tx_bound_fetch',
+            status: 'APPROVED',
+            score: 0,
+            rule_runs: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      },
+      { preconnect: originalFetch.preconnect }
+    );
+
+    try {
+      const client = createDiditKycClient({ apiKey: 'live_key_bound', mock: false });
+      const res = await client.screenTransaction({
+        transactionId: 'tx_bound_fetch',
+        customerId: 'cust_bound',
+        direction: 'outbound',
+        amount: 5,
+        currency: 'USD',
+        counterpartyName: 'Receiver',
+      });
+      expect(res.status).toBe('APPROVED');
+      expect(calledWithGlobalThis).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test('fetches session decision, discovers workflows, and idempotently ensures webhook destinations', async () => {

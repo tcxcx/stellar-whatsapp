@@ -141,7 +141,8 @@ export function createHarnessClient(config: HarnessClientConfig): HarnessClient 
     throw new ScopeFenceError('actorId must be non-empty', config.scope, config.scope);
   }
 
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const timeoutMs = config.timeoutMs ?? 15_000;
 
   function assertScopeFence(input: {

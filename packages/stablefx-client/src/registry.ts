@@ -746,7 +746,8 @@ export async function discoverFxRegistry(
   let mergedDiscovered = false;
 
   if (input.upstreamPairsUrl) {
-    const fetchFn = input.fetchImpl ?? globalThis.fetch;
+    const fetchFn =
+      input.fetchImpl ?? (((reqInput, init) => globalThis.fetch(reqInput, init)) as typeof fetch);
     try {
       const response = await fetchFn(input.upstreamPairsUrl, {
         method: 'GET',

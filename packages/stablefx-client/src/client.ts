@@ -160,7 +160,7 @@ export function createStableFxClient(config: StableFxClientConfig = {}): StableF
   const fetchFn: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response> =
     config.serviceBinding
       ? (input, init) => config.serviceBinding!.fetch(input, init)
-      : (input, init) => (config.fetchImpl ?? globalThis.fetch)(input, init);
+      : (config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch));
 
   async function requestJson<T>(path: string, body: Record<string, unknown>): Promise<T> {
     const serialized = JSON.stringify(body);

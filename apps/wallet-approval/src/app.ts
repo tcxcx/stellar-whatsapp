@@ -579,6 +579,7 @@ function renderOnboardingPageHtml(input: {
     .cta { width:100%; padding:14px; border:0; border-radius:12px; background:#0B5D3B; color:#fff; font-size:16px; font-weight:600; cursor:pointer; }
     .cta:disabled { opacity:0.55; cursor:not-allowed; }
     .sub { font-size:12px; color:#666; margin-top:12px; line-height:1.45; }
+    .status { color:#0B5D3B; background:#F0FAF4; border:1px solid #C6EBD5; border-radius:10px; padding:10px 12px; font-size:13px; margin-top:12px; }
     .error { color:#9B1C1C; background:#FEF2F2; border:1px solid #FECACA; border-radius:10px; padding:10px 12px; font-size:13px; margin-top:12px; }
     .receipt { margin-top:16px; background:#E7F6EE; border:1px solid #B7E4CC; border-radius:12px; padding:14px; color:#0B5D3B; }
   </style>
@@ -766,6 +767,7 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
     .cta:disabled, .secondary:disabled { opacity:0.55; cursor:not-allowed; }
     .secondary { width:100%; padding:12px; border:1px solid #D4D4CE; border-radius:12px; background:#fff; color:#333; font-size:15px; font-weight:600; cursor:pointer; }
     .sub { font-size:12px; color:#666; margin-top:12px; line-height:1.45; }
+    .status { color:#0B5D3B; background:#F0FAF4; border:1px solid #C6EBD5; border-radius:10px; padding:10px 12px; font-size:13px; margin-top:12px; }
     .error { color:#9B1C1C; background:#FEF2F2; border:1px solid #FECACA; border-radius:10px; padding:10px 12px; font-size:13px; margin-top:12px; }
     .receipt { margin-top:16px; background:#E7F6EE; border:1px solid #B7E4CC; border-radius:12px; padding:14px; color:#0B5D3B; }
     .cancelled { margin-top:16px; background:#F5F5F2; border:1px solid #D4D4CE; border-radius:12px; padding:14px; color:#333; }
@@ -784,6 +786,7 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
       <button id="approve-btn" class="cta" type="button">Confirmar con huella o Face ID</button>
       <button id="cancel-btn" class="secondary" type="button">${cancelLabel}</button>
     </div>
+    <p id="status-box" class="status" hidden aria-live="polite"></p>
     <p id="error-box" class="error" hidden role="alert"></p>
     <section id="receipt-box" class="receipt" hidden aria-live="polite">
       <h2>${receiptTitle}</h2>
@@ -800,10 +803,15 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
       const intentId = ${intentIdJson};
       const approveBtn = document.getElementById('approve-btn');
       const cancelBtn = document.getElementById('cancel-btn');
+      const statusBox = document.getElementById('status-box');
       const errorBox = document.getElementById('error-box');
       const receiptBox = document.getElementById('receipt-box');
       const receiptSummary = document.getElementById('receipt-summary');
       const cancelledBox = document.getElementById('cancelled-box');
+      const defaultApproveLabel = approveBtn.textContent || 'Confirmar con huella o Face ID';
+      let cachedPrepared = null;
+      let cachedAllowCredentials = null;
+      let cachedStepProofs = [];
 
       function base64UrlToUint8Array(value) {
         const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
@@ -834,6 +842,11 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
         cancelBtn.disabled = busy;
       }
 
+      function setStatus(message) {
+        statusBox.textContent = message || '';
+        statusBox.hidden = !message;
+      }
+
       function showError(message) {
         errorBox.textContent = message;
         errorBox.hidden = false;
@@ -842,6 +855,29 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
       function clearError() {
         errorBox.textContent = '';
         errorBox.hidden = true;
+      }
+
+      function formatAuthorizeError(status, authData) {
+        const code = authData && typeof authData.code === 'string' ? authData.code : '';
+        if (code === 'DIDIT_TRANSACTION_DECLINED') {
+          return 'Esta operación fue rechazada por los controles de seguridad y cumplimiento.';
+        }
+        if (code === 'DIDIT_SCREENING_UNAVAILABLE') {
+          return 'El servicio de verificación de cumplimiento no está disponible temporalmente. Intenta de nuevo en unos segundos.';
+        }
+        if (status === 409) {
+          return 'Este enlace ya fue usado o expiró. Solicita uno nuevo en WhatsApp.';
+        }
+        if (status === 401) {
+          return 'No pudimos verificar tu firma biométrica. Intenta confirmar con Face ID de nuevo.';
+        }
+        if (status === 403) {
+          return 'Esta operación no pudo autorizarse por políticas de seguridad de tu cuenta.';
+        }
+        if (status === 404) {
+          return 'No encontramos esta operación. Solicita un nuevo enlace en WhatsApp.';
+        }
+        return 'No pudimos confirmar la operación. Intenta de nuevo.';
       }
 
       function getToken() {
@@ -894,75 +930,133 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
         }
         setBusy(true);
         try {
-          const prepared = await loadPrepared(token);
-          const challenge = base64UrlToUint8Array(prepared.webAuthnChallenge);
-          let allowCredentials = Array.isArray(prepared.allowCredentials)
-            ? prepared.allowCredentials.map(function (cred) {
-                return { id: base64UrlToUint8Array(cred.id), type: 'public-key' };
-              })
-            : [];
+          let prepared = cachedPrepared;
+          let allowCredentials = cachedAllowCredentials;
+          if (!prepared) {
+            setStatus('Preparando operación...');
+            prepared = await loadPrepared(token);
+            allowCredentials = Array.isArray(prepared.allowCredentials)
+              ? prepared.allowCredentials.map(function (cred) {
+                  return { id: base64UrlToUint8Array(cred.id), type: 'public-key' };
+                })
+              : [];
 
-          if (!prepared.hasRegisteredPasskey || allowCredentials.length === 0) {
-            const created = await navigator.credentials.create({
-              publicKey: {
-                challenge: challenge,
-                rp: { id: prepared.rpId, name: 'Pasillo' },
-                user: {
-                  id: new TextEncoder().encode(prepared.customerId),
-                  name: prepared.customerId,
-                  displayName: 'Cliente Pasillo',
+            if (!prepared.hasRegisteredPasskey || allowCredentials.length === 0) {
+              setStatus('Activando acceso biométrico...');
+              const challenge = base64UrlToUint8Array(prepared.webAuthnChallenge);
+              const created = await navigator.credentials.create({
+                publicKey: {
+                  challenge: challenge,
+                  rp: { id: prepared.rpId, name: 'Pasillo' },
+                  user: {
+                    id: new TextEncoder().encode(prepared.customerId),
+                    name: prepared.customerId,
+                    displayName: 'Cliente Pasillo',
+                  },
+                  pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+                  authenticatorSelection: {
+                    residentKey: 'required',
+                    requireResidentKey: true,
+                    userVerification: 'required',
+                  },
+                  timeout: 60000,
                 },
-                pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
-                authenticatorSelection: {
-                  residentKey: 'required',
-                  requireResidentKey: true,
-                  userVerification: 'required',
-                },
-                timeout: 60000,
-              },
-            });
-            if (!created || !created.response || typeof created.response.getPublicKey !== 'function') {
-              throw new Error('No pudimos activar tu acceso biométrico.');
+              });
+              if (!created || !created.response || typeof created.response.getPublicKey !== 'function') {
+                throw new Error('No pudimos activar tu acceso biométrico.');
+              }
+              const spkiBuffer = created.response.getPublicKey();
+              if (!spkiBuffer) {
+                throw new Error('Tu navegador no devolvió la llave de acceso.');
+              }
+              const newCredentialId = uint8ArrayToBase64Url(new Uint8Array(created.rawId));
+              const regRes = await fetch('/v1/accounts/register', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  customerId: prepared.customerId,
+                  family: prepared.family,
+                  network: prepared.network,
+                  passkey: {
+                    credentialId: newCredentialId,
+                    publicKeySpkiBase64Url: uint8ArrayToBase64Url(new Uint8Array(spkiBuffer)),
+                    rpId: prepared.rpId,
+                    counter: 0,
+                  },
+                }),
+              });
+              if (!regRes.ok) {
+                throw new Error('No pudimos registrar tu huella o Face ID.');
+              }
+              allowCredentials = [{ id: new Uint8Array(created.rawId), type: 'public-key' }];
+              prepared.hasRegisteredPasskey = true;
             }
-            const spkiBuffer = created.response.getPublicKey();
-            if (!spkiBuffer) {
-              throw new Error('Tu navegador no devolvió la llave de acceso.');
-            }
-            const newCredentialId = uint8ArrayToBase64Url(new Uint8Array(created.rawId));
-            const regRes = await fetch('/v1/accounts/register', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                customerId: prepared.customerId,
-                family: prepared.family,
-                network: prepared.network,
-                passkey: {
-                  credentialId: newCredentialId,
-                  publicKeySpkiBase64Url: uint8ArrayToBase64Url(new Uint8Array(spkiBuffer)),
-                  rpId: prepared.rpId,
-                  counter: 0,
-                },
-              }),
-            });
-            if (!regRes.ok) {
-              throw new Error('No pudimos registrar tu huella o Face ID.');
-            }
-            allowCredentials = [{ id: new Uint8Array(created.rawId), type: 'public-key' }];
+            cachedPrepared = prepared;
+            cachedAllowCredentials = allowCredentials;
           }
 
           let passkeyProof;
           let stepProofs;
           if (Array.isArray(prepared.steps) && prepared.steps.length > 0) {
-            stepProofs = [];
-            for (let i = 0; i < prepared.steps.length; i += 1) {
+            const totalSteps = prepared.steps.length;
+            for (let i = cachedStepProofs.length; i < totalSteps; i += 1) {
               const step = prepared.steps[i];
-              const proof = await signChallenge(step.challengeBase64Url, prepared.rpId, allowCredentials);
-              stepProofs.push(proof);
+              setStatus(
+                totalSteps > 1
+                  ? 'Confirmando paso ' + (i + 1) + ' de ' + totalSteps + ' con Face ID...'
+                  : 'Confirmando con Face ID...'
+              );
+              try {
+                const proof = await signChallenge(
+                  step.challengeBase64Url,
+                  prepared.rpId,
+                  allowCredentials
+                );
+                cachedStepProofs.push(proof);
+              } catch (stepErr) {
+                if (cachedStepProofs.length > 0 && cachedStepProofs.length < totalSteps) {
+                  const completed = cachedStepProofs.length;
+                  const nextStep = completed + 1;
+                  setStatus(
+                    'Paso ' +
+                      completed +
+                      ' de ' +
+                      totalSteps +
+                      ' confirmado. Toca de nuevo para confirmar el paso ' +
+                      nextStep +
+                      ' de ' +
+                      totalSteps +
+                      ' con Face ID.'
+                  );
+                  approveBtn.textContent =
+                    'Confirmar paso ' + nextStep + ' de ' + totalSteps + ' con Face ID';
+                  setBusy(false);
+                  return;
+                }
+                if (stepErr && stepErr.name === 'NotAllowedError') {
+                  throw new Error(
+                    'No se completó la verificación con Face ID. Toca el botón para intentar de nuevo.'
+                  );
+                }
+                throw stepErr;
+              }
             }
+            stepProofs = cachedStepProofs.slice();
             passkeyProof = stepProofs[0];
           } else {
-            passkeyProof = await signChallenge(prepared.webAuthnChallenge, prepared.rpId, allowCredentials);
+            setStatus('Confirmando con Face ID...');
+            passkeyProof = await signChallenge(
+              prepared.webAuthnChallenge,
+              prepared.rpId,
+              allowCredentials
+            );
           }
+
+          setStatus(
+            prepared.sessionKind === 'cctp_convert'
+              ? 'Ejecutando cambio en Stellar y Arc (puede tardar 15-30 segundos)...'
+              : 'Confirmando envío...'
+          );
 
           const payload = {
             token: token,
@@ -984,9 +1078,17 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
           );
           const authData = await authRes.json().catch(function () { return null; });
           if (!authRes.ok || !authData || !authData.ok) {
-            throw new Error('No pudimos confirmar la operación. Intenta de nuevo.');
+            if (authRes.status === 401 || authRes.status === 409) {
+              cachedStepProofs = [];
+              cachedPrepared = null;
+              cachedAllowCredentials = null;
+              approveBtn.textContent = defaultApproveLabel;
+            }
+            throw new Error(formatAuthorizeError(authRes.status, authData));
           }
 
+          cachedStepProofs = [];
+          setStatus('');
           const view = prepared.customerView;
           if (prepared.sessionKind === 'cctp_convert') {
             const sentLabel = formatFiatAmount(view.sendAmountCents, view.currency);
@@ -1012,6 +1114,7 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
           receiptBox.hidden = false;
           setBusy(true);
         } catch (err) {
+          setStatus('');
           showError(err instanceof Error ? err.message : 'No pudimos completar la confirmación.');
           setBusy(false);
         }
@@ -1019,6 +1122,7 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
 
       cancelBtn.addEventListener('click', async function () {
         clearError();
+        setStatus('');
         const token = getToken();
         if (!token) {
           showError('Falta el código de seguridad del enlace.');
@@ -1026,7 +1130,7 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
         }
         setBusy(true);
         try {
-          const prepared = await loadPrepared(token);
+          const prepared = cachedPrepared || (await loadPrepared(token));
           const rejectRes = await fetch(
             '/v1/approvals/' + encodeURIComponent(intentId) + '/authorize',
             {
@@ -1041,8 +1145,13 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
           );
           const rejectData = await rejectRes.json().catch(function () { return null; });
           if (!rejectRes.ok || !rejectData || !rejectData.ok) {
-            throw new Error('No pudimos cancelar la operación.');
+            throw new Error(
+              rejectRes.status === 409
+                ? 'Este enlace ya fue usado o expiró.'
+                : 'No pudimos cancelar la operación.'
+            );
           }
+          cachedStepProofs = [];
           cancelledBox.hidden = false;
           setBusy(true);
         } catch (err) {
@@ -1431,9 +1540,9 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       headers,
       body: rawBody,
     });
-    const response = fxFetcher
-      ? await fxFetcher.fetch(request)
-      : await (options.fetchImpl ?? globalThis.fetch)(request);
+    const fetchImpl =
+      options.fetchImpl ?? (((reqInput, init) => globalThis.fetch(reqInput, init)) as typeof fetch);
+    const response = fxFetcher ? await fxFetcher.fetch(request) : await fetchImpl(request);
     const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     return { ok: response.ok, status: response.status, data };
   }
@@ -2061,10 +2170,13 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return c.json({ ok: false, code: policyCheck.code, error: policyCheck.reason }, 403);
     }
 
+    const wallet = await store.getCustomerWallet(record.customerId);
     let complianceScreening: DiditTransactionScreeningResult | undefined;
     if (isTransactionMonitoringEnabled(c.env)) {
       const compliance = await store.getCustomerCompliance(record.customerId);
       const didit = resolveDiditClient(c.env);
+      const subjectFullName =
+        compliance?.fullName?.trim() || wallet?.displayName?.trim() || record.customerId;
       let screening: DiditTransactionScreeningResult;
       try {
         screening = await didit.screenTransaction({
@@ -2073,13 +2185,18 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
           direction: 'outbound',
           amount: Number((prepared.intent.displayAmountCents / 100).toFixed(2)),
           currency: prepared.intent.displayCurrency,
-          category: record.sessionKind === 'cctp_convert' ? 'crypto' : 'finance',
-          ...(compliance?.fullName ? { subjectFullName: compliance.fullName } : {}),
+          category: 'finance',
+          subjectFullName,
           counterpartyName: record.recipientDisplayName,
           counterpartyWalletAddress: prepared.intent.recipientAddress,
           chain: prepared.intent.network,
         });
-      } catch {
+      } catch (err) {
+        console.error(
+          '[wallet-approval.didit_screening_error]',
+          intentId,
+          err instanceof Error ? err.message : String(err)
+        );
         return c.json(
           {
             ok: false,
@@ -2132,7 +2249,6 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     const expectedOrigin = resolveOrigin(c.env);
     const expectedRpId = resolveRpId(c.env);
     const stellarAdapter = resolveStellarAdapter(c.env);
-    const wallet = await store.getCustomerWallet(record.customerId);
     const hydratedPasskey = await hydrateCustomerPasskey({
       wallet,
       stellarAdapter,
@@ -2213,10 +2329,17 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         submittedSteps = outcome.submittedSteps;
         latestCounter = outcome.latestCounter;
       } catch (err) {
+        const message = err instanceof Error ? err.message : 'Passkey step authorization failed';
+        console.error(
+          '[wallet-approval.authorize]',
+          'submitSorobanSteps_failed',
+          intentId,
+          message
+        );
         return c.json(
           {
             ok: false,
-            error: err instanceof Error ? err.message : 'Passkey step authorization failed',
+            error: message,
           },
           401
         );
@@ -2253,82 +2376,110 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
           conversionMetadata?.chainId ??
           (prepared.intent.network === 'stellar-mainnet' ? 5042 : 5042002);
 
-        const createRes = await callFxServiceJson({
-          env: c.env,
-          path: '/v1/fx/conversions',
-          body: {
-            direction: 'stellar_to_arc_fx',
-            fromAsset,
-            toAsset,
-            fromAmount,
-            idempotencyKey: `conv_${intentId}`,
-            stellarWalletAddress: prepared.intent.walletAddress,
-            arcWalletAddress,
-            chainId,
-            authorizationRef: intentId,
-            sourceBurnTxHash: burnStep.txHash,
-          },
-        });
-
-        const createdConv =
-          createRes.ok && isRecord(createRes.data?.['conversion'])
-            ? createRes.data['conversion']
-            : null;
-        const conversionId =
-          createdConv && typeof createdConv['conversionId'] === 'string'
-            ? createdConv['conversionId']
-            : undefined;
-
-        if (conversionId) {
-          const advanceRes = await callFxServiceJson({
+        try {
+          const createRes = await callFxServiceJson({
             env: c.env,
-            path: `/v1/fx/conversions/${encodeURIComponent(conversionId)}/advance`,
-            body: { action: 'run_to_completion' },
+            path: '/v1/fx/conversions',
+            body: {
+              direction: 'stellar_to_arc_fx',
+              fromAsset,
+              toAsset,
+              fromAmount,
+              idempotencyKey: `conv_${intentId}`,
+              stellarWalletAddress: prepared.intent.walletAddress,
+              arcWalletAddress,
+              chainId,
+              authorizationRef: intentId,
+              sourceBurnTxHash: burnStep.txHash,
+            },
           });
-          const advancedConv = isRecord(advanceRes.data?.['conversion'])
-            ? advanceRes.data['conversion']
-            : createdConv;
-          fxConversion = advancedConv ?? undefined;
 
-          if (advanceRes.ok && advancedConv) {
-            const receivedAmount =
-              typeof advancedConv['actualReceivedAmount'] === 'string'
-                ? advancedConv['actualReceivedAmount']
-                : isRecord(advancedConv['quote']) &&
-                    typeof advancedConv['quote']['toAmount'] === 'string'
-                  ? advancedConv['quote']['toAmount']
-                  : undefined;
-            const resolvedToAsset =
-              typeof advancedConv['toAsset'] === 'string' ? advancedConv['toAsset'] : toAsset;
-            const arcNetwork: MulticurrencyWalletNetwork =
-              advancedConv['arcNetwork'] === 'arc-mainnet' ? 'arc-mainnet' : 'arc-testnet';
-
-            if (receivedAmount) {
-              const latestWallet = await store.getCustomerWallet(record.customerId);
-              const { holdings, addedHolding } = mergeNonSyntheticArcHolding({
-                existingHoldings: latestWallet?.holdings ?? [],
-                tokenSymbol: resolvedToAsset,
-                network: arcNetwork,
-                receivedAmount,
-                usdEquivalentCents: Math.max(
-                  0,
-                  prepared.intent.displayAmountCents - prepared.intent.displayFeeCents
-                ),
-              });
-              if (latestWallet) {
-                await store.updateCustomerWalletHoldings(record.customerId, holdings);
-              }
-              const symbolPrefix =
-                addedHolding.currencyCode === 'EUR'
-                  ? '€'
-                  : addedHolding.currencyCode === 'GBP'
-                    ? '£'
-                    : '$';
-              convertedHoldingSummary = `${symbolPrefix}${addedHolding.displayAmount} ${addedHolding.currencyCode}`;
-            }
+          if (!createRes.ok) {
+            console.error(
+              '[wallet-approval.authorize]',
+              'fx_create_failed',
+              intentId,
+              createRes.status,
+              typeof createRes.data?.['error'] === 'string' ? createRes.data['error'] : 'unknown'
+            );
           }
-        } else if (createRes.data) {
-          fxConversion = createRes.data;
+
+          const createdConv =
+            createRes.ok && isRecord(createRes.data?.['conversion'])
+              ? createRes.data['conversion']
+              : null;
+          const conversionId =
+            createdConv && typeof createdConv['conversionId'] === 'string'
+              ? createdConv['conversionId']
+              : undefined;
+
+          if (conversionId) {
+            const advanceRes = await callFxServiceJson({
+              env: c.env,
+              path: `/v1/fx/conversions/${encodeURIComponent(conversionId)}/advance`,
+              body: { action: 'run_to_completion' },
+            });
+            if (!advanceRes.ok) {
+              console.error(
+                '[wallet-approval.authorize]',
+                'fx_advance_failed',
+                intentId,
+                conversionId,
+                advanceRes.status,
+                typeof advanceRes.data?.['error'] === 'string'
+                  ? advanceRes.data['error']
+                  : 'unknown'
+              );
+            }
+            const advancedConv = isRecord(advanceRes.data?.['conversion'])
+              ? advanceRes.data['conversion']
+              : createdConv;
+            fxConversion = advancedConv ?? undefined;
+
+            if (advanceRes.ok && advancedConv) {
+              const receivedAmount =
+                typeof advancedConv['actualReceivedAmount'] === 'string'
+                  ? advancedConv['actualReceivedAmount']
+                  : isRecord(advancedConv['quote']) &&
+                      typeof advancedConv['quote']['toAmount'] === 'string'
+                    ? advancedConv['quote']['toAmount']
+                    : undefined;
+              const resolvedToAsset =
+                typeof advancedConv['toAsset'] === 'string' ? advancedConv['toAsset'] : toAsset;
+              const arcNetwork: MulticurrencyWalletNetwork =
+                advancedConv['arcNetwork'] === 'arc-mainnet' ? 'arc-mainnet' : 'arc-testnet';
+
+              if (receivedAmount) {
+                const latestWallet = await store.getCustomerWallet(record.customerId);
+                const { holdings, addedHolding } = mergeNonSyntheticArcHolding({
+                  existingHoldings: latestWallet?.holdings ?? [],
+                  tokenSymbol: resolvedToAsset,
+                  network: arcNetwork,
+                  receivedAmount,
+                  usdEquivalentCents: Math.max(
+                    0,
+                    prepared.intent.displayAmountCents - prepared.intent.displayFeeCents
+                  ),
+                });
+                if (latestWallet) {
+                  await store.updateCustomerWalletHoldings(record.customerId, holdings);
+                }
+                const symbolPrefix =
+                  addedHolding.currencyCode === 'EUR'
+                    ? '€'
+                    : addedHolding.currencyCode === 'GBP'
+                      ? '£'
+                      : '$';
+                convertedHoldingSummary = `${symbolPrefix}${addedHolding.displayAmount} ${addedHolding.currencyCode}`;
+              }
+            }
+          } else if (createRes.data) {
+            fxConversion = createRes.data;
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          console.error('[wallet-approval.authorize]', 'fx_service_error', intentId, message);
+          fxConversion = { ok: false, error: message };
         }
       }
     } else {
@@ -2348,10 +2499,12 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
           },
         });
       } catch (err) {
+        const message = err instanceof Error ? err.message : 'Passkey authorization failed';
+        console.error('[wallet-approval.authorize]', 'submitTransaction_failed', intentId, message);
         return c.json(
           {
             ok: false,
-            error: err instanceof Error ? err.message : 'Passkey authorization failed',
+            error: message,
           },
           401
         );

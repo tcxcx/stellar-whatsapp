@@ -814,7 +814,8 @@ export interface DiditKycClient {
 }
 
 export function createDiditKycClient(config: DiditClientConfig): DiditKycClient {
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const mockDestinations: DiditWebhookDestination[] = [];
 
   function requireApiKey(operation: string): string {
@@ -974,9 +975,10 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
       }
 
       const apiKey = requireApiKey('screenTransaction');
-      const category =
-        input.category ??
-        (input.chain || input.txHash || input.counterpartyWalletAddress ? 'crypto' : 'finance');
+      const category: 'finance' =
+        input.category === 'crypto' || !input.category ? 'finance' : input.category;
+      const subjectFullName =
+        input.subjectFullName?.trim() || input.customerId.trim() || 'Pasillo Customer';
 
       const response = await fetchImpl(DIDIT_TRANSACTIONS_URL, {
         method: 'POST',
@@ -997,7 +999,7 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
           subject: {
             entity_type: 'individual',
             vendor_data: diditVendorDataForCustomer(input.customerId),
-            ...(input.subjectFullName ? { full_name: input.subjectFullName } : {}),
+            full_name: subjectFullName,
           },
           counterparty: {
             entity_type: input.counterpartyType ?? 'individual',

@@ -434,7 +434,8 @@ export function createLiveCctpBridgeAdapter(
   if (!baseUrl) {
     throw new Error('irisApiBaseUrl is required for createLiveCctpBridgeAdapter.');
   }
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const pollMaxAttempts = config.pollMaxAttempts ?? 30;
   const pollIntervalMs = config.pollIntervalMs ?? 2_000;
   const nowFn = config.now ?? (() => new Date());

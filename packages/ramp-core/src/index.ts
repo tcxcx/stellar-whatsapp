@@ -179,7 +179,8 @@ export interface CircleMintProvider {
 }
 
 export function createCircleMintProvider(config: CircleMintProviderConfig): CircleMintProvider {
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const isMock = config.mock === true;
 
   async function circleFetch<T>(path: string, init?: RequestInit): Promise<T> {
@@ -348,7 +349,8 @@ export function createEcuadorBankAdapter(config: {
 }): EcuadorBankAdapter {
   const bankName = config.bankId === 'produbanco' ? 'Produbanco' : 'Banco Pichincha';
   const prefix = config.bankId === 'produbanco' ? 'PB' : 'BP';
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
 
   return {
     bankId: config.bankId,
