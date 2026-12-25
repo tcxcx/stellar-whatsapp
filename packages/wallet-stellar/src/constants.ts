@@ -40,7 +40,7 @@ export const STELLAR_PINNED_CONTRACTS = {
   mainnet: {
     networkPassphrase: 'Public Global Stellar Network ; September 2015',
     horizonUrl: 'https://horizon.stellar.org',
-    sorobanRpcUrl: 'https://soroban-mainnet.stellar.org',
+    sorobanRpcUrl: 'https://mainnet.sorobanrpc.com',
     explorerTxBaseUrl: 'https://stellar.expert/explorer/public/tx/',
     webAuthnVerifier: 'CB7HENHJ7NF34I5FFXQK7D5I3WWQRGB5O5XO77D3NXMT7LM7LOKRQ5YR',
     ed25519Verifier: 'CBOOZV2BK5OETGL4Q4KGEBESPRLJFN7DOFWDT7OZGLD7EQEZUVOWUEMC',
@@ -145,7 +145,8 @@ export const SOROBAN_DOMAINS_REGISTRIES = {
   },
   'stellar-mainnet': {
     network: 'stellar-mainnet' as const,
-    registryContractId: 'CATRNPHYKNXAPNLHEYH55REB6YSAJLGCPA4YM6L3WUKSZOPI77M2UMKI',
+    registryContractId: 'CC75Z72OCE667WVPQOROIWDAGBOXFNJ4VQONQEURL74EYIDLWA4F7FEN',
+    v1RegistryContractId: 'CATRNPHYKNXAPNLHEYH55REB6YSAJLGCPA4YM6L3WUKSZOPI77M2UMKI',
     v2RegistryContractId: 'CC75Z72OCE667WVPQOROIWDAGBOXFNJ4VQONQEURL74EYIDLWA4F7FEN',
     nfdContractId: 'CADCRH6BW3MIZBBE7JOVKROR2GBEG64TJDT5Y3EX3OOIWRDZOOT5XUHD',
     supportedTlds: ['xlm'] as const,

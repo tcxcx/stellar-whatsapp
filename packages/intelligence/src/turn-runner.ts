@@ -48,6 +48,7 @@ import {
   formatExplainedTransactionReply,
   INTELLIGENCE_CATALOG_DESCRIPTORS,
   normalizeStellarPathAsset,
+  resolveScopedStellarEndpoints,
   resolveStellarNetworkArg,
   screenStellarCounterparty,
   STELLAR_TX_HASH_RE,
@@ -1144,6 +1145,12 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               ? args['reference'].trim()
               : undefined;
 
+          const transferEndpoints = resolveScopedStellarEndpoints({
+            network,
+            defaultNetwork: defaultStellarNetwork,
+            sorobanRpcUrl: input.sorobanRpcUrl,
+            horizonUrl: input.horizonUrl,
+          });
           const screening = await screenStellarCounterparty({
             profile: personalProfile,
             address: rawRecipientAddress,
@@ -1158,8 +1165,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             locale: activeLang,
             network,
             runRavenWhenNoAddress: false,
-            sorobanRpcUrl: input.sorobanRpcUrl,
-            horizonUrl: input.horizonUrl,
+            ...transferEndpoints,
             ravenProvider: input.ravenProvider,
             ravenToken: input.ravenToken,
             fetchImpl: input.fetchImpl,
@@ -1613,6 +1619,12 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               ? args['memo'].trim()
               : undefined;
 
+          const screenEndpoints = resolveScopedStellarEndpoints({
+            network,
+            defaultNetwork: defaultStellarNetwork,
+            sorobanRpcUrl: input.sorobanRpcUrl,
+            horizonUrl: input.horizonUrl,
+          });
           const screened = await screenStellarCounterparty({
             profile: personalProfile,
             address,
@@ -1624,8 +1636,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             locale: activeLang,
             network,
             runRavenWhenNoAddress: true,
-            sorobanRpcUrl: input.sorobanRpcUrl,
-            horizonUrl: input.horizonUrl,
+            ...screenEndpoints,
             ravenProvider: input.ravenProvider,
             ravenToken: input.ravenToken,
             fetchImpl: input.fetchImpl,
@@ -1645,12 +1656,17 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             : await input.store.getCustomerWallet(activeCustomerId);
           const accountAddress = explicitAccount ?? customerWallet?.stellarAddress;
 
+          const explainEndpoints = resolveScopedStellarEndpoints({
+            network,
+            defaultNetwork: defaultStellarNetwork,
+            sorobanRpcUrl: input.sorobanRpcUrl,
+            horizonUrl: input.horizonUrl,
+          });
           const explained = await explainStellarTransaction({
             txHash,
             network,
             ...(accountAddress ? { accountAddress } : {}),
-            ...(input.horizonUrl ? { horizonUrl: input.horizonUrl } : {}),
-            ...(input.sorobanRpcUrl ? { sorobanRpcUrl: input.sorobanRpcUrl } : {}),
+            ...explainEndpoints,
             ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
           });
           const formatted = formatExplainedTransactionReply(explained, activeLang, personalProfile);
@@ -1665,10 +1681,17 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           const activeLang = getActiveLanguage();
           const network = resolveStellarNetworkArg(args['network'], defaultStellarNetwork);
           const handle = typeof args['handle'] === 'string' ? args['handle'].trim() : '';
+          const handleEndpoints = resolveScopedStellarEndpoints({
+            network,
+            defaultNetwork: defaultStellarNetwork,
+            sorobanRpcUrl: input.sorobanRpcUrl,
+          });
           const resolved = await resolveStellarHandle({
             handle,
             network,
-            ...(input.sorobanRpcUrl ? { sorobanRpcUrl: input.sorobanRpcUrl } : {}),
+            ...(handleEndpoints.sorobanRpcUrl
+              ? { sorobanRpcUrl: handleEndpoints.sorobanRpcUrl }
+              : {}),
             ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
           });
           const savedContact = personalProfile
@@ -1815,12 +1838,17 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               sourceAmount = (amountCents / 100).toFixed(2);
             }
           }
+          const quoteEndpoints = resolveScopedStellarEndpoints({
+            network,
+            defaultNetwork: defaultStellarNetwork,
+            horizonUrl: input.horizonUrl,
+          });
           const quote = await quoteNativeStellarPath({
             network,
             sourceAsset,
             destinationAsset,
             sourceAmount,
-            ...(input.horizonUrl ? { horizonUrl: input.horizonUrl } : {}),
+            ...(quoteEndpoints.horizonUrl ? { horizonUrl: quoteEndpoints.horizonUrl } : {}),
             ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
           });
           return { quote };

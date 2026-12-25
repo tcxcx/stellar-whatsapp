@@ -10,6 +10,9 @@
   "vars": {
     "ENVIRONMENT": "production",
     "POSTHOG_HOST": "https://us.i.posthog.com",
+    "STELLAR_NETWORK": "stellar-testnet",
+    "STELLAR_SOROBAN_RPC_URL": "https://soroban-testnet.stellar.org",
+    "STELLAR_HORIZON_URL": "https://horizon-testnet.stellar.org",
     "STELLAR_RAVEN_MCP_URL": "https://raven.stellar.org/mcp",
   },
   "d1_databases": [

@@ -8,6 +8,7 @@ import {
 import {
   detectHandleAddressChange,
   type ExplainedStellarTransaction,
+  getStellarNetworkContracts,
   type HandleAddressChangeResult,
   isStellarHandle,
   type ResolvedStellarHandle,
@@ -283,6 +284,27 @@ export const STELLAR_HANDLE_TOKEN_RE =
 
 export const STELLAR_TX_HASH_RE = /\b([0-9a-fA-F]{64})\b/;
 
+const DIRECT_COUNTERPARTY_ADDRESS_RE = /^(?:[GC][A-Z2-7]{55}|0x[a-fA-F0-9]{40})$/;
+
+export function resolveScopedStellarEndpoints(input: {
+  readonly network: StellarNetwork;
+  readonly defaultNetwork: StellarNetwork;
+  readonly sorobanRpcUrl?: string;
+  readonly horizonUrl?: string;
+}): { readonly sorobanRpcUrl?: string; readonly horizonUrl?: string } {
+  if (input.network === input.defaultNetwork) {
+    return {
+      ...(input.sorobanRpcUrl ? { sorobanRpcUrl: input.sorobanRpcUrl } : {}),
+      ...(input.horizonUrl ? { horizonUrl: input.horizonUrl } : {}),
+    };
+  }
+  const net = getStellarNetworkContracts(input.network);
+  return {
+    ...(input.sorobanRpcUrl ? { sorobanRpcUrl: net.sorobanRpcUrl } : {}),
+    ...(input.horizonUrl ? { horizonUrl: net.horizonUrl } : {}),
+  };
+}
+
 const RISK_LEVEL_RANK: Readonly<Record<StellarCounterpartyRiskLevel, number>> = {
   low: 0,
   medium: 1,
@@ -409,7 +431,11 @@ export async function screenStellarCounterparty(
     (rawAddress && isStellarHandle(rawAddress) ? rawAddress : undefined) ??
     (rawCounterparty && isStellarHandle(rawCounterparty) ? rawCounterparty : undefined);
 
-  let effectiveAddress = rawAddress && !isStellarHandle(rawAddress) ? rawAddress : undefined;
+  let effectiveAddress =
+    (rawAddress && !isStellarHandle(rawAddress) ? rawAddress : undefined) ??
+    (rawCounterparty && DIRECT_COUNTERPARTY_ADDRESS_RE.test(rawCounterparty)
+      ? rawCounterparty
+      : undefined);
   let resolvedHandle: ResolvedStellarHandle | undefined;
   let handleChange: HandleAddressChangeResult | undefined;
   const securityWarnings: string[] = [];

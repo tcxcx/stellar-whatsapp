@@ -126,6 +126,9 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       'CALUZAZZ6FHENZJBQLSTPBZBZOZMACRIHMAEGSCGJYRC35RA5ZDXTKP2'
     );
     expect(SOROBAN_DOMAINS_REGISTRIES['stellar-mainnet'].registryContractId).toBe(
+      'CC75Z72OCE667WVPQOROIWDAGBOXFNJ4VQONQEURL74EYIDLWA4F7FEN'
+    );
+    expect(SOROBAN_DOMAINS_REGISTRIES['stellar-mainnet'].v1RegistryContractId).toBe(
       'CATRNPHYKNXAPNLHEYH55REB6YSAJLGCPA4YM6L3WUKSZOPI77M2UMKI'
     );
     expect(
@@ -1076,6 +1079,11 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
 
     const ssrfSep2 = await resolveStellarHandle({ handle: 'evil*127.0.0.1' });
     expect(ssrfSep2.ok).toBe(false);
+
+    expect(STELLAR_PINNED_CONTRACTS.mainnet.sorobanRpcUrl).toBe('https://mainnet.sorobanrpc.com');
+    expect(SOROBAN_DOMAINS_REGISTRIES['stellar-mainnet'].registryContractId).toBe(
+      'CC75Z72OCE667WVPQOROIWDAGBOXFNJ4VQONQEURL74EYIDLWA4F7FEN'
+    );
 
     const resolvedDomainContract = STELLAR_PINNED_CONTRACTS.mainnet.usdcSac;
     const domainScVal = xdr.ScVal.scvMap([

@@ -1,3 +1,5 @@
+import { evaluateCodeModeSnippet } from './code-mode-interpreter';
+
 export interface BatchToolCallRequest {
   readonly tool: string;
   readonly args: Record<string, unknown>;
@@ -59,12 +61,29 @@ function formatLogArg(value: unknown): string {
   }
 }
 
-function buildWorkerIsolateModule(): string {
-  return `
+function hashSnippetFnv1a(source: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < source.length; i += 1) {
+    hash ^= source.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+function buildWorkerIsolateModules(code: string): Record<string, string> {
+  return {
+    'user.js': `
+export async function run(harness, console, setTimeout, clearTimeout) {
+  "use strict";
+  ${code}
+}
+`.trim(),
+    'sandbox.js': `
+import { run } from './user.js';
+
 const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
 const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis);
 const nativeQueueMicrotask = globalThis.queueMicrotask.bind(globalThis);
-const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 export default {
   async fetch(request, env) {
@@ -129,8 +148,7 @@ export default {
     };
 
     try {
-      const fn = new AsyncFunction('harness', 'console', 'setTimeout', 'clearTimeout', body.code);
-      const result = await fn(harness, lexicalConsole, nativeSetTimeout, nativeClearTimeout);
+      const result = await run(harness, lexicalConsole, nativeSetTimeout, nativeClearTimeout);
       return Response.json({ ok: true, result: result ?? null, logs, batchInvocations });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -138,7 +156,8 @@ export default {
     }
   },
 };
-`.trim();
+`.trim(),
+  };
 }
 
 async function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -167,16 +186,15 @@ export async function runInWorkerLoaderSandbox(
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_SANDBOX_TIMEOUT_MS;
-  const isolateKey = `codemode:${options.workspaceId}:${options.actorId}:${options.readOnly ? 'ro' : 'rw'}`;
+  const codeHash = hashSnippetFnv1a(options.code);
+  const isolateKey = `codemode:${options.workspaceId}:${options.actorId}:${options.readOnly ? 'ro' : 'rw'}:${codeHash}`;
 
   const stub = loader.get(isolateKey, () => ({
     compatibilityDate: '2025-05-01',
     compatibilityFlags: [],
     globalOutbound: null,
     mainModule: 'sandbox.js',
-    modules: {
-      'sandbox.js': buildWorkerIsolateModule(),
-    },
+    modules: buildWorkerIsolateModules(options.code),
     env: {
       HOST_DISPATCH: {
         fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -195,7 +213,7 @@ export async function runInWorkerLoaderSandbox(
     entrypoint.fetch('https://sandbox.internal/run', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code: options.code, readOnly: options.readOnly }),
+      body: JSON.stringify({ readOnly: options.readOnly }),
     }),
     timeoutMs
   );
@@ -219,10 +237,6 @@ export async function runInWorkerLoaderSandbox(
     runtime: 'worker_loader',
   };
 }
-
-const AsyncFunctionCtor = Object.getPrototypeOf(async function () {}).constructor as new (
-  ...args: string[]
-) => (...values: unknown[]) => Promise<unknown>;
 
 export async function runInLocalSandbox(
   options: SandboxExecutionOptions
@@ -299,32 +313,14 @@ export async function runInLocalSandbox(
     throw new Error('Direct eval() is forbidden in Code Mode sandbox.');
   }
 
-  const wrappedCode = `"use strict";\n${options.code}`;
-  const runner = new AsyncFunctionCtor(
-    'harness',
-    'console',
-    'globalThis',
-    'process',
-    'fetch',
-    'Bun',
-    'Deno',
-    'require',
-    'Function',
-    wrappedCode
-  );
-
   const result = await runWithTimeout(
-    runner(
-      harness,
-      lexicalConsole,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined
-    ),
+    evaluateCodeModeSnippet({
+      code: options.code,
+      bindings: {
+        harness,
+        console: lexicalConsole,
+      },
+    }),
     timeoutMs
   );
 

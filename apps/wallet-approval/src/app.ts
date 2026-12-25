@@ -43,6 +43,7 @@ import {
   createStellarRelayerFromEnv,
   createStellarWalletAdapter,
   type DeployStellarAccountResult,
+  getStellarNetworkContracts,
   type PreparedSorobanStep,
   STELLAR_PINNED_CONTRACTS,
   type StellarWalletAdapter,
@@ -88,6 +89,7 @@ export interface WalletApprovalEnv {
   readonly APPROVAL_RP_ID?: string;
   readonly STELLAR_LIVE_RPC?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
+  readonly STELLAR_HORIZON_URL?: string;
   readonly STELLAR_SPONSOR_SECRET?: string;
   readonly STELLAR_RAVEN_OAUTH_TOKEN?: string;
   readonly STELLAR_RAVEN_MCP_URL?: string;
@@ -1369,18 +1371,27 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       try {
         const targetNetwork =
           prepared.intent.network === 'stellar-mainnet' ? 'stellar-mainnet' : 'stellar-testnet';
-        const horizonUrl =
-          targetNetwork === 'stellar-mainnet'
-            ? 'https://horizon.stellar.org'
-            : 'https://horizon-testnet.stellar.org';
+        const targetContracts = getStellarNetworkContracts(targetNetwork);
+        const envRpcUrl = c.env?.STELLAR_SOROBAN_RPC_URL?.trim();
+        const envHorizonUrl = c.env?.STELLAR_HORIZON_URL?.trim();
+        const envRpcMatchesNetwork =
+          envRpcUrl &&
+          (targetNetwork === 'stellar-testnet'
+            ? envRpcUrl.includes('testnet')
+            : !envRpcUrl.includes('testnet'));
+        const envHorizonMatchesNetwork =
+          envHorizonUrl &&
+          (targetNetwork === 'stellar-testnet'
+            ? envHorizonUrl.includes('testnet')
+            : !envHorizonUrl.includes('testnet'));
+        const sorobanRpcUrl = envRpcMatchesNetwork ? envRpcUrl : targetContracts.sorobanRpcUrl;
+        const horizonUrl = envHorizonMatchesNetwork ? envHorizonUrl : targetContracts.horizonUrl;
         const assessment = await assessStellarCounterpartyRisk({
           address: targetAddress,
           counterpartyLabel: parsed.data.recipientDisplayName,
           network: targetNetwork,
           horizonUrl,
-          ...(c.env?.STELLAR_SOROBAN_RPC_URL
-            ? { sorobanRpcUrl: c.env.STELLAR_SOROBAN_RPC_URL }
-            : {}),
+          sorobanRpcUrl,
           ...(options.ravenProvider !== undefined ? { ravenProvider: options.ravenProvider } : {}),
           ...(ravenToken ? { ravenToken } : {}),
           ...(c.env?.STELLAR_RAVEN_MCP_URL ? { ravenEndpoint: c.env.STELLAR_RAVEN_MCP_URL } : {}),

@@ -22,6 +22,7 @@ import {
   normalizeWalletLanguage,
   type PersonalWalletMemoryStore,
   resolveContactFromProfile,
+  resolveScopedStellarEndpoints,
   resolveStellarNetworkArg,
   saveWalletContactAlias,
   screenStellarCounterparty,
@@ -723,6 +724,12 @@ export async function dispatchCodeModeTool(
       );
       const memo = asOptionalString(args.memo);
 
+      const endpoints = resolveScopedStellarEndpoints({
+        network,
+        defaultNetwork: defaultStellarNetwork,
+        sorobanRpcUrl: ctx.sorobanRpcUrl,
+        horizonUrl: ctx.horizonUrl,
+      });
       const screened = await screenStellarCounterparty({
         profile,
         address,
@@ -734,8 +741,7 @@ export async function dispatchCodeModeTool(
         locale: activeLang,
         network,
         runRavenWhenNoAddress: true,
-        sorobanRpcUrl: ctx.sorobanRpcUrl,
-        horizonUrl: ctx.horizonUrl,
+        ...endpoints,
         ravenProvider: ctx.ravenProvider,
         ravenToken: ctx.ravenToken,
         fetchImpl: ctx.fetchImpl,
@@ -749,12 +755,17 @@ export async function dispatchCodeModeTool(
       const network = resolveStellarNetworkArg(args.network, defaultStellarNetwork);
       const accountAddress = asOptionalString(args.accountAddress) ?? wallet?.stellarAddress;
 
+      const endpoints = resolveScopedStellarEndpoints({
+        network,
+        defaultNetwork: defaultStellarNetwork,
+        sorobanRpcUrl: ctx.sorobanRpcUrl,
+        horizonUrl: ctx.horizonUrl,
+      });
       const explained = await explainStellarTransaction({
         txHash,
         network,
         ...(accountAddress ? { accountAddress } : {}),
-        ...(ctx.horizonUrl ? { horizonUrl: ctx.horizonUrl } : {}),
-        ...(ctx.sorobanRpcUrl ? { sorobanRpcUrl: ctx.sorobanRpcUrl } : {}),
+        ...endpoints,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
       const formatted = formatExplainedTransactionReply(explained, activeLang, profile);
@@ -770,10 +781,15 @@ export async function dispatchCodeModeTool(
       const handle = asRequiredString(args.handle, 'handle');
       const { profile, activeLang } = await loadWalletLocaleAndProfile();
       const network = resolveStellarNetworkArg(args.network, defaultStellarNetwork);
+      const endpoints = resolveScopedStellarEndpoints({
+        network,
+        defaultNetwork: defaultStellarNetwork,
+        sorobanRpcUrl: ctx.sorobanRpcUrl,
+      });
       const resolved = await resolveStellarHandle({
         handle,
         network,
-        ...(ctx.sorobanRpcUrl ? { sorobanRpcUrl: ctx.sorobanRpcUrl } : {}),
+        ...(endpoints.sorobanRpcUrl ? { sorobanRpcUrl: endpoints.sorobanRpcUrl } : {}),
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
       const savedContact = profile ? resolveContactFromProfile(profile, handle) : null;
@@ -912,12 +928,17 @@ export async function dispatchCodeModeTool(
           sourceAmount = (amountCents / 100).toFixed(2);
         }
       }
+      const endpoints = resolveScopedStellarEndpoints({
+        network,
+        defaultNetwork: defaultStellarNetwork,
+        horizonUrl: ctx.horizonUrl,
+      });
       const quote = await quoteNativeStellarPath({
         network,
         sourceAsset,
         destinationAsset,
         sourceAmount,
-        ...(ctx.horizonUrl ? { horizonUrl: ctx.horizonUrl } : {}),
+        ...(endpoints.horizonUrl ? { horizonUrl: endpoints.horizonUrl } : {}),
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
       return { quote };

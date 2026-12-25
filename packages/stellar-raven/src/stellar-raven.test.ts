@@ -625,5 +625,13 @@ describe('@stellar-whatsapp/stellar-raven', () => {
     });
     expect(outageAssessment.ravenStatus).toBe('unavailable');
     expect(outageAssessment.riskLevel).toBe('low');
+
+    const domainsV2Assessment = await assessStellarCounterpartyRisk({
+      address: 'CC75Z72OCE667WVPQOROIWDAGBOXFNJ4VQONQEURL74EYIDLWA4F7FEN',
+      network: 'stellar-mainnet',
+    });
+    expect(domainsV2Assessment.addressKind).toBe('stellar_contract');
+    expect(domainsV2Assessment.contractVerified).toBe(true);
+    expect(domainsV2Assessment.riskLevel).toBe('low');
   });
 });

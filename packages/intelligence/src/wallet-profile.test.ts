@@ -14,6 +14,7 @@ import {
   createRustTurnMemoryBackend,
   sanitizeMemoryIdentifier,
 } from './rust-memory-client';
+import { resolveScopedStellarEndpoints, screenStellarCounterparty } from './stellar-tools';
 import {
   clearInMemoryTurnMemories,
   runAgentTurn,
@@ -498,5 +499,45 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       'ko'
     );
     expect(koProfile).toContain('개인 지갑 설정');
+  });
+
+  test('screenStellarCounterparty promotes G/C/0x addresses from counterparty and resolveScopedStellarEndpoints isolates mainnet from testnet overrides', async () => {
+    const pinnedTestnetVault = 'CBMVK2JK6NTOT2O4HNQAIQFJY232BHKGLIMXDVQVHIIZKDACXDFZDWHN';
+    const screened = await screenStellarCounterparty({
+      profile: null,
+      counterparty: pinnedTestnetVault,
+      amountCents: 2_500,
+      locale: 'en',
+      network: 'stellar-testnet',
+      runRavenWhenNoAddress: true,
+    });
+    expect(screened.resolvedAddress).toBe(pinnedTestnetVault);
+    expect(screened.riskAssessment?.addressKind).toBe('stellar_contract');
+    expect(screened.riskAssessment?.contractVerified).toBe(true);
+    expect(screened.riskAssessment?.warnings).not.toContain('unrecognized_address_format');
+
+    expect(
+      resolveScopedStellarEndpoints({
+        network: 'stellar-mainnet',
+        defaultNetwork: 'stellar-testnet',
+        sorobanRpcUrl: 'https://soroban-testnet.stellar.org',
+        horizonUrl: 'https://horizon-testnet.stellar.org',
+      })
+    ).toEqual({
+      sorobanRpcUrl: 'https://mainnet.sorobanrpc.com',
+      horizonUrl: 'https://horizon.stellar.org',
+    });
+
+    expect(
+      resolveScopedStellarEndpoints({
+        network: 'stellar-testnet',
+        defaultNetwork: 'stellar-testnet',
+        sorobanRpcUrl: 'https://soroban-testnet.stellar.org',
+        horizonUrl: 'https://horizon-testnet.stellar.org',
+      })
+    ).toEqual({
+      sorobanRpcUrl: 'https://soroban-testnet.stellar.org',
+      horizonUrl: 'https://horizon-testnet.stellar.org',
+    });
   });
 });

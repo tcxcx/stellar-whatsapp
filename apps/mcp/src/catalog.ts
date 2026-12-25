@@ -23,6 +23,7 @@ import {
   normalizeWalletLanguage,
   type PersonalWalletMemoryStore,
   resolveContactFromProfile,
+  resolveScopedStellarEndpoints,
   resolveStellarNetworkArg,
   saveWalletContactAlias,
   screenStellarCounterparty,
@@ -1383,10 +1384,14 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
         ctx,
         asOptionalString(args['locale'])
       );
-      const network = resolveStellarNetworkArg(
-        args['network'],
-        ctx.stellarNetwork ?? 'stellar-testnet'
-      );
+      const defaultNetwork = ctx.stellarNetwork ?? 'stellar-testnet';
+      const network = resolveStellarNetworkArg(args['network'], defaultNetwork);
+      const endpoints = resolveScopedStellarEndpoints({
+        network,
+        defaultNetwork,
+        sorobanRpcUrl: ctx.sorobanRpcUrl,
+        horizonUrl: ctx.horizonUrl,
+      });
       const screened = await screenStellarCounterparty({
         profile,
         address: asOptionalString(args['address']),
@@ -1401,8 +1406,7 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
         locale: activeLang,
         network,
         runRavenWhenNoAddress: true,
-        sorobanRpcUrl: ctx.sorobanRpcUrl,
-        horizonUrl: ctx.horizonUrl,
+        ...endpoints,
         ravenProvider: resolveContextRavenProvider(ctx),
         ravenToken: ctx.ravenToken,
         fetchImpl: ctx.fetchImpl,
@@ -1443,17 +1447,20 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
         ctx,
         asOptionalString(args['locale'])
       );
-      const network = resolveStellarNetworkArg(
-        args['network'],
-        ctx.stellarNetwork ?? 'stellar-testnet'
-      );
+      const defaultNetwork = ctx.stellarNetwork ?? 'stellar-testnet';
+      const network = resolveStellarNetworkArg(args['network'], defaultNetwork);
+      const endpoints = resolveScopedStellarEndpoints({
+        network,
+        defaultNetwork,
+        sorobanRpcUrl: ctx.sorobanRpcUrl,
+        horizonUrl: ctx.horizonUrl,
+      });
       const accountAddress = asOptionalString(args['accountAddress']) ?? wallet?.stellarAddress;
       const explained = await explainStellarTransaction({
         txHash,
         network,
         ...(accountAddress ? { accountAddress } : {}),
-        ...(ctx.horizonUrl ? { horizonUrl: ctx.horizonUrl } : {}),
-        ...(ctx.sorobanRpcUrl ? { sorobanRpcUrl: ctx.sorobanRpcUrl } : {}),
+        ...endpoints,
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
       const formatted = formatExplainedTransactionReply(explained, activeLang, profile);
@@ -1494,14 +1501,17 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
         ctx,
         asOptionalString(args['locale'])
       );
-      const network = resolveStellarNetworkArg(
-        args['network'],
-        ctx.stellarNetwork ?? 'stellar-testnet'
-      );
+      const defaultNetwork = ctx.stellarNetwork ?? 'stellar-testnet';
+      const network = resolveStellarNetworkArg(args['network'], defaultNetwork);
+      const endpoints = resolveScopedStellarEndpoints({
+        network,
+        defaultNetwork,
+        sorobanRpcUrl: ctx.sorobanRpcUrl,
+      });
       const resolved = await resolveStellarHandle({
         handle,
         network,
-        ...(ctx.sorobanRpcUrl ? { sorobanRpcUrl: ctx.sorobanRpcUrl } : {}),
+        ...(endpoints.sorobanRpcUrl ? { sorobanRpcUrl: endpoints.sorobanRpcUrl } : {}),
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
       const savedContact = profile ? resolveContactFromProfile(profile, handle) : null;
@@ -1757,10 +1767,13 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
     tsSignature:
       'wallet.quote_stellar_fx(args: { sourceAsset: string; destinationAsset: string; sourceAmount?: string; amountCents?: number; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{ quote: { ok: boolean; routeKind: "stellar_native_path"; network: string; sourceAsset: string; destinationAsset: string; sourceAmount: string; destinationAmount: string; effectiveRate: string; hopCount: number; settlementSeconds: 5 } }>',
     async handler(ctx, args) {
-      const network = resolveStellarNetworkArg(
-        args['network'],
-        ctx.stellarNetwork ?? 'stellar-testnet'
-      );
+      const defaultNetwork = ctx.stellarNetwork ?? 'stellar-testnet';
+      const network = resolveStellarNetworkArg(args['network'], defaultNetwork);
+      const endpoints = resolveScopedStellarEndpoints({
+        network,
+        defaultNetwork,
+        horizonUrl: ctx.horizonUrl,
+      });
       const sourceAsset = normalizeStellarPathAsset(args['sourceAsset']) ?? 'USDC';
       const destinationAsset =
         normalizeStellarPathAsset(args['destinationAsset']) ??
@@ -1779,7 +1792,7 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
         sourceAsset,
         destinationAsset,
         sourceAmount,
-        ...(ctx.horizonUrl ? { horizonUrl: ctx.horizonUrl } : {}),
+        ...(endpoints.horizonUrl ? { horizonUrl: endpoints.horizonUrl } : {}),
         ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
       });
       return { quote };
