@@ -14,9 +14,12 @@ export type ArcNetwork = 'arc-testnet' | 'arc-mainnet';
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const HEX_BYTES_RE = /^0x(?:[0-9a-fA-F]{2})+$/;
 const HEX_QUANTITY_RE = /^0x[0-9a-fA-F]+$/;
+const DECIMAL_UINT_RE = /^\d+$/;
 const PRIVATE_KEY_RE = /^0x[0-9a-fA-F]{64}$/;
 const ZERO_PRIVATE_KEY = `0x${'00'.repeat(32)}`;
 const BALANCE_OF_SELECTOR = '0x70a08231';
+
+export const GOLDSKY_EDGE_BALANCES_URL = 'https://edge.goldsky.com/data/feeds/wallets/balances';
 
 export const MESSAGE_TRANSMITTER_V2_ABI = [
   {
@@ -49,14 +52,16 @@ export interface ReadArcMulticurrencyBalancesInput {
   readonly ownerAddress: `0x${string}`;
   readonly assets: ReadonlyArray<ArcBalanceAssetDescriptor>;
   readonly rpcUrl?: string;
-  readonly alchemyApiKey?: string;
+  readonly goldskyEdgeApiKey?: string;
+  readonly goldskyEdgeBaseUrl?: string;
   readonly fetchImpl?: typeof fetch;
 }
 
-export interface ReadArcBalancesViaAlchemyTokenApiInput {
-  readonly rpcUrl: string;
+export interface ReadArcBalancesViaGoldskyEdgeInput {
   readonly ownerAddress: `0x${string}`;
   readonly assets: ReadonlyArray<ArcBalanceAssetDescriptor>;
+  readonly apiKey: string;
+  readonly baseUrl?: string;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -95,26 +100,14 @@ interface EvmJsonRpcResponse<T> {
   readonly error?: { readonly code?: number; readonly message?: string };
 }
 
-interface AlchemyTokenBalanceEntry {
-  readonly contractAddress?: unknown;
-  readonly tokenBalance?: unknown;
-  readonly error?: unknown;
+interface GoldskyEdgeBalanceEntry {
+  readonly token_address?: unknown;
+  readonly balance_raw?: unknown;
+  readonly token_decimals?: unknown;
 }
 
-interface AlchemyTokenBalancesResult {
-  readonly address?: unknown;
-  readonly tokenBalances?: ReadonlyArray<AlchemyTokenBalanceEntry>;
-}
-
-export function resolveAlchemyArcRpcUrl(
-  network: ArcNetwork,
-  alchemyApiKey: string | undefined
-): string | undefined {
-  const trimmed = alchemyApiKey?.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  return `https://${network}.g.alchemy.com/v2/${trimmed}`;
+interface GoldskyEdgeBalancesResponse {
+  readonly data?: ReadonlyArray<GoldskyEdgeBalanceEntry>;
 }
 
 function assertValidEvmAddress(address: string, field: string): `0x${string}` {
@@ -188,16 +181,16 @@ export async function readArcErc20Balance(input: ReadArcErc20BalanceInput): Prom
   return BigInt(json.result);
 }
 
-export async function readArcBalancesViaAlchemyTokenApi(
-  input: ReadArcBalancesViaAlchemyTokenApiInput
+export async function readArcBalancesViaGoldskyEdge(
+  input: ReadArcBalancesViaGoldskyEdgeInput
 ): Promise<ReadonlyArray<ArcLiveAssetBalance>> {
-  const rpcUrl = input.rpcUrl.trim();
-  if (!rpcUrl) {
-    throw new Error('rpcUrl is required to read Arc balances via Alchemy Token API.');
+  const apiKey = input.apiKey.trim();
+  if (!apiKey) {
+    throw new Error('apiKey is required to read Arc balances via Goldsky Edge Data Feeds.');
   }
   const ownerAddress = assertValidEvmAddress(input.ownerAddress, 'ownerAddress');
   const validAssets: ArcBalanceAssetDescriptor[] = [];
-  const assetByAddress = new Map<string, ArcBalanceAssetDescriptor>();
+  const seenAddresses = new Set<string>();
   for (const asset of input.assets) {
     if (!Number.isInteger(asset.decimals) || asset.decimals < 0 || asset.decimals > 18) {
       continue;
@@ -206,8 +199,8 @@ export async function readArcBalancesViaAlchemyTokenApi(
       continue;
     }
     const normalizedAddress = asset.address.trim().toLowerCase();
-    if (!assetByAddress.has(normalizedAddress)) {
-      assetByAddress.set(normalizedAddress, asset);
+    if (!seenAddresses.has(normalizedAddress)) {
+      seenAddresses.add(normalizedAddress);
       validAssets.push(asset);
     }
   }
@@ -215,72 +208,59 @@ export async function readArcBalancesViaAlchemyTokenApi(
     return [];
   }
 
+  const baseUrl = (input.baseUrl ?? GOLDSKY_EDGE_BALANCES_URL).trim().replace(/\/+$/, '');
+  if (!baseUrl) {
+    throw new Error('baseUrl is required to read Arc balances via Goldsky Edge Data Feeds.');
+  }
+
   const fetchFn: typeof fetch =
     input.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
 
-  const response = await fetchFn(rpcUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'alchemy_getTokenBalances',
-      params: [ownerAddress, validAssets.map((asset) => asset.address)],
-    }),
+  const url = `${baseUrl}?address=${encodeURIComponent(ownerAddress)}&chains=arc&page_size=100`;
+  const response = await fetchFn(url, {
+    method: 'GET',
+    headers: { 'X-API-Key': apiKey },
     signal: AbortSignal.timeout(10_000),
   });
 
-  if (response.status !== 200) {
-    throw new Error(`Alchemy alchemy_getTokenBalances returned HTTP ${response.status}.`);
+  if (!response.ok) {
+    throw new Error(`Goldsky Edge Data Feeds returned HTTP ${response.status}.`);
   }
 
-  const json = (await response.json()) as EvmJsonRpcResponse<AlchemyTokenBalancesResult>;
-  if (json.error) {
-    throw new Error(
-      `Alchemy alchemy_getTokenBalances error: ${json.error.message ?? String(json.error.code ?? 'unknown')}`
-    );
-  }
-  if (!Array.isArray(json.result?.tokenBalances)) {
-    throw new Error('Alchemy alchemy_getTokenBalances returned an invalid tokenBalances result.');
+  const json = (await response.json()) as GoldskyEdgeBalancesResponse;
+  if (!Array.isArray(json?.data)) {
+    throw new Error('Goldsky Edge Data Feeds returned an invalid data payload.');
   }
 
-  const balances: ArcLiveAssetBalance[] = [];
-  const seen = new Set<string>();
-  for (const entry of json.result.tokenBalances) {
+  const rawByAddress = new Map<string, bigint>();
+  for (const entry of json.data) {
     if (!entry || typeof entry !== 'object') {
       continue;
     }
-    if (entry.error !== undefined && entry.error !== null && entry.error !== '') {
+    if (typeof entry.token_address !== 'string' || typeof entry.balance_raw !== 'string') {
       continue;
     }
-    if (typeof entry.contractAddress !== 'string' || typeof entry.tokenBalance !== 'string') {
+    const normalizedAddress = entry.token_address.trim().toLowerCase();
+    const trimmedRaw = entry.balance_raw.trim();
+    if (!DECIMAL_UINT_RE.test(trimmedRaw) && !HEX_QUANTITY_RE.test(trimmedRaw)) {
       continue;
     }
-    const normalizedAddress = entry.contractAddress.trim().toLowerCase();
-    if (seen.has(normalizedAddress)) {
-      continue;
+    if (!rawByAddress.has(normalizedAddress)) {
+      rawByAddress.set(normalizedAddress, BigInt(trimmedRaw));
     }
-    const asset = assetByAddress.get(normalizedAddress);
-    if (!asset) {
-      continue;
-    }
-    const trimmedBalance = entry.tokenBalance.trim();
-    if (!HEX_QUANTITY_RE.test(trimmedBalance)) {
-      continue;
-    }
-    const raw = BigInt(trimmedBalance);
-    seen.add(normalizedAddress);
-    balances.push({
+  }
+
+  return validAssets.map((asset) => {
+    const raw = rawByAddress.get(asset.address.trim().toLowerCase()) ?? 0n;
+    return {
       symbol: asset.symbol,
       address: asset.address,
       decimals: asset.decimals,
       rawAmount: raw.toString(),
       formattedAmount: formatUnits(raw, asset.decimals),
       synthetic: false,
-    });
-  }
-
-  return balances;
+    };
+  });
 }
 
 export async function readArcMulticurrencyBalances(
@@ -297,16 +277,17 @@ export async function readArcMulticurrencyBalances(
     return [];
   }
 
-  const alchemyUrl = resolveAlchemyArcRpcUrl(input.network, input.alchemyApiKey);
-  if (alchemyUrl) {
-    const alchemyBalances = await readArcBalancesViaAlchemyTokenApi({
-      rpcUrl: alchemyUrl,
+  const goldskyEdgeApiKey = input.goldskyEdgeApiKey?.trim();
+  if (input.network === 'arc-mainnet' && goldskyEdgeApiKey) {
+    const goldskyBalances = await readArcBalancesViaGoldskyEdge({
       ownerAddress,
       assets: validAssets,
+      apiKey: goldskyEdgeApiKey,
+      baseUrl: input.goldskyEdgeBaseUrl,
       fetchImpl: input.fetchImpl,
     }).catch(() => null);
-    if (alchemyBalances !== null) {
-      return alchemyBalances;
+    if (goldskyBalances !== null) {
+      return goldskyBalances;
     }
   }
 

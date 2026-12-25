@@ -44,7 +44,7 @@ export interface CreatePasilloWiringInput {
   readonly stellarAdapter: StellarWalletAdapter;
   readonly liveRpc: boolean;
   readonly arcRpcUrl?: string;
-  readonly alchemyApiKey?: string;
+  readonly goldskyEdgeApiKey?: string;
   readonly defaultTreasuryAddress?: string;
   readonly fetchImpl?: typeof fetch;
   readonly now: () => Date;
@@ -650,14 +650,14 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
 export function createPasilloWalletPortfolioProvider(
   input: Pick<
     CreatePasilloWiringInput,
-    'store' | 'stellarAdapter' | 'liveRpc' | 'arcRpcUrl' | 'alchemyApiKey' | 'fetchImpl' | 'now'
+    'store' | 'stellarAdapter' | 'liveRpc' | 'arcRpcUrl' | 'goldskyEdgeApiKey' | 'fetchImpl' | 'now'
   >
 ): (query: {
   readonly workspaceId: string;
   readonly actorId: string;
   readonly customerId?: string;
 }) => Promise<WalletPortfolioSummary | null> {
-  const { store, stellarAdapter, liveRpc, arcRpcUrl, alchemyApiKey, fetchImpl, now } = input;
+  const { store, stellarAdapter, liveRpc, arcRpcUrl, goldskyEdgeApiKey, fetchImpl, now } = input;
 
   return async ({ actorId, customerId }) => {
     const primaryKey = customerId ?? actorId;
@@ -712,7 +712,7 @@ export function createPasilloWalletPortfolioProvider(
       }
     }
 
-    if (liveRpc && (arcRpcUrl || alchemyApiKey) && EVM_ADDRESS_RE.test(wallet.arcAddress)) {
+    if (liveRpc && (arcRpcUrl || goldskyEdgeApiKey) && EVM_ADDRESS_RE.test(wallet.arcAddress)) {
       const arcNetwork = resolveArcNetwork(wallet.arcNetwork);
       const arcChainId: ArcChainId = arcNetwork === 'arc-mainnet' ? 5042 : 5042002;
       const registry = getCanonicalArcRegistry(arcChainId, now);
@@ -727,7 +727,7 @@ export function createPasilloWalletPortfolioProvider(
           decimals: asset.decimals,
         })),
         rpcUrl: arcRpcUrl,
-        alchemyApiKey,
+        goldskyEdgeApiKey,
         fetchImpl,
       }).catch(() => []);
 

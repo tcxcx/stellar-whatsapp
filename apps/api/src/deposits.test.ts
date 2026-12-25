@@ -6,7 +6,8 @@ import {
   type HarnessStore,
 } from '@stellar-whatsapp/db';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
-import { EVM_PINNED_CONTRACTS } from '@stellar-whatsapp/wallet-evm';
+import { getCanonicalArcRegistry } from '@stellar-whatsapp/stablefx-client';
+import { EVM_PINNED_CONTRACTS, GOLDSKY_EDGE_BALANCES_URL } from '@stellar-whatsapp/wallet-evm';
 import {
   createStellarWalletAdapter,
   STELLAR_PINNED_CONTRACTS,
@@ -19,21 +20,17 @@ import {
   formatDepositAmountText,
   formatInboundDepositWhatsAppMessage,
   minorToDisplayCents,
-  parseAlchemyAddressActivityPayload,
   parseEventLogIndexFromId,
   parseGoldskyDepositWebhookPayload,
   processInboundDepositNotification,
-  signAlchemyWebhookPayload,
 } from './deposits';
 import { createPasilloWalletPortfolioProvider } from './pasillo-wiring';
 
 const TEST_HMAC_SECRET = 'test-deposit-hmac-secret-0123456789';
-const TEST_ALCHEMY_SIGNING_KEY = 'whsec_alchemy_signing_key_test_1234';
 const TEST_STELLAR_WEBHOOK_SECRET = 'WhSec_StellarGoldsky_MixedCase_9876';
 const STELLAR_CUSTOMER_ADDRESS = 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S';
 const STELLAR_SENDER_ADDRESS = 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N';
 const ARC_CUSTOMER_ADDRESS = '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01';
-const ARC_SECOND_ADDRESS = '0x111122223333444455556666777788889999aAaA';
 const ARC_SENDER_ADDRESS = '0x9999888877776666555544443333222211110000';
 const ARC_UNKNOWN_ADDRESS = '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
 const FIXED_NOW = () => new Date('2026-12-25T20:00:00.000Z');
@@ -155,70 +152,6 @@ describe('deposit helpers and formatting', () => {
     expect(enMsg).not.toContain('**');
   });
 
-  test('parses Arc native external USDC transfers by scaling 18-decimal gas units to 6-decimal minor units', () => {
-    const parsed = parseAlchemyAddressActivityPayload({
-      type: 'ADDRESS_ACTIVITY',
-      event: {
-        network: 'ARC_TESTNET',
-        activity: [
-          {
-            fromAddress: ARC_SENDER_ADDRESS,
-            toAddress: ARC_CUSTOMER_ADDRESS,
-            hash: '0xAAAABBBB',
-            asset: 'USDC',
-            category: 'external',
-            value: 25,
-            rawContract: {
-              rawValue: '0x15af1d78b58c40000',
-              decimals: 18,
-            },
-          },
-          {
-            fromAddress: ARC_CUSTOMER_ADDRESS,
-            toAddress: ARC_CUSTOMER_ADDRESS.toLowerCase(),
-            hash: '0xSELF0001',
-            asset: 'USDC',
-            category: 'external',
-            value: 10,
-          },
-          {
-            fromAddress: '0x0000000000000000000000000000000000000000',
-            toAddress: ARC_CUSTOMER_ADDRESS,
-            hash: '0xMINT0001',
-            category: 'external',
-            value: 12.5,
-          },
-        ],
-      },
-    });
-
-    expect(parsed).toHaveLength(2);
-    expect(parsed[0]).toEqual({
-      network: 'arc-testnet',
-      asset: 'USDC',
-      currency: 'USD',
-      amountMinor: '25000000',
-      amountDisplayCents: 2500,
-      txHash: '0xaaaabbbb',
-      logIndex: 0,
-      senderAddress: ARC_SENDER_ADDRESS.toLowerCase(),
-      recipientAddress: ARC_CUSTOMER_ADDRESS.toLowerCase(),
-      source: 'alchemy_webhook',
-    });
-    expect(parsed[1]).toEqual({
-      network: 'arc-testnet',
-      asset: 'USDC',
-      currency: 'USD',
-      amountMinor: '12500000',
-      amountDisplayCents: 1250,
-      txHash: '0xmint0001',
-      logIndex: 0,
-      senderAddress: null,
-      recipientAddress: ARC_CUSTOMER_ADDRESS.toLowerCase(),
-      source: 'alchemy_webhook',
-    });
-  });
-
   test('extracts event log indices from Goldsky Stellar, Soroban, and Goldsky Arc event IDs', () => {
     expect(parseEventLogIndexFromId('6199694-abcdef0123456789-op-0-event-3')).toBe(3);
     expect(parseEventLogIndexFromId('0027660456969641985-0000000001')).toBe(1);
@@ -285,220 +218,13 @@ describe('deposit helpers and formatting', () => {
         logIndex: 9,
         senderAddress: null,
         recipientAddress: ARC_CUSTOMER_ADDRESS.toLowerCase(),
-        source: 'webhook',
+        source: 'goldsky_webhook',
       },
     ]);
   });
 });
 
 describe('event-driven deposit webhook and reconcile endpoints', () => {
-  test('POST /v1/webhooks/alchemy verifies signature, notifies USDC & EURC once, ignores removed/unknown, and suppresses duplicates', async () => {
-    const store = createMemoryHarnessStore();
-    await seedCustomerWallet(store);
-    const sentMessages: SendWhatsAppTextReceiptInput[] = [];
-
-    const app = createApiApp({
-      store,
-      hmacSecret: TEST_HMAC_SECRET,
-      stellarAdapter: createDeterministicStellarAdapter(),
-      now: FIXED_NOW,
-      sendWhatsAppReceiptImpl: async (input) => {
-        sentMessages.push(input);
-        return {
-          ok: true,
-          status: 200,
-          messageId: `wamid.alc.${sentMessages.length}`,
-          responseBody: { messages: [{ id: `wamid.alc.${sentMessages.length}` }] },
-        };
-      },
-    });
-
-    const env: ApiWorkerEnv = {
-      ...DETERMINISTIC_ENV,
-      ALCHEMY_WEBHOOK_SIGNING_KEY: TEST_ALCHEMY_SIGNING_KEY,
-    };
-
-    const arcNet = EVM_PINNED_CONTRACTS.networks['arc-testnet'];
-    const payload = {
-      webhookId: 'wh_arc_test',
-      id: 'whevt_1',
-      type: 'ADDRESS_ACTIVITY',
-      event: {
-        network: 'ARC_TESTNET',
-        activity: [
-          {
-            fromAddress: ARC_SENDER_ADDRESS,
-            toAddress: ARC_CUSTOMER_ADDRESS,
-            hash: '0x1111aaaa',
-            asset: 'USDC',
-            category: 'token',
-            rawContract: {
-              address: arcNet.usdcAddress,
-              rawValue: '0x1312d00',
-              decimals: 6,
-            },
-            log: { logIndex: '0x2', removed: false },
-          },
-          {
-            fromAddress: ARC_SENDER_ADDRESS,
-            toAddress: ARC_CUSTOMER_ADDRESS.toLowerCase(),
-            hash: '0x2222bbbb',
-            asset: 'EURC',
-            category: 'token',
-            rawContract: {
-              address: arcNet.eurcAddress,
-              rawValue: '0x2faf080',
-              decimals: 6,
-            },
-            log: { logIndex: '0x5', removed: false },
-          },
-          {
-            fromAddress: ARC_SENDER_ADDRESS,
-            toAddress: ARC_CUSTOMER_ADDRESS,
-            hash: '0x3333cccc',
-            asset: 'USDC',
-            category: 'token',
-            rawContract: {
-              address: arcNet.usdcAddress,
-              rawValue: '0x989680',
-              decimals: 6,
-            },
-            log: { logIndex: '0x1', removed: true },
-          },
-          {
-            fromAddress: ARC_SENDER_ADDRESS,
-            toAddress: ARC_UNKNOWN_ADDRESS,
-            hash: '0x4444dddd',
-            asset: 'USDC',
-            category: 'token',
-            rawContract: {
-              address: arcNet.usdcAddress,
-              rawValue: '0x989680',
-              decimals: 6,
-            },
-            log: { logIndex: '0x3', removed: false },
-          },
-        ],
-      },
-    };
-    const rawBody = JSON.stringify(payload);
-
-    const missingSigRes = await app.request(
-      '/v1/webhooks/alchemy',
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: rawBody,
-      },
-      env
-    );
-    expect(missingSigRes.status).toBe(401);
-
-    const badSigRes = await app.request(
-      '/v1/webhooks/alchemy',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-alchemy-signature': '0'.repeat(64),
-        },
-        body: rawBody,
-      },
-      env
-    );
-    expect(badSigRes.status).toBe(401);
-
-    const validSig = await signAlchemyWebhookPayload(rawBody, TEST_ALCHEMY_SIGNING_KEY);
-    const firstRes = await app.request(
-      '/v1/webhooks/alchemy',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-alchemy-signature': validSig,
-        },
-        body: rawBody,
-      },
-      env
-    );
-    expect(firstRes.status).toBe(200);
-    const firstBody = (await firstRes.json()) as {
-      ok: boolean;
-      processed: number;
-      notified: number;
-      duplicates: number;
-      ignored: number;
-      failed: number;
-    };
-    expect(firstBody.ok).toBe(true);
-    expect(firstBody.processed).toBe(2);
-    expect(firstBody.notified).toBe(2);
-    expect(firstBody.duplicates).toBe(0);
-    expect(firstBody.ignored).toBe(1);
-    expect(firstBody.failed).toBe(0);
-    expect(sentMessages).toHaveLength(2);
-    expect(sentMessages[0]?.to).toBe('593991234567');
-    expect(sentMessages[0]?.body).toContain('*+$20.00 USD*');
-    expect(sentMessages[0]?.body).toContain('https://testnet.arcscan.app/tx/0x1111aaaa');
-    expect(sentMessages[1]?.body).toContain('*+€50.00 EUR*');
-    expect(sentMessages[1]?.body).toContain('https://testnet.arcscan.app/tx/0x2222bbbb');
-
-    const replayRes = await app.request(
-      '/v1/webhooks/alchemy',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-alchemy-signature': validSig,
-        },
-        body: rawBody,
-      },
-      env
-    );
-    expect(replayRes.status).toBe(200);
-    const replayBody = (await replayRes.json()) as {
-      ok: boolean;
-      processed: number;
-      notified: number;
-      duplicates: number;
-    };
-    expect(replayBody.ok).toBe(true);
-    expect(replayBody.processed).toBe(2);
-    expect(replayBody.notified).toBe(0);
-    expect(replayBody.duplicates).toBe(2);
-    expect(sentMessages).toHaveLength(2);
-
-    const nonActivityBody = JSON.stringify({
-      type: 'MINED_TRANSACTION',
-      event: { network: 'ARC_TESTNET' },
-    });
-    const nonActivitySig = await signAlchemyWebhookPayload(
-      nonActivityBody,
-      TEST_ALCHEMY_SIGNING_KEY
-    );
-    const nonActivityRes = await app.request(
-      '/v1/webhooks/alchemy',
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-alchemy-signature': nonActivitySig,
-        },
-        body: nonActivityBody,
-      },
-      env
-    );
-    expect(nonActivityRes.status).toBe(200);
-    const nonActivityJson = (await nonActivityRes.json()) as {
-      ok: boolean;
-      processed: number;
-      notified: number;
-    };
-    expect(nonActivityJson.ok).toBe(true);
-    expect(nonActivityJson.processed).toBe(0);
-    expect(nonActivityJson.notified).toBe(0);
-  });
-
   test('POST /v1/webhooks/stellar-events authenticates via webhook secret or HMAC, decodes Soroban XDR transfer & mint with zero RPC calls plus pre-decoded JSON, and suppresses duplicates', async () => {
     const store = createMemoryHarnessStore();
     await seedCustomerWallet(store);
@@ -768,9 +494,11 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     expect(firstBody.duplicates).toBe(0);
     expect(firstBody.ignored).toBe(0);
     expect(firstBody.failed).toBe(0);
-    expect(firstBody.results.map((r) => [r.deposit.network, r.deposit.logIndex])).toEqual([
-      ['stellar-testnet', 2],
-      ['arc-testnet', 4],
+    expect(
+      firstBody.results.map((r) => [r.deposit.network, r.deposit.logIndex, r.deposit.source])
+    ).toEqual([
+      ['stellar-testnet', 2, 'goldsky_webhook'],
+      ['arc-testnet', 4, 'goldsky_webhook'],
     ]);
     expect(sentMessages).toHaveLength(2);
     expect(sentMessages[0]?.body).toContain('*+$25.00 USD*');
@@ -944,45 +672,52 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     const stellarEventsJson = (await stellarEventsRes.json()) as {
       ok: boolean;
       notified: number;
-      results: Array<{ deposit: { logIndex: number } }>;
+      results: Array<{ deposit: { logIndex: number; source: string } }>;
     };
     expect(stellarEventsJson.ok).toBe(true);
     expect(stellarEventsJson.notified).toBe(1);
     expect(stellarEventsJson.results[0]?.deposit.logIndex).toBe(3);
+    expect(stellarEventsJson.results[0]?.deposit.source).toBe('stellar_webhook');
   });
 
-  test('createPasilloWalletPortfolioProvider forwards alchemyApiKey to single-call alchemy_getTokenBalances', async () => {
+  test('createPasilloWalletPortfolioProvider forwards goldskyEdgeApiKey to single-call Goldsky Edge Data Feeds on arc-mainnet', async () => {
     const store = createMemoryHarnessStore();
-    await seedCustomerWallet(store);
-    const arcNet = EVM_PINNED_CONTRACTS.networks['arc-testnet'];
-    const rpcCalls: Array<{ readonly url: string; readonly method?: string }> = [];
+    await seedCustomerWallet(store, { arcNetwork: 'arc-mainnet' });
+    const arcMainnetEurc = getCanonicalArcRegistry(5042, FIXED_NOW).assets['EURC'];
+    if (!arcMainnetEurc) {
+      throw new Error('Expected EURC in canonical Arc Mainnet registry');
+    }
+    const observedCalls: Array<{
+      readonly url: string;
+      readonly method: string;
+      readonly apiKey: string | null;
+    }> = [];
 
     const provider = createPasilloWalletPortfolioProvider({
       store,
       stellarAdapter: createDeterministicStellarAdapter(),
       liveRpc: true,
-      arcRpcUrl: 'https://rpc.testnet.arc.io',
-      alchemyApiKey: 'portfolio-alchemy-key',
+      arcRpcUrl: 'https://rpc.mainnet.arc.io',
+      goldskyEdgeApiKey: 'portfolio-goldsky-edge-key',
       now: FIXED_NOW,
       fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
-        rpcCalls.push({ url, method: body.method });
+        const headers = new Headers(init?.headers);
+        observedCalls.push({
+          url,
+          method: init?.method ?? 'GET',
+          apiKey: headers.get('X-API-Key'),
+        });
         return new Response(
           JSON.stringify({
-            jsonrpc: '2.0',
-            id: 1,
-            result: {
-              address: ARC_CUSTOMER_ADDRESS,
-              tokenBalances: [
-                {
-                  contractAddress: arcNet.eurcAddress,
-                  tokenBalance: `0x${30_000_000n.toString(16)}`,
-                  error: null,
-                },
-              ],
-            },
+            data: [
+              {
+                token_address: arcMainnetEurc.address,
+                balance_raw: '30000000',
+                token_decimals: 6,
+              },
+            ],
           }),
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
@@ -996,10 +731,11 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     });
 
     expect(summary).not.toBeNull();
-    expect(rpcCalls).toEqual([
+    expect(observedCalls).toEqual([
       {
-        url: 'https://arc-testnet.g.alchemy.com/v2/portfolio-alchemy-key',
-        method: 'alchemy_getTokenBalances',
+        url: `${GOLDSKY_EDGE_BALANCES_URL}?address=${encodeURIComponent(ARC_CUSTOMER_ADDRESS)}&chains=arc&page_size=100`,
+        method: 'GET',
+        apiKey: 'portfolio-goldsky-edge-key',
       },
     ]);
     expect(summary?.balances).toContainEqual({
@@ -1468,100 +1204,6 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     expect(body.ok).toBe(true);
     expect(body.notified).toBe(1);
     expect(body.errors).toEqual([{ network: 'arc-testnet', error: 'Arc RPC 503' }]);
-  });
-
-  test('POST /v1/webhooks/alchemy/sync enforces HMAC, returns 503 when unconfigured, and patches Alchemy webhook addresses', async () => {
-    const store = createMemoryHarnessStore();
-    await seedCustomerWallet(store, {
-      customerId: 'cust_sync_1',
-      whatsappUserId: '593991111111',
-      arcAddress: ARC_CUSTOMER_ADDRESS,
-    });
-    await seedCustomerWallet(store, {
-      customerId: 'cust_sync_2',
-      whatsappUserId: '593992222222',
-      stellarAddress: 'CDBYLFLUNPAYGE3AHZSMB4TFWECFCCHX6CJFMFO6HRPKK2W5PFU2LCKE',
-      arcAddress: ARC_SECOND_ADDRESS,
-    });
-
-    const recordedCalls: Array<{
-      readonly url: string;
-      readonly method: string;
-      readonly token: string | null;
-      readonly body: unknown;
-    }> = [];
-
-    const app = createApiApp({
-      store,
-      hmacSecret: TEST_HMAC_SECRET,
-      now: FIXED_NOW,
-      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
-        const url =
-          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        const headers = new Headers(init?.headers);
-        recordedCalls.push({
-          url,
-          method: init?.method ?? 'GET',
-          token: headers.get('X-Alchemy-Token'),
-          body: init?.body ? JSON.parse(String(init.body)) : null,
-        });
-        return new Response(JSON.stringify({ ok: true }), { status: 200 });
-      }) as unknown as typeof fetch,
-    });
-
-    const unauthRes = await app.request('/v1/webhooks/alchemy/sync', {
-      method: 'POST',
-      body: '',
-    });
-    expect(unauthRes.status).toBe(401);
-
-    const syncSig = await signHmacPayload('', TEST_HMAC_SECRET, FIXED_NOW_SECONDS);
-    const unconfiguredRes = await app.request(
-      '/v1/webhooks/alchemy/sync',
-      {
-        method: 'POST',
-        headers: { 'X-Bufi-Harness-Signature': syncSig.header },
-        body: '',
-      },
-      {}
-    );
-    expect(unconfiguredRes.status).toBe(503);
-
-    const configuredRes = await app.request(
-      '/v1/webhooks/alchemy/sync',
-      {
-        method: 'POST',
-        headers: { 'X-Bufi-Harness-Signature': syncSig.header },
-        body: '',
-      },
-      {
-        ALCHEMY_AUTH_TOKEN: 'alchemy-token-xyz',
-        ALCHEMY_ARC_WEBHOOK_ID: 'wh_arc_12345',
-      }
-    );
-    expect(configuredRes.status).toBe(200);
-    const syncedJson = (await configuredRes.json()) as {
-      ok: boolean;
-      syncedCount: number;
-      addresses: string[];
-    };
-    expect(syncedJson.ok).toBe(true);
-    expect(syncedJson.syncedCount).toBe(2);
-    expect(syncedJson.addresses).toEqual([
-      ARC_CUSTOMER_ADDRESS.toLowerCase(),
-      ARC_SECOND_ADDRESS.toLowerCase(),
-    ]);
-    expect(recordedCalls).toHaveLength(1);
-    expect(recordedCalls[0]).toEqual({
-      url: 'https://dashboard.alchemy.com/api/update-webhook-addresses',
-      method: 'PATCH',
-      token: 'alchemy-token-xyz',
-      body: {
-        webhook_id: 'wh_arc_12345',
-        addresses_to_add: [ARC_CUSTOMER_ADDRESS.toLowerCase(), ARC_SECOND_ADDRESS.toLowerCase()],
-        addresses_to_remove: [],
-      },
-    });
   });
 
   test('GET /v1/deposits lists persisted deposits by customerId, whatsappUserId, and address', async () => {

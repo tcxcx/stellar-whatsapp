@@ -13,7 +13,7 @@ export type InboundDepositNetwork =
   | 'arc-mainnet';
 export type InboundDepositSource =
   | 'webhook'
-  | 'alchemy_webhook'
+  | 'goldsky_webhook'
   | 'stellar_webhook'
   | 'stellar_rpc_poll'
   | 'arc_rpc_poll';

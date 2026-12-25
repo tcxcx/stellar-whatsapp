@@ -11,12 +11,12 @@ import {
   encodeReceiveMessageCalldata,
   encodeStellarCctpForwarderHookData,
   EVM_PINNED_CONTRACTS,
+  GOLDSKY_EDGE_BALANCES_URL,
   MESSAGE_TRANSMITTER_V2_ABI,
   pollIrisCctpV2Attestation,
-  readArcBalancesViaAlchemyTokenApi,
+  readArcBalancesViaGoldskyEdge,
   readArcErc20Balance,
   readArcMulticurrencyBalances,
-  resolveAlchemyArcRpcUrl,
   submitArcReceiveMessage,
 } from './index';
 
@@ -415,76 +415,49 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     ]);
   });
 
-  test('resolves Alchemy Arc RPC URLs for arc-testnet, arc-mainnet, and empty keys', () => {
-    expect(resolveAlchemyArcRpcUrl('arc-testnet', 'alc_key_123')).toBe(
-      'https://arc-testnet.g.alchemy.com/v2/alc_key_123'
-    );
-    expect(resolveAlchemyArcRpcUrl('arc-mainnet', '  alc_main_456  ')).toBe(
-      'https://arc-mainnet.g.alchemy.com/v2/alc_main_456'
-    );
-    expect(resolveAlchemyArcRpcUrl('arc-testnet', '')).toBeUndefined();
-    expect(resolveAlchemyArcRpcUrl('arc-testnet', '   ')).toBeUndefined();
-    expect(resolveAlchemyArcRpcUrl('arc-mainnet', undefined)).toBeUndefined();
-  });
-
-  test('reads Arc multicurrency balances via single-call alchemy_getTokenBalances when alchemyApiKey is set', async () => {
+  test('reads arc-mainnet multicurrency balances via single-call Goldsky Edge Data Feeds with X-API-Key and zero-defaults missing tokens', async () => {
     const owner = '0x1111111111111111111111111111111111111111' as const;
-    const usdcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress;
-    const eurcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].eurcAddress;
+    const usdcAddr = EVM_PINNED_CONTRACTS.networks['arc-mainnet'].usdcAddress;
+    const eurcAddr = EVM_PINNED_CONTRACTS.networks['arc-mainnet'].eurcAddress;
     const jpycAddr = '0xE7C3D8C9a439feDe00D2600032D5dB0Be71C3c29' as const;
-    const badAddr = '0x9999999999999999999999999999999999999999' as const;
 
     const observedCalls: Array<{
       readonly url: string;
-      readonly method?: string;
-      readonly params?: unknown;
+      readonly method: string;
+      readonly apiKey: string | null;
     }> = [];
 
     const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      const body = JSON.parse(String(init?.body ?? '{}')) as {
-        method?: string;
-        params?: unknown;
-      };
-      observedCalls.push({ url, method: body.method, params: body.params });
+      const headers = new Headers(init?.headers);
+      observedCalls.push({
+        url,
+        method: init?.method ?? 'GET',
+        apiKey: headers.get('X-API-Key'),
+      });
       return new Response(
         JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          result: {
-            address: owner,
-            tokenBalances: [
-              {
-                contractAddress: usdcAddr.toLowerCase(),
-                tokenBalance: `0x${250_750_000n.toString(16).padStart(64, '0')}`,
-                error: null,
-              },
-              {
-                contractAddress: eurcAddr,
-                tokenBalance: `0x${42_000_000n.toString(16)}`,
-                error: null,
-              },
-              {
-                contractAddress: jpycAddr,
-                tokenBalance: null,
-                error: { message: 'contract call failed' },
-              },
-              {
-                contractAddress: badAddr,
-                tokenBalance: 'not-hex',
-                error: null,
-              },
-            ],
-          },
+          data: [
+            {
+              token_address: usdcAddr.toLowerCase(),
+              balance_raw: '250750000',
+              token_decimals: 6,
+            },
+            {
+              token_address: eurcAddr.toUpperCase().replace('0X', '0x'),
+              balance_raw: '42000000',
+              token_decimals: 6,
+            },
+          ],
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }) as typeof fetch;
 
-    const direct = await readArcBalancesViaAlchemyTokenApi({
-      rpcUrl: 'https://arc-testnet.g.alchemy.com/v2/test-key',
+    const direct = await readArcBalancesViaGoldskyEdge({
       ownerAddress: owner,
+      apiKey: 'direct-goldsky-key',
       assets: [
         { symbol: 'USDC', address: usdcAddr, decimals: 6 },
         { symbol: 'EURC', address: eurcAddr, decimals: 6 },
@@ -492,28 +465,32 @@ describe('@stellar-whatsapp/wallet-evm', () => {
       fetchImpl: mockFetch,
     });
     expect(direct).toHaveLength(2);
+    expect(observedCalls[0]).toEqual({
+      url: `${GOLDSKY_EDGE_BALANCES_URL}?address=${encodeURIComponent(owner)}&chains=arc&page_size=100`,
+      method: 'GET',
+      apiKey: 'direct-goldsky-key',
+    });
 
     observedCalls.length = 0;
 
     const balances = await readArcMulticurrencyBalances({
-      network: 'arc-testnet',
+      network: 'arc-mainnet',
       ownerAddress: owner,
-      alchemyApiKey: 'test-key-fast-path',
-      rpcUrl: 'https://rpc.testnet.arc.io',
+      goldskyEdgeApiKey: 'fast-path-goldsky-key',
+      rpcUrl: 'https://rpc.mainnet.arc.io',
       assets: [
         { symbol: 'USDC', address: usdcAddr, decimals: 6 },
         { symbol: 'EURC', address: eurcAddr, decimals: 6 },
         { symbol: 'JPYC', address: jpycAddr, decimals: 18 },
-        { symbol: 'BROKEN', address: badAddr, decimals: 6 },
       ],
       fetchImpl: mockFetch,
     });
 
     expect(observedCalls).toHaveLength(1);
     expect(observedCalls[0]).toEqual({
-      url: 'https://arc-testnet.g.alchemy.com/v2/test-key-fast-path',
-      method: 'alchemy_getTokenBalances',
-      params: [owner, [usdcAddr, eurcAddr, jpycAddr, badAddr]],
+      url: `${GOLDSKY_EDGE_BALANCES_URL}?address=${encodeURIComponent(owner)}&chains=arc&page_size=100`,
+      method: 'GET',
+      apiKey: 'fast-path-goldsky-key',
     });
     expect(balances).toEqual([
       {
@@ -532,29 +509,44 @@ describe('@stellar-whatsapp/wallet-evm', () => {
         formattedAmount: '42',
         synthetic: false,
       },
+      {
+        symbol: 'JPYC',
+        address: jpycAddr,
+        decimals: 18,
+        rawAmount: '0',
+        formattedAmount: '0',
+        synthetic: false,
+      },
     ]);
   });
 
-  test('falls back to standard eth_call against rpcUrl when Alchemy returns HTTP 403', async () => {
+  test('falls back to standard eth_call against rpcUrl on arc-mainnet when Goldsky Edge returns HTTP 500', async () => {
     const owner = '0x1111111111111111111111111111111111111111' as const;
-    const usdcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress;
-    const eurcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].eurcAddress;
-    const fallbackRpcUrl = 'https://fallback.rpc.testnet.arc.io';
+    const usdcAddr = EVM_PINNED_CONTRACTS.networks['arc-mainnet'].usdcAddress;
+    const eurcAddr = EVM_PINNED_CONTRACTS.networks['arc-mainnet'].eurcAddress;
+    const fallbackRpcUrl = 'https://fallback.rpc.mainnet.arc.io';
 
-    const calls: Array<{ readonly url: string; readonly method?: string }> = [];
+    const calls: Array<{
+      readonly url: string;
+      readonly method: string;
+      readonly rpcMethod?: string;
+    }> = [];
 
     const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const httpMethod = init?.method ?? 'GET';
+
+      if (url.startsWith(GOLDSKY_EDGE_BALANCES_URL)) {
+        calls.push({ url, method: httpMethod });
+        return new Response('Internal Server Error', { status: 500 });
+      }
+
       const body = JSON.parse(String(init?.body ?? '{}')) as {
         method?: string;
         params?: Array<{ to?: string; data?: string } | string>;
       };
-      calls.push({ url, method: body.method });
-
-      if (url.includes('g.alchemy.com')) {
-        return new Response('ARC_TESTNET is not enabled for this app', { status: 403 });
-      }
+      calls.push({ url, method: httpMethod, rpcMethod: body.method });
 
       const callObj = body.params?.[0] as { to: string; data: string };
       if (callObj.to.toLowerCase() === usdcAddr.toLowerCase()) {
@@ -578,9 +570,9 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     }) as typeof fetch;
 
     const balances = await readArcMulticurrencyBalances({
-      network: 'arc-testnet',
+      network: 'arc-mainnet',
       ownerAddress: owner,
-      alchemyApiKey: 'disabled-network-key',
+      goldskyEdgeApiKey: 'goldsky-edge-500-key',
       rpcUrl: fallbackRpcUrl,
       assets: [
         { symbol: 'USDC', address: usdcAddr, decimals: 6 },
@@ -590,12 +582,12 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     });
 
     expect(calls[0]).toEqual({
-      url: 'https://arc-testnet.g.alchemy.com/v2/disabled-network-key',
-      method: 'alchemy_getTokenBalances',
+      url: `${GOLDSKY_EDGE_BALANCES_URL}?address=${encodeURIComponent(owner)}&chains=arc&page_size=100`,
+      method: 'GET',
     });
     expect(calls.slice(1)).toEqual([
-      { url: fallbackRpcUrl, method: 'eth_call' },
-      { url: fallbackRpcUrl, method: 'eth_call' },
+      { url: fallbackRpcUrl, method: 'POST', rpcMethod: 'eth_call' },
+      { url: fallbackRpcUrl, method: 'POST', rpcMethod: 'eth_call' },
     ]);
     expect(balances).toEqual([
       {
@@ -612,6 +604,73 @@ describe('@stellar-whatsapp/wallet-evm', () => {
         decimals: 6,
         rawAmount: '19500000',
         formattedAmount: '19.5',
+        synthetic: false,
+      },
+    ]);
+  });
+
+  test('skips Goldsky Edge Data Feeds on arc-testnet and queries rpcUrl directly via eth_call', async () => {
+    const owner = '0x1111111111111111111111111111111111111111' as const;
+    const usdcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress;
+    const eurcAddr = EVM_PINNED_CONTRACTS.networks['arc-testnet'].eurcAddress;
+    const testnetRpcUrl = 'https://rpc.testnet.arc.io';
+
+    const calls: Array<{ readonly url: string; readonly rpcMethod?: string }> = [];
+
+    const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(GOLDSKY_EDGE_BALANCES_URL)) {
+        throw new Error('Goldsky Edge Data Feeds must not be called on arc-testnet');
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        method?: string;
+        params?: Array<{ to?: string; data?: string } | string>;
+      };
+      calls.push({ url, rpcMethod: body.method });
+      const callObj = body.params?.[0] as { to: string; data: string };
+      const raw = callObj.to.toLowerCase() === usdcAddr.toLowerCase() ? 50_000_000n : 12_500_000n;
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: `0x${raw.toString(16).padStart(64, '0')}`,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const balances = await readArcMulticurrencyBalances({
+      network: 'arc-testnet',
+      ownerAddress: owner,
+      goldskyEdgeApiKey: 'ignored-on-testnet-key',
+      rpcUrl: testnetRpcUrl,
+      assets: [
+        { symbol: 'USDC', address: usdcAddr, decimals: 6 },
+        { symbol: 'EURC', address: eurcAddr, decimals: 6 },
+      ],
+      fetchImpl: mockFetch,
+    });
+
+    expect(calls).toEqual([
+      { url: testnetRpcUrl, rpcMethod: 'eth_call' },
+      { url: testnetRpcUrl, rpcMethod: 'eth_call' },
+    ]);
+    expect(balances).toEqual([
+      {
+        symbol: 'USDC',
+        address: usdcAddr,
+        decimals: 6,
+        rawAmount: '50000000',
+        formattedAmount: '50',
+        synthetic: false,
+      },
+      {
+        symbol: 'EURC',
+        address: eurcAddr,
+        decimals: 6,
+        rawAmount: '12500000',
+        formattedAmount: '12.5',
         synthetic: false,
       },
     ]);

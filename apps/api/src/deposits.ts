@@ -5,7 +5,6 @@ import type {
   InboundDepositRecord,
   InboundDepositSource,
 } from '@stellar-whatsapp/db';
-import { constantTimeEqualHex } from '@stellar-whatsapp/harness';
 import type { WalletPortfolioSummary } from '@stellar-whatsapp/intelligence';
 import {
   type ArcNetwork,
@@ -61,29 +60,6 @@ export interface ParsedExternalDeposit {
   readonly recipientAddress: string;
   readonly source: InboundDepositSource;
 }
-
-export type AlchemySignatureVerificationResult =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly reason: string };
-
-export interface RegisterAlchemyWebhookAddressesInput {
-  readonly authToken: string;
-  readonly webhookId: string;
-  readonly addressesToAdd: ReadonlyArray<string>;
-  readonly fetchImpl?: typeof fetch;
-}
-
-export type RegisterAlchemyWebhookAddressesResult =
-  | {
-      readonly ok: true;
-      readonly status: number;
-      readonly syncedAddresses: ReadonlyArray<string>;
-    }
-  | {
-      readonly ok: false;
-      readonly status: number;
-      readonly error: string;
-    };
 
 export type WalletPortfolioProviderFn = (query: {
   readonly workspaceId: string;
@@ -168,11 +144,6 @@ export const DEPOSIT_NETWORK_META: Readonly<Record<InboundDepositNetwork, Deposi
   },
 };
 
-export const ALCHEMY_NETWORK_MAP: Readonly<Record<string, InboundDepositNetwork>> = {
-  ARC_TESTNET: 'arc-testnet',
-  ARC_MAINNET: 'arc-mainnet',
-};
-
 const KNOWN_DEPOSIT_ASSETS: Readonly<
   Record<string, (network: InboundDepositNetwork) => DepositAssetMeta>
 > = {
@@ -213,8 +184,6 @@ const EVENT_ID_LOG_INDEX_RE = /(?:-event-|[_-])(\d+)$/;
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 const STELLAR_ADDRESS_RE = /^[GC][A-Z2-7]{55}$/;
 const ZERO_EVM_ADDRESS = '0x0000000000000000000000000000000000000000';
-const ALCHEMY_UPDATE_WEBHOOK_ADDRESSES_URL =
-  'https://dashboard.alchemy.com/api/update-webhook-addresses';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -347,26 +316,6 @@ function parseGoldskyAmountMinor(entry: Record<string, unknown>, decimals: numbe
   return null;
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    out += (bytes[i] ?? 0).toString(16).padStart(2, '0');
-  }
-  return out;
-}
-
-async function computeHmacSha256Hex(secret: string, message: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    TEXT_ENCODER.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const digest = await crypto.subtle.sign('HMAC', key, TEXT_ENCODER.encode(message));
-  return bytesToHex(new Uint8Array(digest));
-}
-
 function scaleMinorUnits(raw: bigint, fromDecimals: number, toDecimals: number): bigint {
   if (raw <= 0n) {
     return 0n;
@@ -401,25 +350,6 @@ function maskAddress(address: string): string {
   return `${trimmed.slice(0, 6)}...${trimmed.slice(-4)}`;
 }
 
-function parseHexOrDecimalNonNegativeInt(value: unknown): number {
-  if (typeof value === 'number') {
-    return Number.isSafeInteger(value) && value >= 0 ? value : 0;
-  }
-  if (typeof value !== 'string') {
-    return 0;
-  }
-  const trimmed = value.trim();
-  if (HEX_QUANTITY_RE.test(trimmed)) {
-    const parsed = BigInt(trimmed);
-    return parsed <= MAX_SAFE_BIGINT ? Number(parsed) : 0;
-  }
-  if (POSITIVE_DIGITS_RE.test(trimmed)) {
-    const parsed = Number.parseInt(trimmed, 10);
-    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
-  }
-  return 0;
-}
-
 function parseOptionalInt(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
     return value;
@@ -434,17 +364,6 @@ function parseOptionalInt(value: unknown): number | undefined {
     }
   }
   return undefined;
-}
-
-function normalizeEvmAddressList(addresses: ReadonlyArray<string>): string[] {
-  const unique = new Set<string>();
-  for (const raw of addresses) {
-    const trimmed = raw.trim();
-    if (EVM_ADDRESS_RE.test(trimmed)) {
-      unique.add(trimmed.toLowerCase());
-    }
-  }
-  return Array.from(unique);
 }
 
 function extractPortfolioBalanceText(
@@ -630,216 +549,6 @@ export function constantTimeEqualSecret(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export async function signAlchemyWebhookPayload(
-  rawBody: string,
-  signingKey: string
-): Promise<string> {
-  return computeHmacSha256Hex(signingKey, rawBody);
-}
-
-export async function verifyAlchemyWebhookSignature(
-  rawBody: string,
-  signatureHeader: string | undefined,
-  signingKey: string | undefined
-): Promise<AlchemySignatureVerificationResult> {
-  const normalizedKey = signingKey?.trim();
-  if (!normalizedKey) {
-    return { ok: false, reason: 'missing_alchemy_signing_key' };
-  }
-  const normalizedSignature = signatureHeader?.trim();
-  if (!normalizedSignature) {
-    return { ok: false, reason: 'missing_alchemy_signature' };
-  }
-  const expected = await computeHmacSha256Hex(normalizedKey, rawBody);
-  if (!constantTimeEqualHex(expected, normalizedSignature)) {
-    return { ok: false, reason: 'alchemy_signature_mismatch' };
-  }
-  return { ok: true };
-}
-
-function parseAlchemyActivityAmountMinor(input: {
-  readonly rawContract: Record<string, unknown> | null;
-  readonly value: unknown;
-  readonly targetDecimals: number;
-  readonly defaultRawDecimals: number;
-}): string | null {
-  const rawValueStr = asNonEmptyString(input.rawContract?.['rawValue']);
-  if (rawValueStr) {
-    let rawBigInt: bigint | null = null;
-    if (HEX_QUANTITY_RE.test(rawValueStr)) {
-      rawBigInt = BigInt(rawValueStr);
-    } else if (POSITIVE_DIGITS_RE.test(rawValueStr)) {
-      rawBigInt = BigInt(rawValueStr);
-    }
-    if (rawBigInt !== null && rawBigInt > 0n) {
-      const explicitDecimals = parseOptionalInt(input.rawContract?.['decimals']);
-      const fromDecimals = explicitDecimals ?? input.defaultRawDecimals;
-      const scaled = scaleMinorUnits(rawBigInt, fromDecimals, input.targetDecimals);
-      return scaled > 0n ? scaled.toString() : null;
-    }
-  }
-  if (typeof input.value === 'string' || typeof input.value === 'number') {
-    return decimalAmountToMinor(input.value, input.targetDecimals);
-  }
-  return null;
-}
-
-export function parseAlchemyAddressActivityPayload(
-  payload: unknown
-): ReadonlyArray<ParsedExternalDeposit> {
-  if (!isRecord(payload) || payload['type'] !== 'ADDRESS_ACTIVITY') {
-    return [];
-  }
-  const event = payload['event'];
-  if (!isRecord(event)) {
-    return [];
-  }
-  const rawNetwork = asNonEmptyString(event['network']);
-  if (!rawNetwork) {
-    return [];
-  }
-  const mappedNetwork = ALCHEMY_NETWORK_MAP[rawNetwork.toUpperCase()];
-  if (!mappedNetwork || !isArcNetwork(mappedNetwork)) {
-    return [];
-  }
-  const activity = event['activity'];
-  if (!Array.isArray(activity)) {
-    return [];
-  }
-
-  const netContracts = EVM_PINNED_CONTRACTS.networks[mappedNetwork];
-  const assetByContract = new Map<string, 'USDC' | 'EURC'>([
-    [netContracts.usdcAddress.toLowerCase(), 'USDC'],
-    [netContracts.eurcAddress.toLowerCase(), 'EURC'],
-  ]);
-
-  const deduped = new Map<string, ParsedExternalDeposit>();
-
-  for (const item of activity) {
-    if (!isRecord(item)) {
-      continue;
-    }
-    const log = isRecord(item['log']) ? item['log'] : null;
-    if (log?.['removed'] === true) {
-      continue;
-    }
-
-    const toRaw = asNonEmptyString(item['toAddress']);
-    if (!toRaw || !EVM_ADDRESS_RE.test(toRaw)) {
-      continue;
-    }
-    const recipientAddress = toRaw.toLowerCase();
-
-    const fromRaw = asNonEmptyString(item['fromAddress']);
-    const fromNormalized = fromRaw && EVM_ADDRESS_RE.test(fromRaw) ? fromRaw.toLowerCase() : null;
-    if (fromNormalized === recipientAddress) {
-      continue;
-    }
-    const senderAddress =
-      fromNormalized && fromNormalized !== ZERO_EVM_ADDRESS ? fromNormalized : null;
-
-    const hashRaw = asNonEmptyString(item['hash']);
-    if (!hashRaw) {
-      continue;
-    }
-    const txHash = hashRaw.toLowerCase();
-    const logIndex = parseHexOrDecimalNonNegativeInt(log?.['logIndex']);
-
-    const category = asNonEmptyString(item['category'])?.toLowerCase() ?? '';
-    const itemAsset = asNonEmptyString(item['asset'])?.toUpperCase() ?? '';
-    const rawContract = isRecord(item['rawContract']) ? item['rawContract'] : null;
-    const rawContractAddress = asNonEmptyString(rawContract?.['address'])?.toLowerCase() ?? null;
-
-    let resolvedAsset: 'USDC' | 'EURC' | null = rawContractAddress
-      ? (assetByContract.get(rawContractAddress) ?? null)
-      : null;
-    let isNativeExternal = false;
-
-    if (
-      !resolvedAsset &&
-      category === 'external' &&
-      (itemAsset === 'USDC' || !rawContractAddress)
-    ) {
-      resolvedAsset = 'USDC';
-      isNativeExternal = true;
-    }
-
-    if (!resolvedAsset) {
-      continue;
-    }
-
-    const assetMeta = resolveDepositAssetMeta(mappedNetwork, resolvedAsset);
-    const amountMinor = parseAlchemyActivityAmountMinor({
-      rawContract,
-      value: item['value'],
-      targetDecimals: assetMeta.decimals,
-      defaultRawDecimals: isNativeExternal ? netContracts.nativeGasDecimals : assetMeta.decimals,
-    });
-    if (!amountMinor) {
-      continue;
-    }
-
-    const amountDisplayCents = minorToDisplayCents(amountMinor, assetMeta.decimals);
-    const dedupeKey = `${mappedNetwork}:${txHash}:${logIndex}`;
-    if (!deduped.has(dedupeKey)) {
-      deduped.set(dedupeKey, {
-        network: mappedNetwork,
-        asset: assetMeta.asset,
-        currency: assetMeta.currency,
-        amountMinor,
-        amountDisplayCents,
-        txHash,
-        logIndex,
-        senderAddress,
-        recipientAddress,
-        source: 'alchemy_webhook',
-      });
-    }
-  }
-
-  return Array.from(deduped.values());
-}
-
-export async function registerAlchemyWebhookAddresses(
-  input: RegisterAlchemyWebhookAddressesInput
-): Promise<RegisterAlchemyWebhookAddressesResult> {
-  const addresses = normalizeEvmAddressList(input.addressesToAdd);
-  if (addresses.length === 0) {
-    return { ok: true, status: 200, syncedAddresses: [] };
-  }
-
-  const fetchFn: typeof fetch =
-    input.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
-
-  const response = await fetchFn(ALCHEMY_UPDATE_WEBHOOK_ADDRESSES_URL, {
-    method: 'PATCH',
-    headers: {
-      'content-type': 'application/json',
-      'X-Alchemy-Token': input.authToken,
-    },
-    body: JSON.stringify({
-      webhook_id: input.webhookId,
-      addresses_to_add: addresses,
-      addresses_to_remove: [],
-    }),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => '');
-    return {
-      ok: false,
-      status: response.status,
-      error: errorText || `Alchemy API returned HTTP ${response.status}`,
-    };
-  }
-
-  return {
-    ok: true,
-    status: response.status,
-    syncedAddresses: addresses,
-  };
-}
-
 function toRawSorobanContractEvent(entry: Record<string, unknown>): RawSorobanContractEvent {
   const id = asNonEmptyString(entry['id'] ?? entry['eventId'] ?? entry['event_id']) ?? undefined;
   const txHash =
@@ -872,7 +581,8 @@ function toRawSorobanContractEvent(entry: Record<string, unknown>): RawSorobanCo
 
 function parsePreDecodedStellarDeposit(
   entry: Record<string, unknown>,
-  network: StellarNetwork
+  network: StellarNetwork,
+  source: InboundDepositSource
 ): ParsedExternalDeposit | null {
   const recipientAddress = asNonEmptyString(
     entry['recipientAddress'] ?? entry['recipient_address'] ?? entry['recipient']
@@ -909,13 +619,14 @@ function parsePreDecodedStellarDeposit(
     logIndex,
     senderAddress,
     recipientAddress,
-    source: 'stellar_webhook',
+    source,
   };
 }
 
 function parsePreDecodedArcDeposit(
   entry: Record<string, unknown>,
-  network: ArcNetwork
+  network: ArcNetwork,
+  source: InboundDepositSource
 ): ParsedExternalDeposit | null {
   const recipientRaw = asNonEmptyString(
     entry['recipientAddress'] ?? entry['recipient_address'] ?? entry['recipient']
@@ -983,13 +694,14 @@ function parsePreDecodedArcDeposit(
     logIndex,
     senderAddress,
     recipientAddress,
-    source: 'webhook',
+    source,
   };
 }
 
-export function parseGoldskyDepositWebhookPayload(
+function parseDepositWebhookPayload(
   payload: unknown,
-  defaultNetwork: InboundDepositNetwork = 'stellar-testnet'
+  defaultNetwork: InboundDepositNetwork,
+  source: InboundDepositSource
 ): ReadonlyArray<ParsedExternalDeposit> {
   let wrapperNetwork: InboundDepositNetwork = defaultNetwork;
   let rawEntries: ReadonlyArray<unknown>;
@@ -1060,13 +772,13 @@ export function parseGoldskyDepositWebhookPayload(
           logIndex,
           senderAddress: decodedXdr.senderAddress,
           recipientAddress: decodedXdr.recipientAddress,
-          source: 'stellar_webhook',
+          source,
         };
       } else {
-        parsed = parsePreDecodedStellarDeposit(item, eventNetwork);
+        parsed = parsePreDecodedStellarDeposit(item, eventNetwork, source);
       }
     } else if (isArcNetwork(eventNetwork)) {
-      parsed = parsePreDecodedArcDeposit(item, eventNetwork);
+      parsed = parsePreDecodedArcDeposit(item, eventNetwork, source);
     }
 
     if (!parsed) {
@@ -1081,11 +793,18 @@ export function parseGoldskyDepositWebhookPayload(
   return Array.from(deduped.values());
 }
 
+export function parseGoldskyDepositWebhookPayload(
+  payload: unknown,
+  defaultNetwork: InboundDepositNetwork = 'stellar-testnet'
+): ReadonlyArray<ParsedExternalDeposit> {
+  return parseDepositWebhookPayload(payload, defaultNetwork, 'goldsky_webhook');
+}
+
 export function parseStellarPushWebhookPayload(
   payload: unknown,
   defaultNetwork: StellarNetwork = 'stellar-testnet'
 ): ReadonlyArray<ParsedExternalDeposit> {
-  return parseGoldskyDepositWebhookPayload(payload, defaultNetwork).filter((event) =>
+  return parseDepositWebhookPayload(payload, defaultNetwork, 'stellar_webhook').filter((event) =>
     isStellarNetwork(event.network)
   );
 }

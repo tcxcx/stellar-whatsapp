@@ -996,7 +996,7 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           amountDisplayCents: 200,
           currency: 'USD',
           txHash: 'tx_tie_b',
-          source: 'alchemy_webhook',
+          source: 'goldsky_webhook',
           createdAt: '2026-12-25T12:05:00.000Z',
         });
         await store.recordInboundDepositIfNew({
@@ -1021,6 +1021,7 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           'dep_002',
           'dep_001',
         ]);
+        expect(allAna[0]?.source).toBe('goldsky_webhook');
 
         const topTwoAna = await store.listInboundDeposits('cust_ana', 2);
         expect(topTwoAna.map((d) => d.id)).toEqual(['dep_003_b', 'dep_003_a']);
