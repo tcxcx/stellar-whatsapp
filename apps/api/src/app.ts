@@ -111,6 +111,7 @@ export interface ApiWorkerEnv {
   readonly OPENAI_API_KEY?: string;
   readonly ANTHROPIC_API_KEY?: string;
   readonly ELEVENLABS_API_KEY?: string;
+  readonly ELEVEN_LABS_KEY?: string;
   readonly ELEVENLABS_VOICE_ID?: string;
 }
 
@@ -362,6 +363,7 @@ type StringEnvKey =
   | 'GOOGLE_GENERATIVE_AI_API_KEY'
   | 'OPENAI_API_KEY'
   | 'ELEVENLABS_API_KEY'
+  | 'ELEVEN_LABS_KEY'
   | 'ELEVENLABS_VOICE_ID';
 
 function generateRandomTokenHex(byteLength = 24): string {
@@ -466,7 +468,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     if (deps?.audioConfig) return deps.audioConfig;
     const googleApiKey = readEnvValue(env, 'GOOGLE_GENERATIVE_AI_API_KEY');
     const openaiApiKey = readEnvValue(env, 'OPENAI_API_KEY');
-    const elevenLabsApiKey = readEnvValue(env, 'ELEVENLABS_API_KEY');
+    const elevenLabsApiKey =
+      readEnvValue(env, 'ELEVENLABS_API_KEY') ?? readEnvValue(env, 'ELEVEN_LABS_KEY');
     const elevenLabsVoiceId = readEnvValue(env, 'ELEVENLABS_VOICE_ID');
     const workersAi = env?.AI;
     if (!googleApiKey && !openaiApiKey && !elevenLabsApiKey && !workersAi) {

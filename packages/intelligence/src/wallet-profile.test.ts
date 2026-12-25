@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { createLocalMemoryRuntime } from '../../../apps/memory/shim.mjs';
+import {
+  LOCALE_CATALOG,
+  normalizeSupportedLanguage,
+  normalizeSupportedLocale,
+  resolveVoiceLocaleSpec,
+  SUPPORTED_LANGUAGE_CODES,
+} from './locale-catalog';
 import { buildSystemPromptParts, STATIC_SYSTEM_PROMPT_MAX_CHARS } from './prompts/system';
 import {
   createRustMemoryClient,
@@ -323,5 +330,42 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
     expect(promptA.staticPrefix).toBe(promptB.staticPrefix);
     expect(promptA.staticPrefixChars).toBeLessThan(STATIC_SYSTEM_PROMPT_MAX_CHARS);
     expect(sanitizeMemoryIdentifier('user|with spaces')).toBe('user_with_spaces');
+  });
+
+  test('covers full 32-language locale catalogue and picks native regional ElevenLabs voices for pt-BR, es-EC, es-AR, en-GB, ko-KR, ja-JP, and fr-FR', () => {
+    expect(SUPPORTED_LANGUAGE_CODES).toHaveLength(32);
+    for (const code of SUPPORTED_LANGUAGE_CODES) {
+      const entry = LOCALE_CATALOG[code];
+      expect(entry.language).toBe(code);
+      expect(entry.elevenLabsVoiceId.length).toBeGreaterThan(10);
+      expect(normalizeSupportedLanguage(entry.nativeName)).toBe(code);
+      expect(normalizeSupportedLanguage(entry.englishName)).toBe(code);
+    }
+
+    const ptVoice = resolveVoiceLocaleSpec({ language: 'pt', locale: 'pt-BR' });
+    expect(ptVoice.language).toBe('pt');
+    expect(ptVoice.locale).toBe('pt-BR');
+    expect(ptVoice.elevenLabsVoiceId).toBe('8EY2gK6oUxZCDZAlvUpZ');
+
+    const ecVoice = resolveVoiceLocaleSpec({ language: 'es', locale: 'es-EC' });
+    expect(ecVoice.elevenLabsVoiceId).toBe('qoHnXuIkkICzacInt72I');
+
+    const arVoice = resolveVoiceLocaleSpec({ language: 'es', locale: 'es-AR' });
+    expect(arVoice.elevenLabsVoiceId).toBe('arMlPrYpUo1XH5F2zM6R');
+
+    const gbVoice = resolveVoiceLocaleSpec({ language: 'en', locale: 'en-GB' });
+    expect(gbVoice.elevenLabsVoiceId).toBe('Xb7hH8MSUJpSbSDYk0k2');
+
+    const koVoice = resolveVoiceLocaleSpec({ language: 'ko', locale: 'ko-KR' });
+    expect(koVoice.elevenLabsVoiceId).toBe('2Jg786yPJ6zSdiI0EAAH');
+
+    const jaVoice = resolveVoiceLocaleSpec({ language: 'ja' });
+    expect(jaVoice.locale).toBe('ja-JP');
+    expect(jaVoice.elevenLabsVoiceId).toBe('ngvNHfiCrXLPAHcTrZK1');
+
+    const frVoice = resolveVoiceLocaleSpec({ locale: 'fr_fr' });
+    expect(frVoice.language).toBe('fr');
+    expect(frVoice.locale).toBe('fr-FR');
+    expect(normalizeSupportedLocale('pt_br')).toBe('pt-BR');
   });
 });

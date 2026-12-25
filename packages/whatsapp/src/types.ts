@@ -21,10 +21,11 @@ export interface ChannelAttachment {
   readonly isVoiceNote?: boolean;
 }
 
-export type WhatsAppVoiceLocale = 'es' | 'en' | 'ko' | 'pt';
+export type WhatsAppVoiceLocale = string;
 
 export interface OutboundVoiceNote {
   readonly text: string;
+  readonly language?: string;
   readonly locale?: WhatsAppVoiceLocale;
   readonly voiceId?: string;
 }

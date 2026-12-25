@@ -1,4 +1,11 @@
 import {
+  LOCALE_CATALOG,
+  normalizeSupportedLanguage,
+  normalizeSupportedLocale,
+  SUPPORTED_LANGUAGE_CODES,
+  type SupportedLanguageCode,
+} from './locale-catalog';
+import {
   buildRustViewerPrincipal,
   type RustContextPacket,
   type RustGraphEdge,
@@ -10,12 +17,12 @@ import {
   sanitizeMemoryIdentifier,
 } from './rust-memory-client';
 
-export type WalletLanguage = 'es' | 'en' | 'ko' | 'pt';
+export type WalletLanguage = SupportedLanguageCode;
 export type WalletResponseMode = 'mirror' | 'text' | 'audio' | 'both';
 export type WalletResponseStyle = 'concise' | 'detailed' | 'casual' | 'formal';
 export type WalletEntityTrust = 'trusted' | 'watch' | 'blocked';
 
-export const WALLET_LANGUAGES: readonly WalletLanguage[] = ['es', 'en', 'ko', 'pt'];
+export const WALLET_LANGUAGES: readonly WalletLanguage[] = SUPPORTED_LANGUAGE_CODES;
 export const WALLET_RESPONSE_MODES: readonly WalletResponseMode[] = [
   'mirror',
   'text',
@@ -29,12 +36,10 @@ export const WALLET_RESPONSE_STYLES: readonly WalletResponseStyle[] = [
   'formal',
 ];
 
-export const DEFAULT_LOCALE_BY_LANGUAGE: Readonly<Record<WalletLanguage, string>> = {
-  es: 'es-EC',
-  en: 'en-US',
-  ko: 'ko-KR',
-  pt: 'pt-BR',
-};
+export const DEFAULT_LOCALE_BY_LANGUAGE: Readonly<Record<WalletLanguage, string>> =
+  Object.fromEntries(
+    SUPPORTED_LANGUAGE_CODES.map((code) => [code, LOCALE_CATALOG[code].defaultLocale])
+  ) as Record<WalletLanguage, string>;
 
 export interface WalletContactAlias {
   readonly slug: string;
@@ -76,6 +81,7 @@ export interface PersonalWalletProfile {
   readonly userId: string;
   readonly language?: WalletLanguage;
   readonly locale?: string;
+  readonly voiceId?: string;
   readonly responseMode: WalletResponseMode;
   readonly responseStyle: WalletResponseStyle;
   readonly displayCurrency?: string;
@@ -87,8 +93,9 @@ export interface PersonalWalletProfile {
 }
 
 export interface UpdateWalletPreferenceInput {
-  readonly language?: WalletLanguage;
+  readonly language?: string;
   readonly locale?: string;
+  readonly voiceId?: string | null;
   readonly responseMode?: WalletResponseMode;
   readonly responseStyle?: WalletResponseStyle;
   readonly displayCurrency?: string;
@@ -166,53 +173,7 @@ export function toProfileSlug(raw: string, fallback = 'item'): string {
 }
 
 export function normalizeWalletLanguage(raw: string | undefined): WalletLanguage | undefined {
-  if (!raw) return undefined;
-  const lower = raw.trim().toLowerCase();
-  if (
-    lower === 'es' ||
-    lower.startsWith('es-') ||
-    lower.startsWith('es_') ||
-    lower === 'spanish' ||
-    lower === 'español' ||
-    lower === 'espanol' ||
-    lower === '스페인어'
-  ) {
-    return 'es';
-  }
-  if (
-    lower === 'en' ||
-    lower.startsWith('en-') ||
-    lower.startsWith('en_') ||
-    lower === 'english' ||
-    lower === 'inglés' ||
-    lower === 'ingles' ||
-    lower === '영어'
-  ) {
-    return 'en';
-  }
-  if (
-    lower === 'ko' ||
-    lower.startsWith('ko-') ||
-    lower.startsWith('ko_') ||
-    lower === 'korean' ||
-    lower === 'coreano' ||
-    lower === '한국어' ||
-    lower === '한글'
-  ) {
-    return 'ko';
-  }
-  if (
-    lower === 'pt' ||
-    lower.startsWith('pt-') ||
-    lower.startsWith('pt_') ||
-    lower === 'portuguese' ||
-    lower === 'português' ||
-    lower === 'portugues' ||
-    lower === '포르투갈어'
-  ) {
-    return 'pt';
-  }
-  return undefined;
+  return normalizeSupportedLanguage(raw);
 }
 
 export function normalizeResponseMode(raw: string | undefined): WalletResponseMode | undefined {
@@ -278,6 +239,7 @@ export function synthesizePersonalWalletProfile(
   const sorted = [...records].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
   let language: WalletLanguage | undefined;
   let locale: string | undefined;
+  let voiceId: string | undefined;
   let responseMode: WalletResponseMode = 'mirror';
   let responseStyle: WalletResponseStyle = 'concise';
   let displayCurrency: string | undefined;
@@ -300,7 +262,15 @@ export function synthesizePersonalWalletProfile(
       continue;
     }
     if (slotKey === 'pref:locale' && typeof payload === 'string') {
-      locale = payload.trim() || locale;
+      locale = normalizeSupportedLocale(payload) ?? (payload.trim() || locale);
+      continue;
+    }
+    if (slotKey === 'pref:voice_id') {
+      if (typeof payload === 'string' && payload.trim()) {
+        voiceId = payload.trim();
+      } else if (payload === null) {
+        voiceId = undefined;
+      }
       continue;
     }
     if (slotKey === 'pref:response_mode' && typeof payload === 'string') {
@@ -420,6 +390,7 @@ export function synthesizePersonalWalletProfile(
     userId,
     ...(language ? { language } : {}),
     ...(locale ? { locale } : {}),
+    ...(voiceId ? { voiceId } : {}),
     responseMode,
     responseStyle,
     ...(displayCurrency ? { displayCurrency } : {}),
@@ -493,7 +464,7 @@ export async function updatePersonalWalletPreferences(
   }
 
   if (patch.locale && patch.locale.trim()) {
-    const cleanLocale = patch.locale.trim();
+    const cleanLocale = normalizeSupportedLocale(patch.locale) ?? patch.locale.trim();
     await writeSlot(
       'pref:locale',
       cleanLocale,
@@ -507,6 +478,17 @@ export async function updatePersonalWalletPreferences(
         `preferred language ${inferredLang} derived from locale ${cleanLocale}`
       );
     }
+  }
+
+  if (patch.voiceId !== undefined) {
+    const cleanVoice = patch.voiceId === null ? null : patch.voiceId.trim() || null;
+    await writeSlot(
+      'pref:voice_id',
+      cleanVoice,
+      cleanVoice
+        ? `preferred audio voice ${cleanVoice}`
+        : 'audio voice preference reset to locale default'
+    );
   }
 
   if (patch.responseMode) {
@@ -823,6 +805,9 @@ export function formatPersonalProfileForPrompt(
   }
   if (profile.locale) {
     lines.push(`- preferred_locale: ${profile.locale}`);
+  }
+  if (profile.voiceId) {
+    lines.push(`- preferred_voice_id: ${profile.voiceId}`);
   }
   lines.push(`- response_mode: ${profile.responseMode}`);
   lines.push(`- response_style: ${profile.responseStyle}`);

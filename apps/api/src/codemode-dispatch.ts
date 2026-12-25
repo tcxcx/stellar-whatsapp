@@ -523,6 +523,7 @@ export async function dispatchCodeModeTool(
       const walletStore = ctx.personalWalletStore ?? createInMemoryPersonalWalletStore(ctx.actorId);
       const language = normalizeWalletLanguage(asOptionalString(args.language));
       const locale = asOptionalString(args.locale);
+      const voiceId = args.voiceId === null ? null : asOptionalString(args.voiceId);
       const responseMode = normalizeResponseMode(asOptionalString(args.responseMode));
       const responseStyle = normalizeResponseStyle(asOptionalString(args.responseStyle));
       const displayCurrency = asOptionalString(args.displayCurrency)?.toUpperCase();
@@ -547,6 +548,7 @@ export async function dispatchCodeModeTool(
       const updated = await updatePersonalWalletPreferences(walletStore, {
         ...(language ? { language } : {}),
         ...(locale ? { locale } : {}),
+        ...(voiceId !== undefined ? { voiceId } : {}),
         ...(responseMode ? { responseMode } : {}),
         ...(responseStyle ? { responseStyle } : {}),
         ...(displayCurrency ? { displayCurrency } : {}),

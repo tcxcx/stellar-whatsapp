@@ -119,6 +119,8 @@ export function mergeEnvWithAliases(
         merged.CHANNELS_API_KEY = value;
       } else if (key === 'LIFI-API-KEY' && !(layer.LIFI_API_KEY?.trim() ?? '')) {
         merged.LIFI_API_KEY = value;
+      } else if (key === 'ELEVEN_LABS_KEY' && !(layer.ELEVENLABS_API_KEY?.trim() ?? '')) {
+        merged.ELEVENLABS_API_KEY = value;
       }
     }
   }
@@ -126,6 +128,10 @@ export function mergeEnvWithAliases(
   if (channelsAlias) {
     merged.CHANNELS_API_KEY = merged.CHANNELS_API_KEY || channelsAlias;
     merged.OZ_CHANNELS_API_KEY = merged.OZ_CHANNELS_API_KEY || channelsAlias;
+  }
+  const elevenLabsAlias = merged.ELEVENLABS_API_KEY || merged.ELEVEN_LABS_KEY;
+  if (elevenLabsAlias) {
+    merged.ELEVENLABS_API_KEY = elevenLabsAlias;
   }
   if (merged.ARC_SPONSOR_PRIVATE_KEY && /^[0-9a-fA-F]{64}$/.test(merged.ARC_SPONSOR_PRIVATE_KEY)) {
     merged.ARC_SPONSOR_PRIVATE_KEY = `0x${merged.ARC_SPONSOR_PRIVATE_KEY}`;

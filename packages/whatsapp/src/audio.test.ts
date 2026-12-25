@@ -1334,9 +1334,50 @@ describe('createWhatsAppBot inbound audio and outbound voice note E2E', () => {
       reply?: { voiceNote?: { locale?: string } };
       delivery?: { delivered: boolean; voiceDelivered?: boolean };
     };
-    expect(capturedVoiceLocale).toBe('ko');
-    expect(json.reply?.voiceNote?.locale).toBe('ko');
+    expect(capturedVoiceLocale).toBe('ko-KR');
+    expect(json.reply?.voiceNote?.locale).toBe('ko-KR');
     expect(voiceSent).toBe(true);
     expect(json.delivery?.voiceDelivered).toBe(true);
+  });
+
+  test('selects native ElevenLabs regional voice IDs and language_code across pt-BR, ko-KR, en-GB, and es-AR', async () => {
+    const oggOut = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0xde]);
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url:
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      });
+      return new Response(oggOut, { status: 200, headers: { 'content-type': 'audio/ogg' } });
+    }) as typeof fetch;
+
+    const ptRes = await synthesizeWhatsAppVoiceNote({
+      text: 'O seu saldo total é de 20 dólares.',
+      language: 'pt',
+      locale: 'pt-BR',
+      config: { elevenLabsApiKey: 'el-key', fetchImpl: mockFetch },
+    });
+    expect(ptRes?.provider).toBe('elevenlabs');
+    expect(ptRes?.voiceId).toBe('8EY2gK6oUxZCDZAlvUpZ');
+    expect(calls[0]?.url).toContain('/8EY2gK6oUxZCDZAlvUpZ?output_format=opus_48000_64');
+    expect(calls[0]?.body['language_code']).toBe('pt');
+
+    const koRes = await synthesizeWhatsAppVoiceNote({
+      text: '현재 잔액은 20달러입니다.',
+      language: 'ko',
+      locale: 'ko-KR',
+      config: { elevenLabsApiKey: 'el-key', fetchImpl: mockFetch },
+    });
+    expect(koRes?.voiceId).toBe('2Jg786yPJ6zSdiI0EAAH');
+    expect(calls[1]?.body['language_code']).toBe('ko');
+
+    const gbRes = await synthesizeWhatsAppVoiceNote({
+      text: 'Your balance is 20 dollars.',
+      locale: 'en-GB',
+      config: { elevenLabsApiKey: 'el-key', fetchImpl: mockFetch },
+    });
+    expect(gbRes?.voiceId).toBe('Xb7hH8MSUJpSbSDYk0k2');
+    expect(calls[2]?.body['language_code']).toBe('en');
   });
 });

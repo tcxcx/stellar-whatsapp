@@ -1,3 +1,4 @@
+export * from './locale-catalog';
 export * from './providers';
 export * from './prompts/shared-operational-policies';
 export * from './prompts/system';

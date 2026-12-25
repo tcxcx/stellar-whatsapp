@@ -1,13 +1,14 @@
+import { resolveVoiceLocaleSpec } from '@stellar-whatsapp/intelligence';
 import { DEFAULT_WHATSAPP_GRAPH_API_VERSION } from './adapters/whatsapp';
 import type { WhatsAppAudioConfig, WhatsAppVoiceLocale } from './types';
 
 export const MAX_WHATSAPP_AUDIO_BYTES = 4 * 1024 * 1024;
 export const WHATSAPP_VOICE_MAX_CHARS = 450;
-export const WHATSAPP_VOICE_NOTE_BUDGET_MS = 4_500;
+export const WHATSAPP_VOICE_NOTE_BUDGET_MS = 7_500;
 export const WHATSAPP_STT_TIMEOUT_MS = 10_000;
 export const AUDIO_PLACEHOLDER_TEXT_RE = /^\[(?:audio|voice)\s+message\]$/i;
 export const DEFAULT_GOOGLE_STT_MODEL = 'gemini-3.5-flash-lite';
-export const DEFAULT_ELEVENLABS_VOICE_ID = 'ngvNHfiCrXLPAHcTrZK1';
+export const DEFAULT_ELEVENLABS_VOICE_ID = 'qoHnXuIkkICzacInt72I';
 
 export const EXPLICIT_AUDIO_REQUEST_RE =
   /(?:\b(?:voice\s+(?:note|reply|message|briefing)|audio\s+(?:briefing|summary|reply|note|message)|send\s+(?:me\s+)?(?:an?\s+)?(?:audio|voice)|reply\s+(?:with|in|by)\s+(?:an?\s+)?(?:audio|voice)|(?:en|por|un|con)\s+[aá]udio|nota\s+de\s+voz|mensaje\s+de\s+voz|resumen\s+en\s+[aá]udio|resp[oó]nde(?:me)?\s+(?:con|en|por)\s+(?:un\s+)?(?:[aá]udio|voz|nota\s+de\s+voz)|m[aá]nda(?:me)?\s+un\s+[aá]udio|env[ií]a(?:me)?\s+un\s+[aá]udio|(?:em|por)\s+[aá]udio|manda\s+um\s+[aá]udio|resumo\s+em\s+[aá]udio)\b|음성으로|보이스\s*노트|오디오로)/iu;
@@ -684,6 +685,7 @@ export function shouldReplyWithWhatsAppVoice(input: {
 
 export interface SynthesizeWhatsAppVoiceNoteInput {
   readonly text: string;
+  readonly language?: string;
   readonly locale?: WhatsAppVoiceLocale;
   readonly voiceId?: string;
   readonly config?: WhatsAppAudioConfig;
@@ -696,6 +698,9 @@ export interface SynthesizedWhatsAppVoiceNote {
   readonly bytes: Uint8Array;
   readonly mimeType: 'audio/ogg; codecs=opus';
   readonly provider: SynthesizeWhatsAppVoiceProvider;
+  readonly voiceId?: string;
+  readonly language?: string;
+  readonly locale?: string;
 }
 
 async function extractBinaryOutput(raw: unknown): Promise<Uint8Array | null> {
@@ -743,15 +748,17 @@ export async function synthesizeWhatsAppVoiceNote(
 
   const fetchFn = wrapFetch(input.config?.fetchImpl);
   const timeoutMs = input.timeoutMs ?? WHATSAPP_VOICE_NOTE_BUDGET_MS;
+  const resolvedVoice = resolveVoiceLocaleSpec({
+    language: input.language,
+    locale: input.locale,
+    explicitVoiceId: input.voiceId?.trim() || input.config?.elevenLabsVoiceId?.trim() || undefined,
+  });
 
   try {
     return await withAbortTimeout(timeoutMs, async (signal) => {
       if (elevenLabsApiKey && !signal.aborted) {
         try {
-          const voiceId =
-            input.voiceId?.trim() ||
-            input.config?.elevenLabsVoiceId?.trim() ||
-            DEFAULT_ELEVENLABS_VOICE_ID;
+          const voiceId = resolvedVoice.elevenLabsVoiceId;
           const endpoint = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=opus_48000_64`;
           const res = await fetchFn(endpoint, {
             method: 'POST',
@@ -762,8 +769,8 @@ export async function synthesizeWhatsAppVoiceNote(
             },
             body: JSON.stringify({
               text: spoken,
-              model_id: 'eleven_turbo_v2_5',
-              ...(input.locale ? { language_code: input.locale } : {}),
+              model_id: resolvedVoice.elevenLabsModelId,
+              language_code: resolvedVoice.language,
             }),
             signal,
           });
@@ -774,6 +781,9 @@ export async function synthesizeWhatsAppVoiceNote(
                 bytes,
                 mimeType: 'audio/ogg; codecs=opus',
                 provider: 'elevenlabs',
+                voiceId,
+                language: resolvedVoice.language,
+                locale: resolvedVoice.locale,
               };
             }
           }
@@ -784,14 +794,11 @@ export async function synthesizeWhatsAppVoiceNote(
 
       if (workersAi && !signal.aborted) {
         try {
-          const useEnglishModel = input.locale === 'en' || input.locale === 'ko';
-          const model = useEnglishModel ? '@cf/deepgram/aura-2-en' : '@cf/deepgram/aura-2-es';
-          const speaker = useEnglishModel ? 'luna' : 'celeste';
           const raw = await workersAi.run(
-            model,
+            resolvedVoice.workersAiModel,
             {
               text: spoken,
-              speaker,
+              speaker: resolvedVoice.workersAiSpeaker,
               encoding: 'opus',
               container: 'ogg',
             },
@@ -803,6 +810,9 @@ export async function synthesizeWhatsAppVoiceNote(
               bytes,
               mimeType: 'audio/ogg; codecs=opus',
               provider: 'cloudflare-aura-2',
+              voiceId: resolvedVoice.workersAiSpeaker,
+              language: resolvedVoice.language,
+              locale: resolvedVoice.locale,
             };
           }
         } catch {

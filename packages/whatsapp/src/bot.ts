@@ -57,6 +57,7 @@ export interface ChannelAgentTurnResult {
   readonly personalProfile?: {
     readonly language?: WhatsAppVoiceLocale;
     readonly locale?: string;
+    readonly voiceId?: string;
     readonly responseMode?: 'mirror' | 'text' | 'audio' | 'both';
     readonly responseStyle?: 'concise' | 'detailed' | 'casual' | 'formal';
     readonly displayCurrency?: string;
@@ -504,6 +505,12 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     }
 
     const trimmedVoiceHint = turn.voiceReplyText?.trim();
+    const detectedReplyLocale = detectVoiceLocale(replyText || effectiveMessageText);
+    const voiceLanguage = turn.personalProfile?.language;
+    const voiceLocale =
+      turn.personalProfile?.locale ?? turn.personalProfile?.language ?? detectedReplyLocale;
+    const explicitVoiceId =
+      turn.personalProfile?.voiceId?.trim() || deps.audioConfig?.elevenLabsVoiceId?.trim();
     const voiceNote: OutboundVoiceNote | undefined = shouldReplyWithWhatsAppVoice({
       hasInboundAudio,
       userText: effectiveMessageText,
@@ -512,10 +519,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     })
       ? {
           text: trimmedVoiceHint || replyText,
-          locale: turn.personalProfile?.language ?? detectVoiceLocale(effectiveMessageText),
-          ...(deps.audioConfig?.elevenLabsVoiceId
-            ? { voiceId: deps.audioConfig.elevenLabsVoiceId }
-            : {}),
+          ...(voiceLanguage ? { language: voiceLanguage } : {}),
+          locale: voiceLocale,
+          ...(explicitVoiceId ? { voiceId: explicitVoiceId } : {}),
         }
       : undefined;
 
@@ -679,16 +685,21 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     const { reply, rendered } = await handleMessage(parsed.message);
     const baseDelivery = await dispatchReplyIfConfigured(rendered, reply.followUpTexts);
     let voiceDelivered = false;
+    let voiceProvider: string | null = null;
+    let voiceLocaleUsed: string | null = null;
     const voiceDispatchOptions = resolveDispatchOptions();
     if (voiceDispatchOptions && reply.voiceNote && baseDelivery?.delivered) {
       try {
         const synthesized = await synthesizeVoiceNote({
           text: reply.voiceNote.text,
+          language: reply.voiceNote.language,
           locale: reply.voiceNote.locale,
           voiceId: reply.voiceNote.voiceId,
           config: deps.audioConfig,
         });
         if (synthesized) {
+          voiceProvider = synthesized.provider;
+          voiceLocaleUsed = synthesized.locale ?? reply.voiceNote.locale ?? null;
           const voiceResult = await sendVoiceNote(
             {
               to: reply.threadId,
@@ -734,6 +745,8 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         hasCard: Boolean(reply.card || (reply.cards && reply.cards.length > 0)),
         delivered: delivery?.delivered ?? null,
         voiceDelivered,
+        voiceProvider,
+        voiceLocale: voiceLocaleUsed,
         errorCode: delivery?.classification?.code ?? null,
       })
     );

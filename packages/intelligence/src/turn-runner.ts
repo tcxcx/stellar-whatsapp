@@ -148,6 +148,7 @@ export interface RunAgentTurnResult {
   readonly personalProfile?: {
     readonly language?: WalletLanguage;
     readonly locale?: string;
+    readonly voiceId?: string;
     readonly responseMode: WalletResponseMode;
     readonly responseStyle: WalletResponseStyle;
     readonly displayCurrency?: string;
@@ -1507,6 +1508,12 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             typeof args['locale'] === 'string' && args['locale'].trim()
               ? args['locale'].trim()
               : undefined;
+          const voiceId =
+            args['voiceId'] === null
+              ? null
+              : typeof args['voiceId'] === 'string' && args['voiceId'].trim()
+                ? args['voiceId'].trim()
+                : undefined;
           const responseMode =
             typeof args['responseMode'] === 'string'
               ? normalizeResponseMode(args['responseMode'])
@@ -1558,6 +1565,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           const updated = await updatePersonalWalletPreferences(personalWalletStore, {
             ...(language ? { language } : {}),
             ...(locale ? { locale } : {}),
+            ...(voiceId !== undefined ? { voiceId } : {}),
             ...(responseMode ? { responseMode } : {}),
             ...(responseStyle ? { responseStyle } : {}),
             ...(displayCurrency ? { displayCurrency } : {}),
@@ -2382,6 +2390,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         ? {
             ...(personalProfile.language ? { language: personalProfile.language } : {}),
             ...(personalProfile.locale ? { locale: personalProfile.locale } : {}),
+            ...(personalProfile.voiceId ? { voiceId: personalProfile.voiceId } : {}),
             responseMode: personalProfile.responseMode,
             responseStyle: personalProfile.responseStyle,
             ...(personalProfile.displayCurrency

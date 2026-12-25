@@ -9,6 +9,7 @@ import {
   normalizeWalletLanguage,
   type PersonalWalletMemoryStore,
   saveWalletContactAlias,
+  SUPPORTED_LANGUAGE_CODES,
   type TurnMemoryBackend,
   type TurnMemoryEntry,
   updatePersonalWalletPreferences,
@@ -578,8 +579,8 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
         },
         locale: {
           type: 'string',
-          enum: ['es', 'en', 'ko', 'pt'],
-          description: 'Optional voice synthesis language (default es).',
+          description:
+            'Optional voice synthesis language or BCP-47 locale (e.g. es-EC, pt-BR, ko-KR, en-US, fr-FR).',
         },
         summary: { type: 'string', description: 'Optional human-readable approval summary.' },
       },
@@ -587,7 +588,7 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.stage_voice_reply(args: { recipientWaId: string; text: string; locale?: "es" | "en" | "ko" | "pt"; summary?: string }): Promise<{ approval: { id: string; actionType: "whatsapp.send_voice_note"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
+      'whatsapp.stage_voice_reply(args: { recipientWaId: string; text: string; locale?: string; summary?: string }): Promise<{ approval: { id: string; actionType: "whatsapp.send_voice_note"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
     async handler(ctx, args) {
       const recipientWaId = asRequiredString(args['recipientWaId'], 'recipientWaId');
       const text = asRequiredString(args['text'], 'text');
@@ -656,12 +657,16 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
       properties: {
         language: {
           type: 'string',
-          enum: ['es', 'en', 'ko', 'pt'],
-          description: 'Preferred conversation language.',
+          enum: [...SUPPORTED_LANGUAGE_CODES],
+          description: 'Preferred conversation language (full 32-language ISO catalog).',
         },
         locale: {
           type: 'string',
-          description: 'BCP-47 regional locale (e.g. es-EC, en-US, ko-KR, pt-BR).',
+          description: 'BCP-47 regional locale (e.g. es-EC, pt-BR, en-GB, ko-KR, ja-JP, fr-FR).',
+        },
+        voiceId: {
+          type: 'string',
+          description: 'Optional custom ElevenLabs voice ID override.',
         },
         responseMode: {
           type: 'string',
@@ -715,10 +720,11 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.set_preference(args: { language?: "es" | "en" | "ko" | "pt"; locale?: string; responseMode?: "mirror" | "text" | "audio" | "both"; responseStyle?: "concise" | "detailed" | "casual" | "formal"; displayCurrency?: string; warnOnUnfamiliarAddress?: boolean; requireExplicitConfirmAboveCents?: number; communicationNote?: string; guardrailLabel?: string; guardrailRule?: string; blockTermOrAddress?: string; unblockTermOrAddress?: string; removeSlotKey?: string }): Promise<{ updatedSlots: string[]; supersededIds: string[]; profile: { userId: string; language?: string; locale?: string; responseMode: string } }>',
+      'wallet.set_preference(args: { language?: string; locale?: string; voiceId?: string; responseMode?: "mirror" | "text" | "audio" | "both"; responseStyle?: "concise" | "detailed" | "casual" | "formal"; displayCurrency?: string; warnOnUnfamiliarAddress?: boolean; requireExplicitConfirmAboveCents?: number; communicationNote?: string; guardrailLabel?: string; guardrailRule?: string; blockTermOrAddress?: string; unblockTermOrAddress?: string; removeSlotKey?: string }): Promise<{ updatedSlots: string[]; supersededIds: string[]; profile: { userId: string; language?: string; locale?: string; responseMode: string } }>',
     async handler(ctx, args) {
       const language = normalizeWalletLanguage(asOptionalString(args['language']));
       const locale = asOptionalString(args['locale']);
+      const voiceId = asOptionalString(args['voiceId']);
       const responseMode = normalizeResponseMode(asOptionalString(args['responseMode']));
       const responseStyle = normalizeResponseStyle(asOptionalString(args['responseStyle']));
       const displayCurrency = asOptionalString(args['displayCurrency'])?.toUpperCase();
@@ -741,6 +747,7 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
       const updated = await updatePersonalWalletPreferences(ctx.personalWalletStore, {
         ...(language ? { language } : {}),
         ...(locale ? { locale } : {}),
+        ...(voiceId ? { voiceId } : {}),
         ...(responseMode ? { responseMode } : {}),
         ...(responseStyle ? { responseStyle } : {}),
         ...(displayCurrency ? { displayCurrency } : {}),
