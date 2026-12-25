@@ -12,7 +12,7 @@
     "CIRCLE_MINT_API_URL": "https://api-sandbox.circle.com",
     "CIRCLE_MINT_MOCK": "true",
     "BANK_MOCK": "true",
-    "DIDIT_MOCK": "true",
+    "DIDIT_MOCK": "false",
     "STABLEFX_MOCK": "true",
   },
   "d1_databases": [
