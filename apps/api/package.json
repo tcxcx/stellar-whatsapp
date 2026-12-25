@@ -16,8 +16,10 @@
   "dependencies": {
     "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/harness": "workspace:*",
+    "@stellar-whatsapp/i18n": "workspace:*",
     "@stellar-whatsapp/intelligence": "workspace:*",
     "@stellar-whatsapp/stablefx-client": "workspace:*",
+    "@stellar-whatsapp/stellar-raven": "workspace:*",
     "@stellar-whatsapp/wallet-core": "workspace:*",
     "@stellar-whatsapp/wallet-evm": "workspace:*",
     "@stellar-whatsapp/wallet-stellar": "workspace:*",

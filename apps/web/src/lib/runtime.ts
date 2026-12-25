@@ -7,6 +7,7 @@ import {
   type UserRecord,
   type WorkspaceRecord,
 } from '@stellar-whatsapp/db';
+import { formatLocaleMoney } from '@stellar-whatsapp/i18n';
 
 interface RuntimeSingleton {
   store: HarnessStore;
@@ -80,18 +81,8 @@ export async function getRuntimeStore(): Promise<HarnessStore> {
   return store;
 }
 
-export function formatMoneyCents(amountCents: number, currency = 'USD'): string {
-  const amount = amountCents / 100;
-  try {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(amount);
-  } catch {
-    return `${amount.toFixed(2)} ${currency}`;
-  }
+export function formatMoneyCents(amountCents: number, currency = 'USD', locale = 'en-US'): string {
+  return formatLocaleMoney(amountCents, currency, locale);
 }
 
 export function generateRandomTokenHex(byteLength = 24): string {

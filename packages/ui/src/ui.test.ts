@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { getLocaleBundle } from '@stellar-whatsapp/i18n';
+import type { ReactElement, ReactNode } from 'react';
 import {
   AVAILABLE_TOOLSETS,
   CHANNEL_TARGETS,
@@ -11,7 +13,40 @@ import {
   buildScopedMcpUrl,
   isChannelConnectorId,
   isUiSpec,
+  UiSpecRenderer,
+  type UiSpec,
 } from './index';
+
+interface ElementPropsLike {
+  readonly dir?: string;
+  readonly style?: Readonly<Record<string, unknown>>;
+  readonly children?: ReactNode;
+}
+
+function isReactElementLike(node: unknown): node is ReactElement<ElementPropsLike> {
+  return typeof node === 'object' && node !== null && 'type' in node && 'props' in node;
+}
+
+function walkTree(
+  node: unknown,
+  visitElement: (el: ReactElement<ElementPropsLike>) => void,
+  visitText: (text: string) => void
+): void {
+  if (typeof node === 'string' || typeof node === 'number') {
+    visitText(String(node));
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      walkTree(item, visitElement, visitText);
+    }
+    return;
+  }
+  if (isReactElementLike(node)) {
+    visitElement(node);
+    walkTree(node.props.children, visitElement, visitText);
+  }
+}
 
 describe('@stellar-whatsapp/ui catalog', () => {
   test('registers 9 MCP clients and WhatsApp as the sole messaging channel', () => {
@@ -104,5 +139,102 @@ describe('@stellar-whatsapp/ui catalog', () => {
     ).toBe(true);
     expect(isUiSpec({ version: '2.0', blocks: [] })).toBe(false);
     expect(isUiSpec({ version: '1.0', blocks: [{ type: 'UnknownWidget' }] })).toBe(false);
+  });
+});
+
+describe('@stellar-whatsapp/ui UiSpecRenderer i18n and RTL', () => {
+  const sampleSpec: UiSpec = {
+    version: '1.0',
+    title: 'Account Summary',
+    subtitle: 'Live multicurrency snapshot',
+    blocks: [
+      {
+        type: 'MetricGrid',
+        title: 'Balances',
+        items: [{ label: 'USD', value: '$200.00', delta: '+4.2%', tone: 'positive' }],
+      },
+      {
+        type: 'StatusTable',
+        title: 'Transfers',
+        columns: ['Recipient', 'Amount'],
+        rows: [{ id: 'row_1', cells: ['Maria', '$50.00'], status: 'pending', tone: 'warning' }],
+      },
+      {
+        type: 'ApprovalPreview',
+        approvalId: 'appr_1',
+        actionType: 'whatsapp.execute_transfer',
+        summary: 'Send $50.00 USD',
+        amountDisplay: '$50.00',
+        sourceChannel: 'whatsapp',
+        status: 'pending',
+      },
+    ],
+  };
+
+  function inspectRender(locale?: string) {
+    const root = UiSpecRenderer({
+      spec: sampleSpec,
+      locale,
+      onOpenApproval: () => {},
+      onDecideApproval: () => {},
+    }) as ReactElement<ElementPropsLike>;
+    const elements: Array<ReactElement<ElementPropsLike>> = [];
+    const texts: string[] = [];
+    walkTree(
+      root,
+      (el) => elements.push(el),
+      (txt) => texts.push(txt)
+    );
+    return { root, elements, text: texts.join(' ') };
+  }
+
+  test('renders Arabic RTL with dir="rtl", logical alignment, no uppercase/letterSpacing, and Arabic chrome labels', () => {
+    const { root, elements, text } = inspectRender('ar-SA');
+    const arWeb = getLocaleBundle('ar-SA').messages.web;
+
+    expect(root.props.dir).toBe('rtl');
+    expect(text).toContain(arWeb.uiStatusHeader);
+    expect(text).toContain(arWeb.oneTapBadge);
+    expect(text).toContain(arWeb.uiOriginLabel);
+    expect(text).toContain(arWeb.reject);
+    expect(text).toContain(arWeb.approve);
+    expect(text).toContain(arWeb.uiOpenSheet);
+
+    const textAligns = elements
+      .map((el) => el.props.style?.textAlign)
+      .filter((val): val is string => typeof val === 'string');
+    expect(textAligns).toContain('start');
+    expect(textAligns).toContain('end');
+    expect(textAligns).not.toContain('left');
+    expect(textAligns).not.toContain('right');
+
+    for (const el of elements) {
+      expect(el.props.style?.textTransform).toBeUndefined();
+      expect(el.props.style?.letterSpacing).toBeUndefined();
+    }
+  });
+
+  test('renders default English and LTR locales (ko, pt, ja) with localized chrome and logical alignment', () => {
+    const defaultRender = inspectRender();
+    const enWeb = getLocaleBundle('en').messages.web;
+    expect(defaultRender.root.props.dir).toBe('ltr');
+    expect(defaultRender.text).toContain(enWeb.uiStatusHeader);
+    expect(defaultRender.text).toContain(enWeb.oneTapBadge);
+    expect(defaultRender.text).toContain(enWeb.uiOpenSheet);
+    expect(defaultRender.elements.some((el) => el.props.style?.textTransform === 'uppercase')).toBe(
+      true
+    );
+
+    for (const lang of ['ko', 'pt', 'ja'] as const) {
+      const rendered = inspectRender(lang);
+      const web = getLocaleBundle(lang).messages.web;
+      expect(rendered.root.props.dir).toBe('ltr');
+      expect(rendered.text).toContain(web.uiStatusHeader);
+      expect(rendered.text).toContain(web.oneTapBadge);
+      expect(rendered.text).toContain(web.uiOriginLabel);
+      expect(rendered.text).toContain(web.reject);
+      expect(rendered.text).toContain(web.approve);
+      expect(rendered.text).toContain(web.uiOpenSheet);
+    }
   });
 });

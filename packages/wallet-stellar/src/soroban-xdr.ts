@@ -12,14 +12,23 @@ import {
   bytesToBase64Url,
   normalizeEcdsaP256SignatureToRaw,
 } from '@stellar-whatsapp/wallet-core';
-import { computeEntryAuthDigest, createWebAuthnSigner, signerToScVal } from 'smart-account-kit';
+import {
+  computeEntryAuthDigest,
+  createDelegatedSigner,
+  createEd25519Signer,
+  createWebAuthnSigner,
+  signerToScVal,
+} from 'smart-account-kit';
 import {
   assertAdminRuleSurvival,
   assertApprovedAccountWasmHash,
   assertSafeSessionRuleRemoval,
+  findPinnedStellarYieldVault,
   getStellarNetworkContracts,
+  STELLAR_LEDGERS_PER_DAY,
   STELLAR_PINNED_CONTRACTS,
   type StellarNetwork,
+  type StellarYieldVaultMethod,
 } from './constants';
 
 const SECP256R1_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
@@ -170,6 +179,67 @@ export interface BuildCctpReceiveMessageInput {
   readonly callerAddress: string;
   readonly message: Uint8Array;
   readonly attestation: Uint8Array;
+}
+
+export type SmartAccountSignerInput =
+  | { readonly kind: 'delegated'; readonly address: string }
+  | {
+      readonly kind: 'webauthn';
+      readonly webAuthnVerifier: string;
+      readonly publicKeyUncompressed65: Uint8Array;
+      readonly credentialId: string | Uint8Array;
+    }
+  | {
+      readonly kind: 'ed25519';
+      readonly ed25519Verifier: string;
+      readonly publicKeyBytes32: Uint8Array;
+    };
+
+export interface BuildAddSpendingLimitRuleInput {
+  readonly network: StellarNetwork;
+  readonly smartAccountAddress: string;
+  readonly name?: string;
+  readonly spendingLimitStroops: bigint | string;
+  readonly periodLedgers?: number;
+  readonly signers: readonly SmartAccountSignerInput[];
+  readonly targetContractAddress?: string;
+  readonly validUntilLedger?: number;
+  readonly remainingDefaultAdminRules?: number;
+  readonly remainingActiveAdminSigners?: number;
+}
+
+export interface BuildAddGuardianThresholdRuleInput {
+  readonly network: StellarNetwork;
+  readonly smartAccountAddress: string;
+  readonly name?: string;
+  readonly guardianSigners: readonly SmartAccountSignerInput[];
+  readonly threshold: number;
+  readonly validUntilLedger?: number;
+  readonly remainingDefaultAdminRules: number;
+  readonly remainingActiveAdminSigners: number;
+}
+
+export interface BuildUnsignedAddContextRuleAuthEntryInput {
+  readonly smartAccountAddress: string;
+  readonly hostFunction: xdr.HostFunction;
+  readonly nonce: bigint | string;
+  readonly signatureExpirationLedger: number;
+}
+
+export interface BuildYieldVaultActionInput {
+  readonly network: StellarNetwork;
+  readonly vaultAddress: string;
+  readonly action: StellarYieldVaultMethod;
+  readonly fromAddress: string;
+  readonly amountStroops: bigint | string;
+  readonly minAmountStroops?: bigint | string;
+  readonly invest?: boolean;
+}
+
+export interface BuildUnsignedYieldVaultAuthEntryInput extends BuildYieldVaultActionInput {
+  readonly smartAccountAddress: string;
+  readonly nonce: bigint | string;
+  readonly signatureExpirationLedger: number;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -795,7 +865,6 @@ export function attachWebAuthnSignatureToAuthEntry(
       val: xdr.ScVal.scvBytes(webAuthnSigDataXdr),
     })
   );
-  // Soroban metered_map requires keys in host ScVal order rather than length-prefixed XDR order.
   signerEntries.sort((a, b) => compareScValHostOrder(a.key, b.key));
 
   const authPayload = xdr.ScVal.scvMap([
@@ -966,4 +1035,297 @@ export function buildCctpReceiveMessageHostFunction(
       ],
     })
   );
+}
+
+function encodeSmartAccountSigners(
+  signers: readonly SmartAccountSignerInput[],
+  smartAccountAddress: string
+): xdr.ScVal[] {
+  if (signers.length < 1 || signers.length > 15) {
+    throw new Error('Smart account context rule requires between 1 and 15 signers.');
+  }
+  const seenHex = new Set<string>();
+  const encoded: xdr.ScVal[] = [];
+  for (const item of signers) {
+    let scVal: xdr.ScVal;
+    if (item.kind === 'delegated') {
+      assertNotMuxedContract(item.address, 'signer.address');
+      if (item.address === smartAccountAddress) {
+        throw new Error('SECURITY_BLOCK: A smart account cannot delegate authorization to itself.');
+      }
+      if (StrKey.isValidEd25519PublicKey(item.address)) {
+        scVal = signerToScVal(createDelegatedSigner(item.address));
+      } else if (StrKey.isValidContract(item.address)) {
+        scVal = xdr.ScVal.scvVec([
+          xdr.ScVal.scvSymbol('Delegated'),
+          xdr.ScVal.scvAddress(Address.fromString(item.address).toScAddress()),
+        ]);
+      } else {
+        throw new Error(
+          `Invalid delegated signer address "${item.address}": expected G... or C... address.`
+        );
+      }
+    } else if (item.kind === 'webauthn') {
+      assertContractAddress(item.webAuthnVerifier, 'signer.webAuthnVerifier');
+      const credBytes = credentialIdToBytes(item.credentialId);
+      scVal = signerToScVal(
+        createWebAuthnSigner(item.webAuthnVerifier, item.publicKeyUncompressed65, credBytes)
+      );
+    } else {
+      assertContractAddress(item.ed25519Verifier, 'signer.ed25519Verifier');
+      if (item.publicKeyBytes32.length !== 32) {
+        throw new Error('Ed25519 signer publicKeyBytes32 must be exactly 32 bytes.');
+      }
+      scVal = signerToScVal(createEd25519Signer(item.ed25519Verifier, item.publicKeyBytes32));
+    }
+    const fingerprint = bytesToHex(scVal.toXdr());
+    if (seenHex.has(fingerprint)) {
+      throw new Error('Duplicate signer in smart account context rule.');
+    }
+    seenHex.add(fingerprint);
+    encoded.push(scVal);
+  }
+  return encoded;
+}
+
+function encodeContextRuleTypeScVal(targetContractAddress?: string): xdr.ScVal {
+  if (targetContractAddress) {
+    assertContractAddress(targetContractAddress, 'targetContractAddress');
+    return xdr.ScVal.scvVec([
+      xdr.ScVal.scvSymbol('CallContract'),
+      Address.fromString(targetContractAddress).toScVal(),
+    ]);
+  }
+  return xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('Default')]);
+}
+
+function encodeValidUntilScVal(validUntilLedger?: number): xdr.ScVal {
+  if (validUntilLedger === undefined) {
+    return xdr.ScVal.scvVoid();
+  }
+  return xdr.ScVal.scvU32(assertValidU32(validUntilLedger, 'validUntilLedger'));
+}
+
+function normalizeRuleName(name: string | undefined, fallback: string): string {
+  const trimmed = (name ?? fallback).trim();
+  if (trimmed.length === 0 || trimmed.length > 64) {
+    throw new Error('Context rule name must be between 1 and 64 characters.');
+  }
+  return trimmed;
+}
+
+export function buildAddSpendingLimitRuleHostFunction(
+  input: BuildAddSpendingLimitRuleInput
+): xdr.HostFunction {
+  assertAdminRuleSurvival({
+    remainingDefaultAdminRules: input.remainingDefaultAdminRules ?? 1,
+    remainingActiveAdminSigners: input.remainingActiveAdminSigners ?? 1,
+  });
+  assertContractAddress(input.smartAccountAddress, 'smartAccountAddress');
+  const limitStroops = parsePositiveAmountStroops(
+    input.spendingLimitStroops,
+    'Spending limit stroops'
+  );
+  const periodLedgers = assertValidU32(
+    input.periodLedgers ?? STELLAR_LEDGERS_PER_DAY,
+    'periodLedgers'
+  );
+  if (periodLedgers < 1) {
+    throw new Error('periodLedgers must be at least 1 ledger.');
+  }
+
+  const net = getStellarNetworkContracts(input.network);
+  const ruleName = normalizeRuleName(input.name, 'Daily Spending Limit');
+  const contextTypeScVal = encodeContextRuleTypeScVal(input.targetContractAddress);
+  const validUntilScVal = encodeValidUntilScVal(input.validUntilLedger);
+  const signersScVal = xdr.ScVal.scvVec(
+    encodeSmartAccountSigners(input.signers, input.smartAccountAddress)
+  );
+
+  const policyInstallParam = xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('period_ledgers'),
+      val: xdr.ScVal.scvU32(periodLedgers),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('spending_limit'),
+      val: nativeToScVal(limitStroops, { type: 'i128' }),
+    }),
+  ]);
+
+  const policyEntries = [
+    new xdr.ScMapEntry({
+      key: Address.fromString(net.spendingLimitPolicy).toScVal(),
+      val: policyInstallParam,
+    }),
+  ];
+  policyEntries.sort((a, b) => compareScValHostOrder(a.key, b.key));
+
+  return xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: Address.fromString(input.smartAccountAddress).toScAddress(),
+      functionName: 'add_context_rule',
+      args: [
+        contextTypeScVal,
+        xdr.ScVal.scvString(ruleName),
+        validUntilScVal,
+        signersScVal,
+        xdr.ScVal.scvMap(policyEntries),
+      ],
+    })
+  );
+}
+
+export function buildAddGuardianThresholdRuleHostFunction(
+  input: BuildAddGuardianThresholdRuleInput
+): xdr.HostFunction {
+  assertAdminRuleSurvival({
+    remainingDefaultAdminRules: input.remainingDefaultAdminRules,
+    remainingActiveAdminSigners: input.remainingActiveAdminSigners,
+  });
+  assertContractAddress(input.smartAccountAddress, 'smartAccountAddress');
+
+  const signersScVals = encodeSmartAccountSigners(input.guardianSigners, input.smartAccountAddress);
+  const threshold = assertValidU32(input.threshold, 'threshold');
+  if (threshold < 1 || threshold > signersScVals.length) {
+    throw new Error(
+      `Guardian threshold ${threshold} must be between 1 and guardianSigners.length (${signersScVals.length}).`
+    );
+  }
+
+  const net = getStellarNetworkContracts(input.network);
+  const ruleName = normalizeRuleName(input.name, 'Guardian Recovery Quorum');
+  const contextTypeScVal = encodeContextRuleTypeScVal();
+  const validUntilScVal = encodeValidUntilScVal(input.validUntilLedger);
+
+  const thresholdInstallParam = xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('threshold'),
+      val: xdr.ScVal.scvU32(threshold),
+    }),
+  ]);
+
+  const policyEntries = [
+    new xdr.ScMapEntry({
+      key: Address.fromString(net.thresholdPolicy).toScVal(),
+      val: thresholdInstallParam,
+    }),
+  ];
+  policyEntries.sort((a, b) => compareScValHostOrder(a.key, b.key));
+
+  return xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: Address.fromString(input.smartAccountAddress).toScAddress(),
+      functionName: 'add_context_rule',
+      args: [
+        contextTypeScVal,
+        xdr.ScVal.scvString(ruleName),
+        validUntilScVal,
+        xdr.ScVal.scvVec(signersScVals),
+        xdr.ScVal.scvMap(policyEntries),
+      ],
+    })
+  );
+}
+
+export function buildUnsignedAddContextRuleAuthEntry(
+  input: BuildUnsignedAddContextRuleAuthEntryInput
+): xdr.SorobanAuthorizationEntry {
+  assertContractAddress(input.smartAccountAddress, 'smartAccountAddress');
+  if (input.hostFunction.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error('Expected invokeContract host function for add_context_rule.');
+  }
+  const invoke = input.hostFunction.invokeContract;
+  if (invoke.functionName.toString() !== 'add_context_rule') {
+    throw new Error(
+      `Expected add_context_rule host function (got "${invoke.functionName.toString()}").`
+    );
+  }
+  const target = Address.fromScAddress(invoke.contractAddress).toString();
+  if (target !== input.smartAccountAddress) {
+    throw new Error(
+      `add_context_rule target "${target}" does not match smartAccountAddress "${input.smartAccountAddress}".`
+    );
+  }
+  return buildUnsignedContractInvokeAuthEntry({
+    smartAccountAddress: input.smartAccountAddress,
+    invokeContractArgs: invoke,
+    nonce: input.nonce,
+    signatureExpirationLedger: input.signatureExpirationLedger,
+  });
+}
+
+export function buildYieldVaultActionHostFunction(
+  input: BuildYieldVaultActionInput
+): xdr.HostFunction {
+  assertContractAddress(input.vaultAddress, 'vaultAddress');
+  assertAccountOrContractAddress(input.fromAddress, 'fromAddress');
+
+  const vault = findPinnedStellarYieldVault(input.network, input.vaultAddress);
+  if (!vault) {
+    throw new Error(
+      `SECURITY_BLOCK: Yield vault "${input.vaultAddress}" is not pinned in STELLAR_YIELD_VAULTS for ${input.network}.`
+    );
+  }
+  if (!(vault.allowedMethods as readonly string[]).includes(input.action)) {
+    throw new Error(
+      `SECURITY_BLOCK: Yield vault method "${input.action}" is not allowed for "${vault.id}".`
+    );
+  }
+
+  const amount = parsePositiveAmountStroops(input.amountStroops, 'Yield vault amountStroops');
+  const minAmount =
+    input.minAmountStroops === undefined
+      ? 0n
+      : parseNonNegativeAmountStroops(input.minAmountStroops, 'Yield vault minAmountStroops');
+  const fromScVal = xdr.ScVal.scvAddress(Address.fromString(input.fromAddress).toScAddress());
+
+  let args: xdr.ScVal[];
+  if (vault.abiKind === 'defindex_vault') {
+    if (input.action === 'deposit') {
+      args = [
+        xdr.ScVal.scvVec([nativeToScVal(amount, { type: 'i128' })]),
+        xdr.ScVal.scvVec([nativeToScVal(minAmount, { type: 'i128' })]),
+        fromScVal,
+        xdr.ScVal.scvBool(input.invest ?? true),
+      ];
+    } else {
+      args = [
+        nativeToScVal(amount, { type: 'i128' }),
+        xdr.ScVal.scvVec([nativeToScVal(minAmount, { type: 'i128' })]),
+        fromScVal,
+      ];
+    }
+  } else if (input.action === 'deposit') {
+    args = [nativeToScVal(amount, { type: 'i128' }), fromScVal];
+  } else {
+    args = [nativeToScVal(amount, { type: 'i128' }), fromScVal, fromScVal];
+  }
+
+  return xdr.HostFunction.hostFunctionTypeInvokeContract(
+    new xdr.InvokeContractArgs({
+      contractAddress: Address.fromString(vault.contractId).toScAddress(),
+      functionName: input.action,
+      args,
+    })
+  );
+}
+
+export function buildUnsignedYieldVaultAuthEntry(
+  input: BuildUnsignedYieldVaultAuthEntryInput
+): xdr.SorobanAuthorizationEntry {
+  assertContractAddress(input.smartAccountAddress, 'smartAccountAddress');
+  if (input.fromAddress !== input.smartAccountAddress) {
+    throw new Error('Yield vault auth entry fromAddress must match smartAccountAddress.');
+  }
+  const hostFn = buildYieldVaultActionHostFunction(input);
+  if (hostFn.type !== 'hostFunctionTypeInvokeContract') {
+    throw new Error('Expected invokeContract host function for yield vault action.');
+  }
+  return buildUnsignedContractInvokeAuthEntry({
+    smartAccountAddress: input.smartAccountAddress,
+    invokeContractArgs: hostFn.invokeContract,
+    nonce: input.nonce,
+    signatureExpirationLedger: input.signatureExpirationLedger,
+  });
 }

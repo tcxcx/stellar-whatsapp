@@ -1,13 +1,24 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
-import { stripWriteToolsForUntrustedTurn } from '@stellar-whatsapp/harness';
+import {
+  isWriteOrStagingToolName,
+  stripWriteToolsForUntrustedTurn,
+} from '@stellar-whatsapp/harness';
+import type { StellarRavenKnowledgeProvider } from '@stellar-whatsapp/stellar-raven';
 import { DEFAULT_MODELS, resolveLanguageModel } from './providers';
+import { INTELLIGENCE_CATALOG_DESCRIPTORS } from './stellar-tools';
 import { createCodeModeTools, isReadOnlyCodemodeExecuteTool } from './tools/codemode-tools';
 import {
   clearInMemoryTurnMemories,
   runAgentTurn,
   type WalletPortfolioSummary,
 } from './turn-runner';
+import {
+  createInMemoryPersonalWalletStore,
+  loadPersonalWalletProfile,
+  saveWalletContactAlias,
+  updatePersonalWalletPreferences,
+} from './wallet-profile';
 
 async function samplePortfolioProvider(): Promise<WalletPortfolioSummary> {
   return {
@@ -461,5 +472,465 @@ describe('turn-runner & Code Mode tool branding', () => {
     expect(addressEs.followUpTexts).toEqual([
       'CDTTW4FTV7TL57UCUCFJM3VCBTU5C7DNUWU3C5EBOJZORCVUVZ5ELUAZ',
     ]);
+  });
+
+  test('verifies every read-only Stellar catalog tool passes !isWriteOrStagingToolName', () => {
+    const readOnlyDescriptors = INTELLIGENCE_CATALOG_DESCRIPTORS.filter((entry) => entry.readOnly);
+    const expectedReadOnlyStellarTools = [
+      'wallet.screen_counterparty',
+      'wallet.explain_activity',
+      'wallet.resolve_handle',
+      'wallet.discover_anchors',
+      'wallet.list_savings_vaults',
+      'wallet.get_spending_policy',
+      'wallet.list_guardians',
+      'wallet.list_payment_links',
+      'wallet.list_rate_alerts',
+      'wallet.quote_stellar_fx',
+    ];
+
+    for (const toolName of expectedReadOnlyStellarTools) {
+      expect(readOnlyDescriptors.some((d) => d.name === toolName)).toBe(true);
+      expect(isWriteOrStagingToolName(toolName)).toBe(false);
+    }
+
+    for (const descriptor of readOnlyDescriptors) {
+      expect(isWriteOrStagingToolName(descriptor.name)).toBe(false);
+    }
+  });
+
+  test('wallet.screen_counterparty merges personal blocklist and Stellar Raven risk intelligence cleanly', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const personalWalletStore = createInMemoryPersonalWalletStore(user.id);
+    const flaggedAddr = 'GDQNY3PBOJOKYZSRMK2S7LHHGWZIUISD4QORETLMXEWXBI7KFZZMKTL3';
+
+    await saveWalletContactAlias(personalWalletStore, {
+      alias: 'Fake OTC Desk',
+      displayName: 'Fake OTC Desk',
+      trust: 'blocked',
+      stellarAddress: flaggedAddr,
+    });
+
+    const mockRavenProvider: StellarRavenKnowledgeProvider = {
+      endpoint: 'https://raven.stellar.org/mcp',
+      mode: 'read_only_knowledge',
+      isConfigured: () => true,
+      listTools: async () => [{ name: 'search' }],
+      queryKnowledge: async () => ({
+        source: 'stellar-raven',
+        endpoint: 'https://raven.stellar.org/mcp',
+        toolName: 'search',
+        trustLevel: 'untrusted_external',
+        canAuthorizePayments: false,
+        content: 'Known phishing drainer advisory matched this Stellar address.',
+        truncated: false,
+        retrievedAt: '2026-06-01T00:00:00.000Z',
+      }),
+    };
+
+    const screened = await runAgentTurn({
+      message: `screen counterparty Fake OTC Desk ${flaggedAddr}`,
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+      ravenProvider: mockRavenProvider,
+    });
+
+    expect(screened.reactionOutcome).toBe('completed');
+    expect(screened.toolCalls[0]?.args['tool']).toBe('wallet.screen_counterparty');
+    const output = screened.toolCalls[0]?.output as {
+      blocked: boolean;
+      riskLevel: string;
+      riskAssessment?: { ravenStatus: string; warnings: readonly string[] };
+      securityWarnings: readonly string[];
+    };
+    expect(output.blocked).toBe(true);
+    expect(output.riskLevel).toBe('high');
+    expect(output.riskAssessment?.ravenStatus).toBe('enriched');
+    expect(output.riskAssessment?.warnings).toContain('raven_advisory_flagged');
+    expect(output.securityWarnings.some((w) => w.includes('Fake OTC Desk'))).toBe(true);
+    expect(output.securityWarnings.some((w) => w.includes('phishing'))).toBe(true);
+    expect(screened.text).toContain('Fake OTC Desk');
+  });
+
+  test('staging transfers with an unfamiliar address or changed Stellar handle attaches localized riskAssessment and securityWarnings', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const personalWalletStore = createInMemoryPersonalWalletStore(user.id);
+
+    const oldAddress = 'GDQNY3PBOJOKYZSRMK2S7LHHGWZIUISD4QORETLMXEWXBI7KFZZMKTL3';
+    const newAddress = 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N';
+
+    await updatePersonalWalletPreferences(personalWalletStore, { language: 'es' });
+    await saveWalletContactAlias(personalWalletStore, {
+      alias: 'Alice',
+      displayName: 'Alice',
+      trust: 'trusted',
+      stellarAddress: oldAddress,
+      federationHandle: 'alice*pasillo.app',
+    });
+
+    const mockFetch = (async (resource: RequestInfo | URL) => {
+      const url =
+        typeof resource === 'string'
+          ? resource
+          : resource instanceof URL
+            ? resource.toString()
+            : resource.url;
+      if (url === 'https://pasillo.app/.well-known/stellar.toml') {
+        return new Response('FEDERATION_SERVER="https://pasillo.app/federation"\n', {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        });
+      }
+      if (url.startsWith('https://pasillo.app/federation')) {
+        return new Response(JSON.stringify({ account_id: newAddress }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes(`/accounts/${newAddress}`)) {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const changedHandleTurn = await runAgentTurn({
+      message: 'transfer 120 USDC to alice*pasillo.app',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+      horizonUrl: 'https://horizon-testnet.stellar.org',
+      fetchImpl: mockFetch,
+    });
+
+    expect(changedHandleTurn.reactionOutcome).toBe('approval_staged');
+    expect(changedHandleTurn.stagedApprovals).toHaveLength(1);
+    const payload = changedHandleTurn.stagedApprovals[0]!.payload;
+    expect(payload['handle']).toBe('alice*pasillo.app');
+    expect(payload['recipientAddress']).toBe(newAddress);
+    expect((payload['handleChange'] as { warningCode?: string })?.warningCode).toBe(
+      'HANDLE_DESTINATION_CHANGED'
+    );
+    expect((payload['riskAssessment'] as { accountExists?: boolean })?.accountExists).toBe(false);
+    const warnings = payload['securityWarnings'] as string[];
+    expect(warnings.some((w) => w.includes('alice*pasillo.app'))).toBe(true);
+    expect(changedHandleTurn.text).toContain('Alerta de seguridad');
+    expect(changedHandleTurn.text).toContain('alice*pasillo.app');
+
+    const unfamiliarTurn = await runAgentTurn({
+      message: `transfer 75 USDC to ${newAddress}`,
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+      horizonUrl: 'https://horizon-testnet.stellar.org',
+      fetchImpl: mockFetch,
+    });
+    expect(unfamiliarTurn.reactionOutcome).toBe('approval_staged');
+    const unfamiliarPayload = unfamiliarTurn.stagedApprovals[0]!.payload;
+    expect(unfamiliarPayload['riskAssessment']).toBeDefined();
+    expect(Array.isArray(unfamiliarPayload['securityWarnings'])).toBe(true);
+    expect((unfamiliarPayload['securityWarnings'] as string[]).length).toBeGreaterThan(0);
+    expect(unfamiliarTurn.text).toContain('Alerta de seguridad');
+  });
+
+  test('stages payment links, spending limits, guardians, recovery, anchor cashout, savings vaults, rate alerts, and read-only Stellar queries', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const personalWalletStore = createInMemoryPersonalWalletStore(user.id);
+    const guardianKey = 'GDQNY3PBOJOKYZSRMK2S7LHHGWZIUISD4QORETLMXEWXBI7KFZZMKTL3';
+    const txHash = 'a'.repeat(64);
+
+    const mockFetch = (async (resource: RequestInfo | URL) => {
+      const url =
+        typeof resource === 'string'
+          ? resource
+          : resource instanceof URL
+            ? resource.toString()
+            : resource.url;
+      if (url.endsWith(`/transactions/${txHash}`)) {
+        return new Response(JSON.stringify({ hash: txHash, successful: true, ledger: 12345 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes(`/transactions/${txHash}/operations`)) {
+        return new Response(
+          JSON.stringify({
+            _embedded: {
+              records: [
+                {
+                  type: 'payment',
+                  from: guardianKey,
+                  to: 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N',
+                  amount: '42.00',
+                  asset_type: 'credit_alphanum4',
+                  asset_code: 'USDC',
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.includes('/paths/strict-send')) {
+        return new Response(
+          JSON.stringify({
+            _embedded: {
+              records: [{ destination_amount: '92.5000000', path: [] }],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const paymentLinkTurn = await runAgentTurn({
+      message: 'create payment link $35 for Ana',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(paymentLinkTurn.reactionOutcome).toBe('approval_staged');
+    expect(paymentLinkTurn.stagedApprovals[0]?.actionType).toBe('wallet.claimable_payment_link');
+    expect(paymentLinkTurn.stagedApprovals[0]?.amountCents).toBe(3_500);
+    const savedLinks = await store.listClaimablePaymentLinks(user.id);
+    expect(savedLinks).toHaveLength(1);
+    expect(savedLinks[0]?.status).toBe('staged');
+
+    const listLinksTurn = await runAgentTurn({
+      message: 'list payment links',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(listLinksTurn.reactionOutcome).toBe('completed');
+    expect(listLinksTurn.text).toContain('$35.00');
+
+    const limitTurn = await runAgentTurn({
+      message: 'set daily spending limit to $500 single $100',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(limitTurn.reactionOutcome).toBe('approval_staged');
+    expect(limitTurn.stagedApprovals[0]?.actionType).toBe('wallet.update_spending_policy');
+    expect(limitTurn.stagedApprovals[0]?.payload['dailyLimitCents']).toBe(50_000);
+    expect(limitTurn.stagedApprovals[0]?.payload['singleTxLimitCents']).toBe(10_000);
+
+    const guardianTurn = await runAgentTurn({
+      message: `add guardian Elena ${guardianKey} +15550199111 threshold 2`,
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(guardianTurn.reactionOutcome).toBe('approval_staged');
+    expect(guardianTurn.stagedApprovals[0]?.actionType).toBe('wallet.add_guardian');
+    expect(guardianTurn.stagedApprovals[0]?.payload['guardianLabel']).toBe('Elena');
+    const savedGuardians = await store.listWalletGuardians(user.id);
+    expect(savedGuardians).toHaveLength(1);
+    expect(savedGuardians[0]?.status).toBe('pending');
+
+    const recoveryTurn = await runAgentTurn({
+      message: 'initiate wallet recovery lost phone timelock 86400',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(recoveryTurn.reactionOutcome).toBe('approval_staged');
+    expect(recoveryTurn.stagedApprovals[0]?.actionType).toBe('wallet.initiate_recovery');
+    expect(recoveryTurn.stagedApprovals[0]?.payload['timelockSeconds']).toBe(86_400);
+
+    const cashoutTurn = await runAgentTurn({
+      message: 'cash out $80 via testanchor.stellar.org',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(cashoutTurn.reactionOutcome).toBe('approval_staged');
+    expect(cashoutTurn.stagedApprovals[0]?.actionType).toBe('wallet.anchor_cashout');
+    expect(cashoutTurn.stagedApprovals[0]?.payload['anchorDomain']).toBe('testanchor.stellar.org');
+    const anchorSessions = await store.listAnchorSessions(user.id);
+    expect(anchorSessions).toHaveLength(1);
+
+    const depositTurn = await runAgentTurn({
+      message: 'deposit $150 into savings vault defindex',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(depositTurn.reactionOutcome).toBe('approval_staged');
+    expect(depositTurn.stagedApprovals[0]?.actionType).toBe('wallet.yield_deposit');
+    expect(depositTurn.stagedApprovals[0]?.payload['protocol']).toBe('defindex');
+
+    const withdrawTurn = await runAgentTurn({
+      message: 'withdraw $50 from savings vault blend',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(withdrawTurn.reactionOutcome).toBe('approval_staged');
+    expect(withdrawTurn.stagedApprovals[0]?.actionType).toBe('wallet.yield_withdraw');
+    expect(withdrawTurn.stagedApprovals[0]?.payload['protocol']).toBe('blend');
+
+    const rateAlertTurn = await runAgentTurn({
+      message: 'alert me when USD/EUR goes above 0.95',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(rateAlertTurn.reactionOutcome).toBe('completed');
+    const savedAlerts = await store.listFxRateAlerts({ customerId: user.id });
+    expect(savedAlerts).toHaveLength(1);
+    expect(savedAlerts[0]?.baseCurrency).toBe('USD');
+    expect(savedAlerts[0]?.quoteCurrency).toBe('EUR');
+    expect(savedAlerts[0]?.targetRateMicros).toBe(950_000);
+    const reloadedProfile = await loadPersonalWalletProfile(personalWalletStore);
+    expect(reloadedProfile.communicationNotes.some((n) => n.note.includes('USD/EUR'))).toBe(true);
+
+    const explainTurn = await runAgentTurn({
+      message: `explain tx ${txHash}`,
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+      fetchImpl: mockFetch,
+    });
+    expect(explainTurn.reactionOutcome).toBe('completed');
+    expect(explainTurn.text).toContain('42.00 USD');
+    expect(explainTurn.text).not.toMatch(/\bUSDC\b/);
+
+    const quoteTurn = await runAgentTurn({
+      message: 'quote 100 USDC to EURC',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+      fetchImpl: mockFetch,
+    });
+    expect(quoteTurn.reactionOutcome).toBe('completed');
+    expect(quoteTurn.text).toContain('92.5000000');
+
+    const anchorsTurn = await runAgentTurn({
+      message: 'discover anchors',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(anchorsTurn.reactionOutcome).toBe('completed');
+    expect(anchorsTurn.text).toContain('testanchor.stellar.org');
+
+    const vaultsTurn = await runAgentTurn({
+      message: 'list savings vaults',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(vaultsTurn.reactionOutcome).toBe('completed');
+    expect(vaultsTurn.text).toContain('DeFindex');
+
+    const policyTurn = await runAgentTurn({
+      message: 'get spending policy',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(policyTurn.reactionOutcome).toBe('completed');
+    expect(policyTurn.toolCalls[0]?.args['tool']).toBe('wallet.get_spending_policy');
+
+    const badTimelockTurn = await runAgentTurn({
+      message: 'initiate wallet recovery lost phone timelock 60',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(badTimelockTurn.reactionOutcome).toBe('error');
+    expect(badTimelockTurn.stagedApprovals).toHaveLength(0);
+    expect(badTimelockTurn.text).toContain('86400');
+
+    const readOnlyLinkTurn = await runAgentTurn({
+      message: 'create payment link $35 for Ana',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      customerId: user.id,
+      channel: 'whatsapp',
+      readOnly: true,
+      modelConfig: { provider: 'mock' },
+      personalWalletStore,
+    });
+    expect(readOnlyLinkTurn.stagedApprovals).toHaveLength(0);
   });
 });

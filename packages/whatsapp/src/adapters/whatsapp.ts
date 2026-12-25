@@ -1,3 +1,4 @@
+import { getMessages } from '@stellar-whatsapp/i18n';
 import { WHATSAPP_META_LIMITS, type WhatsAppListMenuSpec } from '../catalog';
 import {
   classifyWhatsAppDeliveryError,
@@ -285,7 +286,9 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
       );
       const bodyText =
         [cleanedCardBody, fieldsText].filter(Boolean).join('\n\n') || cleanedReplyText;
-      const footerText = (primaryCard.footer ?? 'Pasillo · Nada se mueve sin Face ID').slice(
+      const defaultFooter = getMessages(reply.locale ?? primaryCard.locale, 'es').whatsapp
+        .ctaFooter;
+      const footerText = (primaryCard.footer ?? defaultFooter).slice(
         0,
         WHATSAPP_META_LIMITS.maxFooterChars
       );

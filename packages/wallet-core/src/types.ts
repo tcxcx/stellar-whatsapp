@@ -32,7 +32,7 @@ export const SUPPORTED_MULTICURRENCY_CODES = [
 
 export type SupportedMulticurrencyCode = (typeof SUPPORTED_MULTICURRENCY_CODES)[number];
 
-export type UnderlyingStableAsset = 'USDC' | 'EURC';
+export type UnderlyingStableAsset = 'USDC' | 'EURC' | 'XLM';
 export type CustomerDisplayCurrency = 'USD' | 'EUR';
 
 export type WalletLane = 'customer_self_custody' | 'treasury_settlement';
@@ -51,6 +51,11 @@ export type FinancialActionKind =
   | 'fiat_remittance_payout'
   | 'p2p_fiat_transfer'
   | 'cross_chain_cctp_rebalance'
+  | 'claimable_payment_link'
+  | 'yield_deposit'
+  | 'yield_withdraw'
+  | 'anchor_cashout'
+  | 'update_spending_policy'
   | 'manage_signers'
   | 'initiate_recovery'
   | 'delegate_session_key'

@@ -6,6 +6,7 @@ import {
   signHmacPayload,
 } from '@stellar-whatsapp/harness';
 import { createRustMemoryClient } from '@stellar-whatsapp/intelligence';
+import { createStellarRavenKnowledgeProvider } from '@stellar-whatsapp/stellar-raven';
 import { app, createMcpApp } from './app';
 import type { CatalogHttpBackend } from './catalog';
 import type { WorkerLoaderBinding } from './sandbox';
@@ -27,6 +28,11 @@ export interface McpWorkerEnv {
   readonly POSTHOG_PROJECT_TOKEN?: string;
   readonly POSTHOG_HOST?: string;
   readonly ENVIRONMENT?: string;
+  readonly STELLAR_RAVEN_OAUTH_TOKEN?: string;
+  readonly STELLAR_RAVEN_MCP_URL?: string;
+  readonly STELLAR_SOROBAN_RPC_URL?: string;
+  readonly STELLAR_HORIZON_URL?: string;
+  readonly STELLAR_NETWORK?: string;
 }
 
 export interface WorkerExecutionContext {
@@ -114,7 +120,12 @@ export default {
         !env.MEMORY &&
         !env.CODE_LOADER &&
         !env.POSTHOG_PROJECT_TOKEN &&
-        !env.HARNESS_HMAC_SECRET)
+        !env.HARNESS_HMAC_SECRET &&
+        !env.STELLAR_RAVEN_OAUTH_TOKEN &&
+        !env.STELLAR_RAVEN_MCP_URL &&
+        !env.STELLAR_SOROBAN_RPC_URL &&
+        !env.STELLAR_HORIZON_URL &&
+        !env.STELLAR_NETWORK)
     ) {
       return app.fetch(request);
     }
@@ -128,6 +139,15 @@ export default {
           })
         : undefined;
 
+    const ravenToken = env.STELLAR_RAVEN_OAUTH_TOKEN?.trim() || undefined;
+    const ravenEndpoint = env.STELLAR_RAVEN_MCP_URL?.trim() || undefined;
+    const ravenProvider = ravenToken
+      ? createStellarRavenKnowledgeProvider({
+          bearerToken: ravenToken,
+          ...(ravenEndpoint ? { endpoint: ravenEndpoint } : {}),
+        })
+      : undefined;
+
     const runtimeApp = createMcpApp({
       store: env.DB ? createD1HarnessStore(env.DB) : undefined,
       rustMemoryClient,
@@ -137,6 +157,13 @@ export default {
       workerLoader: env.CODE_LOADER,
       hmacSecret: env.HARNESS_HMAC_SECRET,
       requireHmacOnInternal: Boolean(env.HARNESS_HMAC_SECRET),
+      stellarNetwork:
+        env.STELLAR_NETWORK === 'stellar-mainnet' ? 'stellar-mainnet' : 'stellar-testnet',
+      sorobanRpcUrl: env.STELLAR_SOROBAN_RPC_URL,
+      horizonUrl: env.STELLAR_HORIZON_URL,
+      ravenProvider,
+      ravenToken,
+      ravenEndpoint,
       posthog: {
         projectToken: env.POSTHOG_PROJECT_TOKEN,
         host: env.POSTHOG_HOST,

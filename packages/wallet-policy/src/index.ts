@@ -57,6 +57,7 @@ const STRONG_AUTH_ACTIONS = new Set<FinancialActionKind>([
   'manage_signers',
   'initiate_recovery',
   'delegate_session_key',
+  'update_spending_policy',
 ]);
 
 export function evaluateWalletPolicy(input: {

@@ -85,6 +85,7 @@ export interface ChannelCard {
   readonly subtitle?: string;
   readonly body: string;
   readonly footer?: string;
+  readonly locale?: string;
   readonly fields?: readonly ChannelCardField[];
   readonly actions?: readonly ChannelAction[];
   readonly severity?: 'info' | 'warning' | 'success' | 'danger';
@@ -94,6 +95,7 @@ export interface OutboundChannelReply {
   readonly channel: ChannelType;
   readonly threadId: string;
   readonly text: string;
+  readonly locale?: string;
   readonly card?: ChannelCard;
   readonly cards?: readonly ChannelCard[];
   readonly listMenu?: WhatsAppListMenuSpec;

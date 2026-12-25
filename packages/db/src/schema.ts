@@ -5,7 +5,18 @@ export type WorkspaceRole = 'owner' | 'admin' | 'member' | 'viewer';
 export type ChannelKind = 'whatsapp';
 export type OpsItemStatus = 'draft' | 'open' | 'approved' | 'executed' | 'rejected';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled';
-export type WalletApprovalSessionKind = 'transfer' | 'cctp_convert' | 'onboarding';
+export type WalletApprovalSessionKind =
+  | 'transfer'
+  | 'cctp_convert'
+  | 'onboarding'
+  | 'claimable_link'
+  | 'policy_update'
+  | 'guardian_update'
+  | 'yield_deposit'
+  | 'yield_withdraw'
+  | 'anchor_cashout';
+export type FxRateAlertStatus = 'active' | 'triggered' | 'paused' | 'cancelled';
+export type FxRateAlertDirection = 'above' | 'below';
 export type InboundDepositNetwork =
   | 'stellar-testnet'
   | 'stellar-mainnet'
@@ -159,6 +170,8 @@ export const customerWallets = sqliteTable(
     passkeyRpId: text('passkey_rp_id').notNull(),
     passkeyCounter: integer('passkey_counter').notNull().default(0),
     holdingsJson: text('holdings_json').notNull().default('[]'),
+    locale: text('locale'),
+    onchainPolicyJson: text('onchain_policy_json').notNull().default('{}'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
@@ -187,6 +200,7 @@ export const walletApprovalSessions = sqliteTable(
     simulationJson: text('simulation_json').notNull(),
     stepsJson: text('steps_json').notNull().default('[]'),
     executionResultJson: text('execution_result_json'),
+    locale: text('locale'),
     expiresAt: text('expires_at').notNull(),
     consumedAt: text('consumed_at'),
     createdAt: text('created_at').notNull(),
@@ -261,6 +275,124 @@ export const inboundDeposits = sqliteTable(
       table.logIndex
     ),
     index('idx_inbound_deposits_customer_created').on(table.customerId, table.createdAt),
+  ]
+);
+
+export const claimablePaymentLinks = sqliteTable(
+  'claimable_payment_links',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    senderCustomerId: text('sender_customer_id').notNull(),
+    kind: text('kind').notNull().default('claimable_link'),
+    claimCodeHash: text('claim_code_hash').notNull(),
+    recipientHint: text('recipient_hint'),
+    assetCode: text('asset_code').notNull().default('USDC'),
+    amountCents: integer('amount_cents').notNull(),
+    currency: text('currency').notNull().default('USD'),
+    escrowMode: text('escrow_mode').notNull().default('soroban_escrow'),
+    onchainEscrowId: text('onchain_escrow_id'),
+    status: text('status').notNull().default('staged'),
+    txHash: text('tx_hash'),
+    claimTxHash: text('claim_tx_hash'),
+    claimedByCustomerId: text('claimed_by_customer_id'),
+    expiresAt: text('expires_at').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_claimable_payment_links_code_hash').on(table.claimCodeHash),
+    index('idx_claimable_payment_links_sender_created').on(table.senderCustomerId, table.createdAt),
+  ]
+);
+
+export const walletGuardians = sqliteTable(
+  'wallet_guardians',
+  {
+    id: text('id').primaryKey(),
+    customerId: text('customer_id').notNull(),
+    guardianLabel: text('guardian_label').notNull(),
+    guardianWaId: text('guardian_wa_id'),
+    signerKey: text('signer_key').notNull(),
+    policyType: text('policy_type').notNull().default('threshold'),
+    contextRuleId: integer('context_rule_id'),
+    weight: integer('weight').notNull().default(1),
+    status: text('status').notNull().default('pending'),
+    recoveryStatus: text('recovery_status'),
+    recoveryUnlockAt: text('recovery_unlock_at'),
+    recoveryNewPasskeySpki: text('recovery_new_passkey_spki'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_wallet_guardians_customer_status').on(table.customerId, table.status)]
+);
+
+export const anchorSessions = sqliteTable(
+  'anchor_sessions',
+  {
+    id: text('id').primaryKey(),
+    customerId: text('customer_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    anchorDomain: text('anchor_domain').notNull(),
+    kind: text('kind').notNull(),
+    externalTxId: text('external_tx_id'),
+    interactiveUrl: text('interactive_url'),
+    assetCode: text('asset_code').notNull().default('USD'),
+    amountCents: integer('amount_cents').notNull().default(0),
+    status: text('status').notNull().default('initiated'),
+    memo: text('memo'),
+    stellarTxHash: text('stellar_tx_hash'),
+    expiresAt: text('expires_at').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_anchor_sessions_customer_created').on(table.customerId, table.createdAt)]
+);
+
+export const yieldPositions = sqliteTable(
+  'yield_positions',
+  {
+    id: text('id').primaryKey(),
+    customerId: text('customer_id').notNull(),
+    protocol: text('protocol').notNull(),
+    vaultAddress: text('vault_address').notNull(),
+    assetCode: text('asset_code').notNull().default('USDC'),
+    principalUnits: text('principal_units').notNull().default('0'),
+    sharesUnits: text('shares_units').notNull().default('0'),
+    usdEquivalentCents: integer('usd_equivalent_cents').notNull().default(0),
+    apyBps: integer('apy_bps').notNull().default(0),
+    lastTxHash: text('last_tx_hash'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_yield_positions_customer_vault').on(table.customerId, table.vaultAddress),
+  ]
+);
+
+export const fxRateAlerts = sqliteTable(
+  'fx_rate_alerts',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    customerId: text('customer_id').notNull(),
+    whatsappUserId: text('whatsapp_user_id'),
+    baseCurrency: text('base_currency').notNull(),
+    quoteCurrency: text('quote_currency').notNull(),
+    direction: text('direction').$type<FxRateAlertDirection>().notNull(),
+    targetRateMicros: integer('target_rate_micros').notNull(),
+    status: text('status').$type<FxRateAlertStatus>().notNull().default('active'),
+    cooldownUntil: text('cooldown_until'),
+    lastTriggeredAt: text('last_triggered_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_fx_rate_alerts_status_pair').on(
+      table.status,
+      table.baseCurrency,
+      table.quoteCurrency
+    ),
   ]
 );
 
@@ -382,6 +514,8 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     passkey_rp_id TEXT NOT NULL,
     passkey_counter INTEGER NOT NULL DEFAULT 0,
     holdings_json TEXT NOT NULL DEFAULT '[]',
+    locale TEXT,
+    onchain_policy_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );`,
@@ -400,6 +534,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     simulation_json TEXT NOT NULL,
     steps_json TEXT NOT NULL DEFAULT '[]',
     execution_result_json TEXT,
+    locale TEXT,
     expires_at TEXT NOT NULL,
     consumed_at TEXT,
     created_at TEXT NOT NULL
@@ -452,4 +587,98 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   );`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbound_deposits_unique_event ON inbound_deposits (network, tx_hash, log_index);`,
   `CREATE INDEX IF NOT EXISTS idx_inbound_deposits_customer_created ON inbound_deposits (customer_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS claimable_payment_links (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    sender_customer_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'claimable_link',
+    claim_code_hash TEXT NOT NULL,
+    recipient_hint TEXT,
+    asset_code TEXT NOT NULL DEFAULT 'USDC',
+    amount_cents INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    escrow_mode TEXT NOT NULL DEFAULT 'soroban_escrow',
+    onchain_escrow_id TEXT,
+    status TEXT NOT NULL DEFAULT 'staged',
+    tx_hash TEXT,
+    claim_tx_hash TEXT,
+    claimed_by_customer_id TEXT,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_claimable_payment_links_code_hash ON claimable_payment_links (claim_code_hash);`,
+  `CREATE INDEX IF NOT EXISTS idx_claimable_payment_links_sender_created ON claimable_payment_links (sender_customer_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS wallet_guardians (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    guardian_label TEXT NOT NULL,
+    guardian_wa_id TEXT,
+    signer_key TEXT NOT NULL,
+    policy_type TEXT NOT NULL DEFAULT 'threshold',
+    context_rule_id INTEGER,
+    weight INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'pending',
+    recovery_status TEXT,
+    recovery_unlock_at TEXT,
+    recovery_new_passkey_spki TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_wallet_guardians_customer_status ON wallet_guardians (customer_id, status);`,
+  `CREATE TABLE IF NOT EXISTS anchor_sessions (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    anchor_domain TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    external_tx_id TEXT,
+    interactive_url TEXT,
+    asset_code TEXT NOT NULL DEFAULT 'USD',
+    amount_cents INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'initiated',
+    memo TEXT,
+    stellar_tx_hash TEXT,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_anchor_sessions_customer_created ON anchor_sessions (customer_id, created_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS yield_positions (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    protocol TEXT NOT NULL,
+    vault_address TEXT NOT NULL,
+    asset_code TEXT NOT NULL DEFAULT 'USDC',
+    principal_units TEXT NOT NULL DEFAULT '0',
+    shares_units TEXT NOT NULL DEFAULT '0',
+    usd_equivalent_cents INTEGER NOT NULL DEFAULT 0,
+    apy_bps INTEGER NOT NULL DEFAULT 0,
+    last_tx_hash TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_yield_positions_customer_vault ON yield_positions (customer_id, vault_address);`,
+  `CREATE TABLE IF NOT EXISTS fx_rate_alerts (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    whatsapp_user_id TEXT,
+    base_currency TEXT NOT NULL,
+    quote_currency TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    target_rate_micros INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    cooldown_until TEXT,
+    last_triggered_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_fx_rate_alerts_status_pair ON fx_rate_alerts (status, base_currency, quote_currency);`,
+];
+
+export const SCHEMA_MIGRATION_ALTER_STATEMENTS: readonly string[] = [
+  `ALTER TABLE customer_wallets ADD COLUMN locale TEXT;`,
+  `ALTER TABLE customer_wallets ADD COLUMN onchain_policy_json TEXT NOT NULL DEFAULT '{}';`,
+  `ALTER TABLE wallet_approval_sessions ADD COLUMN locale TEXT;`,
 ];

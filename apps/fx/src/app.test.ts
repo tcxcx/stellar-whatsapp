@@ -798,4 +798,289 @@ describe('stellar-whatsapp-fx Worker', () => {
       code: 'PROVIDER_UNAVAILABLE',
     });
   });
+
+  test('quotes native Stellar DEX paths and exposes stellarNativePathEnabled on /health', async () => {
+    const seenUrls: string[] = [];
+    const secret = 'fx-stellar-path-hmac-secret-32-chars!!';
+    const nowSec = 1_760_006_000;
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      if (url.includes('source_amount=999999')) {
+        return new Response(JSON.stringify({ _embedded: { records: [] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          _embedded: {
+            records: [
+              {
+                destination_amount: '92.4500000',
+                path: [{ asset_type: 'native' }],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const app = createFxApp({
+      hmacSecret: secret,
+      mock: true,
+      chainId: 5042002,
+      fetchImpl: mockFetch,
+      now: () => new Date(nowSec * 1000),
+    });
+
+    const healthRes = await app.request('/health');
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as {
+      ok: boolean;
+      stellarNativePathEnabled: boolean;
+    };
+    expect(healthJson.ok).toBe(true);
+    expect(healthJson.stellarNativePathEnabled).toBe(true);
+
+    const pathBody = JSON.stringify({
+      sourceAsset: 'USDC',
+      destinationAsset: 'EURC',
+      sourceAmount: '100.00',
+      network: 'stellar-mainnet',
+    });
+    const unsigned = await app.request('/v1/fx/stellar-path-quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: pathBody,
+    });
+    expect(unsigned.status).toBe(401);
+
+    const pathSig = await signMotoraFxRequest({
+      secret,
+      method: 'POST',
+      path: '/v1/fx/stellar-path-quote',
+      body: pathBody,
+      timestampSeconds: nowSec,
+    });
+    const mainnetRes = await app.request('/v1/fx/stellar-path-quote', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [MOTORA_FX_SIGNATURE_HEADER]: pathSig,
+      },
+      body: pathBody,
+    });
+    expect(mainnetRes.status).toBe(200);
+    const mainnetJson = (await mainnetRes.json()) as {
+      ok: boolean;
+      routeKind: string;
+      fallbackRecommended: boolean;
+      quote: {
+        ok: boolean;
+        network: string;
+        destinationAmount: string;
+        pathAssets: string[];
+        hopCount: number;
+        settlementSeconds: number;
+      };
+    };
+    expect(mainnetJson.ok).toBe(true);
+    expect(mainnetJson.routeKind).toBe('stellar_native_path');
+    expect(mainnetJson.fallbackRecommended).toBe(false);
+    expect(mainnetJson.quote.ok).toBe(true);
+    expect(mainnetJson.quote.network).toBe('stellar-mainnet');
+    expect(mainnetJson.quote.destinationAmount).toBe('92.4500000');
+    expect(mainnetJson.quote.pathAssets).toEqual(['XLM']);
+    expect(mainnetJson.quote.hopCount).toBe(1);
+    expect(mainnetJson.quote.settlementSeconds).toBe(5);
+    expect(seenUrls[0]).toStartWith('https://horizon.stellar.org/paths/strict-send?');
+
+    const emptyBody = JSON.stringify({
+      sourceAsset: 'USDC',
+      destinationAsset: 'EURC',
+      sourceAmount: '999999',
+    });
+    const emptySig = await signMotoraFxRequest({
+      secret,
+      method: 'POST',
+      path: '/v1/fx/stellar-path-quote',
+      body: emptyBody,
+      timestampSeconds: nowSec,
+    });
+    const emptyRes = await app.request('/v1/fx/stellar-path-quote', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [MOTORA_FX_SIGNATURE_HEADER]: emptySig,
+      },
+      body: emptyBody,
+    });
+    expect(emptyRes.status).toBe(200);
+    const emptyJson = (await emptyRes.json()) as {
+      ok: boolean;
+      routeKind: string;
+      fallbackRecommended: boolean;
+      quote: { ok: boolean; network: string; reason?: string };
+    };
+    expect(emptyJson.ok).toBe(true);
+    expect(emptyJson.routeKind).toBe('stellar_native_path');
+    expect(emptyJson.fallbackRecommended).toBe(true);
+    expect(emptyJson.quote.ok).toBe(false);
+    expect(emptyJson.quote.network).toBe('stellar-testnet');
+    expect(emptyJson.quote.reason).toBe('no_path_liquidity');
+    expect(seenUrls[1]).toStartWith('https://horizon-testnet.stellar.org/paths/strict-send?');
+
+    const invalidBody = JSON.stringify({
+      sourceAsset: 'BTC',
+      destinationAsset: 'USDC',
+      sourceAmount: '10',
+    });
+    const invalidSig = await signMotoraFxRequest({
+      secret,
+      method: 'POST',
+      path: '/v1/fx/stellar-path-quote',
+      body: invalidBody,
+      timestampSeconds: nowSec,
+    });
+    const invalidRes = await app.request('/v1/fx/stellar-path-quote', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [MOTORA_FX_SIGNATURE_HEADER]: invalidSig,
+      },
+      body: invalidBody,
+    });
+    expect(invalidRes.status).toBe(400);
+  });
+
+  test('probes native Stellar DEX on POST /v1/fx/quote only when preferStellarNative is true', async () => {
+    const seenHorizonUrls: string[] = [];
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      seenHorizonUrls.push(url);
+      if (url.includes('source_amount=500.00')) {
+        return new Response(JSON.stringify({ _embedded: { records: [] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url.includes('destination_assets=native')) {
+        return new Response(
+          JSON.stringify({
+            _embedded: {
+              records: [{ destination_amount: '412.5000000', path: [] }],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          _embedded: {
+            records: [{ destination_amount: '92.1000000', path: [] }],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const app = createFxApp({
+      mock: true,
+      chainId: 5042002,
+      fetchImpl: mockFetch,
+    });
+
+    const defaultRes = await app.request('/v1/fx/quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fromAsset: 'USDC',
+        toAsset: 'EURC',
+        fromAmount: '100.00',
+      }),
+    });
+    expect(defaultRes.status).toBe(200);
+    const defaultJson = (await defaultRes.json()) as Record<string, unknown>;
+    expect(defaultJson['ok']).toBe(true);
+    expect(defaultJson['stellarNativePath']).toBeUndefined();
+    expect(defaultJson['recommendedRoute']).toBeUndefined();
+    expect(seenHorizonUrls).toHaveLength(0);
+
+    const nativeHitRes = await app.request('/v1/fx/quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fromAsset: 'USDC',
+        toAsset: 'EURC',
+        fromAmount: '100.00',
+        preferStellarNative: true,
+      }),
+    });
+    expect(nativeHitRes.status).toBe(200);
+    const nativeHitJson = (await nativeHitRes.json()) as {
+      ok: boolean;
+      quote: { quoteId: string };
+      recommendedRoute: string;
+      stellarNativePath: { ok: boolean; destinationAmount: string; settlementSeconds: number };
+    };
+    expect(nativeHitJson.ok).toBe(true);
+    expect(nativeHitJson.quote.quoteId).toStartWith('sfx_q_');
+    expect(nativeHitJson.recommendedRoute).toBe('stellar_native_path');
+    expect(nativeHitJson.stellarNativePath.ok).toBe(true);
+    expect(nativeHitJson.stellarNativePath.destinationAmount).toBe('92.1000000');
+    expect(nativeHitJson.stellarNativePath.settlementSeconds).toBe(5);
+    expect(seenHorizonUrls).toHaveLength(1);
+
+    const nativeMissRes = await app.request('/v1/fx/quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fromAsset: 'USDC',
+        toAsset: 'EURC',
+        fromAmount: '500.00',
+        preferStellarNative: true,
+      }),
+    });
+    expect(nativeMissRes.status).toBe(200);
+    const nativeMissJson = (await nativeMissRes.json()) as {
+      ok: boolean;
+      quote: { quoteId: string };
+      recommendedRoute: string;
+      stellarNativePath: { ok: boolean; reason?: string };
+    };
+    expect(nativeMissJson.ok).toBe(true);
+    expect(nativeMissJson.quote.quoteId).toStartWith('sfx_q_');
+    expect(nativeMissJson.recommendedRoute).toBe('arc_cctp_lifi');
+    expect(nativeMissJson.stellarNativePath.ok).toBe(false);
+    expect(nativeMissJson.stellarNativePath.reason).toBe('no_path_liquidity');
+
+    const xlmRes = await app.request('/v1/fx/quote', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        fromAsset: 'USDC',
+        toAsset: 'XLM',
+        fromAmount: '100.00',
+        preferStellarNative: true,
+      }),
+    });
+    expect(xlmRes.status).toBe(200);
+    const xlmJson = (await xlmRes.json()) as {
+      ok: boolean;
+      providerId: string;
+      executionMode: string;
+      recommendedRoute: string;
+      stellarNativePath: { ok: boolean; destinationAmount: string };
+    };
+    expect(xlmJson.ok).toBe(true);
+    expect(xlmJson.providerId).toBe('stellar-native-dex');
+    expect(xlmJson.executionMode).toBe('stellar_native_path');
+    expect(xlmJson.recommendedRoute).toBe('stellar_native_path');
+    expect(xlmJson.stellarNativePath.ok).toBe(true);
+    expect(xlmJson.stellarNativePath.destinationAmount).toBe('412.5000000');
+  });
 });

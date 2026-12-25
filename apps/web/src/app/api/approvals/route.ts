@@ -1,5 +1,6 @@
 import { hashSecretToken } from '@stellar-whatsapp/db';
 import { NextResponse } from 'next/server';
+import { resolveRequestLocale } from '@/lib/locale';
 import { generateRandomTokenHex, getRuntimeContext, resolveRequestOrigin } from '@/lib/runtime';
 
 export async function GET() {
@@ -33,12 +34,14 @@ interface MintIntentBody {
 type ApprovalsPostBody = DecideBody | MintIntentBody;
 
 export async function POST(request: Request) {
+  const localeBundle = resolveRequestLocale(request);
+  const approvalMsgs = localeBundle.messages.approval;
   const { store, workspace, user } = await getRuntimeContext();
   let body: ApprovalsPostBody;
   try {
     body = (await request.json()) as ApprovalsPostBody;
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+    return NextResponse.json({ error: approvalMsgs.errorInvalidBody }, { status: 400 });
   }
 
   if (body.action === 'decide') {
@@ -46,7 +49,7 @@ export async function POST(request: Request) {
       typeof body.approvalId !== 'string' ||
       !['approved', 'rejected', 'cancelled'].includes(body.decision)
     ) {
-      return NextResponse.json({ error: 'Invalid approval decision payload' }, { status: 400 });
+      return NextResponse.json({ error: approvalMsgs.errorInvalidBody }, { status: 400 });
     }
 
     const updated = await store.decideApproval({
@@ -57,10 +60,7 @@ export async function POST(request: Request) {
     });
 
     if (!updated) {
-      return NextResponse.json(
-        { error: 'Pending approval not found or already resolved' },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: approvalMsgs.errorNotFoundBody }, { status: 404 });
     }
 
     await store.recordAuditEvent({
@@ -79,15 +79,12 @@ export async function POST(request: Request) {
 
   if (body.action === 'mint_intent') {
     if (typeof body.approvalId !== 'string' || body.approvalId.trim().length === 0) {
-      return NextResponse.json({ error: 'Missing approvalId' }, { status: 400 });
+      return NextResponse.json({ error: approvalMsgs.errorInvalidBody }, { status: 400 });
     }
 
     const approval = await store.getPendingApproval(body.approvalId);
     if (!approval || approval.workspaceId !== workspace.id || approval.status !== 'pending') {
-      return NextResponse.json(
-        { error: 'Approval must exist and remain pending to mint a 1-tap sheet' },
-        { status: 404 }
-      );
+      return NextResponse.json({ error: approvalMsgs.errorNotFoundBody }, { status: 404 });
     }
 
     const rawToken = generateRandomTokenHex(24);
@@ -123,5 +120,5 @@ export async function POST(request: Request) {
     });
   }
 
-  return NextResponse.json({ error: 'Unsupported action' }, { status: 400 });
+  return NextResponse.json({ error: approvalMsgs.errorInvalidBody }, { status: 400 });
 }

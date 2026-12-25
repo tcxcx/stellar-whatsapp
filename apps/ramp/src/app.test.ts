@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
+import { type AnchorSessionRecord, createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { signDiditWebhookRaw, signDiditWebhookV2 } from '@stellar-whatsapp/didit';
 import { createRampApp } from './app';
 
@@ -451,5 +451,341 @@ describe('stellar-whatsapp-ramp Worker', () => {
     expect(approvedJson.ok).toBe(true);
     expect(approvedJson.complianceScreening.status).toBe('APPROVED');
     expect(approvedJson.complianceScreening.score).toBe(5);
+  });
+
+  test('lists verified Stellar anchors with network and region filtering and exposes sep24AnchorsEnabled on /health', async () => {
+    const app = createRampApp({
+      mockCircleMint: true,
+      mockBank: true,
+      mockDidit: true,
+      mockStableFx: true,
+    });
+
+    const healthRes = await app.request('/health');
+    expect(healthRes.status).toBe(200);
+    const healthJson = (await healthRes.json()) as {
+      ok: boolean;
+      sep24AnchorsEnabled: boolean;
+    };
+    expect(healthJson.ok).toBe(true);
+    expect(healthJson.sep24AnchorsEnabled).toBe(true);
+
+    const allRes = await app.request('/v1/ramp/anchors');
+    expect(allRes.status).toBe(200);
+    const allJson = (await allRes.json()) as {
+      ok: boolean;
+      count: number;
+      anchors: Array<{ domain: string; network: string; region: string }>;
+    };
+    expect(allJson.ok).toBe(true);
+    expect(allJson.count).toBe(6);
+    expect(allJson.anchors.map((a) => a.domain)).toEqual([
+      'testanchor.stellar.org',
+      'stellar.moneygram.com',
+      'mykobo.co',
+      'anclap.com',
+      'clpx.finance',
+      'etherfuse.com',
+    ]);
+
+    const testnetRes = await app.request('/v1/ramp/anchors?network=stellar-testnet');
+    expect(testnetRes.status).toBe(200);
+    const testnetJson = (await testnetRes.json()) as {
+      ok: boolean;
+      count: number;
+      anchors: Array<{ domain: string }>;
+    };
+    expect(testnetJson.count).toBe(1);
+    expect(testnetJson.anchors[0]?.domain).toBe('testanchor.stellar.org');
+
+    const latamRes = await app.request('/v1/ramp/anchors?network=stellar-mainnet&region=latam');
+    expect(latamRes.status).toBe(200);
+    const latamJson = (await latamRes.json()) as {
+      ok: boolean;
+      count: number;
+      anchors: Array<{ domain: string }>;
+    };
+    expect(latamJson.count).toBe(3);
+    expect(latamJson.anchors.map((a) => a.domain)).toEqual([
+      'anclap.com',
+      'clpx.finance',
+      'etherfuse.com',
+    ]);
+
+    const europeRes = await app.request('/v1/ramp/anchors?region=europe');
+    expect(europeRes.status).toBe(200);
+    const europeJson = (await europeRes.json()) as { anchors: Array<{ domain: string }> };
+    expect(europeJson.anchors.map((a) => a.domain)).toEqual(['mykobo.co']);
+
+    const globalRes = await app.request('/v1/ramp/anchors?region=global');
+    expect(globalRes.status).toBe(200);
+    const globalJson = (await globalRes.json()) as { anchors: Array<{ domain: string }> };
+    expect(globalJson.anchors.map((a) => a.domain)).toEqual(['stellar.moneygram.com']);
+
+    const badNetwork = await app.request('/v1/ramp/anchors?network=ethereum');
+    expect(badNetwork.status).toBe(400);
+
+    const badRegion = await app.request('/v1/ramp/anchors?region=mars');
+    expect(badRegion.status).toBe(400);
+  });
+
+  test('discovers live SEP-1/SEP-24 anchor capabilities with SSRF protection', async () => {
+    const seenUrls: string[] = [];
+    const sampleToml = [
+      'SIGNING_KEY="GDUKMGUGDZQK6YHYA5Z6AY2G4XDSZPSZ3SW5UN3ARVMO6QSRDWP5YLEX"',
+      'WEB_AUTH_ENDPOINT="https://testanchor.stellar.org/auth"',
+      'WEB_AUTH_FOR_CONTRACTS_ENDPOINT="https://testanchor.stellar.org/sep45"',
+      'TRANSFER_SERVER_SEP0024="https://testanchor.stellar.org/sep24"',
+      '[[CURRENCIES]]',
+      'code="USDC"',
+      'issuer="GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"',
+      'is_asset_anchored=true',
+    ].join('\n');
+
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      if (url === 'https://testanchor.stellar.org/.well-known/stellar.toml') {
+        return new Response(sampleToml, {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        });
+      }
+      if (url === 'https://testanchor.stellar.org/sep24/info') {
+        return new Response(
+          JSON.stringify({
+            deposit: {
+              USDC: { enabled: true, min_amount: 5, max_amount: 10000, fee_fixed: 0 },
+            },
+            withdraw: {
+              USDC: { enabled: true, min_amount: 5, max_amount: 5000, fee_percent: 0.5 },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const app = createRampApp({ fetchImpl: mockFetch });
+
+    const ssrfRes = await app.request('/v1/ramp/anchors/discover', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ domain: '169.254.169.254' }),
+    });
+    expect(ssrfRes.status).toBe(400);
+    const ssrfJson = (await ssrfRes.json()) as { ok: boolean; error: string };
+    expect(ssrfJson.ok).toBe(false);
+    expect(ssrfJson.error).toContain('SECURITY_BLOCK');
+    expect(seenUrls).toHaveLength(0);
+
+    const discoverRes = await app.request('/v1/ramp/anchors/discover', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ domain: 'testanchor.stellar.org' }),
+    });
+    expect(discoverRes.status).toBe(200);
+    const discoverJson = (await discoverRes.json()) as {
+      ok: boolean;
+      anchor: {
+        domain: string;
+        transferServerSep24: string;
+        webAuthEndpoint: string;
+        webAuthForContractsEndpoint: string;
+        capabilities: { sep10: boolean; sep24: boolean; sep45: boolean };
+        currencies: Array<{ code: string }>;
+        sep24Info: { deposit: Record<string, { enabled: boolean; minAmount?: number }> };
+      };
+    };
+    expect(discoverJson.ok).toBe(true);
+    expect(discoverJson.anchor.domain).toBe('testanchor.stellar.org');
+    expect(discoverJson.anchor.transferServerSep24).toBe('https://testanchor.stellar.org/sep24');
+    expect(discoverJson.anchor.webAuthEndpoint).toBe('https://testanchor.stellar.org/auth');
+    expect(discoverJson.anchor.webAuthForContractsEndpoint).toBe(
+      'https://testanchor.stellar.org/sep45'
+    );
+    expect(discoverJson.anchor.capabilities).toMatchObject({
+      sep10: true,
+      sep24: true,
+      sep45: true,
+    });
+    expect(discoverJson.anchor.currencies[0]?.code).toBe('USDC');
+    expect(discoverJson.anchor.sep24Info.deposit['USDC']?.enabled).toBe(true);
+    expect(discoverJson.anchor.sep24Info.deposit['USDC']?.minAmount).toBe(5);
+    expect(seenUrls).toEqual([
+      'https://testanchor.stellar.org/.well-known/stellar.toml',
+      'https://testanchor.stellar.org/sep24/info',
+    ]);
+  });
+
+  test('starts and persists SEP-24 interactive sessions for auth_required and authenticated flows', async () => {
+    const store = createMemoryHarnessStore();
+    const stellarAccount = 'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ';
+    const nowSec = 1_760_007_000;
+    const seenAuthHeaders: Array<string | null> = [];
+
+    await store.upsertCustomerWallet({
+      customerId: 'cust_anchor_wallet',
+      workspaceId: 'ws_anchor_ec',
+      whatsappUserId: 'wa_593999000111',
+      displayName: 'Mateo Silva',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: stellarAccount,
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: '0x1111111111111111111111111111111111111111',
+      arcDeployed: false,
+      passkeyCredentialId: 'cred_anchor_1',
+      passkeyPublicKeySpki: 'spki_anchor_1',
+      passkeyRpId: 'stellar-whatsapp.example',
+      passkeyCounter: 1,
+      holdings: [],
+      locale: 'es-EC',
+      onchainPolicy: {},
+    });
+
+    const sampleToml = [
+      'SIGNING_KEY="GDUKMGUGDZQK6YHYA5Z6AY2G4XDSZPSZ3SW5UN3ARVMO6QSRDWP5YLEX"',
+      'WEB_AUTH_ENDPOINT="https://testanchor.stellar.org/auth"',
+      'WEB_AUTH_FOR_CONTRACTS_ENDPOINT="https://testanchor.stellar.org/sep45"',
+      'TRANSFER_SERVER_SEP0024="https://testanchor.stellar.org/sep24"',
+    ].join('\n');
+
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://testanchor.stellar.org/.well-known/stellar.toml') {
+        return new Response(sampleToml, {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        });
+      }
+      if (url === 'https://testanchor.stellar.org/sep24/info') {
+        return new Response(
+          JSON.stringify({ deposit: { USDC: { enabled: true } }, withdraw: {} }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://testanchor.stellar.org/sep24/transactions/deposit/interactive') {
+        seenAuthHeaders.push(new Headers(init?.headers).get('authorization'));
+        return new Response(
+          JSON.stringify({
+            type: 'interactive_customer_info_needed',
+            url: 'https://testanchor.stellar.org/sep24/interactive?transaction_id=tx_sep24_1',
+            id: 'tx_sep24_1',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const app = createRampApp({
+      store,
+      fetchImpl: mockFetch,
+      now: () => new Date(nowSec * 1000),
+    });
+
+    const missingAccountRes = await app.request('/v1/ramp/anchors/sep24/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_without_wallet',
+        anchorDomain: 'testanchor.stellar.org',
+        kind: 'deposit',
+        assetCode: 'USDC',
+      }),
+    });
+    expect(missingAccountRes.status).toBe(400);
+    expect(await store.listAnchorSessions('cust_without_wallet')).toEqual([]);
+
+    const authReqRes = await app.request('/v1/ramp/anchors/sep24/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_anchor_wallet',
+        anchorDomain: 'testanchor.stellar.org',
+        kind: 'deposit',
+        assetCode: 'USDC',
+        amount: '125.50',
+      }),
+    });
+    expect(authReqRes.status).toBe(201);
+    const authReqJson = (await authReqRes.json()) as {
+      ok: boolean;
+      session: AnchorSessionRecord;
+      sep24: {
+        ok: boolean;
+        status: string;
+        authRequired: boolean;
+        webAuthEndpoint?: string;
+        webAuthForContractsEndpoint?: string;
+        interactiveUrl?: string;
+      };
+    };
+    expect(authReqJson.ok).toBe(true);
+    expect(authReqJson.sep24.ok).toBe(false);
+    expect(authReqJson.sep24.status).toBe('auth_required');
+    expect(authReqJson.sep24.authRequired).toBe(true);
+    expect(authReqJson.sep24.webAuthEndpoint).toBe('https://testanchor.stellar.org/auth');
+    expect(authReqJson.sep24.webAuthForContractsEndpoint).toBe(
+      'https://testanchor.stellar.org/sep45'
+    );
+    expect(authReqJson.sep24.interactiveUrl).toBeUndefined();
+    expect(authReqJson.session.workspaceId).toBe('ws_anchor_ec');
+    expect(authReqJson.session.amountCents).toBe(12_550);
+    expect(authReqJson.session.status).toBe('auth_required');
+    expect(authReqJson.session.interactiveUrl).toBeNull();
+    expect(authReqJson.session.externalTxId).toBeNull();
+
+    const storedAuthReq = await store.getAnchorSession(authReqJson.session.id);
+    expect(storedAuthReq).toEqual(authReqJson.session);
+
+    const readyRes = await app.request('/v1/ramp/anchors/sep24/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_anchor_wallet',
+        workspaceId: 'ws_custom_anchor',
+        anchorDomain: 'testanchor.stellar.org',
+        kind: 'deposit',
+        assetCode: 'usdc',
+        amount: '250.00',
+        account: stellarAccount,
+        authToken: 'sep10.jwt.token.fixture',
+      }),
+    });
+    expect(readyRes.status).toBe(201);
+    const readyJson = (await readyRes.json()) as {
+      ok: boolean;
+      session: AnchorSessionRecord;
+      sep24: {
+        ok: boolean;
+        status: string;
+        authRequired: boolean;
+        interactiveUrl?: string;
+        transactionId?: string;
+      };
+    };
+    expect(readyJson.ok).toBe(true);
+    expect(readyJson.sep24.ok).toBe(true);
+    expect(readyJson.sep24.status).toBe('interactive_ready');
+    expect(readyJson.sep24.authRequired).toBe(false);
+    expect(readyJson.sep24.interactiveUrl).toBe(
+      'https://testanchor.stellar.org/sep24/interactive?transaction_id=tx_sep24_1'
+    );
+    expect(readyJson.sep24.transactionId).toBe('tx_sep24_1');
+    expect(readyJson.session.workspaceId).toBe('ws_custom_anchor');
+    expect(readyJson.session.assetCode).toBe('USDC');
+    expect(readyJson.session.amountCents).toBe(25_000);
+    expect(readyJson.session.status).toBe('interactive_ready');
+    expect(readyJson.session.interactiveUrl).toBe(readyJson.sep24.interactiveUrl ?? null);
+    expect(readyJson.session.externalTxId).toBe('tx_sep24_1');
+    expect(seenAuthHeaders).toEqual(['Bearer sep10.jwt.token.fixture']);
+
+    const allSessions = await store.listAnchorSessions('cust_anchor_wallet');
+    expect(allSessions).toHaveLength(2);
   });
 });

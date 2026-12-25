@@ -1,4 +1,6 @@
 import {
+  type AnchorSessionRecord,
+  type ClaimablePaymentLinkRecord,
   createD1HarnessStore,
   createMemoryHarnessStore,
   type CustomerWalletRecord,
@@ -6,13 +8,21 @@ import {
   DEMO_WORKSPACE_ID,
   ensureD1Schema,
   type HarnessStore,
+  hashSecretToken,
   type WalletApprovalSessionRecord,
+  type WalletGuardianRecord,
+  type YieldPositionRecord,
 } from '@stellar-whatsapp/db';
 import {
   createDiditKycClient,
   type DiditKycClient,
   type DiditTransactionScreeningResult,
 } from '@stellar-whatsapp/didit';
+import { isolateLtr, normalizeSupportedLocale, t } from '@stellar-whatsapp/i18n';
+import {
+  assessStellarCounterpartyRisk,
+  type StellarRavenKnowledgeProvider,
+} from '@stellar-whatsapp/stellar-raven';
 import {
   bytesToBase64Url,
   type CanonicalTransferIntent,
@@ -24,6 +34,7 @@ import {
   type SubmittedTransactionResult,
   type TransactionSimulationResult,
   verifyIntentIntegrity,
+  verifyPasskeyAssertionForIntent,
   type WalletAdapter,
 } from '@stellar-whatsapp/wallet-core';
 import { createEvmWalletAdapter } from '@stellar-whatsapp/wallet-evm';
@@ -33,6 +44,7 @@ import {
   createStellarWalletAdapter,
   type DeployStellarAccountResult,
   type PreparedSorobanStep,
+  STELLAR_PINNED_CONTRACTS,
   type StellarWalletAdapter,
   type SubmitSignedSorobanStepResult,
 } from '@stellar-whatsapp/wallet-stellar';
@@ -43,6 +55,27 @@ import {
 } from '@stellar-whatsapp/whatsapp';
 import { Hono } from 'hono';
 import { z } from 'zod';
+import {
+  APPROVAL_SESSION_KINDS,
+  type ApprovalSessionKind,
+  assertFiatCustomerCopy,
+  type ConversionMetadata,
+  formatCents,
+  type ParsedApprovalSession,
+  renderApprovalPageHtml,
+  renderClaimPageHtml,
+  renderErrorPageHtml,
+  renderLegalPageHtml,
+  renderOnboardingPageHtml,
+  renderPayPageHtml,
+  resolveActiveLocale,
+  type RiskLevel,
+  sanitizeCustomerWarningText,
+  SESSION_KIND_CONFIG,
+} from './pages';
+
+export { assertFiatCustomerCopy };
+export type { ConversionMetadata };
 
 export interface ServiceFetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
@@ -56,6 +89,8 @@ export interface WalletApprovalEnv {
   readonly STELLAR_LIVE_RPC?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
   readonly STELLAR_SPONSOR_SECRET?: string;
+  readonly STELLAR_RAVEN_OAUTH_TOKEN?: string;
+  readonly STELLAR_RAVEN_MCP_URL?: string;
   readonly CHANNELS_API_KEY?: string;
   readonly OZ_CHANNELS_API_KEY?: string;
   readonly OZ_CHANNELS_BASE_URL?: string;
@@ -73,24 +108,23 @@ export interface WalletApprovalEnv {
   readonly STABLEFX_HMAC_SECRET?: string;
 }
 
-export interface ConversionMetadata {
-  readonly fromAsset: string;
-  readonly toAsset: string;
-  readonly fromAmount: string;
-  readonly arcWalletAddress: string;
-  readonly chainId?: 5042002 | 5042;
-}
-
-interface ParsedApprovalSession {
-  readonly record: WalletApprovalSessionRecord;
-  readonly prepared: PreparedTransaction;
-  readonly simulation: TransactionSimulationResult;
-  readonly steps: readonly PreparedSorobanStep[];
-  readonly conversionMetadata?: ConversionMetadata;
-}
-
 const MOTORA_FX_SIGNATURE_HEADER = 'X-Bufi-Motora-Fx-Signature';
 const MOTORA_FX_MAC_PURPOSE = 'motora-fx:corridor-engine:v1';
+
+const RISK_LEVEL_RANK: Readonly<Record<RiskLevel, number>> = {
+  low: 0,
+  medium: 1,
+  high: 2,
+};
+
+const RAVEN_WARNING_DETAILS: Readonly<Record<string, string>> = {
+  secret_material_detected: 'sensitive secret material was detected in the recipient field',
+  unfunded_account: 'destination account has no prior on-chain activity',
+  vulnerable_contract_wasm: 'destination contract matched a known vulnerable implementation',
+  contract_not_deployed: 'destination contract is not deployed on this network',
+  unverified_contract_wasm: 'destination contract code is unverified',
+  raven_advisory_flagged: 'security advisory matched this counterparty',
+};
 
 const ASSET_HOLDING_METADATA: Readonly<
   Record<string, { readonly currencyCode: string; readonly decimals: number }>
@@ -128,7 +162,14 @@ const PasskeyProofInputSchema = z.object({
 });
 
 const PreparedSorobanStepSchema = z.object({
-  kind: z.enum(['usdc_approve', 'cctp_deposit_for_burn']),
+  kind: z.enum([
+    'usdc_approve',
+    'cctp_deposit_for_burn',
+    'add_spending_limit_rule',
+    'add_guardian_rule',
+    'yield_deposit',
+    'yield_withdraw',
+  ]),
   scheme: z.literal('preimage-v1'),
   networkPassphrase: z.string().min(1),
   smartAccount: z.string().min(1),
@@ -136,7 +177,7 @@ const PreparedSorobanStepSchema = z.object({
   verifierContract: z.string().min(1),
   contractAddress: z.string().min(1),
   sacContract: z.string().min(1),
-  functionName: z.enum(['approve', 'deposit_for_burn']),
+  functionName: z.enum(['approve', 'deposit_for_burn', 'add_context_rule', 'deposit', 'withdraw']),
   args: z.record(z.string(), z.union([z.string(), z.number(), z.null()])),
   intentHash: z.string().regex(/^[0-9a-f]{64}$/),
   nonce: z.string().min(1),
@@ -165,6 +206,7 @@ const RegisterAccountSchema = z.object({
   workspaceId: z.string().min(1).max(120).optional(),
   whatsappUserId: z.string().trim().min(1).max(64).optional(),
   displayName: z.string().trim().min(1).max(120).optional(),
+  locale: z.string().trim().min(2).max(32).optional(),
   family: z.enum(['stellar', 'evm']).default('stellar'),
   network: z
     .enum([
@@ -185,6 +227,7 @@ const CreateOnboardingSessionSchema = z.object({
   workspaceId: z.string().min(1).max(120).default(DEMO_WORKSPACE_ID),
   whatsappUserId: z.string().trim().min(1).max(64).optional(),
   displayName: z.string().trim().min(1).max(120).optional(),
+  locale: z.string().trim().min(2).max(32).optional(),
   ttlSeconds: z.number().int().min(60).max(3600).default(600),
 });
 
@@ -201,7 +244,8 @@ const StageApprovalSessionSchema = z.object({
   approvalId: z.string().min(1).max(120).optional(),
   workspaceId: z.string().min(1).max(120).default(DEMO_WORKSPACE_ID),
   channelThreadId: z.string().trim().min(1).max(120).optional(),
-  sessionKind: z.enum(['transfer', 'cctp_convert']).default('transfer'),
+  locale: z.string().trim().min(2).max(32).optional(),
+  sessionKind: z.enum(APPROVAL_SESSION_KINDS).default('transfer'),
   recipientDisplayName: z.string().min(1).max(120),
   bankDisplayName: z.string().min(1).max(120),
   destinationCity: z.string().min(1).max(120).default('Quito, Ecuador'),
@@ -225,6 +269,9 @@ const StageApprovalSessionSchema = z.object({
   }),
   steps: z.array(PreparedSorobanStepSchema).max(8).optional(),
   conversionMetadata: ConversionMetadataSchema.optional(),
+  actionMetadata: z.record(z.string(), z.unknown()).optional(),
+  riskWarnings: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
+  riskLevel: z.enum(['low', 'medium', 'high']).optional(),
 });
 
 const AuthorizeIntentSchema = z.object({
@@ -233,6 +280,11 @@ const AuthorizeIntentSchema = z.object({
   decision: z.enum(['approved', 'rejected']),
   passkeyProof: PasskeyProofInputSchema.optional(),
   stepProofs: z.array(PasskeyProofInputSchema).min(1).max(8).optional(),
+});
+
+const RedeemClaimSchema = z.object({
+  customerId: z.string().trim().min(1).max(120),
+  code: z.string().trim().min(8).max(256),
 });
 
 const RecoverySchema = z.object({
@@ -256,7 +308,54 @@ const RecoverySchema = z.object({
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readNonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function readNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Math.round(value);
+  }
+  return undefined;
+}
+
+function readPositiveInt(value: unknown): number | undefined {
+  const n = readNonNegativeInt(value);
+  return n !== undefined && n > 0 ? n : undefined;
+}
+
+function readDigitsString(value: unknown): string | undefined {
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    return value.trim();
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
+    return String(value);
+  }
+  return undefined;
+}
+
+function maxRiskLevel(a: RiskLevel, b: RiskLevel): RiskLevel {
+  return RISK_LEVEL_RANK[b] > RISK_LEVEL_RANK[a] ? b : a;
+}
+
+function parseRiskLevel(value: unknown): RiskLevel | undefined {
+  if (value === 'low' || value === 'medium' || value === 'high') return value;
+  return undefined;
+}
+
+function dedupeStrings(items: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
 }
 
 function isStellarWalletAdapter(adapter: WalletAdapter): adapter is StellarWalletAdapter {
@@ -314,20 +413,6 @@ function randomTokenHex(byteLen = 24): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
-}
-
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function formatCents(cents: number, currency: string): string {
-  const symbol = currency === 'EUR' ? '€' : '$';
-  return `${symbol}${(cents / 100).toFixed(2)} ${currency}`;
 }
 
 function formatMinorUnitsDecimal(amountMinor: string, decimals: number): string {
@@ -445,35 +530,6 @@ function mergeNonSyntheticArcHolding(input: {
   return { holdings: nextHoldings, addedHolding };
 }
 
-const CRYPTO_JARGON_RE =
-  /\b(usdc|eurc|xlm|soroban|evm|gas|wei|gwei|cctp|passkey_hash|0x[a-f0-9]{16,}|G[A-Z2-7]{55}|C[A-Z2-7]{55})\b/i;
-
-export function assertFiatCustomerCopy(text: string): void {
-  if (CRYPTO_JARGON_RE.test(text)) {
-    throw new Error(
-      `Customer-facing approval copy leaked blockchain jargon or raw address: "${text.slice(0, 120)}"`
-    );
-  }
-}
-
-function extractVisibleHtmlText(html: string): string {
-  return html
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function safeJsonForInlineScript(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-}
-
 function extractSorobanAuthDigestChallenge(unsignedPayload: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(unsignedPayload);
@@ -540,775 +596,30 @@ function parseStoredApprovalSession(
   const parsedMeta = ConversionMetadataSchema.safeParse(preparedRaw['conversionMetadata']);
   const conversionMetadata = parsedMeta.success ? parsedMeta.data : undefined;
 
+  const actionMetadata = isRecord(preparedRaw['actionMetadata'])
+    ? preparedRaw['actionMetadata']
+    : undefined;
+
+  const preparedWarnings = Array.isArray(preparedRaw['riskWarnings'])
+    ? preparedRaw['riskWarnings'].filter((w): w is string => typeof w === 'string')
+    : [];
+  const simWarnings = Array.isArray(simulation.warnings)
+    ? simulation.warnings.filter((w): w is string => typeof w === 'string')
+    : [];
+  const riskWarnings = dedupeStrings([...preparedWarnings, ...simWarnings]);
+  const storedLevel = parseRiskLevel(preparedRaw['riskLevel']);
+  const riskLevel: RiskLevel = storedLevel ?? (riskWarnings.length > 0 ? 'medium' : 'low');
+
   return {
     record,
     prepared,
     simulation,
     steps,
     conversionMetadata,
+    actionMetadata,
+    riskWarnings,
+    riskLevel,
   };
-}
-
-function renderOnboardingPageHtml(input: {
-  readonly sessionId: string;
-  readonly customerId: string;
-  readonly displayName: string;
-  readonly challengeBase64Url: string;
-  readonly rpId: string;
-}): string {
-  const sessionIdJson = safeJsonForInlineScript(input.sessionId);
-  const customerIdJson = safeJsonForInlineScript(input.customerId);
-  const displayNameJson = safeJsonForInlineScript(input.displayName);
-  const challengeJson = safeJsonForInlineScript(input.challengeBase64Url);
-  const rpIdJson = safeJsonForInlineScript(input.rpId);
-
-  const html = `<!doctype html>
-<html lang="es">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Pasillo · Crear cuenta</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background:#F5F5F2; color:#171717; margin:0; padding:24px; display:flex; justify-content:center; }
-    .card { width:100%; max-width:420px; background:#fff; border:1px solid #E5E5E0; border-radius:16px; padding:24px; }
-    .badge { display:inline-block; font-size:12px; font-weight:600; color:#0B5D3B; background:#E7F6EE; padding:4px 10px; border-radius:999px; }
-    h1 { font-size:20px; margin:12px 0 8px; }
-    h2 { font-size:18px; margin:0 0 8px; }
-    p { font-size:15px; line-height:1.45; color:#333; }
-    .actions { margin-top:20px; display:flex; flex-direction:column; gap:10px; }
-    .cta { width:100%; padding:14px; border:0; border-radius:12px; background:#0B5D3B; color:#fff; font-size:16px; font-weight:600; cursor:pointer; }
-    .cta:disabled { opacity:0.55; cursor:not-allowed; }
-    .sub { font-size:12px; color:#666; margin-top:12px; line-height:1.45; }
-    .status { color:#0B5D3B; background:#F0FAF4; border:1px solid #C6EBD5; border-radius:10px; padding:10px 12px; font-size:13px; margin-top:12px; }
-    .error { color:#9B1C1C; background:#FEF2F2; border:1px solid #FECACA; border-radius:10px; padding:10px 12px; font-size:13px; margin-top:12px; }
-    .receipt { margin-top:16px; background:#E7F6EE; border:1px solid #B7E4CC; border-radius:12px; padding:14px; color:#0B5D3B; }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <span class="badge">Cuenta protegida · Acceso biométrico</span>
-    <h1>Activa tu cuenta Pasillo, ${escapeHtml(input.displayName)}</h1>
-    <p>Configura tu huella o Face ID una sola vez para autorizar envíos de dinero y cambios de divisa con seguridad.</p>
-    <div class="actions">
-      <button id="create-btn" class="cta" type="button">Activar con huella o Face ID</button>
-    </div>
-    <p id="error-box" class="error" hidden role="alert"></p>
-    <section id="done-box" class="receipt" hidden aria-live="polite">
-      <h2>Cuenta activada</h2>
-      <p>Tu cuenta Pasillo quedó protegida con huella o Face ID. Puedes cerrar esta ventana y volver a WhatsApp.</p>
-    </section>
-    <p class="sub">Tu número de WhatsApp nunca autoriza pagos por sí solo. Este enlace es de un solo uso.</p>
-  </main>
-  <script>
-    (function () {
-      const sessionId = ${sessionIdJson};
-      const customerId = ${customerIdJson};
-      const displayName = ${displayNameJson};
-      const challengeBase64Url = ${challengeJson};
-      const rpId = ${rpIdJson};
-      const createBtn = document.getElementById('create-btn');
-      const errorBox = document.getElementById('error-box');
-      const doneBox = document.getElementById('done-box');
-
-      function base64UrlToUint8Array(value) {
-        const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
-        const padLen = (4 - (normalized.length % 4)) % 4;
-        const binary = atob(normalized + '='.repeat(padLen));
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i += 1) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        return bytes;
-      }
-
-      function uint8ArrayToBase64Url(bytes) {
-        let binary = '';
-        for (let i = 0; i < bytes.length; i += 1) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-        return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
-      }
-
-      function showError(message) {
-        errorBox.textContent = message;
-        errorBox.hidden = false;
-      }
-
-      function clearError() {
-        errorBox.textContent = '';
-        errorBox.hidden = true;
-      }
-
-      createBtn.addEventListener('click', async function () {
-        clearError();
-        if (!window.PublicKeyCredential || !navigator.credentials) {
-          showError('Tu dispositivo o navegador no soporta huella o Face ID.');
-          return;
-        }
-        const token = new URLSearchParams(window.location.search).get('token') || '';
-        if (!token) {
-          showError('Falta el código de seguridad del enlace.');
-          return;
-        }
-        createBtn.disabled = true;
-        try {
-          const created = await navigator.credentials.create({
-            publicKey: {
-              challenge: base64UrlToUint8Array(challengeBase64Url),
-              rp: { id: rpId, name: 'Pasillo' },
-              user: {
-                id: new TextEncoder().encode(customerId),
-                name: customerId,
-                displayName: displayName,
-              },
-              pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
-              authenticatorSelection: {
-                residentKey: 'required',
-                requireResidentKey: true,
-                userVerification: 'required',
-              },
-              timeout: 60000,
-            },
-          });
-          if (!created || !created.response || typeof created.response.getPublicKey !== 'function') {
-            throw new Error('No pudimos activar tu acceso biométrico.');
-          }
-          const spkiBuffer = created.response.getPublicKey();
-          if (!spkiBuffer) {
-            throw new Error('Tu navegador no devolvió la llave de acceso.');
-          }
-          const credentialId = uint8ArrayToBase64Url(new Uint8Array(created.rawId));
-          const publicKeySpkiBase64Url = uint8ArrayToBase64Url(new Uint8Array(spkiBuffer));
-          const res = await fetch('/v1/onboarding/' + encodeURIComponent(sessionId) + '/complete', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({
-              token: token,
-              passkey: {
-                credentialId: credentialId,
-                publicKeySpkiBase64Url: publicKeySpkiBase64Url,
-                rpId: rpId,
-              },
-            }),
-          });
-          const data = await res.json().catch(function () { return null; });
-          if (!res.ok || !data || !data.ok) {
-            throw new Error('No pudimos completar la activación. Intenta de nuevo.');
-          }
-          doneBox.hidden = false;
-        } catch (err) {
-          showError(err instanceof Error ? err.message : 'No pudimos completar la activación.');
-          createBtn.disabled = false;
-        }
-      });
-    })();
-  </script>
-</body>
-</html>`;
-
-  assertFiatCustomerCopy(extractVisibleHtmlText(html));
-  return html;
-}
-
-function renderApprovalPageHtml(session: ParsedApprovalSession): string {
-  const { record, prepared, steps } = session;
-  const isConvert = record.sessionKind === 'cctp_convert';
-  const receiveCents = Math.max(
-    0,
-    prepared.intent.displayAmountCents - prepared.intent.displayFeeCents
-  );
-  const currency = prepared.intent.displayCurrency;
-  const sendFormatted = formatCents(prepared.intent.displayAmountCents, currency);
-  const feeFormatted = formatCents(prepared.intent.displayFeeCents, currency);
-  const receiveFormatted = formatCents(receiveCents, 'USD');
-  const destinationLabel = record.destinationCity
-    ? `${record.bankDisplayName} · ${record.destinationCity}`
-    : record.bankDisplayName;
-  const intentIdJson = safeJsonForInlineScript(record.intentId);
-
-  const pageTitle = isConvert
-    ? 'Pasillo · Confirmar cambio de divisa'
-    : 'Pasillo · Confirmar envío';
-  const heading = isConvert
-    ? `Confirmar cambio a ${escapeHtml(record.recipientDisplayName)}`
-    : `Confirmar envío a ${escapeHtml(record.recipientDisplayName)}`;
-  const primaryRowLabel = isConvert ? 'Conviertes' : 'Envías';
-  const thirdRowHtml = isConvert
-    ? `<div class="row"><span>Destino</span><strong>${escapeHtml(record.recipientDisplayName)}</strong></div>`
-    : `<div class="row"><span>${escapeHtml(record.recipientDisplayName)} recibe</span><strong>${escapeHtml(receiveFormatted)}</strong></div>`;
-  const fourthRowLabel = isConvert ? 'Cuenta' : 'Banco destino';
-  const cancelLabel = isConvert ? 'Cancelar operación' : 'Cancelar envío';
-  const stepNoteHtml =
-    steps.length > 1
-      ? `<p class="sub">Esta operación requiere ${steps.length} confirmaciones biométricas consecutivas.</p>`
-      : '';
-  const receiptTitle = isConvert ? 'Cambio confirmado' : 'Liquidación confirmada';
-  const receiptText = isConvert
-    ? `Tu cambio de ${escapeHtml(sendFormatted)} hacia ${escapeHtml(record.recipientDisplayName)} fue confirmado. Actualizaremos tu saldo en tu cuenta Pasillo.`
-    : `Tu envío de ${escapeHtml(receiveFormatted)} para ${escapeHtml(record.recipientDisplayName)} en ${escapeHtml(destinationLabel)} fue confirmado. Estamos acreditando el depósito bancario.`;
-  const cancelledTitle = isConvert ? 'Operación cancelada' : 'Envío cancelado';
-
-  const html = `<!doctype html>
-<html lang="es">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>${pageTitle}</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background:#F5F5F2; color:#171717; margin:0; padding:24px; display:flex; justify-content:center; }
-    .card { width:100%; max-width:420px; background:#fff; border:1px solid #E5E5E0; border-radius:16px; padding:24px; }
-    .badge { display:inline-block; font-size:12px; font-weight:600; color:#0B5D3B; background:#E7F6EE; padding:4px 10px; border-radius:999px; }
-    h1 { font-size:20px; margin:12px 0 8px; }
-    h2 { font-size:18px; margin:0 0 8px; }
-    .row { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid #F0EFEA; font-size:15px; }
-    .row strong { font-weight:600; text-align:right; }
-    .actions { margin-top:20px; display:flex; flex-direction:column; gap:10px; }
-    .cta { width:100%; padding:14px; border:0; border-radius:12px; background:#0B5D3B; color:#fff; font-size:16px; font-weight:600; cursor:pointer; }
-    .cta:disabled, .secondary:disabled { opacity:0.55; cursor:not-allowed; }
-    .secondary { width:100%; padding:12px; border:1px solid #D4D4CE; border-radius:12px; background:#fff; color:#333; font-size:15px; font-weight:600; cursor:pointer; }
-    .sub { font-size:12px; color:#666; margin-top:12px; line-height:1.45; }
-    .status { color:#0B5D3B; background:#F0FAF4; border:1px solid #C6EBD5; border-radius:10px; padding:10px 12px; font-size:13px; margin-top:12px; }
-    .error { color:#9B1C1C; background:#FEF2F2; border:1px solid #FECACA; border-radius:10px; padding:10px 12px; font-size:13px; margin-top:12px; }
-    .receipt { margin-top:16px; background:#E7F6EE; border:1px solid #B7E4CC; border-radius:12px; padding:14px; color:#0B5D3B; }
-    .cancelled { margin-top:16px; background:#F5F5F2; border:1px solid #D4D4CE; border-radius:12px; padding:14px; color:#333; }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <span class="badge">Simulación verificada · Passkey</span>
-    <h1>${heading}</h1>
-    <div class="row"><span>${primaryRowLabel}</span><strong>${escapeHtml(sendFormatted)}</strong></div>
-    <div class="row"><span>Comisión estimada</span><strong>${escapeHtml(feeFormatted)}</strong></div>
-    ${thirdRowHtml}
-    <div class="row"><span>${fourthRowLabel}</span><strong>${escapeHtml(destinationLabel)}</strong></div>
-    ${stepNoteHtml}
-    <div class="actions">
-      <button id="approve-btn" class="cta" type="button">Confirmar con huella o Face ID</button>
-      <button id="cancel-btn" class="secondary" type="button">${cancelLabel}</button>
-    </div>
-    <p id="status-box" class="status" hidden aria-live="polite"></p>
-    <p id="error-box" class="error" hidden role="alert"></p>
-    <section id="receipt-box" class="receipt" hidden aria-live="polite">
-      <h2>${receiptTitle}</h2>
-      <p id="receipt-summary">${receiptText}</p>
-    </section>
-    <section id="cancelled-box" class="cancelled" hidden aria-live="polite">
-      <h2>${cancelledTitle}</h2>
-      <p>No se realizó ningún cargo. Puedes cerrar esta ventana y volver a WhatsApp.</p>
-    </section>
-    <p class="sub">Tu número de WhatsApp nunca autoriza envíos por sí solo. Esta confirmación es de un solo uso.</p>
-  </main>
-  <script>
-    (function () {
-      const intentId = ${intentIdJson};
-      const approveBtn = document.getElementById('approve-btn');
-      const cancelBtn = document.getElementById('cancel-btn');
-      const statusBox = document.getElementById('status-box');
-      const errorBox = document.getElementById('error-box');
-      const receiptBox = document.getElementById('receipt-box');
-      const receiptSummary = document.getElementById('receipt-summary');
-      const cancelledBox = document.getElementById('cancelled-box');
-      const defaultApproveLabel = approveBtn.textContent || 'Confirmar con huella o Face ID';
-      let cachedPrepared = null;
-      let cachedAllowCredentials = null;
-      let cachedStepProofs = [];
-
-      function base64UrlToUint8Array(value) {
-        const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
-        const padLen = (4 - (normalized.length % 4)) % 4;
-        const binary = atob(normalized + '='.repeat(padLen));
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i += 1) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        return bytes;
-      }
-
-      function uint8ArrayToBase64Url(bytes) {
-        let binary = '';
-        for (let i = 0; i < bytes.length; i += 1) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-        return btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/g, '');
-      }
-
-      function formatFiatAmount(cents, currency) {
-        const symbol = currency === 'EUR' ? '€' : '$';
-        return symbol + (cents / 100).toFixed(2) + ' ' + currency;
-      }
-
-      function setBusy(busy) {
-        approveBtn.disabled = busy;
-        cancelBtn.disabled = busy;
-      }
-
-      function setStatus(message) {
-        statusBox.textContent = message || '';
-        statusBox.hidden = !message;
-      }
-
-      function showError(message) {
-        errorBox.textContent = message;
-        errorBox.hidden = false;
-      }
-
-      function clearError() {
-        errorBox.textContent = '';
-        errorBox.hidden = true;
-      }
-
-      function formatAuthorizeError(status, authData) {
-        const code = authData && typeof authData.code === 'string' ? authData.code : '';
-        if (code === 'DIDIT_TRANSACTION_DECLINED') {
-          return 'Esta operación fue rechazada por los controles de seguridad y cumplimiento.';
-        }
-        if (code === 'DIDIT_SCREENING_UNAVAILABLE') {
-          return 'El servicio de verificación de cumplimiento no está disponible temporalmente. Intenta de nuevo en unos segundos.';
-        }
-        if (status === 409) {
-          return 'Este enlace ya fue usado o expiró. Solicita uno nuevo en WhatsApp.';
-        }
-        if (status === 401) {
-          return 'No pudimos verificar tu firma biométrica. Intenta confirmar con Face ID de nuevo.';
-        }
-        if (status === 403) {
-          return 'Esta operación no pudo autorizarse por políticas de seguridad de tu cuenta.';
-        }
-        if (status === 404) {
-          return 'No encontramos esta operación. Solicita un nuevo enlace en WhatsApp.';
-        }
-        return 'No pudimos confirmar la operación. Intenta de nuevo.';
-      }
-
-      function getToken() {
-        return new URLSearchParams(window.location.search).get('token') || '';
-      }
-
-      async function loadPrepared(token) {
-        const res = await fetch(
-          '/v1/approvals/' + encodeURIComponent(intentId) + '/prepare?token=' + encodeURIComponent(token),
-          { method: 'GET', headers: { accept: 'application/json' } }
-        );
-        const data = await res.json().catch(function () { return null; });
-        if (!res.ok || !data || !data.ok) {
-          throw new Error('Este enlace ya fue usado, expiró o no es válido.');
-        }
-        return data;
-      }
-
-      async function signChallenge(challengeBase64Url, rpId, allowCredentials) {
-        const assertion = await navigator.credentials.get({
-          publicKey: {
-            challenge: base64UrlToUint8Array(challengeBase64Url),
-            rpId: rpId,
-            userVerification: 'required',
-            allowCredentials: allowCredentials,
-            timeout: 60000,
-          },
-        });
-        if (!assertion || !assertion.response) {
-          throw new Error('No se completó la verificación biométrica.');
-        }
-        return {
-          credentialId: uint8ArrayToBase64Url(new Uint8Array(assertion.rawId)),
-          clientDataJSONBase64Url: uint8ArrayToBase64Url(new Uint8Array(assertion.response.clientDataJSON)),
-          authenticatorDataBase64Url: uint8ArrayToBase64Url(new Uint8Array(assertion.response.authenticatorData)),
-          signatureBase64Url: uint8ArrayToBase64Url(new Uint8Array(assertion.response.signature)),
-        };
-      }
-
-      approveBtn.addEventListener('click', async function () {
-        clearError();
-        if (!window.PublicKeyCredential || !navigator.credentials) {
-          showError('Tu dispositivo o navegador no soporta huella o Face ID.');
-          return;
-        }
-        const token = getToken();
-        if (!token) {
-          showError('Falta el código de seguridad del enlace.');
-          return;
-        }
-        setBusy(true);
-        try {
-          let prepared = cachedPrepared;
-          let allowCredentials = cachedAllowCredentials;
-          if (!prepared) {
-            setStatus('Preparando operación...');
-            prepared = await loadPrepared(token);
-            allowCredentials = Array.isArray(prepared.allowCredentials)
-              ? prepared.allowCredentials.map(function (cred) {
-                  return { id: base64UrlToUint8Array(cred.id), type: 'public-key' };
-                })
-              : [];
-
-            if (!prepared.hasRegisteredPasskey || allowCredentials.length === 0) {
-              setStatus('Activando acceso biométrico...');
-              const challenge = base64UrlToUint8Array(prepared.webAuthnChallenge);
-              const created = await navigator.credentials.create({
-                publicKey: {
-                  challenge: challenge,
-                  rp: { id: prepared.rpId, name: 'Pasillo' },
-                  user: {
-                    id: new TextEncoder().encode(prepared.customerId),
-                    name: prepared.customerId,
-                    displayName: 'Cliente Pasillo',
-                  },
-                  pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
-                  authenticatorSelection: {
-                    residentKey: 'required',
-                    requireResidentKey: true,
-                    userVerification: 'required',
-                  },
-                  timeout: 60000,
-                },
-              });
-              if (!created || !created.response || typeof created.response.getPublicKey !== 'function') {
-                throw new Error('No pudimos activar tu acceso biométrico.');
-              }
-              const spkiBuffer = created.response.getPublicKey();
-              if (!spkiBuffer) {
-                throw new Error('Tu navegador no devolvió la llave de acceso.');
-              }
-              const newCredentialId = uint8ArrayToBase64Url(new Uint8Array(created.rawId));
-              const regRes = await fetch('/v1/accounts/register', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({
-                  customerId: prepared.customerId,
-                  family: prepared.family,
-                  network: prepared.network,
-                  passkey: {
-                    credentialId: newCredentialId,
-                    publicKeySpkiBase64Url: uint8ArrayToBase64Url(new Uint8Array(spkiBuffer)),
-                    rpId: prepared.rpId,
-                    counter: 0,
-                  },
-                }),
-              });
-              if (!regRes.ok) {
-                throw new Error('No pudimos registrar tu huella o Face ID.');
-              }
-              allowCredentials = [{ id: new Uint8Array(created.rawId), type: 'public-key' }];
-              prepared.hasRegisteredPasskey = true;
-            }
-            cachedPrepared = prepared;
-            cachedAllowCredentials = allowCredentials;
-          }
-
-          let passkeyProof;
-          let stepProofs;
-          if (Array.isArray(prepared.steps) && prepared.steps.length > 0) {
-            const totalSteps = prepared.steps.length;
-            for (let i = cachedStepProofs.length; i < totalSteps; i += 1) {
-              const step = prepared.steps[i];
-              setStatus(
-                totalSteps > 1
-                  ? 'Confirmando paso ' + (i + 1) + ' de ' + totalSteps + ' con Face ID...'
-                  : 'Confirmando con Face ID...'
-              );
-              try {
-                const proof = await signChallenge(
-                  step.challengeBase64Url,
-                  prepared.rpId,
-                  allowCredentials
-                );
-                cachedStepProofs.push(proof);
-              } catch (stepErr) {
-                if (cachedStepProofs.length > 0 && cachedStepProofs.length < totalSteps) {
-                  const completed = cachedStepProofs.length;
-                  const nextStep = completed + 1;
-                  setStatus(
-                    'Paso ' +
-                      completed +
-                      ' de ' +
-                      totalSteps +
-                      ' confirmado. Toca de nuevo para confirmar el paso ' +
-                      nextStep +
-                      ' de ' +
-                      totalSteps +
-                      ' con Face ID.'
-                  );
-                  approveBtn.textContent =
-                    'Confirmar paso ' + nextStep + ' de ' + totalSteps + ' con Face ID';
-                  setBusy(false);
-                  return;
-                }
-                if (stepErr && stepErr.name === 'NotAllowedError') {
-                  throw new Error(
-                    'No se completó la verificación con Face ID. Toca el botón para intentar de nuevo.'
-                  );
-                }
-                throw stepErr;
-              }
-            }
-            stepProofs = cachedStepProofs.slice();
-            passkeyProof = stepProofs[0];
-          } else {
-            setStatus('Confirmando con Face ID...');
-            passkeyProof = await signChallenge(
-              prepared.webAuthnChallenge,
-              prepared.rpId,
-              allowCredentials
-            );
-          }
-
-          setStatus(
-            prepared.sessionKind === 'cctp_convert'
-              ? 'Ejecutando cambio en Stellar y Arc (puede tardar 15-30 segundos)...'
-              : 'Confirmando envío...'
-          );
-
-          const payload = {
-            token: token,
-            customerId: prepared.customerId,
-            decision: 'approved',
-            passkeyProof: passkeyProof,
-          };
-          if (stepProofs) {
-            payload.stepProofs = stepProofs;
-          }
-
-          const authRes = await fetch(
-            '/v1/approvals/' + encodeURIComponent(intentId) + '/authorize',
-            {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(payload),
-            }
-          );
-          const authData = await authRes.json().catch(function () { return null; });
-          if (!authRes.ok || !authData || !authData.ok) {
-            if (authRes.status === 401 || authRes.status === 409) {
-              cachedStepProofs = [];
-              cachedPrepared = null;
-              cachedAllowCredentials = null;
-              approveBtn.textContent = defaultApproveLabel;
-            }
-            throw new Error(formatAuthorizeError(authRes.status, authData));
-          }
-
-          cachedStepProofs = [];
-          setStatus('');
-          const view = prepared.customerView;
-          if (prepared.sessionKind === 'cctp_convert') {
-            const sentLabel = formatFiatAmount(view.sendAmountCents, view.currency);
-            const receivedLabel =
-              typeof authData.convertedHoldingSummary === 'string' &&
-              authData.convertedHoldingSummary.trim()
-                ? authData.convertedHoldingSummary.trim()
-                : view.recipientName;
-            const balanceSuffix =
-              typeof authData.updatedBalancesSummary === 'string' &&
-              authData.updatedBalancesSummary.trim()
-                ? ' Saldo actualizado: ' + authData.updatedBalancesSummary.trim() + '.'
-                : ' Tu saldo actualizado ya está disponible en tu cuenta Pasillo.';
-            receiptSummary.textContent =
-              'Tu cambio de ' +
-              sentLabel +
-              ' a ' +
-              receivedLabel +
-              ' fue confirmado.' +
-              balanceSuffix;
-          } else {
-            const netFormatted = formatFiatAmount(view.receiveAmountCents, 'USD');
-            receiptSummary.textContent =
-              'Tu envío de ' +
-              netFormatted +
-              ' para ' +
-              view.recipientName +
-              ' en ' +
-              view.bankName +
-              ' · ' +
-              view.destinationCity +
-              ' fue confirmado. Estamos acreditando el depósito bancario.';
-          }
-          receiptBox.hidden = false;
-          setBusy(true);
-        } catch (err) {
-          setStatus('');
-          showError(err instanceof Error ? err.message : 'No pudimos completar la confirmación.');
-          setBusy(false);
-        }
-      });
-
-      cancelBtn.addEventListener('click', async function () {
-        clearError();
-        setStatus('');
-        const token = getToken();
-        if (!token) {
-          showError('Falta el código de seguridad del enlace.');
-          return;
-        }
-        setBusy(true);
-        try {
-          const prepared = cachedPrepared || (await loadPrepared(token));
-          const rejectRes = await fetch(
-            '/v1/approvals/' + encodeURIComponent(intentId) + '/authorize',
-            {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({
-                token: token,
-                customerId: prepared.customerId,
-                decision: 'rejected',
-              }),
-            }
-          );
-          const rejectData = await rejectRes.json().catch(function () { return null; });
-          if (!rejectRes.ok || !rejectData || !rejectData.ok) {
-            throw new Error(
-              rejectRes.status === 409
-                ? 'Este enlace ya fue usado o expiró.'
-                : 'No pudimos cancelar la operación.'
-            );
-          }
-          cachedStepProofs = [];
-          cancelledBox.hidden = false;
-          setBusy(true);
-        } catch (err) {
-          showError(err instanceof Error ? err.message : 'No pudimos cancelar la operación.');
-          setBusy(false);
-        }
-      });
-    })();
-  </script>
-</body>
-</html>`;
-
-  assertFiatCustomerCopy(extractVisibleHtmlText(html));
-  return html;
-}
-
-interface LegalPageSection {
-  readonly heading: string;
-  readonly paragraphs: readonly string[];
-}
-
-interface LegalPageSpec {
-  readonly title: string;
-  readonly updated: string;
-  readonly summary: string;
-  readonly sections: readonly LegalPageSection[];
-}
-
-const LEGAL_PAGES: Readonly<Record<'privacy' | 'terms' | 'data-deletion', LegalPageSpec>> = {
-  privacy: {
-    title: 'Pasillo Privacy Policy',
-    updated: 'December 25, 2026',
-    summary:
-      'Pasillo provides WhatsApp-based multicurrency account and transfer workflows protected by biometric passkeys.',
-    sections: [
-      {
-        heading: 'Information We Process',
-        paragraphs: [
-          'When you message Pasillo on WhatsApp, we process your WhatsApp phone number, profile display name, and message content solely to respond to your requests and stage account operations you explicitly initiate.',
-          'When you activate your account, we store your WebAuthn public passkey credential, smart account addresses, and short-lived approval session metadata. Private passkey material remains on your device.',
-        ],
-      },
-      {
-        heading: 'Compliance and Telemetry',
-        paragraphs: [
-          'Identity verification and transaction risk screening are performed through Didit when required. Operational telemetry hashes phone numbers with SHA-256 and redacts tokens and secrets before storage.',
-          'We do not sell personal data or share WhatsApp message content with advertisers.',
-        ],
-      },
-      {
-        heading: 'Your Rights and Contact',
-        paragraphs: [
-          'You may request access to or deletion of off-chain account metadata at any time by emailing tomas@bufi.tech from an email associated with your request or by following our Data Deletion instructions.',
-        ],
-      },
-    ],
-  },
-  terms: {
-    title: 'Pasillo Terms of Service',
-    updated: 'December 25, 2026',
-    summary:
-      'These terms govern your use of the Pasillo WhatsApp assistant and passkey approval web pages.',
-    sections: [
-      {
-        heading: 'Self-Custody Authorization',
-        paragraphs: [
-          'Pasillo never executes a transfer or currency conversion without explicit human confirmation through your device passkey (Face ID, Touch ID, or platform authenticator).',
-          'You are responsible for maintaining access to your WhatsApp account and device passkeys.',
-        ],
-      },
-      {
-        heading: 'Testnet and Compliance Controls',
-        paragraphs: [
-          'Sandbox and testnet deployments are provided for evaluation and development. Transactions may be blocked or delayed when automated compliance screening flags elevated risk.',
-        ],
-      },
-      {
-        heading: 'Contact',
-        paragraphs: ['Questions about these terms may be sent to tomas@bufi.tech.'],
-      },
-    ],
-  },
-  'data-deletion': {
-    title: 'Pasillo User Data Deletion Instructions',
-    updated: 'December 25, 2026',
-    summary: 'Follow these steps to request deletion of your off-chain Pasillo and WhatsApp data.',
-    sections: [
-      {
-        heading: 'How to Request Deletion',
-        paragraphs: [
-          'Send an email to tomas@bufi.tech with the subject line "Pasillo Data Deletion" and include the WhatsApp phone number used with Pasillo.',
-          'Within 7 calendar days we delete your off-chain WhatsApp mapping, pending approval sessions, conversion history, and local compliance cache from our database and confirm completion by email.',
-        ],
-      },
-      {
-        heading: 'On-Chain Records',
-        paragraphs: [
-          'Transactions already broadcast to public networks cannot be altered or erased, but all off-chain links between your WhatsApp identity and those records are removed upon deletion.',
-        ],
-      },
-    ],
-  },
-};
-
-function renderLegalPageHtml(slug: keyof typeof LEGAL_PAGES): string {
-  const page = LEGAL_PAGES[slug];
-  const sectionsHtml = page.sections
-    .map(
-      (section) =>
-        `<section><h2>${escapeHtml(section.heading)}</h2>${section.paragraphs
-          .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`)
-          .join('')}</section>`
-    )
-    .join('');
-
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(page.title)}</title>
-  <style>
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; line-height: 1.6; }
-    main { max-width: 720px; margin: 40px auto; padding: 32px 24px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; }
-    h1 { margin: 0 0 8px; font-size: 28px; }
-    h2 { margin: 24px 0 8px; font-size: 18px; }
-    p { margin: 0 0 12px; color: #334155; }
-    .meta { font-size: 14px; color: #64748b; margin-bottom: 20px; }
-    nav { margin-top: 28px; padding-top: 16px; border-top: 1px solid #e2e8f0; font-size: 14px; display: flex; gap: 16px; flex-wrap: wrap; }
-    nav a { color: #0f766e; text-decoration: none; font-weight: 600; }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>${escapeHtml(page.title)}</h1>
-    <p class="meta">Effective date: ${escapeHtml(page.updated)} · Contact: tomas@bufi.tech</p>
-    <p>${escapeHtml(page.summary)}</p>
-    ${sectionsHtml}
-    <nav>
-      <a href="/privacy">Privacy Policy</a>
-      <a href="/terms">Terms of Service</a>
-      <a href="/data-deletion">Data Deletion</a>
-    </nav>
-  </main>
-</body>
-</html>`;
 }
 
 export interface CreateWalletApprovalAppOptions {
@@ -1323,6 +634,7 @@ export interface CreateWalletApprovalAppOptions {
   readonly enableTransactionMonitoring?: boolean;
   readonly fxService?: ServiceFetcher;
   readonly rampService?: ServiceFetcher;
+  readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
   readonly whatsappConfig?: ChannelAdapterConfig;
   readonly sendWhatsAppReceiptImpl?: typeof sendWhatsAppTextReceipt;
   readonly fetchImpl?: typeof fetch;
@@ -1558,6 +870,30 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     return { ok: response.ok, status: response.status, data };
   }
 
+  async function callRampServiceJson(input: {
+    readonly env?: WalletApprovalEnv;
+    readonly path: string;
+    readonly body: Record<string, unknown>;
+  }): Promise<{
+    readonly ok: boolean;
+    readonly status: number;
+    readonly data: Record<string, unknown> | null;
+  }> {
+    const rampFetcher = options.rampService ?? input.env?.RAMP;
+    const rampBaseUrl = input.env?.RAMP_BASE_URL?.trim().replace(/\/+$/, '');
+    const url = rampFetcher ? `http://ramp.internal${input.path}` : `${rampBaseUrl}${input.path}`;
+    const request = new Request(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(input.body),
+    });
+    const fetchImpl =
+      options.fetchImpl ?? (((reqInput, init) => globalThis.fetch(reqInput, init)) as typeof fetch);
+    const response = rampFetcher ? await rampFetcher.fetch(request) : await fetchImpl(request);
+    const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    return { ok: response.ok, status: response.status, data };
+  }
+
   app.use('*', async (c, next) => {
     await next();
     c.header('x-frame-options', 'DENY');
@@ -1578,9 +914,23 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     })
   );
 
-  app.get('/privacy', (c) => c.html(renderLegalPageHtml('privacy'), 200));
-  app.get('/terms', (c) => c.html(renderLegalPageHtml('terms'), 200));
-  app.get('/data-deletion', (c) => c.html(renderLegalPageHtml('data-deletion'), 200));
+  app.get('/privacy', (c) => {
+    const queryLang = c.req.query('lang');
+    const bundle = resolveActiveLocale({ queryLang, fallback: 'en' });
+    return c.html(renderLegalPageHtml('privacy', bundle, queryLang), 200);
+  });
+
+  app.get('/terms', (c) => {
+    const queryLang = c.req.query('lang');
+    const bundle = resolveActiveLocale({ queryLang, fallback: 'en' });
+    return c.html(renderLegalPageHtml('terms', bundle, queryLang), 200);
+  });
+
+  app.get('/data-deletion', (c) => {
+    const queryLang = c.req.query('lang');
+    const bundle = resolveActiveLocale({ queryLang, fallback: 'en' });
+    return c.html(renderLegalPageHtml('data-deletion', bundle, queryLang), 200);
+  });
 
   app.post('/v1/onboarding/sessions', async (c) => {
     const body = await c.req.json().catch(() => null);
@@ -1589,7 +939,9 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return c.json({ ok: false, error: parsed.error.message }, 400);
     }
 
-    const displayName = parsed.data.displayName ?? 'Cliente Pasillo';
+    const normalizedLocale = normalizeSupportedLocale(parsed.data.locale) ?? null;
+    const bundle = resolveActiveLocale({ sessionLocale: normalizedLocale, fallback: 'es' });
+    const displayName = parsed.data.displayName ?? bundle.messages.whatsapp.defaultCustomerName;
     try {
       assertFiatCustomerCopy(displayName);
     } catch (err) {
@@ -1624,11 +976,13 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         workspaceId: parsed.data.workspaceId,
         whatsappUserId: parsed.data.whatsappUserId ?? null,
         displayName: parsed.data.displayName ?? null,
+        locale: normalizedLocale,
         challengeBase64Url,
       },
       simulation: { ok: true },
       steps: [],
       executionResult: null,
+      locale: normalizedLocale,
       expiresAt,
       consumedAt: null,
       createdAt: nowIso,
@@ -1650,17 +1004,42 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
   app.get('/onboard/:sessionId', async (c) => {
     const sessionId = c.req.param('sessionId');
     const token = c.req.query('token')?.trim() ?? '';
+    const queryLang = c.req.query('lang');
+    const acceptLanguageHeader = c.req.header('accept-language');
     const store = await resolveStore(c.env);
     const session = await store.getWalletApprovalSession(sessionId);
+    const wallet = session ? await store.getCustomerWallet(session.customerId) : null;
+    const bundle = resolveActiveLocale({
+      queryLang,
+      sessionLocale: session?.locale,
+      walletLocale: wallet?.locale,
+      acceptLanguageHeader,
+      fallback: 'es',
+    });
+    const msgs = bundle.messages.approval;
+
     if (!session || session.sessionKind !== 'onboarding') {
-      return c.html('<h1>Enlace no encontrado</h1>', 404);
+      return c.html(
+        renderErrorPageHtml({
+          bundle,
+          title: msgs.errorNotFoundTitle,
+          body: msgs.errorNotFoundBody,
+        }),
+        404
+      );
     }
     const providedHash = await sha256Hex(token);
     if (!constantTimeEqual(providedHash, session.tokenHash)) {
-      return c.html('<h1>Enlace inválido</h1>', 401);
+      return c.html(
+        renderErrorPageHtml({ bundle, title: msgs.errorInvalidTitle, body: msgs.errorInvalidBody }),
+        401
+      );
     }
     if (session.consumedAt || session.expiresAt <= nowFn().toISOString()) {
-      return c.html('<h1>Este enlace ya fue usado o expiró</h1>', 409);
+      return c.html(
+        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
+        409
+      );
     }
 
     const challengeBase64Url =
@@ -1673,9 +1052,10 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       renderOnboardingPageHtml({
         sessionId: session.intentId,
         customerId: session.customerId,
-        displayName: session.recipientDisplayName || 'Cliente Pasillo',
+        displayName: session.recipientDisplayName || bundle.messages.whatsapp.defaultCustomerName,
         challengeBase64Url,
         rpId: resolveRpId(c.env),
+        bundle,
       }),
       200
     );
@@ -1757,6 +1137,11 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         : null) ??
       existingWallet?.displayName ??
       null;
+    const resolvedLocale =
+      session.locale ??
+      normalizeSupportedLocale(readNonEmptyString(session.prepared['locale'])) ??
+      existingWallet?.locale ??
+      null;
 
     const wallet = await store.upsertCustomerWallet({
       customerId: session.customerId,
@@ -1774,6 +1159,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       passkeyRpId: passkey.rpId,
       passkeyCounter: Math.max(existingWallet?.passkeyCounter ?? 0, passkey.counter),
       holdings: existingWallet?.holdings ?? [],
+      locale: resolvedLocale,
     });
 
     await store.recordAuditEvent({
@@ -1788,14 +1174,20 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         stellarNetwork: wallet.stellarNetwork,
         arcNetwork: wallet.arcNetwork,
         stellarDeployed: wallet.stellarDeployed,
+        locale: wallet.locale,
       },
     });
 
     let whatsappReceipt: SendWhatsAppCloudReplyResult | undefined;
     const waConfig = resolveWhatsAppConfig(c.env);
     if (whatsappUserId && waConfig) {
-      const greeting = displayName ? `Hola ${displayName}, tu` : 'Tu';
-      const welcomeBody = `${greeting} cuenta Pasillo quedó activa y protegida con tu huella o Face ID. Ya puedes consultar tu saldo, enviar dinero o cambiar divisas desde este chat.`;
+      const welcomeBundle = resolveActiveLocale({
+        sessionLocale: session.locale,
+        walletLocale: wallet.locale,
+        fallback: 'es',
+      });
+      const baseWelcome = welcomeBundle.messages.approval.welcomeWhatsApp;
+      const welcomeBody = displayName ? `${displayName} · ${baseWelcome}` : baseWelcome;
       assertFiatCustomerCopy(welcomeBody);
       whatsappReceipt = await sendWhatsAppReceiptImpl({
         to: whatsappUserId,
@@ -1845,6 +1237,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     });
 
     const existing = await store.getCustomerWallet(parsed.data.customerId);
+    const resolvedLocale = normalizeSupportedLocale(parsed.data.locale) ?? existing?.locale ?? null;
     await store.upsertCustomerWallet({
       customerId: parsed.data.customerId,
       workspaceId: parsed.data.workspaceId ?? existing?.workspaceId ?? DEMO_WORKSPACE_ID,
@@ -1868,6 +1261,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       passkeyRpId: passkey.rpId,
       passkeyCounter: Math.max(existing?.passkeyCounter ?? 0, passkey.counter),
       holdings: existing?.holdings ?? [],
+      locale: resolvedLocale,
     });
 
     return c.json({ ok: true, account }, 201);
@@ -1910,7 +1304,9 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         : extractBundleStepsFromUnsignedPayload(prepared.unsignedPayload);
 
     for (const step of resolvedSteps) {
-      if (step.intentHash !== prepared.intentHash) {
+      const requiresExactIntentHash =
+        step.kind === 'usdc_approve' || step.kind === 'cctp_deposit_for_burn';
+      if (requiresExactIntentHash && step.intentHash !== prepared.intentHash) {
         return c.json(
           { ok: false, error: 'Prepared Soroban step intentHash does not match prepared intent.' },
           400
@@ -1939,6 +1335,78 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     }
 
     const store = await resolveStore(c.env);
+    const normalizedLocale = normalizeSupportedLocale(parsed.data.locale) ?? null;
+    const customerWallet = await store.getCustomerWallet(parsed.data.customerId);
+    const activeBundle = resolveActiveLocale({
+      sessionLocale: normalizedLocale,
+      walletLocale: customerWallet?.locale,
+      fallback: 'es',
+    });
+
+    const combinedWarnings: string[] = [
+      ...(parsed.data.riskWarnings ?? []),
+      ...simulation.warnings,
+    ];
+    let resolvedRiskLevel: RiskLevel =
+      parsed.data.riskLevel ?? (combinedWarnings.length > 0 ? 'medium' : 'low');
+
+    const ravenToken = c.env?.STELLAR_RAVEN_OAUTH_TOKEN?.trim();
+    const ravenConfigured = Boolean(options.ravenProvider?.isConfigured() || ravenToken);
+    const liveRpcChecksEnabled =
+      c.env?.STELLAR_LIVE_RPC?.trim().toLowerCase() === 'true' || ravenConfigured;
+    if (liveRpcChecksEnabled && parsed.data.sessionKind !== 'policy_update') {
+      const targetAddress =
+        parsed.data.sessionKind === 'guardian_update'
+          ? (readNonEmptyString(parsed.data.actionMetadata?.['signerKey']) ??
+            prepared.intent.recipientAddress)
+          : parsed.data.sessionKind === 'yield_deposit' ||
+              parsed.data.sessionKind === 'yield_withdraw'
+            ? (readNonEmptyString(parsed.data.actionMetadata?.['vaultAddress']) ??
+              resolvedSteps[0]?.contractAddress ??
+              prepared.intent.recipientAddress)
+            : prepared.intent.recipientAddress;
+
+      try {
+        const targetNetwork =
+          prepared.intent.network === 'stellar-mainnet' ? 'stellar-mainnet' : 'stellar-testnet';
+        const horizonUrl =
+          targetNetwork === 'stellar-mainnet'
+            ? 'https://horizon.stellar.org'
+            : 'https://horizon-testnet.stellar.org';
+        const assessment = await assessStellarCounterpartyRisk({
+          address: targetAddress,
+          counterpartyLabel: parsed.data.recipientDisplayName,
+          network: targetNetwork,
+          horizonUrl,
+          ...(c.env?.STELLAR_SOROBAN_RPC_URL
+            ? { sorobanRpcUrl: c.env.STELLAR_SOROBAN_RPC_URL }
+            : {}),
+          ...(options.ravenProvider !== undefined ? { ravenProvider: options.ravenProvider } : {}),
+          ...(ravenToken ? { ravenToken } : {}),
+          ...(c.env?.STELLAR_RAVEN_MCP_URL ? { ravenEndpoint: c.env.STELLAR_RAVEN_MCP_URL } : {}),
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+          now: nowFn,
+        });
+        resolvedRiskLevel = maxRiskLevel(resolvedRiskLevel, assessment.riskLevel);
+        for (const code of assessment.warnings) {
+          const detail = RAVEN_WARNING_DETAILS[code];
+          if (!detail) continue;
+          const formattedDetail =
+            code === 'raven_advisory_flagged' && assessment.ravenSummary
+              ? `${detail} (${assessment.ravenSummary.slice(0, 160)})`
+              : detail;
+          combinedWarnings.push(
+            t(activeBundle.messages.security.ravenRiskWarning, { detail: formattedDetail })
+          );
+        }
+      } catch {}
+    }
+
+    const dedupedRiskWarnings = dedupeStrings(combinedWarnings);
+    if (dedupedRiskWarnings.length > 0 && resolvedRiskLevel === 'low') {
+      resolvedRiskLevel = 'medium';
+    }
+
     const token = randomTokenHex(24);
     const tokenHash = await sha256Hex(token);
     const nowIso = nowFn().toISOString();
@@ -1960,10 +1428,17 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         ...(parsed.data.conversionMetadata
           ? { conversionMetadata: parsed.data.conversionMetadata }
           : {}),
+        ...(parsed.data.actionMetadata ? { actionMetadata: parsed.data.actionMetadata } : {}),
+        ...(dedupedRiskWarnings.length > 0 ? { riskWarnings: dedupedRiskWarnings } : {}),
+        riskLevel: resolvedRiskLevel,
       },
-      simulation: { ...simulation },
+      simulation: {
+        ...simulation,
+        warnings: dedupedRiskWarnings,
+      },
       steps: resolvedSteps as unknown as ReadonlyArray<Record<string, unknown>>,
       executionResult: null,
+      locale: normalizedLocale,
       expiresAt,
       consumedAt: null,
       createdAt: nowIso,
@@ -1978,6 +1453,8 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         token,
         approvalUrl: `${origin}/approve/${prepared.intent.intentId}?token=${encodeURIComponent(token)}`,
         expiresAt,
+        riskLevel: resolvedRiskLevel,
+        ...(dedupedRiskWarnings.length > 0 ? { riskWarnings: dedupedRiskWarnings } : {}),
       },
       201
     );
@@ -2004,7 +1481,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return c.json({ ok: false, error: 'Stored approval session payload is malformed' }, 500);
     }
 
-    const { prepared, simulation, steps } = parsedSession;
+    const { prepared, simulation, steps, riskLevel, riskWarnings } = parsedSession;
     const stepSummaries = steps.map((step, stepIndex) => ({
       stepIndex,
       kind: step.kind,
@@ -2041,6 +1518,11 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       hasRegisteredPasskey: allowCredentials.length > 0,
       expiresAt: record.expiresAt,
       simulationVerified: simulation.ok,
+      ...(record.locale ? { locale: record.locale } : {}),
+      riskLevel,
+      ...(riskWarnings.length > 0
+        ? { riskWarnings: riskWarnings.map(sanitizeCustomerWarningText) }
+        : {}),
       customerView: {
         recipientName: record.recipientDisplayName,
         bankName: record.bankDisplayName,
@@ -2056,25 +1538,53 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
   app.get('/approve/:intentId', async (c) => {
     const intentId = c.req.param('intentId');
     const token = c.req.query('token')?.trim() ?? '';
+    const queryLang = c.req.query('lang');
+    const acceptLanguageHeader = c.req.header('accept-language');
     const store = await resolveStore(c.env);
     const record = await store.getWalletApprovalSession(intentId);
+    const wallet = record ? await store.getCustomerWallet(record.customerId) : null;
+    const bundle = resolveActiveLocale({
+      queryLang,
+      sessionLocale: record?.locale,
+      walletLocale: wallet?.locale,
+      acceptLanguageHeader,
+      fallback: 'es',
+    });
+    const msgs = bundle.messages.approval;
+
     if (!record || record.sessionKind === 'onboarding') {
-      return c.html('<h1>Enlace no encontrado</h1>', 404);
+      return c.html(
+        renderErrorPageHtml({
+          bundle,
+          title: msgs.errorNotFoundTitle,
+          body: msgs.errorNotFoundBody,
+        }),
+        404
+      );
     }
     const providedHash = await sha256Hex(token);
     if (!constantTimeEqual(providedHash, record.tokenHash)) {
-      return c.html('<h1>Enlace inválido</h1>', 401);
+      return c.html(
+        renderErrorPageHtml({ bundle, title: msgs.errorInvalidTitle, body: msgs.errorInvalidBody }),
+        401
+      );
     }
     if (record.consumedAt || record.expiresAt <= nowFn().toISOString()) {
-      return c.html('<h1>Este enlace ya fue usado o expiró</h1>', 409);
+      return c.html(
+        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
+        409
+      );
     }
 
     const parsedSession = parseStoredApprovalSession(record);
     if (!parsedSession) {
-      return c.html('<h1>Enlace inválido</h1>', 500);
+      return c.html(
+        renderErrorPageHtml({ bundle, title: msgs.errorInvalidTitle, body: msgs.errorGeneric }),
+        500
+      );
     }
 
-    return c.html(renderApprovalPageHtml(parsedSession), 200);
+    return c.html(renderApprovalPageHtml(parsedSession, bundle), 200);
   });
 
   app.post('/v1/approvals/:intentId/authorize', async (c) => {
@@ -2139,11 +1649,14 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     if (!parsedSession) {
       return c.json({ ok: false, error: 'Stored approval session payload is malformed' }, 500);
     }
-    const { prepared, simulation, steps, conversionMetadata } = parsedSession;
-    const isMultiStepCctp = record.sessionKind === 'cctp_convert' && steps.length > 0;
+    const { prepared, simulation, steps, conversionMetadata, actionMetadata } = parsedSession;
+    const sessionKind = (
+      record.sessionKind in SESSION_KIND_CONFIG ? record.sessionKind : 'transfer'
+    ) as ApprovalSessionKind;
+    const hasSorobanSteps = steps.length > 0;
 
     let stepProofInputs: ReadonlyArray<z.infer<typeof PasskeyProofInputSchema>> | undefined;
-    if (isMultiStepCctp) {
+    if (hasSorobanSteps) {
       if (parsed.data.stepProofs && parsed.data.stepProofs.length > 0) {
         stepProofInputs = parsed.data.stepProofs;
       } else if (parsed.data.passkeyProof && steps.length === 1) {
@@ -2274,8 +1787,14 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     let fxConversion: Record<string, unknown> | undefined;
     let convertedHoldingSummary: string | undefined;
     let updatedBalancesSummary: string | undefined;
+    let updatedOnchainPolicy: Record<string, unknown> | undefined;
+    let persistedGuardian: WalletGuardianRecord | undefined;
+    let persistedYieldPosition: YieldPositionRecord | undefined;
+    let persistedClaimableLink: ClaimablePaymentLinkRecord | undefined;
+    let generatedClaimUrl: string | undefined;
+    let persistedAnchorSession: AnchorSessionRecord | undefined;
 
-    if (isMultiStepCctp) {
+    if (hasSorobanSteps) {
       if (!isStellarWalletAdapter(stellarAdapter)) {
         return c.json(
           { ok: false, error: 'Stellar adapter does not support multi-step Soroban signing.' },
@@ -2315,7 +1834,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         const stepResult = await stellarAdapter.submitSignedSorobanStep({
           network: prepared.intent.network as 'stellar-testnet' | 'stellar-mainnet',
           accountAddress: prepared.intent.walletAddress,
-          intentHash: prepared.intentHash,
+          intentHash: step.intentHash,
           step,
           passkey: {
             ...registeredPasskey,
@@ -2348,13 +1867,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
           intentId,
           message
         );
-        return c.json(
-          {
-            ok: false,
-            error: message,
-          },
-          401
-        );
+        return c.json({ ok: false, error: message }, 401);
       }
 
       if (wallet && latestCounter > wallet.passkeyCounter) {
@@ -2362,20 +1875,118 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       }
 
       stepSubmissions = submittedSteps;
-      const burnStep =
-        submittedSteps.find((s) => s.kind === 'cctp_deposit_for_burn') ??
-        submittedSteps[submittedSteps.length - 1]!;
+      const primaryStep =
+        sessionKind === 'cctp_convert'
+          ? (submittedSteps.find((s) => s.kind === 'cctp_deposit_for_burn') ??
+            submittedSteps[submittedSteps.length - 1]!)
+          : submittedSteps[submittedSteps.length - 1]!;
       submitted = {
         intentId: prepared.intent.intentId,
         intentHash: prepared.intentHash,
-        network: burnStep.network,
-        txHash: burnStep.txHash,
-        ledgerOrBlock: burnStep.ledger,
-        status: burnStep.status,
-        explorerUrl: burnStep.explorerUrl,
-        submittedAt: burnStep.submittedAt,
+        network: primaryStep.network,
+        txHash: primaryStep.txHash,
+        ledgerOrBlock: primaryStep.ledger,
+        status: primaryStep.status,
+        explorerUrl: primaryStep.explorerUrl,
+        submittedAt: primaryStep.submittedAt,
       };
+    } else if (
+      sessionKind === 'transfer' ||
+      sessionKind === 'cctp_convert' ||
+      Boolean(extractSorobanAuthDigestChallenge(prepared.unsignedPayload))
+    ) {
+      const proof: PasskeyAssertionProof = {
+        ...parsed.data.passkeyProof!,
+        expectedOrigin,
+        expectedRpId,
+      };
+      const adapter = prepared.intent.family === 'evm' ? evmAdapter : stellarAdapter;
+      try {
+        submitted = await adapter.submitTransaction({
+          prepared,
+          simulation,
+          authorization: {
+            method: 'passkey_webauthn',
+            proof,
+          },
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Passkey authorization failed';
+        console.error('[wallet-approval.authorize]', 'submitTransaction_failed', intentId, message);
+        return c.json({ ok: false, error: message }, 401);
+      }
 
+      if (
+        wallet &&
+        prepared.intent.family === 'stellar' &&
+        isStellarWalletAdapter(stellarAdapter)
+      ) {
+        const updatedPasskey = stellarAdapter.getRegisteredPasskey(prepared.intent.walletAddress);
+        if (updatedPasskey && updatedPasskey.counter > wallet.passkeyCounter) {
+          await store.updateCustomerWalletPasskeyCounter(record.customerId, updatedPasskey.counter);
+        }
+      }
+    } else {
+      const registeredPasskey =
+        (isStellarWalletAdapter(stellarAdapter)
+          ? stellarAdapter.getRegisteredPasskey(prepared.intent.walletAddress)
+          : undefined) ?? hydratedPasskey;
+      if (!registeredPasskey) {
+        return c.json(
+          {
+            ok: false,
+            error: 'Passkey credential not registered for target customer wallet.',
+          },
+          401
+        );
+      }
+      const proof: PasskeyAssertionProof = {
+        ...parsed.data.passkeyProof!,
+        expectedOrigin,
+        expectedRpId,
+      };
+      if (proof.credentialId !== registeredPasskey.credentialId) {
+        return c.json(
+          { ok: false, error: 'Passkey assertion credentialId does not match registered passkey.' },
+          401
+        );
+      }
+      const verified = await verifyPasskeyAssertionForIntent({
+        proof,
+        expectedIntentHash: prepared.intentHash,
+        publicKeySpkiBase64Url: registeredPasskey.publicKeySpkiBase64Url,
+        previousCounter: registeredPasskey.counter,
+      });
+      if (!verified.ok) {
+        return c.json(
+          { ok: false, error: `WebAuthn passkey verification failed: ${verified.reason}` },
+          401
+        );
+      }
+      if (
+        wallet &&
+        verified.signCount !== undefined &&
+        verified.signCount > wallet.passkeyCounter
+      ) {
+        await store.updateCustomerWalletPasskeyCounter(record.customerId, verified.signCount);
+      }
+      const txHash = await sha256Hex(`pasillo:authorized:${prepared.intentHash}:${nowIso}`);
+      const explorerBase =
+        prepared.intent.network === 'stellar-mainnet'
+          ? STELLAR_PINNED_CONTRACTS.mainnet.explorerTxBaseUrl
+          : STELLAR_PINNED_CONTRACTS.testnet.explorerTxBaseUrl;
+      submitted = {
+        intentId: prepared.intent.intentId,
+        intentHash: prepared.intentHash,
+        network: prepared.intent.network,
+        txHash,
+        status: 'confirmed',
+        explorerUrl: `${explorerBase}${txHash}`,
+        submittedAt: nowIso,
+      };
+    }
+
+    if (sessionKind === 'cctp_convert' && hasSorobanSteps) {
       const hasFxTarget = Boolean(options.fxService ?? c.env?.FX ?? c.env?.FX_BASE_URL?.trim());
       const arcWalletAddress = conversionMetadata?.arcWalletAddress ?? wallet?.arcAddress;
       if (hasFxTarget && arcWalletAddress && /^0x[0-9a-fA-F]{40}$/.test(arcWalletAddress)) {
@@ -2402,7 +2013,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
               arcWalletAddress,
               chainId,
               authorizationRef: intentId,
-              sourceBurnTxHash: burnStep.txHash,
+              sourceBurnTxHash: submitted.txHash,
             },
           });
 
@@ -2537,44 +2148,247 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
           fxConversion = { ok: false, error: message };
         }
       }
-    } else {
-      const proof: PasskeyAssertionProof = {
-        ...parsed.data.passkeyProof!,
-        expectedOrigin,
-        expectedRpId,
+    } else if (sessionKind === 'policy_update') {
+      const dailyLimitCents =
+        readNonNegativeInt(actionMetadata?.['dailyLimitCents']) ??
+        prepared.intent.displayAmountCents;
+      const singleTxLimitCents = readPositiveInt(actionMetadata?.['singleTxLimitCents']);
+      const spendingLimitStroops =
+        readDigitsString(actionMetadata?.['spendingLimitStroops']) ??
+        readDigitsString(steps[0]?.args['spendingLimitStroops']) ??
+        (BigInt(dailyLimitCents) * 100_000n).toString();
+      const periodLedgers =
+        readPositiveInt(actionMetadata?.['periodLedgers']) ??
+        readPositiveInt(steps[0]?.args['periodLedgers']) ??
+        17_280;
+      const policyCurrency =
+        readNonEmptyString(actionMetadata?.['currency'])?.toUpperCase() ??
+        prepared.intent.displayCurrency;
+      updatedOnchainPolicy = {
+        ...wallet?.onchainPolicy,
+        dailyLimitCents,
+        ...(singleTxLimitCents !== undefined ? { singleTxLimitCents } : {}),
+        spendingLimitStroops,
+        periodLedgers,
+        currency: policyCurrency,
+        txHash: submitted.txHash,
+        updatedAt: nowIso,
       };
-      const adapter = prepared.intent.family === 'evm' ? evmAdapter : stellarAdapter;
-      try {
-        submitted = await adapter.submitTransaction({
-          prepared,
-          simulation,
-          authorization: {
-            method: 'passkey_webauthn',
-            proof,
-          },
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Passkey authorization failed';
-        console.error('[wallet-approval.authorize]', 'submitTransaction_failed', intentId, message);
-        return c.json(
-          {
-            ok: false,
-            error: message,
-          },
-          401
-        );
-      }
+      await store.updateCustomerWalletOnchainPolicy(record.customerId, updatedOnchainPolicy);
+    } else if (sessionKind === 'guardian_update') {
+      const guardianId = readNonEmptyString(actionMetadata?.['guardianId']);
+      const guardianLabel =
+        readNonEmptyString(actionMetadata?.['guardianLabel']) ?? record.recipientDisplayName;
+      const guardianWaId = readNonEmptyString(actionMetadata?.['guardianWaId']) ?? null;
+      const signerKey =
+        readNonEmptyString(actionMetadata?.['signerKey']) ?? prepared.intent.recipientAddress;
+      const policyType = readNonEmptyString(actionMetadata?.['policyType']) ?? 'threshold';
+      const contextRuleId = readNonNegativeInt(actionMetadata?.['contextRuleId']) ?? null;
+      const weight = readPositiveInt(actionMetadata?.['weight']) ?? 1;
+      const status = readNonEmptyString(actionMetadata?.['status']) ?? 'active';
+      persistedGuardian = await store.upsertWalletGuardian({
+        ...(guardianId ? { id: guardianId } : {}),
+        customerId: record.customerId,
+        guardianLabel,
+        guardianWaId,
+        signerKey,
+        policyType,
+        contextRuleId,
+        weight,
+        status,
+        updatedAt: nowIso,
+      });
+    } else if (sessionKind === 'yield_deposit' || sessionKind === 'yield_withdraw') {
+      const vaultAddress =
+        readNonEmptyString(actionMetadata?.['vaultAddress']) ??
+        steps[0]?.contractAddress ??
+        prepared.intent.recipientAddress;
+      const protocol =
+        readNonEmptyString(actionMetadata?.['protocol']) ??
+        readNonEmptyString(steps[0]?.args['protocol']) ??
+        record.bankDisplayName;
+      const assetCode =
+        readNonEmptyString(actionMetadata?.['assetCode']) ??
+        readNonEmptyString(steps[0]?.args['asset']) ??
+        prepared.intent.asset;
+      const existingPositions = await store.listYieldPositions(record.customerId);
+      const existingPos = existingPositions.find((p) => p.vaultAddress === vaultAddress);
+      const apyBps = readNonNegativeInt(actionMetadata?.['apyBps']) ?? existingPos?.apyBps ?? 0;
+      const deltaUnits = BigInt(
+        readDigitsString(actionMetadata?.['amountStroops']) ??
+          readDigitsString(steps[0]?.args['amountStroops']) ??
+          prepared.intent.amountMinor ??
+          '0'
+      );
+      const deltaCents =
+        readNonNegativeInt(actionMetadata?.['amountCents']) ?? prepared.intent.displayAmountCents;
+      const prevPrincipal = BigInt(existingPos?.principalUnits ?? '0');
+      const prevShares = BigInt(existingPos?.sharesUnits ?? '0');
+      const prevUsdCents = existingPos?.usdEquivalentCents ?? 0;
+      const isDeposit = sessionKind === 'yield_deposit';
+      const nextPrincipal = isDeposit
+        ? prevPrincipal + deltaUnits
+        : prevPrincipal > deltaUnits
+          ? prevPrincipal - deltaUnits
+          : 0n;
+      const nextShares = isDeposit
+        ? prevShares + deltaUnits
+        : prevShares > deltaUnits
+          ? prevShares - deltaUnits
+          : 0n;
+      const nextUsdCents = isDeposit
+        ? prevUsdCents + deltaCents
+        : Math.max(0, prevUsdCents - deltaCents);
 
-      if (
-        wallet &&
-        prepared.intent.family === 'stellar' &&
-        isStellarWalletAdapter(stellarAdapter)
-      ) {
-        const updatedPasskey = stellarAdapter.getRegisteredPasskey(prepared.intent.walletAddress);
-        if (updatedPasskey && updatedPasskey.counter > wallet.passkeyCounter) {
-          await store.updateCustomerWalletPasskeyCounter(record.customerId, updatedPasskey.counter);
+      persistedYieldPosition = await store.upsertYieldPosition({
+        customerId: record.customerId,
+        protocol,
+        vaultAddress,
+        assetCode,
+        principalUnits: nextPrincipal.toString(),
+        sharesUnits: nextShares.toString(),
+        usdEquivalentCents: nextUsdCents,
+        apyBps,
+        lastTxHash: submitted.txHash,
+        updatedAt: nowIso,
+      });
+    } else if (sessionKind === 'claimable_link') {
+      const existingId =
+        readNonEmptyString(actionMetadata?.['claimId']) ??
+        readNonEmptyString(actionMetadata?.['linkId']);
+      const existingLink = existingId ? await store.getClaimablePaymentLink(existingId) : null;
+      const onchainEscrowId = readNonEmptyString(actionMetadata?.['onchainEscrowId']) ?? null;
+      if (existingLink) {
+        const updated = await store.updateClaimablePaymentLinkStatus(existingLink.id, {
+          status: existingLink.kind === 'payment_request' ? 'open' : 'funded',
+          txHash: submitted.txHash,
+          ...(onchainEscrowId ? { onchainEscrowId } : {}),
+          updatedAt: nowIso,
+        });
+        persistedClaimableLink = updated ?? existingLink;
+        generatedClaimUrl =
+          persistedClaimableLink.kind === 'payment_request'
+            ? `${expectedOrigin}/pay/${persistedClaimableLink.id}`
+            : `${expectedOrigin}/claim/${persistedClaimableLink.id}`;
+      } else {
+        const linkKind = readNonEmptyString(actionMetadata?.['kind']) ?? 'claimable_link';
+        const explicitCodeHash = readNonEmptyString(actionMetadata?.['claimCodeHash']);
+        const rawCode = explicitCodeHash
+          ? undefined
+          : (readNonEmptyString(actionMetadata?.['claimCode']) ?? randomTokenHex(16));
+        const claimCodeHash =
+          explicitCodeHash ?? (await hashSecretToken(rawCode!, 'pasillo:claim-link:v1'));
+        const ttlSeconds = readPositiveInt(actionMetadata?.['ttlSeconds']) ?? 7 * 86_400;
+        const linkExpiresAt =
+          readNonEmptyString(actionMetadata?.['expiresAt']) ??
+          new Date(nowFn().getTime() + ttlSeconds * 1000).toISOString();
+        persistedClaimableLink = await store.saveClaimablePaymentLink({
+          ...(existingId ? { id: existingId } : {}),
+          workspaceId: record.workspaceId,
+          senderCustomerId: record.customerId,
+          kind: linkKind,
+          claimCodeHash,
+          recipientHint:
+            readNonEmptyString(actionMetadata?.['recipientHint']) ?? record.recipientDisplayName,
+          assetCode: readNonEmptyString(actionMetadata?.['assetCode']) ?? prepared.intent.asset,
+          amountCents:
+            readPositiveInt(actionMetadata?.['amountCents']) ?? prepared.intent.displayAmountCents,
+          currency:
+            readNonEmptyString(actionMetadata?.['currency']) ?? prepared.intent.displayCurrency,
+          escrowMode: readNonEmptyString(actionMetadata?.['escrowMode']) ?? 'soroban_escrow',
+          onchainEscrowId,
+          status: linkKind === 'payment_request' ? 'open' : 'funded',
+          txHash: submitted.txHash,
+          expiresAt: linkExpiresAt,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        generatedClaimUrl =
+          linkKind === 'payment_request'
+            ? `${expectedOrigin}/pay/${persistedClaimableLink.id}`
+            : rawCode
+              ? `${expectedOrigin}/claim/${persistedClaimableLink.id}?code=${encodeURIComponent(rawCode)}`
+              : `${expectedOrigin}/claim/${persistedClaimableLink.id}`;
+      }
+    } else if (sessionKind === 'anchor_cashout') {
+      const anchorDomain =
+        readNonEmptyString(actionMetadata?.['anchorDomain']) ?? record.bankDisplayName;
+      const anchorKind = readNonEmptyString(actionMetadata?.['kind']) ?? 'withdraw';
+      const assetCode =
+        readNonEmptyString(actionMetadata?.['assetCode']) ?? prepared.intent.displayCurrency;
+      const amountCents =
+        readNonNegativeInt(actionMetadata?.['amountCents']) ?? prepared.intent.displayAmountCents;
+      const amountStr =
+        readNonEmptyString(actionMetadata?.['amount']) ?? (amountCents / 100).toFixed(2);
+      const authToken = readNonEmptyString(actionMetadata?.['authToken']);
+      const anchorSessionId = readNonEmptyString(actionMetadata?.['anchorSessionId']);
+      const hasRampTarget = Boolean(
+        options.rampService ?? c.env?.RAMP ?? c.env?.RAMP_BASE_URL?.trim()
+      );
+      let rampSessionData: Record<string, unknown> | null = null;
+
+      if (hasRampTarget) {
+        try {
+          const rampRes = await callRampServiceJson({
+            env: c.env,
+            path: '/v1/ramp/anchors/sep24/session',
+            body: {
+              customerId: record.customerId,
+              workspaceId: record.workspaceId,
+              anchorDomain,
+              kind: anchorKind,
+              assetCode,
+              amount: amountStr,
+              account: wallet?.stellarAddress ?? prepared.intent.walletAddress,
+              ...(authToken ? { authToken } : {}),
+            },
+          });
+          if (rampRes.ok && isRecord(rampRes.data?.['session'])) {
+            rampSessionData = rampRes.data['session'];
+          }
+        } catch (err) {
+          console.error(
+            '[wallet-approval.authorize]',
+            'ramp_anchor_session_error',
+            intentId,
+            err instanceof Error ? err.message : String(err)
+          );
         }
       }
+
+      const resolvedAnchorId = readNonEmptyString(rampSessionData?.['id']) ?? anchorSessionId;
+      persistedAnchorSession = await store.saveAnchorSession({
+        ...(resolvedAnchorId ? { id: resolvedAnchorId } : {}),
+        customerId: record.customerId,
+        workspaceId: record.workspaceId,
+        anchorDomain: readNonEmptyString(rampSessionData?.['anchorDomain']) ?? anchorDomain,
+        kind: readNonEmptyString(rampSessionData?.['kind']) ?? anchorKind,
+        externalTxId:
+          readNonEmptyString(rampSessionData?.['externalTxId']) ??
+          readNonEmptyString(actionMetadata?.['externalTxId']) ??
+          null,
+        interactiveUrl:
+          readNonEmptyString(rampSessionData?.['interactiveUrl']) ??
+          readNonEmptyString(actionMetadata?.['interactiveUrl']) ??
+          null,
+        assetCode: readNonEmptyString(rampSessionData?.['assetCode']) ?? assetCode,
+        amountCents: readNonNegativeInt(rampSessionData?.['amountCents']) ?? amountCents,
+        status:
+          readNonEmptyString(rampSessionData?.['status']) ??
+          readNonEmptyString(actionMetadata?.['status']) ??
+          'initiated',
+        memo:
+          readNonEmptyString(rampSessionData?.['memo']) ??
+          readNonEmptyString(actionMetadata?.['memo']) ??
+          null,
+        stellarTxHash: submitted.txHash,
+        expiresAt:
+          readNonEmptyString(rampSessionData?.['expiresAt']) ??
+          readNonEmptyString(actionMetadata?.['expiresAt']) ??
+          new Date(nowFn().getTime() + 3_600_000).toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
     }
 
     const baseExecutionResult: Record<string, unknown> = {
@@ -2583,6 +2397,12 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       ...(complianceScreening ? { complianceScreening } : {}),
       ...(stepSubmissions ? { stepSubmissions } : {}),
       ...(fxConversion ? { fxConversion } : {}),
+      ...(updatedOnchainPolicy ? { onchainPolicy: updatedOnchainPolicy } : {}),
+      ...(persistedGuardian ? { guardian: persistedGuardian } : {}),
+      ...(persistedYieldPosition ? { yieldPosition: persistedYieldPosition } : {}),
+      ...(persistedClaimableLink ? { claimableLink: persistedClaimableLink } : {}),
+      ...(generatedClaimUrl ? { claimUrl: generatedClaimUrl } : {}),
+      ...(persistedAnchorSession ? { anchorSession: persistedAnchorSession } : {}),
       decidedAt: nowIso,
     };
 
@@ -2611,10 +2431,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       workspaceId: record.workspaceId,
       actorUserId: record.customerId,
       category: 'wallet_approval',
-      action:
-        record.sessionKind === 'cctp_convert'
-          ? 'approval.cctp_convert.approved'
-          : 'approval.transfer.approved',
+      action: SESSION_KIND_CONFIG[sessionKind].auditAction,
       targetType: 'wallet_approval_session',
       targetId: intentId,
       metadata: {
@@ -2624,35 +2441,96 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         ...(fxConversion && typeof fxConversion['conversionId'] === 'string'
           ? { conversionId: fxConversion['conversionId'] }
           : {}),
+        ...(persistedGuardian ? { guardianId: persistedGuardian.id } : {}),
+        ...(persistedYieldPosition ? { yieldPositionId: persistedYieldPosition.id } : {}),
+        ...(persistedClaimableLink ? { claimableLinkId: persistedClaimableLink.id } : {}),
+        ...(persistedAnchorSession ? { anchorSessionId: persistedAnchorSession.id } : {}),
       },
     });
 
     let whatsappReceipt: SendWhatsAppCloudReplyResult | undefined;
     const waConfig = resolveWhatsAppConfig(c.env);
     if (record.channelThreadId && waConfig) {
-      const sendLabel = formatCents(
-        prepared.intent.displayAmountCents,
-        prepared.intent.displayCurrency
+      const receiptBundle = resolveActiveLocale({
+        sessionLocale: record.locale,
+        walletLocale: wallet?.locale,
+        fallback: 'es',
+      });
+      const rMsgs = receiptBundle.messages.approval;
+      const sMsgs = receiptBundle.messages.stellar;
+      const sendLabel = isolateLtr(
+        formatCents(prepared.intent.displayAmountCents, prepared.intent.displayCurrency),
+        receiptBundle.language
       );
+
       let receiptBody: string;
-      if (record.sessionKind === 'cctp_convert') {
-        receiptBody = convertedHoldingSummary
-          ? updatedBalancesSummary
-            ? `Tu cambio de ${sendLabel} a ${convertedHoldingSummary} fue confirmado con tu huella o Face ID.\n*Saldo actualizado:* ${updatedBalancesSummary}`
-            : `Tu cambio de ${sendLabel} a ${convertedHoldingSummary} fue confirmado con tu huella o Face ID. Tu saldo actualizado ya está disponible en tu cuenta Pasillo.`
-          : `Tu cambio de ${sendLabel} hacia ${record.recipientDisplayName} fue confirmado con tu huella o Face ID. Tu saldo se acreditará en breve.`;
-      } else {
+      if (sessionKind === 'cctp_convert') {
+        const targetLabel = convertedHoldingSummary
+          ? isolateLtr(convertedHoldingSummary, receiptBundle.language)
+          : record.recipientDisplayName;
+        const confirmedLine = t(rMsgs.receiptConfirmedFx, {
+          summary: `${sendLabel} → ${targetLabel}`,
+        });
+        receiptBody =
+          convertedHoldingSummary && updatedBalancesSummary
+            ? `${confirmedLine}\n${rMsgs.receiptUpdatedBalanceLabel} ${isolateLtr(updatedBalancesSummary, receiptBundle.language)}`
+            : confirmedLine;
+      } else if (sessionKind === 'transfer') {
         const receiveCents = Math.max(
           0,
           prepared.intent.displayAmountCents - prepared.intent.displayFeeCents
         );
-        const receiveLabel = formatCents(receiveCents, prepared.intent.displayCurrency);
-        receiptBody = `Tu envío de ${receiveLabel} para ${record.recipientDisplayName} en ${record.bankDisplayName} (${record.destinationCity}) fue confirmado con tu huella o Face ID.`;
+        const receiveLabel = isolateLtr(
+          formatCents(receiveCents, prepared.intent.displayCurrency),
+          receiptBundle.language
+        );
+        receiptBody = t(rMsgs.receiptConfirmedTransfer, {
+          summary: `${receiveLabel} · ${record.recipientDisplayName} (${record.bankDisplayName}, ${record.destinationCity})`,
+        });
+      } else if (sessionKind === 'policy_update') {
+        const limitCents =
+          readNonNegativeInt(updatedOnchainPolicy?.['dailyLimitCents']) ??
+          prepared.intent.displayAmountCents;
+        const limitCurrency =
+          readNonEmptyString(updatedOnchainPolicy?.['currency']) ?? prepared.intent.displayCurrency;
+        const limitLabel = isolateLtr(
+          formatCents(limitCents, limitCurrency),
+          receiptBundle.language
+        );
+        receiptBody = t(rMsgs.receiptConfirmedAction, {
+          summary: t(sMsgs.spendingLimitSummary, { limit: limitLabel }),
+        });
+      } else if (sessionKind === 'guardian_update') {
+        receiptBody = t(rMsgs.receiptConfirmedAction, {
+          summary: t(sMsgs.guardianAddedSummary, {
+            name: persistedGuardian?.guardianLabel ?? record.recipientDisplayName,
+          }),
+        });
+      } else if (sessionKind === 'yield_deposit' || sessionKind === 'yield_withdraw') {
+        const apyPct = `${((persistedYieldPosition?.apyBps ?? 0) / 100).toFixed(2)}%`;
+        receiptBody = t(rMsgs.receiptConfirmedAction, {
+          summary: t(sMsgs.savingsSummary, {
+            vault: record.recipientDisplayName,
+            amount: sendLabel,
+            apy: isolateLtr(apyPct, receiptBundle.language),
+          }),
+        });
+      } else if (sessionKind === 'claimable_link') {
+        const linkSummary = generatedClaimUrl
+          ? t(sMsgs.paymentLinkCreated, { amount: sendLabel, url: generatedClaimUrl })
+          : `${sendLabel} · ${record.recipientDisplayName}`;
+        receiptBody = t(rMsgs.receiptConfirmedAction, { summary: linkSummary });
+      } else {
+        receiptBody = t(rMsgs.receiptConfirmedAction, {
+          summary: t(sMsgs.anchorReadySummary, { anchor: record.bankDisplayName }),
+        });
       }
-      assertFiatCustomerCopy(receiptBody);
+
+      const safeReceiptBody = sanitizeCustomerWarningText(receiptBody);
+      assertFiatCustomerCopy(safeReceiptBody);
       whatsappReceipt = await sendWhatsAppReceiptImpl({
         to: record.channelThreadId,
-        body: receiptBody,
+        body: safeReceiptBody,
         config: waConfig,
         ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       });
@@ -2672,9 +2550,216 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         ...(fxConversion ? { fxConversion } : {}),
         ...(convertedHoldingSummary ? { convertedHoldingSummary } : {}),
         ...(updatedBalancesSummary ? { updatedBalancesSummary } : {}),
+        ...(updatedOnchainPolicy ? { onchainPolicy: updatedOnchainPolicy } : {}),
+        ...(persistedGuardian ? { guardian: persistedGuardian } : {}),
+        ...(persistedYieldPosition ? { yieldPosition: persistedYieldPosition } : {}),
+        ...(persistedClaimableLink ? { claimableLink: persistedClaimableLink } : {}),
+        ...(generatedClaimUrl ? { claimUrl: generatedClaimUrl } : {}),
+        ...(persistedAnchorSession ? { anchorSession: persistedAnchorSession } : {}),
         ...(stepSubmissions ? { stepSubmissions } : {}),
         ...(whatsappReceipt ? { whatsappReceipt } : {}),
       },
+      200
+    );
+  });
+
+  app.get('/claim/:claimId', async (c) => {
+    const claimId = c.req.param('claimId');
+    const code = c.req.query('code')?.trim() ?? '';
+    const queryLang = c.req.query('lang');
+    const acceptLanguageHeader = c.req.header('accept-language');
+    const store = await resolveStore(c.env);
+    const link = await store.getClaimablePaymentLink(claimId);
+    const senderWallet = link ? await store.getCustomerWallet(link.senderCustomerId) : null;
+    const bundle = resolveActiveLocale({
+      queryLang,
+      walletLocale: senderWallet?.locale,
+      acceptLanguageHeader,
+      fallback: 'es',
+    });
+    const msgs = bundle.messages.approval;
+
+    if (!link) {
+      return c.html(
+        renderErrorPageHtml({
+          bundle,
+          title: msgs.errorNotFoundTitle,
+          body: msgs.errorNotFoundBody,
+        }),
+        404
+      );
+    }
+    if (link.kind !== 'payment_request') {
+      if (!code) {
+        return c.html(
+          renderErrorPageHtml({
+            bundle,
+            title: msgs.errorInvalidTitle,
+            body: msgs.errorInvalidBody,
+          }),
+          401
+        );
+      }
+      const saltedHash = await hashSecretToken(code, 'pasillo:claim-link:v1');
+      const rawHash = await sha256Hex(code);
+      if (
+        !constantTimeEqual(saltedHash, link.claimCodeHash) &&
+        !constantTimeEqual(rawHash, link.claimCodeHash)
+      ) {
+        return c.html(
+          renderErrorPageHtml({
+            bundle,
+            title: msgs.errorInvalidTitle,
+            body: msgs.errorInvalidBody,
+          }),
+          401
+        );
+      }
+    }
+    if (
+      link.status === 'expired' ||
+      link.status === 'cancelled' ||
+      link.expiresAt <= nowFn().toISOString()
+    ) {
+      return c.html(
+        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
+        409
+      );
+    }
+
+    return c.html(
+      renderClaimPageHtml({
+        link,
+        senderName: senderWallet?.displayName ?? bundle.messages.whatsapp.defaultCustomerName,
+        bundle,
+      }),
+      200
+    );
+  });
+
+  app.post('/v1/claims/:claimId/redeem', async (c) => {
+    const claimId = c.req.param('claimId');
+    const raw = await c.req.json().catch(() => null);
+    const parsed = RedeemClaimSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.message }, 400);
+    }
+
+    const store = await resolveStore(c.env);
+    const link = await store.getClaimablePaymentLink(claimId);
+    if (!link) {
+      return c.json({ ok: false, error: 'Claimable payment link not found' }, 404);
+    }
+    if (link.kind === 'payment_request') {
+      return c.json(
+        { ok: false, error: 'Payment requests cannot be redeemed through claim endpoint' },
+        400
+      );
+    }
+    const saltedCodeHash = await hashSecretToken(parsed.data.code, 'pasillo:claim-link:v1');
+    const rawCodeHash = await sha256Hex(parsed.data.code);
+    if (
+      !constantTimeEqual(saltedCodeHash, link.claimCodeHash) &&
+      !constantTimeEqual(rawCodeHash, link.claimCodeHash)
+    ) {
+      return c.json({ ok: false, error: 'Invalid claim code' }, 401);
+    }
+    const nowIso = nowFn().toISOString();
+    if (
+      link.status === 'claimed' ||
+      link.status === 'expired' ||
+      link.status === 'cancelled' ||
+      link.expiresAt <= nowIso
+    ) {
+      return c.json({ ok: false, error: 'Claimable payment link expired or already claimed' }, 409);
+    }
+    if (link.status !== 'funded') {
+      return c.json({ ok: false, error: 'Claimable payment link is not funded yet' }, 409);
+    }
+
+    const claimantWallet = await store.getCustomerWallet(parsed.data.customerId);
+    if (!claimantWallet) {
+      return c.json(
+        { ok: false, error: 'Claimant must complete biometric onboarding before claiming funds' },
+        403
+      );
+    }
+
+    const claimTxHash = await sha256Hex(
+      `pasillo:claim:${link.id}:${claimantWallet.customerId}:${nowIso}`
+    );
+    const updated = await store.updateClaimablePaymentLinkStatus(link.id, {
+      status: 'claimed',
+      claimedByCustomerId: claimantWallet.customerId,
+      claimTxHash,
+      updatedAt: nowIso,
+    });
+    if (!updated) {
+      return c.json({ ok: false, error: 'Claimable payment link not found' }, 404);
+    }
+
+    await store.recordAuditEvent({
+      workspaceId: link.workspaceId,
+      actorUserId: claimantWallet.customerId,
+      category: 'claimable_link',
+      action: 'claimable_link.claimed',
+      targetType: 'claimable_payment_link',
+      targetId: link.id,
+      metadata: {
+        senderCustomerId: link.senderCustomerId,
+        amountCents: link.amountCents,
+        currency: link.currency,
+        claimTxHash,
+      },
+    });
+
+    return c.json({ ok: true, claim: updated }, 200);
+  });
+
+  app.get('/pay/:requestId', async (c) => {
+    const requestId = c.req.param('requestId');
+    const queryLang = c.req.query('lang');
+    const acceptLanguageHeader = c.req.header('accept-language');
+    const store = await resolveStore(c.env);
+    const requestLink = await store.getClaimablePaymentLink(requestId);
+    const requesterWallet = requestLink
+      ? await store.getCustomerWallet(requestLink.senderCustomerId)
+      : null;
+    const bundle = resolveActiveLocale({
+      queryLang,
+      walletLocale: requesterWallet?.locale,
+      acceptLanguageHeader,
+      fallback: 'es',
+    });
+    const msgs = bundle.messages.approval;
+
+    if (!requestLink || requestLink.kind !== 'payment_request') {
+      return c.html(
+        renderErrorPageHtml({
+          bundle,
+          title: msgs.errorNotFoundTitle,
+          body: msgs.errorNotFoundBody,
+        }),
+        404
+      );
+    }
+    if (
+      requestLink.status === 'expired' ||
+      requestLink.status === 'cancelled' ||
+      requestLink.expiresAt <= nowFn().toISOString()
+    ) {
+      return c.html(
+        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
+        409
+      );
+    }
+
+    return c.html(
+      renderPayPageHtml({
+        requestLink,
+        requesterName: requesterWallet?.displayName ?? bundle.messages.whatsapp.defaultCustomerName,
+        bundle,
+      }),
       200
     );
   });

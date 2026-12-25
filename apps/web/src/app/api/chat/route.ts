@@ -7,11 +7,13 @@ import {
 } from '@stellar-whatsapp/intelligence';
 import type { UiBlock, UiSpec } from '@stellar-whatsapp/ui';
 import { NextResponse } from 'next/server';
+import { resolveRequestLocale, type WebLocaleBundle } from '@/lib/locale';
 import { formatMoneyCents, getRuntimeContext } from '@/lib/runtime';
 
 interface ChatRequestBody {
   message?: string;
   readOnly?: boolean;
+  locale?: string;
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }
 
@@ -20,17 +22,23 @@ function adaptIntelligenceSpecsToUiSpec(
   options: {
     readonly injectionFlagged: boolean;
     readonly stagedApprovals: readonly PendingApprovalRecord[];
+    readonly localeBundle: WebLocaleBundle;
+    readonly defaultCurrency: string;
   }
 ): UiSpec | undefined {
   const blocks: UiBlock[] = [];
+  const { localeBundle, defaultCurrency } = options;
+  const web = localeBundle.messages.web;
+  const approvalMsgs = localeBundle.messages.approval;
+  const recipientLabel = localeBundle.messages.whatsapp.approvalCards.fieldRecipient;
 
   if (options.injectionFlagged) {
     blocks.push({
       type: 'AlertBanner',
       tone: 'danger',
-      title: 'Approval-bypass or exfiltration pattern blocked',
+      title: approvalMsgs.riskWarningTitle,
       code: 'APPROVAL_BYPASS_BLOCKED',
-      body: 'All write and staging tools were stripped fail-closed for this turn. Only read-only tools verified by the WeakSet brand remained available.',
+      body: web.yellowTraySubtitle,
     });
   }
 
@@ -45,40 +53,47 @@ function adaptIntelligenceSpecsToUiSpec(
           formattedTotal?: string;
           items?: OpsItemRecord[];
         };
+        const items = Array.isArray(props.items) ? props.items : [];
+        const totalCents = items.reduce((sum, item) => sum + item.amountCents, 0);
+        const formattedTotal =
+          items.length > 0
+            ? formatMoneyCents(totalCents, defaultCurrency, localeBundle.locale)
+            : (props.formattedTotal ?? formatMoneyCents(0, defaultCurrency, localeBundle.locale));
+
         blocks.push({
           type: 'MetricGrid',
-          title: spec.title,
+          title: web.ledgerTitle,
           items: [
             {
-              label: 'Total Ledger Volume',
-              value: props.formattedTotal ?? '$0.00',
-              delta: `${props.itemCount ?? 0} items`,
+              label: web.amountLabel,
+              value: formattedTotal,
+              delta: String(props.itemCount ?? items.length),
               tone: 'neutral',
             },
             {
-              label: 'Open / Draft',
+              label: web.uiStatusHeader,
               value: `${props.openCount ?? 0} / ${props.draftCount ?? 0}`,
               tone: 'positive',
             },
             {
-              label: 'Yellow Tray Pending',
+              label: web.pendingQueue,
               value: String(props.pendingApprovalsCount ?? 0),
-              delta: 'HITL gate',
+              delta: web.oneTapBadge,
               tone: (props.pendingApprovalsCount ?? 0) > 0 ? 'warning' : 'neutral',
             },
           ],
         });
-        if (Array.isArray(props.items) && props.items.length > 0) {
+        if (items.length > 0) {
           blocks.push({
             type: 'StatusTable',
-            title: 'Stellar WhatsApp Ledger',
-            columns: ['Title', 'Counterparty', 'Amount'],
-            rows: props.items.map((item) => ({
+            title: web.ledgerTitle,
+            columns: [web.stagedPayloadLabel, recipientLabel, web.amountLabel],
+            rows: items.map((item) => ({
               id: item.id,
               cells: [
                 item.title,
                 item.counterparty ?? 'Internal',
-                formatMoneyCents(item.amountCents, item.currency),
+                formatMoneyCents(item.amountCents, item.currency, localeBundle.locale),
               ],
               status: item.status,
               tone:
@@ -98,15 +113,15 @@ function adaptIntelligenceSpecsToUiSpec(
         if (items.length > 0) {
           blocks.push({
             type: 'StatusTable',
-            title: spec.title,
-            columns: ['Title', 'Kind', 'Counterparty', 'Amount'],
+            title: web.ledgerTitle,
+            columns: [web.stagedPayloadLabel, web.actionTypeLabel, recipientLabel, web.amountLabel],
             rows: items.map((item) => ({
               id: item.id,
               cells: [
                 item.title,
                 item.kind,
                 item.counterparty ?? 'Internal',
-                formatMoneyCents(item.amountCents, item.currency),
+                formatMoneyCents(item.amountCents, item.currency, localeBundle.locale),
               ],
               status: item.status,
               tone: item.status === 'open' ? 'positive' : 'neutral',
@@ -132,7 +147,11 @@ function adaptIntelligenceSpecsToUiSpec(
             approvalId: props.approvalId,
             actionType: props.actionType ?? 'whatsapp.execute_transfer',
             summary: props.summary ?? spec.title,
-            amountDisplay: formatMoneyCents(props.amountCents ?? 0, props.currency ?? 'USD'),
+            amountDisplay: formatMoneyCents(
+              props.amountCents ?? 0,
+              props.currency ?? defaultCurrency,
+              localeBundle.locale
+            ),
             sourceChannel: props.sourceChannel ?? 'web',
             status: props.status ?? 'pending',
           });
@@ -148,7 +167,11 @@ function adaptIntelligenceSpecsToUiSpec(
             approvalId: approval.id,
             actionType: approval.actionType,
             summary: approval.summary,
-            amountDisplay: formatMoneyCents(approval.amountCents, approval.currency),
+            amountDisplay: formatMoneyCents(
+              approval.amountCents,
+              approval.currency,
+              localeBundle.locale
+            ),
             sourceChannel: approval.sourceChannel,
             status: approval.status,
           });
@@ -164,7 +187,7 @@ function adaptIntelligenceSpecsToUiSpec(
         blocks.push({
           type: 'StatusTable',
           title: spec.title,
-          columns: ['ID', 'Category', 'Memory'],
+          columns: [web.approvalIdLabel, web.actionTypeLabel, web.stagedPayloadLabel],
           rows: entries.map((entry) => ({
             id: entry.id,
             cells: [entry.id, entry.category, entry.content],
@@ -187,7 +210,11 @@ function adaptIntelligenceSpecsToUiSpec(
         approvalId: approval.id,
         actionType: approval.actionType,
         summary: approval.summary,
-        amountDisplay: formatMoneyCents(approval.amountCents, approval.currency),
+        amountDisplay: formatMoneyCents(
+          approval.amountCents,
+          approval.currency,
+          localeBundle.locale
+        ),
         sourceChannel: approval.sourceChannel,
         status: approval.status,
       });
@@ -206,12 +233,20 @@ export async function POST(request: Request) {
   try {
     body = (await request.json()) as ChatRequestBody;
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON request body' }, { status: 400 });
+    const fallbackLocale = resolveRequestLocale(request);
+    return NextResponse.json(
+      { error: fallbackLocale.messages.approval.errorInvalidBody },
+      { status: 400 }
+    );
   }
 
+  const localeBundle = resolveRequestLocale(request, body.locale);
   const message = typeof body.message === 'string' ? body.message.trim() : '';
   if (!message) {
-    return NextResponse.json({ error: 'Message is required' }, { status: 400 });
+    return NextResponse.json(
+      { error: localeBundle.messages.approval.errorInvalidBody },
+      { status: 400 }
+    );
   }
 
   const { store, workspace, user } = await getRuntimeContext();
@@ -226,6 +261,7 @@ export async function POST(request: Request) {
     actorRole: 'owner',
     channel: 'web',
     scope: 'workspace',
+    locale: localeBundle.locale,
   });
   const cachePrefixHash = sha256HexSync(promptParts.staticPrefix).slice(0, 12);
 
@@ -238,6 +274,7 @@ export async function POST(request: Request) {
     actorRole: 'owner',
     channel: 'web',
     scope: 'workspace',
+    locale: localeBundle.locale,
     readOnly: Boolean(body.readOnly),
     history: Array.isArray(body.history) ? body.history.slice(-8) : undefined,
   });
@@ -245,11 +282,15 @@ export async function POST(request: Request) {
   const uiSpec = adaptIntelligenceSpecsToUiSpec(result.uiSpecs, {
     injectionFlagged: result.injectionFlagged,
     stagedApprovals: result.stagedApprovals,
+    localeBundle,
+    defaultCurrency: workspace.currency,
   });
 
   return NextResponse.json({
     text: result.text,
     uiSpec,
+    locale: localeBundle.locale,
+    language: localeBundle.language,
     traceId: result.traceId,
     cachePrefixHash,
     toolsUsed: result.toolCalls.map((call) => call.toolName),

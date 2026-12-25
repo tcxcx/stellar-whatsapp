@@ -1,5 +1,11 @@
 import type { HarnessStore, PendingApprovalRecord } from '@stellar-whatsapp/db';
 import {
+  detectMessageLocale,
+  getMessages,
+  resolveLanguageCode,
+  type SupportedLanguageCode,
+} from '@stellar-whatsapp/i18n';
+import {
   runAgentTurn,
   type RunAgentTurnInput,
   type TurnReactionOutcome,
@@ -21,7 +27,7 @@ import {
   synthesizeWhatsAppVoiceNote,
   transcribeWhatsAppAudio,
 } from './audio';
-import { buildPasilloActionListMenu, PASILLO_ACTION_IDS, type PasilloLocale } from './catalog';
+import { buildPasilloActionListMenu, PASILLO_ACTION_IDS } from './catalog';
 import {
   ChannelOnboardingCore,
   type MintedApprovalIntent,
@@ -104,6 +110,7 @@ export type PasilloOnboardingOutcome =
       readonly workspaceId: string;
       readonly userId: string;
       readonly customerId: string;
+      readonly locale?: string;
     }
   | {
       readonly kind: 'needs_onboarding';
@@ -115,6 +122,7 @@ export interface PasilloChannelHooks {
     readonly externalUserId: string;
     readonly displayName?: string;
     readonly messageText: string;
+    readonly locale?: string;
   }) => Promise<PasilloOnboardingOutcome>;
   readonly mintPasskeyApprovalCard?: (input: {
     readonly approval: PendingApprovalRecord;
@@ -122,6 +130,7 @@ export interface PasilloChannelHooks {
     readonly customerId: string;
     readonly channel: ChannelType;
     readonly threadId: string;
+    readonly locale?: string;
   }) => Promise<MintedApprovalIntent | null>;
 }
 
@@ -183,6 +192,7 @@ interface ResolvedChannelCaller {
   readonly userId: string;
   readonly customerId?: string;
   readonly displayName?: string;
+  readonly locale?: string;
 }
 
 export interface ChannelBot {
@@ -194,35 +204,34 @@ export interface ChannelBot {
   handleWebhookRequest(channel: ChannelType, request: Request): Promise<Response>;
 }
 
-const MENU_COMMAND_RE = /^[¿¡\s]*(?:men[uú]|ayuda|help|acciones|opciones|start|inicio)[!?\s]*$/iu;
-const ENGLISH_MENU_RE = /\b(?:help|start|menu)\b/i;
-const PORTUGUESE_VOICE_RE =
-  /[ãõç]|\b(?:voc[eê]|obrigad[oa]|em\s+[aá]udio|um\s+[aá]udio|resumo|meu|minha|reais|preciso|fazer|n[aã]o)\b/iu;
-const SPANISH_VOICE_RE =
-  /[¿¡ñáéíóú]|\b(?:hola|ayuda|men[uú]|saldo|enviar|env[ií]a|cambia|cambiar|d[oó]lares|euros|dime|quiero|necesito|pesos|cuenta|en\s+audio|nota\s+de\s+voz|resumen|gracias|cu[aá]nto|mis|mi)\b/iu;
-const ENGLISH_VOICE_RE =
-  /\b(?:the|what|how|my|balance|send|convert|exchange|swap|dollars|euros|voice|audio|reply|please|help|start|menu|check|transfer|wallet|deposit|money|summary|briefing)\b/i;
+const MENU_COMMAND_RE =
+  /^[¿¡\s]*(?:men[uú]|ayuda|help|acciones|opciones|start|inicio|ajuda|op[cç][oõ]es|aide|hilfe|aiuto|hulp|yard[iı]m|pomoc|hj[aä]lp|hjelp|hj[aæ]lp|apu|seg[ií]ts[eé]g|ajutor|pomo[cć]|bantuan|tulong|tr[oợ]\s+gi[uú]p|메뉴|도움|도움말|メニュー|ヘルプ|菜单|幫助|帮助|مساعدة|القائمة|меню|помощь|допомога|помощ|βοήθεια|μενού|मदद|मेनू|உதவி|மெனு)[!?\u061F\uFF1F\uFF01\s]*$/iu;
 
-function detectSimpleLocale(text: string): PasilloLocale {
-  return ENGLISH_MENU_RE.test(text) && !/[¿¡áéíóúñ]|ayuda|menú|saldo|enviar/iu.test(text)
-    ? 'en'
-    : 'es';
-}
+const STRICT_COLLISION_PATTERNS: Readonly<Partial<Record<SupportedLanguageCode, RegExp>>> = {
+  pl: /[ąćęłńśźż]|\b(?:cze[sś][cć]|wy[sś]lij|przelicz|pomoc|dzi[eę]kuj[eę])\b/iu,
+  it: /\b(?:ciao|invia|converti|aiuto|grazie|il\s+mio\s+conto|valuta)\b/iu,
+  fr: /\b(?:bonjour|salut|solde|envoyer|aide|merci|mon\s+compte|devises)\b/iu,
+  da: /\b(?:hej|veksel|hj[aæ]lp|tak|min\s+konto)\b/iu,
+};
 
-function detectVoiceLocale(text: string): WhatsAppVoiceLocale {
-  if (
-    PORTUGUESE_VOICE_RE.test(text) &&
-    !/[¿¡ñ]|\b(?:dime|cambia|d[oó]lares|en\s+audio|nota\s+de\s+voz)\b/iu.test(text)
-  ) {
-    return 'pt';
+const SPANISH_DISAMBIGUATE_RE =
+  /[¿¡ñ]|\b(?:hola|ayuda|men[uú]|enviar|env[ií]a|env[ií]o|cambia|cambiar|d[oó]lares|dime|quiero|necesito|cuenta|en\s+audio|nota\s+de\s+voz|gracias|cu[aá]l|cu[aá]nto|mi\s+saldo|tu\s+saldo|disponible|prepar[eé]|confirma|confirmaci[oó]n|dep[oó]sito|direcci[oó]n|comisi[oó]n|c[oó]digo)\b/iu;
+
+const ENGLISH_DISAMBIGUATE_RE =
+  /\b(?:hello|hi|the|what|how|my|your|to|me|balance|dollars|voice|audio|reply|please|help|start|check|transfer|wallet|deposit|money|summary)\b/i;
+
+function resolveMessageLocale(
+  text: string | undefined | null,
+  fallback: SupportedLanguageCode = 'es'
+): SupportedLanguageCode {
+  const detected = detectMessageLocale(text, fallback);
+  const strictPattern = STRICT_COLLISION_PATTERNS[detected];
+  if (!strictPattern || !text || strictPattern.test(text)) {
+    return detected;
   }
-  if (SPANISH_VOICE_RE.test(text)) {
-    return 'es';
-  }
-  if (ENGLISH_VOICE_RE.test(text)) {
-    return 'en';
-  }
-  return 'es';
+  if (SPANISH_DISAMBIGUATE_RE.test(text)) return 'es';
+  if (ENGLISH_DISAMBIGUATE_RE.test(text)) return 'en';
+  return detected;
 }
 
 async function defaultTranscribeInboundAudio(
@@ -254,14 +263,19 @@ async function defaultTranscribeInboundAudio(
   });
 }
 
-function mapActionIdToTurnMessage(actionId: string | undefined, fallbackText: string): string {
+function mapActionIdToTurnMessage(
+  actionId: string | undefined,
+  fallbackText: string,
+  locale?: string
+): string {
+  const bot = getMessages(locale, 'es').whatsapp.bot;
   switch (actionId) {
     case PASILLO_ACTION_IDS.balance:
-      return '¿Cuál es mi saldo?';
+      return bot.queryBalance;
     case PASILLO_ACTION_IDS.wallet:
-      return '¿Cuál es mi dirección para depositar?';
+      return bot.queryDeposit;
     case PASILLO_ACTION_IDS.approvals:
-      return 'Muestra mis aprobaciones pendientes.';
+      return bot.queryApprovals;
     default:
       return fallbackText;
   }
@@ -298,15 +312,21 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
 
     let caller: ResolvedChannelCaller;
     if (pasilloHooks?.ensureCustomerOnboarded) {
+      const preDetectedLocale =
+        message.text.trim() && !AUDIO_PLACEHOLDER_TEXT_RE.test(message.text.trim())
+          ? resolveMessageLocale(message.text, 'es')
+          : 'es';
       const pasilloStep = await pasilloHooks.ensureCustomerOnboarded({
         externalUserId: message.externalUserId,
         displayName: message.displayName,
         messageText: message.text,
+        locale: preDetectedLocale,
       });
       if (pasilloStep.kind === 'needs_onboarding') {
         const outcome = pasilloStep.reply.outcomeReaction ?? 'clarify';
         const reply: OutboundChannelReply = {
           ...pasilloStep.reply,
+          locale: pasilloStep.reply.locale ?? preDetectedLocale,
           receiveReactionEmoji: pasilloStep.reply.receiveReactionEmoji ?? reactionPlan.receiveEmoji,
           outcomeReaction: outcome,
           outcomeReactionEmoji:
@@ -322,6 +342,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         userId: pasilloStep.userId,
         customerId: pasilloStep.customerId,
         displayName: message.displayName,
+        ...(pasilloStep.locale ? { locale: pasilloStep.locale } : {}),
       };
     } else {
       const step = await onboarding.handleInbound(message);
@@ -349,6 +370,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     const hasInboundAudio = Boolean(audioAttachment);
     let inboundText = message.text;
     const trimmedInboundText = inboundText.trim();
+    const defaultCallerLocale = resolveLanguageCode(caller.locale, 'es');
 
     if (
       audioAttachment &&
@@ -362,19 +384,20 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       });
 
       if (!transcribed.ok || !transcribed.transcript.trim()) {
-        const locale = detectSimpleLocale(inboundText);
+        const locale =
+          trimmedInboundText && !AUDIO_PLACEHOLDER_TEXT_RE.test(trimmedInboundText)
+            ? resolveMessageLocale(inboundText, defaultCallerLocale)
+            : defaultCallerLocale;
+        const botCopy = getMessages(locale, 'es').whatsapp.bot;
         const errorText =
           !transcribed.ok && transcribed.reason === 'too_large'
-            ? locale === 'en'
-              ? 'Your voice note exceeds the 4 MB limit. Send a shorter audio or type what you need.'
-              : 'Tu nota de voz supera el límite de 4 MB. Envía un audio más corto o escríbeme lo que necesitas.'
-            : locale === 'en'
-              ? 'I could not clearly hear your voice note. Please send it again or type what you need.'
-              : 'No pude escuchar bien tu nota de voz. Envíala de nuevo o escríbeme lo que necesitas.';
+            ? botCopy.audioTooLarge
+            : botCopy.audioUnheard;
         const errorReply: OutboundChannelReply = {
           channel: message.channel,
           threadId: message.threadId,
           text: errorText,
+          locale,
           receiveReactionEmoji: reactionPlan.receiveEmoji,
           outcomeReaction: 'error',
           outcomeReactionEmoji: OUTCOME_EMOJI_MAP.error,
@@ -388,13 +411,15 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       inboundText = transcribed.transcript.trim();
     }
 
+    const inboundLocale = resolveMessageLocale(inboundText, defaultCallerLocale);
+
     if (MENU_COMMAND_RE.test(inboundText) && !message.interactiveActionId) {
-      const locale = detectSimpleLocale(inboundText);
-      const listMenu = buildPasilloActionListMenu(locale);
+      const listMenu = buildPasilloActionListMenu(inboundLocale);
       const reply: OutboundChannelReply = {
         channel: message.channel,
         threadId: message.threadId,
         text: listMenu.body,
+        locale: inboundLocale,
         listMenu,
         receiveReactionEmoji: reactionPlan.receiveEmoji,
         outcomeReaction: 'done',
@@ -407,12 +432,12 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     }
 
     if (message.interactiveActionId === PASILLO_ACTION_IDS.sendGuide) {
-      const guideText =
-        '*Enviar dinero con Pasillo*\nDime monto, destinatario y banco o dirección Stellar.\n- Ejemplo banco: "Envía $50 a Mamá en Produbanco"\n- Ejemplo Stellar: "Envía 20 USDC a G..."\nConfirmarás el envío con tu huella o Face ID.';
+      const guideText = getMessages(inboundLocale, 'es').whatsapp.bot.sendGuide;
       const reply: OutboundChannelReply = {
         channel: message.channel,
         threadId: message.threadId,
         text: guideText,
+        locale: inboundLocale,
         receiveReactionEmoji: '💸',
         outcomeReaction: 'done',
         outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
@@ -421,12 +446,12 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     }
 
     if (message.interactiveActionId === PASILLO_ACTION_IDS.fxGuide) {
-      const guideText =
-        '*Cambiar divisa en Pasillo*\nDime cuánto y a qué moneda quieres cambiar (USD, EUR, MXN o BRL).\n- Ejemplo: "Cambia $20 USD a euros"\nConfirmarás la conversión con tu huella o Face ID.';
+      const guideText = getMessages(inboundLocale, 'es').whatsapp.bot.fxGuide;
       const reply: OutboundChannelReply = {
         channel: message.channel,
         threadId: message.threadId,
         text: guideText,
+        locale: inboundLocale,
         receiveReactionEmoji: '💱',
         outcomeReaction: 'done',
         outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
@@ -434,7 +459,11 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       return { reply, rendered: adapter.renderReply(reply) };
     }
 
-    const effectiveMessageText = mapActionIdToTurnMessage(message.interactiveActionId, inboundText);
+    const effectiveMessageText = mapActionIdToTurnMessage(
+      message.interactiveActionId,
+      inboundText,
+      inboundLocale
+    );
 
     const turn = await runTurn({
       message: effectiveMessageText,
@@ -448,6 +477,16 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       sessionId: `${message.channel}:${message.threadId}`,
       threadId: message.threadId,
     });
+
+    const profileLocale = turn.personalProfile?.language ?? turn.personalProfile?.locale;
+    const activeLocale = resolveLanguageCode(
+      profileLocale ??
+        resolveMessageLocale(
+          effectiveMessageText,
+          caller.locale ? defaultCallerLocale : resolveMessageLocale(turn.text, 'es')
+        ),
+      'es'
+    );
 
     const stagedList = turn.stagedApprovals ?? [];
     const mintErrors: string[] = [];
@@ -466,6 +505,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
               customerId: caller.customerId ?? caller.userId,
               channel: message.channel,
               threadId: message.threadId,
+              locale: activeLocale,
             });
             if (minted) return minted;
           } catch (err) {
@@ -480,6 +520,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
           userId: caller.userId,
           channel: message.channel,
           threadId: message.threadId,
+          locale: activeLocale,
         });
       })
     );
@@ -491,21 +532,22 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       approvalUrls.push(minted.approvalUrl);
     }
 
+    const activeMessages = getMessages(activeLocale, 'es');
     const outcome = mapTurnOutcomeToChannelReaction(turn.reactionOutcome, cards.length > 0);
     let replyText = turn.text.trim();
     if (mintErrors.length > 0 && cards.length === 0) {
-      const note =
-        'No pudimos preparar la confirmación en red en este momento (verifica que tengas saldo suficiente en tu cuenta Pasillo).';
+      const note = activeMessages.approval.errorGeneric;
       replyText = replyText ? `${replyText}\n\n${note}` : note;
     }
     if (!replyText) {
-      replyText =
-        cards[0]?.body ??
-        'Recibí tu mensaje. Pregúntame por tu saldo, tus direcciones de depósito, un envío o un cambio de divisa.';
+      replyText = cards[0]?.body ?? activeMessages.whatsapp.bot.emptyFallback;
     }
 
     const trimmedVoiceHint = turn.voiceReplyText?.trim();
-    const detectedReplyLocale = detectVoiceLocale(replyText || effectiveMessageText);
+    const detectedReplyLocale = resolveMessageLocale(
+      replyText || effectiveMessageText,
+      activeLocale
+    );
     const voiceLanguage = turn.personalProfile?.language;
     const voiceLocale =
       turn.personalProfile?.locale ?? turn.personalProfile?.language ?? detectedReplyLocale;
@@ -529,6 +571,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       channel: message.channel,
       threadId: message.threadId,
       text: replyText,
+      locale: activeLocale,
       ...(cards.length === 1 ? { card: cards[0] } : {}),
       ...(cards.length > 0 ? { cards } : {}),
       ...(approvalUrls.length > 0 ? { approvalUrls } : {}),

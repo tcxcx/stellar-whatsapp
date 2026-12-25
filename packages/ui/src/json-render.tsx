@@ -1,3 +1,5 @@
+import { type AppMessages, getLocaleBundle } from '@stellar-whatsapp/i18n';
+
 export type UiTone = 'neutral' | 'positive' | 'warning' | 'danger';
 
 export interface MetricGridItem {
@@ -56,6 +58,7 @@ export interface UiSpec {
 
 export interface UiSpecRendererProps {
   readonly spec: UiSpec;
+  readonly locale?: string;
   readonly onOpenApproval?: (approvalId: string) => void;
   readonly onDecideApproval?: (approvalId: string, decision: 'approved' | 'rejected') => void;
 }
@@ -103,9 +106,23 @@ function alertStyle(tone: AlertBannerBlock['tone']): {
   }
 }
 
-export function UiSpecRenderer({ spec, onOpenApproval, onDecideApproval }: UiSpecRendererProps) {
+function labelCaseStyle(
+  rtl: boolean,
+  tracking: string
+): { readonly textTransform?: 'uppercase'; readonly letterSpacing?: string } {
+  return rtl ? {} : { textTransform: 'uppercase', letterSpacing: tracking };
+}
+
+export function UiSpecRenderer({
+  spec,
+  locale,
+  onOpenApproval,
+  onDecideApproval,
+}: UiSpecRendererProps) {
+  const bundle = getLocaleBundle(locale, 'en');
   return (
     <div
+      dir={bundle.dir}
       data-json-render-version={spec.version}
       style={{
         display: 'flex',
@@ -130,7 +147,7 @@ export function UiSpecRenderer({ spec, onOpenApproval, onDecideApproval }: UiSpe
 
       {spec.blocks.map((block, index) => (
         <div key={`${block.type}-${index}`}>
-          {renderBlock(block, onOpenApproval, onDecideApproval)}
+          {renderBlock(block, bundle.messages.web, bundle.rtl, onOpenApproval, onDecideApproval)}
         </div>
       ))}
     </div>
@@ -139,6 +156,8 @@ export function UiSpecRenderer({ spec, onOpenApproval, onDecideApproval }: UiSpe
 
 function renderBlock(
   block: UiBlock,
+  web: AppMessages['web'],
+  rtl: boolean,
   onOpenApproval?: (approvalId: string) => void,
   onDecideApproval?: (approvalId: string, decision: 'approved' | 'rejected') => void
 ) {
@@ -151,8 +170,7 @@ function renderBlock(
               style={{
                 fontSize: '11px',
                 fontWeight: 600,
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
+                ...labelCaseStyle(rtl, '0.06em'),
                 color: '#6E6C66',
               }}
             >
@@ -198,7 +216,7 @@ function renderBlock(
                         alignSelf: 'flex-start',
                         fontSize: '10px',
                         fontWeight: 600,
-                        letterSpacing: '0.04em',
+                        ...(rtl ? {} : { letterSpacing: '0.04em' }),
                         padding: '2px 6px',
                         borderRadius: '9999px',
                         background: badge.background,
@@ -223,8 +241,7 @@ function renderBlock(
               style={{
                 fontSize: '11px',
                 fontWeight: 600,
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
+                ...labelCaseStyle(rtl, '0.06em'),
                 color: '#6E6C66',
               }}
             >
@@ -239,7 +256,7 @@ function renderBlock(
                     <th
                       key={col}
                       style={{
-                        textAlign: 'left',
+                        textAlign: 'start',
                         padding: '8px 10px',
                         fontSize: '11px',
                         fontWeight: 600,
@@ -251,14 +268,14 @@ function renderBlock(
                   ))}
                   <th
                     style={{
-                      textAlign: 'right',
+                      textAlign: 'end',
                       padding: '8px 10px',
                       fontSize: '11px',
                       fontWeight: 600,
                       color: '#57554F',
                     }}
                   >
-                    Status
+                    {web.uiStatusHeader}
                   </th>
                 </tr>
               </thead>
@@ -279,15 +296,14 @@ function renderBlock(
                           {cell}
                         </td>
                       ))}
-                      <td style={{ padding: '8px 10px', textAlign: 'right' }}>
+                      <td style={{ padding: '8px 10px', textAlign: 'end' }}>
                         {row.status ? (
                           <span
                             style={{
                               display: 'inline-block',
                               fontSize: '10px',
                               fontWeight: 600,
-                              textTransform: 'uppercase',
-                              letterSpacing: '0.05em',
+                              ...labelCaseStyle(rtl, '0.05em'),
                               padding: '2px 7px',
                               borderRadius: '9999px',
                               background: pill.background,
@@ -382,15 +398,14 @@ function renderBlock(
                 style={{
                   fontSize: '10px',
                   fontWeight: 700,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.06em',
+                  ...labelCaseStyle(rtl, '0.06em'),
                   padding: '2px 7px',
                   borderRadius: '9999px',
                   background: '#FBF3DB',
                   color: '#8A5A00',
                 }}
               >
-                Yellow Tray
+                {web.oneTapBadge}
               </span>
               <code style={{ fontSize: '11px', color: '#57554F' }}>{block.actionType}</code>
             </div>
@@ -398,8 +413,7 @@ function renderBlock(
               style={{
                 fontSize: '10px',
                 fontWeight: 600,
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em',
+                ...labelCaseStyle(rtl, '0.05em'),
                 padding: '2px 7px',
                 borderRadius: '9999px',
                 background: pill.background,
@@ -446,7 +460,7 @@ function renderBlock(
             }}
           >
             <span>
-              Origin: {block.sourceChannel} · ID: <code>{block.approvalId}</code>
+              {web.uiOriginLabel}: {block.sourceChannel} · ID: <code>{block.approvalId}</code>
             </span>
             {block.status === 'pending' && (onOpenApproval || onDecideApproval) ? (
               <div style={{ display: 'flex', gap: '6px' }}>
@@ -466,7 +480,7 @@ function renderBlock(
                         cursor: 'pointer',
                       }}
                     >
-                      Reject
+                      {web.reject}
                     </button>
                     <button
                       type="button"
@@ -482,7 +496,7 @@ function renderBlock(
                         cursor: 'pointer',
                       }}
                     >
-                      Approve
+                      {web.approve}
                     </button>
                   </>
                 ) : null}
@@ -501,7 +515,7 @@ function renderBlock(
                       cursor: 'pointer',
                     }}
                   >
-                    Open 1-Tap Sheet
+                    {web.uiOpenSheet}
                   </button>
                 ) : null}
               </div>

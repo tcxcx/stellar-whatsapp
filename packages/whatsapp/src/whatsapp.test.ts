@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
+import { getMessages, SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
 import {
   sendWhatsAppCloudReply,
   sendWhatsAppReaction,
@@ -10,10 +11,15 @@ import {
   whatsappAdapter,
   type WhatsAppInteractiveReplyPayload,
 } from './adapters/whatsapp';
+import { shouldReplyWithWhatsAppVoice } from './audio';
 import { createWhatsAppBot, handleWhatsAppWebhookRequest } from './bot';
 import {
+  buildPasilloActionListMenu,
   buildPasilloOtpTemplatePayload,
+  getPasilloFlowCopy,
   PASILLO_ACTION_IDS,
+  PASILLO_WHATSAPP_FLOWS,
+  PASILLO_WHATSAPP_TEMPLATES,
   validatePasilloWhatsAppCatalog,
 } from './catalog';
 import { classifyWhatsAppDeliveryError } from './delivery-errors';
@@ -1108,5 +1114,361 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
     expect(dispatched[1]?.text?.body).toBe(
       'CDTTW4FTV7TL57UCUCFJM3VCBTU5C7DNUWU3C5EBOJZORCVUVZ5ELUAZ'
     );
+  });
+});
+
+describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, audio, and bot', () => {
+  test('validates all 32 supported locales across templates, flows, and interactive menus', () => {
+    expect(SUPPORTED_LANGUAGE_CODES).toHaveLength(32);
+    expect(validatePasilloWhatsAppCatalog()).toEqual([]);
+
+    for (const tmpl of PASILLO_WHATSAPP_TEMPLATES) {
+      expect(tmpl.languages).toEqual([...SUPPORTED_LANGUAGE_CODES]);
+    }
+
+    for (const flow of PASILLO_WHATSAPP_FLOWS) {
+      for (const lang of SUPPORTED_LANGUAGE_CODES) {
+        const copy = getPasilloFlowCopy(flow.key, lang);
+        expect(flow.header[lang]).toBe(copy.header);
+        expect(flow.body[lang]).toBe(copy.body);
+        expect(flow.footer[lang]).toBe(copy.footer);
+        expect(flow.ctaLabel[lang]).toBe(copy.ctaLabel);
+      }
+    }
+
+    for (const lang of ['es', 'en', 'ar', 'ko', 'pt', 'ja'] as const) {
+      const menu = buildPasilloActionListMenu(lang);
+      const expected = getMessages(lang).whatsapp.menu;
+      expect(menu.header).toBe(expected.header);
+      expect(menu.body).toBe(expected.body);
+      expect(menu.footer).toBe(expected.footer);
+      expect(menu.buttonText).toBe(expected.buttonText);
+      expect(menu.sections[0]?.title).toBe(expected.sectionWallet);
+      expect(menu.sections[1]?.title).toBe(expected.sectionTransfers);
+    }
+  });
+
+  test('formats fiat amounts with Western digits in Arabic and isolates RTL amounts in remittance cards and adapter footers', () => {
+    expect(formatFiatMinorUnits(20_000n, 'USD', 'en-US')).toBe('$200.00');
+    expect(formatFiatMinorUnits(20_000n, 'USD', 'es-EC')).toMatch(/200[.,]00/);
+    expect(formatFiatMinorUnits(20_000n, 'USD', 'ar')).toMatch(/200\.00/);
+    expect(formatFiatMinorUnits(20_000n, 'USD', 'ar-SA')).toMatch(/200\.00/);
+    expect(formatFiatMinorUnits(20_000n, 'USD', 'ko')).toMatch(/200\.00/);
+    expect(formatFiatMinorUnits(20_000n, 'BRL', 'pt')).toMatch(/200,00/);
+    expect(formatFiatMinorUnits(20_000n, 'EUR', 'ja')).toMatch(/200\.00/);
+
+    const arQuote = buildRemittanceQuoteCard({
+      locale: 'ar',
+      recipientName: 'أحمد',
+      destinationCountry: 'الرياض',
+      bankName: 'Al Rajhi',
+      sendAmountMinor: 20_000n,
+      sendCurrency: 'USD',
+      feeAmountMinor: 80n,
+      feeCurrency: 'USD',
+      receiveAmountMinor: 19_920n,
+      receiveCurrency: 'USD',
+      approvalUrl: 'https://approve.pasillo.app/approve/int_ar?token=tok',
+    });
+    expect(arQuote.title).toBe(getMessages('ar').whatsapp.remittance.reviewTitle);
+    expect(arQuote.fields?.[0]?.value).toStartWith('\u2066');
+    expect(arQuote.fields?.[0]?.value).toEndWith('\u2069');
+    expect(arQuote.fields?.[0]?.value).toMatch(/200\.00/);
+
+    const arRendered = whatsappAdapter.renderReply({
+      channel: 'whatsapp',
+      threadId: '966501112233',
+      text: arQuote.body,
+      locale: 'ar',
+      card: arQuote,
+    });
+    expect(arRendered.interactive?.type).toBe('cta_url');
+    if (arRendered.interactive?.type === 'cta_url') {
+      expect(arRendered.interactive.footer?.text).toBe(getMessages('ar').whatsapp.ctaFooter);
+    }
+
+    for (const lang of ['ko', 'pt', 'ja'] as const) {
+      const receipt = buildSettlementReceiptCard({
+        locale: lang,
+        recipientName: 'Maria',
+        bankName: 'Produbanco',
+        receiveAmountMinor: 19_920n,
+        receiveCurrency: 'USD',
+        referenceCode: 'REF-100',
+        receiptUrl: 'https://approve.pasillo.app/receipt/100',
+        stage: 'deposited',
+      });
+      expect(receipt.title).toBe(getMessages(lang).whatsapp.remittance.receiptTitle);
+      expect(receipt.actions?.[0]?.label).toBe(
+        getMessages(lang).whatsapp.remittance.viewReceiptAction
+      );
+      const rendered = whatsappAdapter.renderReply({
+        channel: 'whatsapp',
+        threadId: '15550001111',
+        text: receipt.body,
+        card: receipt,
+      });
+      expect(rendered.interactive?.type).toBe('cta_url');
+      if (rendered.interactive?.type === 'cta_url') {
+        expect(rendered.interactive.footer?.text).toBe(getMessages(lang).whatsapp.ctaFooter);
+      }
+    }
+
+    expect(
+      stripDuplicateCtaUrlFromText(
+        'Confirma aquí: https://approve.pasillo.app/approve/123',
+        'https://approve.pasillo.app/approve/123'
+      )
+    ).toBe('Confirma');
+    expect(
+      stripDuplicateCtaUrlFromText(
+        'تأكيد هنا: https://approve.pasillo.app/approve/123',
+        'https://approve.pasillo.app/approve/123'
+      )
+    ).toBe('تأكيد');
+    expect(
+      stripDuplicateCtaUrlFromText(
+        '확인 여기에서: https://approve.pasillo.app/approve/123',
+        'https://approve.pasillo.app/approve/123'
+      )
+    ).toBe('확인');
+    expect(
+      stripDuplicateCtaUrlFromText(
+        '確認はこちら: https://approve.pasillo.app/approve/123',
+        'https://approve.pasillo.app/approve/123'
+      )
+    ).toBe('確認は');
+  });
+
+  test('localizes onboarding OTP prompts and approval intent cards across Arabic, Korean, Portuguese, and Japanese', async () => {
+    const store = createMemoryHarnessStore();
+    const { user, workspace } = await store.seedDemoWorkspace();
+    const onboarding = new ChannelOnboardingCore({
+      store,
+      appBaseUrl: 'https://desk.example.com',
+    });
+
+    const samples: ReadonlyArray<readonly [string, 'ar' | 'ko' | 'pt' | 'ja']> = [
+      ['مرحبا', 'ar'],
+      ['안녕하세요', 'ko'],
+      ['Olá, preciso de ajuda', 'pt'],
+      ['こんにちは', 'ja'],
+    ];
+
+    const outcomes = await Promise.all(
+      samples.map(async ([greeting, expectedLang]) => ({
+        expectedLang,
+        outcome: await onboarding.handleInbound({
+          channel: 'whatsapp',
+          externalUserId: `user_${expectedLang}`,
+          externalMessageId: `wamid_${expectedLang}`,
+          threadId: `user_${expectedLang}`,
+          text: greeting,
+          attachments: [],
+          timestamp: new Date().toISOString(),
+        }),
+      }))
+    );
+
+    for (const { expectedLang, outcome } of outcomes) {
+      expect(outcome.kind).toBe('handled');
+      if (outcome.kind === 'handled') {
+        expect(outcome.reply.locale).toBe(expectedLang);
+        expect(outcome.reply.text).toBe(getMessages(expectedLang).whatsapp.otp.welcomeText);
+        expect(outcome.reply.card?.title).toBe(getMessages(expectedLang).whatsapp.otp.cardTitle);
+      }
+    }
+
+    const approval = await store.stageApproval({
+      workspaceId: workspace.id,
+      createdByUserId: user.id,
+      actionType: 'whatsapp.execute_transfer',
+      summary: 'Send $50.00 USD',
+      amountCents: 5_000,
+      currency: 'USD',
+      payload: {},
+      sourceChannel: 'whatsapp',
+    });
+    const mintedAr = await onboarding.createApprovalIntentCard({
+      approval,
+      userId: user.id,
+      channel: 'whatsapp',
+      threadId: '966500001111',
+      locale: 'ar',
+    });
+    expect(mintedAr.card.title).toBe(getMessages('ar').whatsapp.otp.approvalRequiredTitle);
+    expect(mintedAr.card.actions?.[0]?.label).toBe(
+      getMessages('ar').whatsapp.otp.approvalReviewAction
+    );
+    expect(mintedAr.card.fields?.[0]?.value).toBe('\u206650.00 USD\u2069');
+  });
+
+  test('routes multi-locale menu commands, guides, audio requests, and forwards active locale to Pasillo hooks', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const capturedOnboardLocales: Array<string | undefined> = [];
+    const capturedMintLocales: Array<string | undefined> = [];
+    const capturedTurnMessages: string[] = [];
+
+    const bot = createWhatsAppBot({
+      store,
+      pasilloHooks: {
+        ensureCustomerOnboarded: async ({ locale }) => {
+          capturedOnboardLocales.push(locale);
+          return {
+            kind: 'ready',
+            workspaceId: workspace.id,
+            userId: user.id,
+            customerId: 'cust_i18n',
+          };
+        },
+        mintPasskeyApprovalCard: async ({ approval, locale }) => {
+          capturedMintLocales.push(locale);
+          const approvalUrl = `https://approve.pasillo.app/approve/${approval.id}?token=tok`;
+          return {
+            intentId: `int_${approval.id}`,
+            token: 'tok',
+            approvalUrl,
+            expiresAt: approval.expiresAt,
+            card: buildRemittanceQuoteCard({
+              locale,
+              recipientName: 'Minji',
+              destinationCountry: 'Seoul',
+              sendAmountMinor: approval.amountCents,
+              sendCurrency: 'USD',
+              feeAmountMinor: 50,
+              feeCurrency: 'USD',
+              receiveAmountMinor: approval.amountCents - 50,
+              receiveCurrency: 'USD',
+              approvalUrl,
+            }),
+          };
+        },
+      },
+      runTurn: async (input) => {
+        capturedTurnMessages.push(input.message);
+        if (input.message.includes('송금')) {
+          const approval = await input.store.stageApproval({
+            workspaceId: input.workspaceId,
+            createdByUserId: input.actorId,
+            actionType: 'whatsapp.execute_transfer',
+            summary: 'Send $100 USD',
+            amountCents: 10_000,
+            currency: 'USD',
+            payload: {},
+            sourceChannel: input.channel,
+          });
+          return {
+            text: '',
+            stagedApprovals: [approval],
+            personalProfile: { language: 'ko', locale: 'ko-KR' },
+          };
+        }
+        return {
+          text: '',
+          personalProfile: { language: 'ja', locale: 'ja-JP' },
+        };
+      },
+    });
+
+    const menuCases: ReadonlyArray<readonly [string, 'ar' | 'ko' | 'pt' | 'ja']> = [
+      ['القائمة', 'ar'],
+      ['메뉴', 'ko'],
+      ['ajuda', 'pt'],
+      ['メニュー', 'ja'],
+    ];
+
+    const menuResults = await Promise.all(
+      menuCases.map(async ([cmd, expectedLang]) => ({
+        expectedLang,
+        res: await bot.handleMessage({
+          channel: 'whatsapp',
+          externalUserId: '15550009999',
+          externalMessageId: `wamid_menu_${expectedLang}`,
+          threadId: '15550009999',
+          text: cmd,
+          attachments: [],
+          timestamp: new Date().toISOString(),
+        }),
+      }))
+    );
+
+    for (const { expectedLang, res } of menuResults) {
+      expect(res.reply.locale).toBe(expectedLang);
+      expect(res.rendered.interactive?.type).toBe('list');
+      if (res.rendered.interactive?.type === 'list') {
+        expect(res.rendered.interactive.header?.text).toBe(
+          getMessages(expectedLang).whatsapp.menu.header
+        );
+        expect(res.rendered.interactive.action.button).toBe(
+          getMessages(expectedLang).whatsapp.menu.buttonText
+        );
+      }
+    }
+
+    const koGuide = await bot.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '15550009999',
+      externalMessageId: 'wamid_guide_ko',
+      threadId: '15550009999',
+      text: '송금하기',
+      interactiveActionId: PASILLO_ACTION_IDS.sendGuide,
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(koGuide.reply.locale).toBe('ko');
+    expect(koGuide.reply.text).toBe(getMessages('ko').whatsapp.bot.sendGuide);
+
+    const koWalletQuery = await bot.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '15550009999',
+      externalMessageId: 'wamid_wallet_ko',
+      threadId: '15550009999',
+      text: '입금 주소',
+      interactiveActionId: PASILLO_ACTION_IDS.wallet,
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(capturedTurnMessages[0]).toBe(getMessages('ko').whatsapp.bot.queryDeposit);
+    expect(koWalletQuery.reply.locale).toBe('ja');
+    expect(koWalletQuery.reply.text).toBe(getMessages('ja').whatsapp.bot.emptyFallback);
+
+    const koTransfer = await bot.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '15550009999',
+      externalMessageId: 'wamid_send_ko',
+      threadId: '15550009999',
+      text: '민지에게 100달러 송금해줘',
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(capturedOnboardLocales).toContain('ar');
+    expect(capturedMintLocales).toEqual(['ko']);
+    expect(koTransfer.reply.locale).toBe('ko');
+    expect(koTransfer.rendered.interactive?.type).toBe('cta_url');
+    if (koTransfer.rendered.interactive?.type === 'cta_url') {
+      expect(koTransfer.rendered.interactive.footer?.text).toBe(
+        getMessages('ko').whatsapp.ctaFooter
+      );
+    }
+
+    const audioPhrases = [
+      'أرسل لي رسالة صوتية',
+      '音声で返事してください',
+      '请语音回复我的余额',
+      'Réponds-moi par audio',
+      'Schick mir eine Sprachnachricht',
+      'Отправь голосовое сообщение',
+      'वॉयस नोट भेजें',
+      'Gửi tin nhắn thoại',
+      'Kirim pesan suara',
+      'Manda mensagem de voz',
+    ];
+    for (const phrase of audioPhrases) {
+      expect(
+        shouldReplyWithWhatsAppVoice({ hasInboundAudio: false, userText: phrase }),
+        `expected voice reply for "${phrase}"`
+      ).toBe(true);
+    }
   });
 });

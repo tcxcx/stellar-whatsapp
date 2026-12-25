@@ -1,14 +1,31 @@
-import type { HarnessStore, OpsItemRecord, PendingApprovalRecord } from '@stellar-whatsapp/db';
+import {
+  type HarnessStore,
+  hashSecretToken,
+  type OpsItemRecord,
+  type PendingApprovalRecord,
+} from '@stellar-whatsapp/db';
 import type { HarnessScope } from '@stellar-whatsapp/harness';
+import {
+  formatLocaleMoney,
+  formatTemplate,
+  getMessages,
+  LOCALE_CATALOG,
+  resolveLanguageCode,
+} from '@stellar-whatsapp/i18n';
 import {
   createInMemoryPersonalWalletStore,
   createScopedInMemoryBackend,
+  formatExplainedTransactionReply,
   loadPersonalWalletProfile,
   normalizeResponseMode,
   normalizeResponseStyle,
+  normalizeStellarPathAsset,
   normalizeWalletLanguage,
   type PersonalWalletMemoryStore,
+  resolveContactFromProfile,
+  resolveStellarNetworkArg,
   saveWalletContactAlias,
+  screenStellarCounterparty,
   SUPPORTED_LANGUAGE_CODES,
   type TurnMemoryBackend,
   type TurnMemoryEntry,
@@ -16,6 +33,22 @@ import {
   type WalletEntityTrust,
 } from '@stellar-whatsapp/intelligence';
 import { quoteEcuadorOfframp } from '@stellar-whatsapp/ramp-core';
+import {
+  createStellarRavenKnowledgeProvider,
+  type StellarRavenKnowledgeProvider,
+} from '@stellar-whatsapp/stellar-raven';
+import {
+  detectHandleAddressChange,
+  discoverStellarAnchor,
+  explainStellarTransaction,
+  getStellarYieldVault,
+  listStellarYieldVaults,
+  listVerifiedStellarAnchors,
+  normalizeSafeAnchorDomain,
+  quoteNativeStellarPath,
+  resolveStellarHandle,
+  type StellarNetwork,
+} from '@stellar-whatsapp/wallet-stellar';
 
 export const KNOWN_TOOLSETS = ['whatsapp', 'wallet', 'approvals', 'memory', 'session'] as const;
 export type KnownToolset = (typeof KNOWN_TOOLSETS)[number];
@@ -58,6 +91,13 @@ export interface CatalogExecutionContext {
   readonly httpBackend?: CatalogHttpBackend;
   readonly transcribeAudio?: CatalogAudioTranscriber;
   readonly onBackendCall?: (toolName: string) => void;
+  readonly stellarNetwork?: StellarNetwork;
+  readonly sorobanRpcUrl?: string;
+  readonly horizonUrl?: string;
+  readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
+  readonly ravenToken?: string;
+  readonly ravenEndpoint?: string;
+  readonly fetchImpl?: typeof fetch;
 }
 
 export interface CatalogHttpBackend {
@@ -105,6 +145,58 @@ function asOptionalInteger(value: unknown, fallback: number, min = 0, max = 1_00
 function asStringArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+}
+
+function resolveOptionalPositiveCents(rawCents: unknown, rawAmount: unknown): number | undefined {
+  if (typeof rawCents === 'number' && Number.isFinite(rawCents) && rawCents > 0) {
+    return Math.max(1, Math.round(rawCents));
+  }
+  if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount > 0) {
+    return Math.max(1, Math.round(rawAmount * 100));
+  }
+  if (typeof rawAmount === 'string') {
+    const parsed = Number.parseFloat(rawAmount.replace(/[,$\s€£]/g, ''));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(1, Math.round(parsed * 100));
+    }
+  }
+  return undefined;
+}
+
+function sanitizeFiatCurrency(raw: string | undefined, fallback = 'USD'): string {
+  const upper = (raw?.trim() || fallback).toUpperCase();
+  if (upper === 'USDC') return 'USD';
+  if (upper === 'EURC') return 'EUR';
+  return upper;
+}
+
+function resolveContextRavenProvider(
+  ctx: CatalogExecutionContext
+): StellarRavenKnowledgeProvider | null | undefined {
+  if (ctx.ravenProvider !== undefined) {
+    return ctx.ravenProvider;
+  }
+  const token = ctx.ravenToken?.trim();
+  if (!token) {
+    return undefined;
+  }
+  return createStellarRavenKnowledgeProvider({
+    bearerToken: token,
+    ...(ctx.ravenEndpoint ? { endpoint: ctx.ravenEndpoint } : {}),
+    ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+  });
+}
+
+async function resolveActorProfileAndLang(ctx: CatalogExecutionContext, explicitLocale?: string) {
+  const [profile, wallet] = await Promise.all([
+    loadPersonalWalletProfile(ctx.personalWalletStore),
+    ctx.store.getCustomerWallet(ctx.actorId),
+  ]);
+  const activeLang = resolveLanguageCode(
+    explicitLocale ?? profile?.language ?? profile?.locale ?? wallet?.locale,
+    'en'
+  );
+  return { profile, wallet, activeLang };
 }
 
 function projectFields<T extends Record<string, unknown>>(
@@ -790,13 +882,21 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
         destinationCity: { type: 'string', description: 'Optional destination city or country.' },
         stellarAddress: { type: 'string', description: 'Optional Stellar G/C address.' },
         arcAddress: { type: 'string', description: 'Optional Arc EVM 0x address.' },
+        federationHandle: {
+          type: 'string',
+          description: 'Optional SEP-2 federation handle (name*domain).',
+        },
+        sorobanDomain: {
+          type: 'string',
+          description: 'Optional Soroban .xlm domain name.',
+        },
         notes: { type: 'string', description: 'Optional personal note.' },
       },
       required: ['alias'],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.save_contact(args: { alias: string; displayName?: string; trust?: "trusted" | "watch" | "blocked"; bankDisplayName?: string; destinationCity?: string; stellarAddress?: string; arcAddress?: string; notes?: string }): Promise<{ contact: { slug: string; alias: string; displayName: string; trust: string }; supersededId: string | null }>',
+      'wallet.save_contact(args: { alias: string; displayName?: string; trust?: "trusted" | "watch" | "blocked"; bankDisplayName?: string; destinationCity?: string; stellarAddress?: string; arcAddress?: string; federationHandle?: string; sorobanDomain?: string; notes?: string }): Promise<{ contact: { slug: string; alias: string; displayName: string; trust: string }; supersededId: string | null }>',
     async handler(ctx, args) {
       const alias = asRequiredString(args['alias'], 'alias');
       const trustRaw = asOptionalString(args['trust']);
@@ -821,6 +921,12 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
           : {}),
         ...(asOptionalString(args['arcAddress'])
           ? { arcAddress: asOptionalString(args['arcAddress']) }
+          : {}),
+        ...(asOptionalString(args['federationHandle'])
+          ? { federationHandle: asOptionalString(args['federationHandle']) }
+          : {}),
+        ...(asOptionalString(args['sorobanDomain'])
+          ? { sorobanDomain: asOptionalString(args['sorobanDomain']) }
           : {}),
         ...(asOptionalString(args['notes']) ? { notes: asOptionalString(args['notes']) } : {}),
       });
@@ -1237,6 +1343,1164 @@ export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = [
       };
     },
   },
+  {
+    name: 'wallet.screen_counterparty',
+    toolset: 'wallet',
+    description:
+      'Screen a Stellar address, handle, or recipient against personal policy, saved handles, and Stellar Raven risk intelligence.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        address: { type: 'string', description: 'Optional Stellar G/C or EVM 0x address.' },
+        handle: {
+          type: 'string',
+          description: 'Optional SEP-2 federation handle or .xlm domain.',
+        },
+        counterparty: { type: 'string', description: 'Optional counterparty name or alias.' },
+        amountCents: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional transfer amount in integer cents.',
+        },
+        currency: { type: 'string', description: 'Optional 3-letter currency code.' },
+        memo: { type: 'string', description: 'Optional transaction memo.' },
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Optional Stellar network target.',
+        },
+        locale: { type: 'string', description: 'Optional response language or BCP-47 locale.' },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.screen_counterparty(args?: { address?: string; handle?: string; counterparty?: string; amountCents?: number; currency?: string; memo?: string; network?: "stellar-testnet" | "stellar-mainnet"; locale?: string }): Promise<{ blocked: boolean; riskLevel: "low" | "medium" | "high"; resolvedAddress?: string; handle?: string; securityWarnings: string[] }>',
+    async handler(ctx, args) {
+      const { profile, activeLang } = await resolveActorProfileAndLang(
+        ctx,
+        asOptionalString(args['locale'])
+      );
+      const network = resolveStellarNetworkArg(
+        args['network'],
+        ctx.stellarNetwork ?? 'stellar-testnet'
+      );
+      const screened = await screenStellarCounterparty({
+        profile,
+        address: asOptionalString(args['address']),
+        handle: asOptionalString(args['handle']),
+        counterparty: asOptionalString(args['counterparty']),
+        amountCents: asOptionalInteger(args['amountCents'], 0, 0),
+        currency: sanitizeFiatCurrency(
+          asOptionalString(args['currency']) ?? profile?.displayCurrency,
+          'USD'
+        ),
+        memo: asOptionalString(args['memo']),
+        locale: activeLang,
+        network,
+        runRavenWhenNoAddress: true,
+        sorobanRpcUrl: ctx.sorobanRpcUrl,
+        horizonUrl: ctx.horizonUrl,
+        ravenProvider: resolveContextRavenProvider(ctx),
+        ravenToken: ctx.ravenToken,
+        fetchImpl: ctx.fetchImpl,
+      });
+      return { ...screened };
+    },
+  },
+  {
+    name: 'wallet.explain_activity',
+    toolset: 'wallet',
+    description:
+      'Look up a Stellar transaction hash and return a localized plain-language explanation with zero crypto jargon.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        txHash: { type: 'string', description: '64-character Stellar transaction hash.' },
+        accountAddress: {
+          type: 'string',
+          description: 'Optional viewer Stellar G/C account address.',
+        },
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Optional Stellar network target.',
+        },
+        locale: { type: 'string', description: 'Optional response language or BCP-47 locale.' },
+      },
+      required: ['txHash'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.explain_activity(args: { txHash: string; accountAddress?: string; network?: "stellar-testnet" | "stellar-mainnet"; locale?: string }): Promise<{ found: boolean; title: string; explanation: string; transaction: { found: boolean; txHash: string; network: string; status: string; kind: string; explorerUrl: string } }>',
+    async handler(ctx, args) {
+      const txHash = asRequiredString(args['txHash'], 'txHash');
+      const { profile, wallet, activeLang } = await resolveActorProfileAndLang(
+        ctx,
+        asOptionalString(args['locale'])
+      );
+      const network = resolveStellarNetworkArg(
+        args['network'],
+        ctx.stellarNetwork ?? 'stellar-testnet'
+      );
+      const accountAddress = asOptionalString(args['accountAddress']) ?? wallet?.stellarAddress;
+      const explained = await explainStellarTransaction({
+        txHash,
+        network,
+        ...(accountAddress ? { accountAddress } : {}),
+        ...(ctx.horizonUrl ? { horizonUrl: ctx.horizonUrl } : {}),
+        ...(ctx.sorobanRpcUrl ? { sorobanRpcUrl: ctx.sorobanRpcUrl } : {}),
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+      });
+      const formatted = formatExplainedTransactionReply(explained, activeLang, profile);
+      return {
+        found: explained.found,
+        title: formatted.title,
+        explanation: formatted.explanation,
+        transaction: explained,
+      };
+    },
+  },
+  {
+    name: 'wallet.resolve_handle',
+    toolset: 'wallet',
+    description:
+      'Resolve a Stellar SEP-2 federation handle (name*domain) or Soroban .xlm domain and flag destination changes.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        handle: { type: 'string', description: 'Federation handle or .xlm domain.' },
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Optional Stellar network target.',
+        },
+        locale: { type: 'string', description: 'Optional response language or BCP-47 locale.' },
+      },
+      required: ['handle'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.resolve_handle(args: { handle: string; network?: "stellar-testnet" | "stellar-mainnet"; locale?: string }): Promise<{ ok: boolean; handle: string; accountId?: string; warnings: string[]; summary?: string }>',
+    async handler(ctx, args) {
+      const handle = asRequiredString(args['handle'], 'handle');
+      const { profile, activeLang } = await resolveActorProfileAndLang(
+        ctx,
+        asOptionalString(args['locale'])
+      );
+      const network = resolveStellarNetworkArg(
+        args['network'],
+        ctx.stellarNetwork ?? 'stellar-testnet'
+      );
+      const resolved = await resolveStellarHandle({
+        handle,
+        network,
+        ...(ctx.sorobanRpcUrl ? { sorobanRpcUrl: ctx.sorobanRpcUrl } : {}),
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+      });
+      const savedContact = profile ? resolveContactFromProfile(profile, handle) : null;
+      const msgs = getMessages(activeLang, 'en');
+      if (!resolved.ok) {
+        return { ...resolved, savedContact, warnings: [] };
+      }
+      const addressChange = detectHandleAddressChange({
+        handle: resolved.handle,
+        previousAddress: savedContact?.stellarAddress,
+        resolvedAddress: resolved.accountId,
+      });
+      const warnings = addressChange.changed
+        ? [formatTemplate(msgs.security.handleChangedWarning, { handle: resolved.handle })]
+        : [];
+      const summary = addressChange.changed
+        ? warnings[0]!
+        : formatTemplate(msgs.stellar.handleResolvedSummary, { handle: resolved.handle });
+      return {
+        ...resolved,
+        savedContact,
+        addressChange,
+        ...(addressChange.warningCode ? { warningCode: addressChange.warningCode } : {}),
+        warnings,
+        summary,
+      };
+    },
+  },
+  {
+    name: 'wallet.discover_anchors',
+    toolset: 'wallet',
+    description:
+      'List verified Stellar SEP-24 cash-in/cash-out anchors and optionally inspect a live anchor stellar.toml.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Optional Stellar network filter.',
+        },
+        domain: {
+          type: 'string',
+          description: 'Optional public anchor hostname to inspect via stellar.toml.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.discover_anchors(args?: { network?: "stellar-testnet" | "stellar-mainnet"; domain?: string }): Promise<{ network: string; anchors: Array<{ id: string; name: string; domain: string; network: string; region: string; assets: string[] }>; count: number }>',
+    async handler(ctx, args) {
+      const requestedNetwork = asOptionalString(args['network'])
+        ? resolveStellarNetworkArg(args['network'], ctx.stellarNetwork ?? 'stellar-testnet')
+        : undefined;
+      const anchors = listVerifiedStellarAnchors(requestedNetwork);
+      const domain = asOptionalString(args['domain']);
+      const discovered = domain
+        ? await discoverStellarAnchor({
+            domain,
+            ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+          })
+        : undefined;
+      return {
+        network: requestedNetwork ?? ctx.stellarNetwork ?? 'stellar-testnet',
+        anchors,
+        count: anchors.length,
+        ...(discovered ? { discovered } : {}),
+      };
+    },
+  },
+  {
+    name: 'wallet.list_savings_vaults',
+    toolset: 'wallet',
+    description:
+      'List pinned Stellar savings vaults (DeFindex, Blend) with estimated APY and active customer positions.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Optional Stellar network filter.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.list_savings_vaults(args?: { network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{ network: string; vaults: Array<{ id: string; protocol: string; name: string; contractId: string; asset: string; apyBpsEstimate: number }>; positions: Array<{ id: string; protocol: string; vaultAddress: string; usdEquivalentCents: number; apyBps: number }>; count: number }>',
+    async handler(ctx, args) {
+      const network = resolveStellarNetworkArg(
+        args['network'],
+        ctx.stellarNetwork ?? 'stellar-testnet'
+      );
+      const vaults = listStellarYieldVaults(network);
+      const positions = await ctx.store.listYieldPositions(ctx.actorId);
+      return { network, vaults, positions, count: vaults.length };
+    },
+  },
+  {
+    name: 'wallet.get_spending_policy',
+    toolset: 'wallet',
+    description:
+      'Read the customer on-chain spending limit policy and personal memory security policy.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.get_spending_policy(): Promise<{ customerId: string; walletFound: boolean; onchainPolicy: Record<string, string | number | boolean | null>; personalSecurity: { warnOnUnfamiliarAddress: boolean; requireExplicitConfirmAboveCents?: number } | null }>',
+    async handler(ctx) {
+      const { profile, wallet } = await resolveActorProfileAndLang(ctx);
+      return {
+        customerId: ctx.actorId,
+        walletFound: Boolean(wallet),
+        onchainPolicy: wallet?.onchainPolicy ?? {},
+        personalSecurity: profile?.security ?? null,
+      };
+    },
+  },
+  {
+    name: 'wallet.list_guardians',
+    toolset: 'wallet',
+    description: 'List configured social recovery guardians for the customer passkey wallet.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.list_guardians(): Promise<{ customerId: string; guardians: Array<{ id: string; guardianLabel: string; signerKey: string; policyType: string; weight: number; status: string }>; count: number }>',
+    async handler(ctx) {
+      const guardians = await ctx.store.listWalletGuardians(ctx.actorId);
+      return { customerId: ctx.actorId, guardians, count: guardians.length };
+    },
+  },
+  {
+    name: 'wallet.list_payment_links',
+    toolset: 'wallet',
+    description: 'List claimable payment links and payment requests created by the customer.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 50,
+          description: 'Max links to return (default 20).',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.list_payment_links(args?: { limit?: number }): Promise<{ customerId: string; links: Array<{ id: string; kind: string; amountCents: number; currency: string; status: string; expiresAt: string }>; count: number }>',
+    async handler(ctx, args) {
+      const limit = asOptionalInteger(args['limit'], 20, 1, 50);
+      const links = await ctx.store.listClaimablePaymentLinks(ctx.actorId, limit);
+      return { customerId: ctx.actorId, links, count: links.length };
+    },
+  },
+  {
+    name: 'wallet.list_rate_alerts',
+    toolset: 'wallet',
+    description: 'List FX rate alerts configured for the customer.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: {
+          type: 'string',
+          enum: ['active', 'triggered', 'paused', 'cancelled'],
+          description: 'Optional status filter.',
+        },
+        baseCurrency: { type: 'string', description: 'Optional 3-letter base currency filter.' },
+        quoteCurrency: { type: 'string', description: 'Optional 3-letter quote currency filter.' },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.list_rate_alerts(args?: { status?: "active" | "triggered" | "paused" | "cancelled"; baseCurrency?: string; quoteCurrency?: string }): Promise<{ customerId: string; alerts: Array<{ id: string; baseCurrency: string; quoteCurrency: string; direction: "above" | "below"; targetRateMicros: number; status: string }>; count: number }>',
+    async handler(ctx, args) {
+      const statusRaw = asOptionalString(args['status']);
+      const status =
+        statusRaw === 'active' ||
+        statusRaw === 'triggered' ||
+        statusRaw === 'paused' ||
+        statusRaw === 'cancelled'
+          ? statusRaw
+          : undefined;
+      const baseCurrency = asOptionalString(args['baseCurrency'])?.toUpperCase();
+      const quoteCurrency = asOptionalString(args['quoteCurrency'])?.toUpperCase();
+      const alerts = await ctx.store.listFxRateAlerts({
+        customerId: ctx.actorId,
+        ...(status ? { status } : {}),
+        ...(baseCurrency ? { baseCurrency } : {}),
+        ...(quoteCurrency ? { quoteCurrency } : {}),
+      });
+      return { customerId: ctx.actorId, alerts, count: alerts.length };
+    },
+  },
+  {
+    name: 'wallet.quote_stellar_fx',
+    toolset: 'wallet',
+    description:
+      'Quote a live Stellar-native DEX path payment for supported Stellar pairs (USDC, XLM, EURC).',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sourceAsset: {
+          type: 'string',
+          enum: ['USDC', 'XLM', 'EURC', 'USD', 'EUR'],
+          description: 'Source asset code.',
+        },
+        destinationAsset: {
+          type: 'string',
+          enum: ['USDC', 'XLM', 'EURC', 'USD', 'EUR'],
+          description: 'Destination asset code.',
+        },
+        sourceAmount: { type: 'string', description: 'Source decimal amount (e.g. "100.00").' },
+        amountCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Alternative integer cents amount.',
+        },
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Optional Stellar network target.',
+        },
+      },
+      required: ['sourceAsset', 'destinationAsset'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.quote_stellar_fx(args: { sourceAsset: string; destinationAsset: string; sourceAmount?: string; amountCents?: number; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{ quote: { ok: boolean; routeKind: "stellar_native_path"; network: string; sourceAsset: string; destinationAsset: string; sourceAmount: string; destinationAmount: string; effectiveRate: string; hopCount: number; settlementSeconds: 5 } }>',
+    async handler(ctx, args) {
+      const network = resolveStellarNetworkArg(
+        args['network'],
+        ctx.stellarNetwork ?? 'stellar-testnet'
+      );
+      const sourceAsset = normalizeStellarPathAsset(args['sourceAsset']) ?? 'USDC';
+      const destinationAsset =
+        normalizeStellarPathAsset(args['destinationAsset']) ??
+        (sourceAsset === 'USDC' ? 'EURC' : 'USDC');
+      let sourceAmount = '100.00';
+      if (typeof args['sourceAmount'] === 'string' && args['sourceAmount'].trim()) {
+        sourceAmount = args['sourceAmount'].trim();
+      } else {
+        const cents = resolveOptionalPositiveCents(args['amountCents'], args['sourceAmount']);
+        if (cents !== undefined) {
+          sourceAmount = (cents / 100).toFixed(2);
+        }
+      }
+      const quote = await quoteNativeStellarPath({
+        network,
+        sourceAsset,
+        destinationAsset,
+        sourceAmount,
+        ...(ctx.horizonUrl ? { horizonUrl: ctx.horizonUrl } : {}),
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+      });
+      return { quote };
+    },
+  },
+  {
+    name: 'wallet.stage_payment_link',
+    toolset: 'wallet',
+    description:
+      'Stage a claimable payment link or payment request for Face ID approval; never moves funds autonomously.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          enum: ['claimable_link', 'payment_request'],
+          description: 'Link kind (default claimable_link).',
+        },
+        amountCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Payment amount in integer cents.',
+        },
+        currency: { type: 'string', description: '3-letter currency code (default USD).' },
+        recipientName: { type: 'string', description: 'Optional recipient display hint.' },
+        expiresInHours: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 720,
+          description: 'Link expiry in hours (default 72).',
+        },
+      },
+      required: ['amountCents'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.stage_payment_link(args: { kind?: "claimable_link" | "payment_request"; amountCents: number; currency?: string; recipientName?: string; expiresInHours?: number }): Promise<{ approval: { id: string; actionType: "wallet.claimable_payment_link"; summary: string; amountCents: number; currency: string; status: string }; paymentLink: { id: string; kind: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
+    async handler(ctx, args) {
+      const { profile, activeLang } = await resolveActorProfileAndLang(ctx);
+      const msgs = getMessages(activeLang, 'en');
+      const kind = args['kind'] === 'payment_request' ? 'payment_request' : 'claimable_link';
+      const amountCents = asOptionalInteger(args['amountCents'], 0, 1);
+      if (amountCents < 1) {
+        throw new Error('amountCents must be a positive integer.');
+      }
+      const linkCurrency = sanitizeFiatCurrency(
+        asOptionalString(args['currency']) ?? profile?.displayCurrency,
+        'USD'
+      );
+      const recipientName = asOptionalString(args['recipientName']);
+      const expiresInHours = asOptionalInteger(args['expiresInHours'], 72, 1, 720);
+      const expiresAt = new Date(Date.now() + expiresInHours * 3_600_000).toISOString();
+      const rawClaimCode = crypto.randomUUID().replace(/-/g, '');
+      const claimCodeHash = await hashSecretToken(rawClaimCode, 'pasillo:claim-link:v1');
+
+      const paymentLink = await ctx.store.saveClaimablePaymentLink({
+        workspaceId: ctx.workspaceId,
+        senderCustomerId: ctx.actorId,
+        kind,
+        claimCodeHash,
+        recipientHint: recipientName ?? null,
+        assetCode: linkCurrency === 'EUR' ? 'EURC' : 'USDC',
+        amountCents,
+        currency: linkCurrency,
+        status: 'staged',
+        expiresAt,
+      });
+
+      const formattedAmount = formatLocaleMoney(
+        amountCents,
+        linkCurrency,
+        LOCALE_CATALOG[activeLang].defaultLocale
+      );
+      const summary = recipientName
+        ? `${msgs.approval.claimLinkHeading}: ${formattedAmount} (${recipientName})`
+        : `${msgs.approval.claimLinkHeading}: ${formattedAmount}`;
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.claimable_payment_link',
+        summary,
+        amountCents,
+        currency: linkCurrency,
+        payload: {
+          kind,
+          paymentLinkId: paymentLink.id,
+          customerId: ctx.actorId,
+          amountCents,
+          currency: linkCurrency,
+          ...(recipientName ? { recipientName } : {}),
+          expiresAt,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_payment_link',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { channel: ctx.channel, paymentLinkId: paymentLink.id, kind, amountCents },
+      });
+      return { approval, paymentLink };
+    },
+  },
+  {
+    name: 'wallet.stage_spending_limit',
+    toolset: 'wallet',
+    description:
+      'Stage an on-chain spending policy update for Face ID approval; never updates on-chain rules autonomously.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dailyLimitCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Daily spending cap in integer cents.',
+        },
+        singleTxLimitCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Optional per-transaction cap in integer cents.',
+        },
+        currency: { type: 'string', description: '3-letter currency code (default USD).' },
+      },
+      required: ['dailyLimitCents'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.stage_spending_limit(args: { dailyLimitCents: number; singleTxLimitCents?: number; currency?: string }): Promise<{ approval: { id: string; actionType: "wallet.update_spending_policy"; summary: string; amountCents: number; currency: string; status: string } }>',
+    async handler(ctx, args) {
+      const { profile, activeLang } = await resolveActorProfileAndLang(ctx);
+      const msgs = getMessages(activeLang, 'en');
+      const dailyLimitCents = asOptionalInteger(args['dailyLimitCents'], 0, 1);
+      if (dailyLimitCents < 1) {
+        throw new Error('dailyLimitCents must be a positive integer.');
+      }
+      const singleTxLimitCents = resolveOptionalPositiveCents(
+        args['singleTxLimitCents'],
+        undefined
+      );
+      const policyCurrency = sanitizeFiatCurrency(
+        asOptionalString(args['currency']) ?? profile?.displayCurrency,
+        'USD'
+      );
+      const formattedLimit = formatLocaleMoney(
+        dailyLimitCents,
+        policyCurrency,
+        LOCALE_CATALOG[activeLang].defaultLocale
+      );
+      const summary = formatTemplate(msgs.stellar.spendingLimitSummary, { limit: formattedLimit });
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.update_spending_policy',
+        summary,
+        amountCents: dailyLimitCents,
+        currency: policyCurrency,
+        payload: {
+          customerId: ctx.actorId,
+          dailyLimitCents,
+          ...(singleTxLimitCents !== undefined ? { singleTxLimitCents } : {}),
+          currency: policyCurrency,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_spending_limit',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { channel: ctx.channel, dailyLimitCents, currency: policyCurrency },
+      });
+      return { approval };
+    },
+  },
+  {
+    name: 'wallet.stage_guardian',
+    toolset: 'wallet',
+    description:
+      'Stage adding a social recovery guardian for Face ID approval; never alters wallet signers autonomously.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        guardianLabel: { type: 'string', description: 'Human-readable guardian name.' },
+        guardianWaId: { type: 'string', description: 'Optional guardian WhatsApp ID.' },
+        signerKey: { type: 'string', description: 'Guardian Stellar G/C signer address.' },
+        threshold: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 15,
+          description: 'Optional recovery signer threshold (default 1).',
+        },
+        weight: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'Optional guardian voting weight (default 1).',
+        },
+      },
+      required: ['guardianLabel', 'signerKey'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.stage_guardian(args: { guardianLabel: string; guardianWaId?: string; signerKey: string; threshold?: number; weight?: number }): Promise<{ approval: { id: string; actionType: "wallet.add_guardian"; summary: string; status: string }; guardian: { id: string; guardianLabel: string; signerKey: string; status: string } }>',
+    async handler(ctx, args) {
+      const { activeLang } = await resolveActorProfileAndLang(ctx);
+      const msgs = getMessages(activeLang, 'en');
+      const guardianLabel = asRequiredString(args['guardianLabel'], 'guardianLabel');
+      const signerKey = asRequiredString(args['signerKey'], 'signerKey');
+      const guardianWaId = asOptionalString(args['guardianWaId']);
+      const threshold = asOptionalInteger(args['threshold'], 1, 1, 15);
+      const weight = asOptionalInteger(args['weight'], 1, 1, 100);
+
+      const guardian = await ctx.store.upsertWalletGuardian({
+        customerId: ctx.actorId,
+        guardianLabel,
+        guardianWaId: guardianWaId ?? null,
+        signerKey,
+        policyType: threshold > 1 ? 'weighted' : 'threshold',
+        weight,
+        status: 'pending',
+      });
+
+      const summary = formatTemplate(msgs.stellar.guardianAddedSummary, { name: guardianLabel });
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.add_guardian',
+        summary,
+        amountCents: 0,
+        currency: 'USD',
+        payload: {
+          customerId: ctx.actorId,
+          guardianId: guardian.id,
+          guardianLabel,
+          ...(guardianWaId ? { guardianWaId } : {}),
+          signerKey,
+          threshold,
+          weight,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_guardian',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { channel: ctx.channel, guardianId: guardian.id, guardianLabel, threshold },
+      });
+      return { approval, guardian };
+    },
+  },
+  {
+    name: 'wallet.stage_recovery_request',
+    toolset: 'wallet',
+    description:
+      'Stage a timelocked passkey wallet recovery request (timelockSeconds >= 86400) for HITL approval.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        reason: { type: 'string', description: 'Reason for initiating wallet recovery.' },
+        guardianApprovals: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of guardian approval references.',
+        },
+        timelockSeconds: {
+          type: 'integer',
+          minimum: 86_400,
+          description: 'Timelock delay in seconds (minimum 86400).',
+        },
+      },
+      required: ['reason'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.stage_recovery_request(args: { reason: string; guardianApprovals?: string[]; timelockSeconds?: number }): Promise<{ approval: { id: string; actionType: "wallet.initiate_recovery"; summary: string; status: string } }>',
+    async handler(ctx, args) {
+      const { activeLang } = await resolveActorProfileAndLang(ctx);
+      const msgs = getMessages(activeLang, 'en');
+      const reason = asRequiredString(args['reason'], 'reason');
+      const timelockRaw = args['timelockSeconds'];
+      const timelockSeconds =
+        typeof timelockRaw === 'number' && Number.isFinite(timelockRaw)
+          ? Math.round(timelockRaw)
+          : 86_400;
+      if (timelockSeconds < 86_400) {
+        throw new Error(
+          'SECURITY_BLOCK: Recovery timelockSeconds must be at least 86400 seconds (24 hours).'
+        );
+      }
+      const guardianApprovals = asStringArray(args['guardianApprovals']);
+      const unlockAt = new Date(Date.now() + timelockSeconds * 1_000).toISOString();
+      const summary = `${msgs.approval.guardianHeading}: ${reason} (${Math.round(timelockSeconds / 3_600)}h timelock)`;
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.initiate_recovery',
+        summary,
+        amountCents: 0,
+        currency: 'USD',
+        payload: {
+          customerId: ctx.actorId,
+          reason,
+          guardianApprovals,
+          timelockSeconds,
+          unlockAt,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_recovery_request',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { channel: ctx.channel, timelockSeconds, reason },
+      });
+      return { approval };
+    },
+  },
+  {
+    name: 'wallet.stage_anchor_cashout',
+    toolset: 'wallet',
+    description:
+      'Stage a Stellar SEP-24 anchor cash-out session for Face ID approval; never moves funds autonomously.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        anchorDomain: { type: 'string', description: 'Verified public anchor domain.' },
+        amountCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Cash-out amount in integer cents.',
+        },
+        currency: { type: 'string', description: '3-letter currency code (default USD).' },
+        destinationCity: { type: 'string', description: 'Optional destination city or country.' },
+        kind: {
+          type: 'string',
+          enum: ['withdraw', 'deposit'],
+          description: 'SEP-24 flow kind (default withdraw).',
+        },
+      },
+      required: ['anchorDomain', 'amountCents'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.stage_anchor_cashout(args: { anchorDomain: string; amountCents: number; currency?: string; destinationCity?: string; kind?: "withdraw" | "deposit" }): Promise<{ approval: { id: string; actionType: "wallet.anchor_cashout"; summary: string; amountCents: number; currency: string; status: string }; anchorSession: { id: string; anchorDomain: string; kind: string; amountCents: number; status: string } }>',
+    async handler(ctx, args) {
+      const { profile, activeLang } = await resolveActorProfileAndLang(ctx);
+      const msgs = getMessages(activeLang, 'en');
+      const anchorDomain = normalizeSafeAnchorDomain(
+        asRequiredString(args['anchorDomain'], 'anchorDomain')
+      );
+      const amountCents = asOptionalInteger(args['amountCents'], 0, 1);
+      if (amountCents < 1) {
+        throw new Error('amountCents must be a positive integer.');
+      }
+      const cashoutCurrency = sanitizeFiatCurrency(
+        asOptionalString(args['currency']) ?? profile?.displayCurrency,
+        'USD'
+      );
+      const destinationCity = asOptionalString(args['destinationCity']);
+      const anchorKind = args['kind'] === 'deposit' ? 'deposit' : 'withdraw';
+      const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+
+      const anchorSession = await ctx.store.saveAnchorSession({
+        customerId: ctx.actorId,
+        workspaceId: ctx.workspaceId,
+        anchorDomain,
+        kind: anchorKind,
+        assetCode: cashoutCurrency,
+        amountCents,
+        status: 'staged',
+        expiresAt,
+      });
+
+      const summary = formatTemplate(msgs.stellar.anchorReadySummary, { anchor: anchorDomain });
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.anchor_cashout',
+        summary,
+        amountCents,
+        currency: cashoutCurrency,
+        payload: {
+          customerId: ctx.actorId,
+          anchorSessionId: anchorSession.id,
+          anchorDomain,
+          kind: anchorKind,
+          amountCents,
+          currency: cashoutCurrency,
+          ...(destinationCity ? { destinationCity } : {}),
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_anchor_cashout',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { channel: ctx.channel, anchorSessionId: anchorSession.id, anchorDomain },
+      });
+      return { approval, anchorSession };
+    },
+  },
+  {
+    name: 'wallet.stage_savings_deposit',
+    toolset: 'wallet',
+    description:
+      'Stage a deposit into a pinned Stellar savings vault (DeFindex or Blend) for Face ID approval.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vaultId: {
+          type: 'string',
+          description: 'Pinned vault ID, protocol name (defindex/blend), or contract address.',
+        },
+        amountCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Deposit amount in integer cents.',
+        },
+        currency: { type: 'string', description: 'Optional 3-letter currency code (default USD).' },
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Optional Stellar network target.',
+        },
+      },
+      required: ['vaultId', 'amountCents'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.stage_savings_deposit(args: { vaultId: string; amountCents: number; currency?: string; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{ approval: { id: string; actionType: "wallet.yield_deposit"; summary: string; amountCents: number; currency: string; status: string }; vault: { id: string; protocol: string; name: string; contractId: string; apyBpsEstimate: number } }>',
+    async handler(ctx, args) {
+      const { activeLang } = await resolveActorProfileAndLang(ctx);
+      const msgs = getMessages(activeLang, 'en');
+      const network = resolveStellarNetworkArg(
+        args['network'],
+        ctx.stellarNetwork ?? 'stellar-testnet'
+      );
+      const rawVaultId = asRequiredString(args['vaultId'], 'vaultId');
+      const vault = getStellarYieldVault(network, rawVaultId);
+      if (!vault) {
+        throw new Error(
+          `SECURITY_BLOCK: Unpinned or unknown Stellar savings vault "${rawVaultId}".`
+        );
+      }
+      const amountCents = asOptionalInteger(args['amountCents'], 0, 1);
+      if (amountCents < 1) {
+        throw new Error('amountCents must be a positive integer.');
+      }
+      const savingsCurrency = sanitizeFiatCurrency(
+        asOptionalString(args['currency']) ?? vault.asset
+      );
+      const formattedAmount = formatLocaleMoney(
+        amountCents,
+        savingsCurrency,
+        LOCALE_CATALOG[activeLang].defaultLocale
+      );
+      const apy = `${(vault.apyBpsEstimate / 100).toFixed(2)}%`;
+      const summary = formatTemplate(msgs.stellar.savingsSummary, {
+        vault: vault.name,
+        amount: formattedAmount,
+        apy,
+      });
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.yield_deposit',
+        summary,
+        amountCents,
+        currency: savingsCurrency,
+        payload: {
+          customerId: ctx.actorId,
+          vaultId: vault.id,
+          protocol: vault.protocol,
+          vaultAddress: vault.contractId,
+          vaultName: vault.name,
+          asset: vault.asset,
+          apyBpsEstimate: vault.apyBpsEstimate,
+          amountCents,
+          currency: savingsCurrency,
+          network,
+          operation: 'deposit',
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_savings_deposit',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { channel: ctx.channel, vaultId: vault.id, amountCents, network },
+      });
+      return { approval, vault };
+    },
+  },
+  {
+    name: 'wallet.stage_savings_withdraw',
+    toolset: 'wallet',
+    description:
+      'Stage a withdrawal from a pinned Stellar savings vault for Face ID approval; never moves funds autonomously.',
+    readOnly: false,
+    destructive: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        vaultId: {
+          type: 'string',
+          description: 'Pinned vault ID, protocol name (defindex/blend), or contract address.',
+        },
+        amountCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Withdrawal amount in integer cents.',
+        },
+        currency: { type: 'string', description: 'Optional 3-letter currency code (default USD).' },
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Optional Stellar network target.',
+        },
+      },
+      required: ['vaultId', 'amountCents'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.stage_savings_withdraw(args: { vaultId: string; amountCents: number; currency?: string; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{ approval: { id: string; actionType: "wallet.yield_withdraw"; summary: string; amountCents: number; currency: string; status: string }; vault: { id: string; protocol: string; name: string; contractId: string; apyBpsEstimate: number } }>',
+    async handler(ctx, args) {
+      const { activeLang } = await resolveActorProfileAndLang(ctx);
+      const msgs = getMessages(activeLang, 'en');
+      const network = resolveStellarNetworkArg(
+        args['network'],
+        ctx.stellarNetwork ?? 'stellar-testnet'
+      );
+      const rawVaultId = asRequiredString(args['vaultId'], 'vaultId');
+      const vault = getStellarYieldVault(network, rawVaultId);
+      if (!vault) {
+        throw new Error(
+          `SECURITY_BLOCK: Unpinned or unknown Stellar savings vault "${rawVaultId}".`
+        );
+      }
+      const amountCents = asOptionalInteger(args['amountCents'], 0, 1);
+      if (amountCents < 1) {
+        throw new Error('amountCents must be a positive integer.');
+      }
+      const savingsCurrency = sanitizeFiatCurrency(
+        asOptionalString(args['currency']) ?? vault.asset
+      );
+      const formattedAmount = formatLocaleMoney(
+        amountCents,
+        savingsCurrency,
+        LOCALE_CATALOG[activeLang].defaultLocale
+      );
+      const apy = `${(vault.apyBpsEstimate / 100).toFixed(2)}%`;
+      const summary = formatTemplate(msgs.stellar.savingsSummary, {
+        vault: vault.name,
+        amount: formattedAmount,
+        apy,
+      });
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.yield_withdraw',
+        summary,
+        amountCents,
+        currency: savingsCurrency,
+        payload: {
+          customerId: ctx.actorId,
+          vaultId: vault.id,
+          protocol: vault.protocol,
+          vaultAddress: vault.contractId,
+          vaultName: vault.name,
+          asset: vault.asset,
+          apyBpsEstimate: vault.apyBpsEstimate,
+          amountCents,
+          currency: savingsCurrency,
+          network,
+          operation: 'withdraw',
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_savings_withdraw',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { channel: ctx.channel, vaultId: vault.id, amountCents, network },
+      });
+      return { approval, vault };
+    },
+  },
+  {
+    name: 'wallet.set_rate_alert',
+    toolset: 'wallet',
+    description:
+      'Save an FX rate alert in the store and persist a summary note in personal wallet memory.',
+    readOnly: false,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        baseCurrency: { type: 'string', description: 'Base 3-letter currency code (e.g. USD).' },
+        quoteCurrency: { type: 'string', description: 'Quote 3-letter currency code (e.g. EUR).' },
+        direction: {
+          type: 'string',
+          enum: ['above', 'below'],
+          description: 'Trigger direction relative to target rate.',
+        },
+        targetRate: { type: 'number', description: 'Target decimal exchange rate (e.g. 0.92).' },
+        targetRateMicros: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Alternative target rate in millionths (rate * 1,000,000).',
+        },
+      },
+      required: ['baseCurrency', 'quoteCurrency', 'direction'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.set_rate_alert(args: { baseCurrency: string; quoteCurrency: string; direction: "above" | "below"; targetRate?: number; targetRateMicros?: number }): Promise<{ alert: { id: string; baseCurrency: string; quoteCurrency: string; direction: "above" | "below"; targetRateMicros: number; status: string }; summary: string }>',
+    async handler(ctx, args) {
+      const { wallet, activeLang } = await resolveActorProfileAndLang(ctx);
+      const msgs = getMessages(activeLang, 'en');
+      const baseCurrency = sanitizeFiatCurrency(
+        asRequiredString(args['baseCurrency'], 'baseCurrency')
+      );
+      const quoteCurrency = sanitizeFiatCurrency(
+        asRequiredString(args['quoteCurrency'], 'quoteCurrency')
+      );
+      const direction: 'above' | 'below' = args['direction'] === 'below' ? 'below' : 'above';
+
+      let targetRateMicros: number | undefined;
+      if (
+        typeof args['targetRateMicros'] === 'number' &&
+        Number.isFinite(args['targetRateMicros']) &&
+        args['targetRateMicros'] > 0
+      ) {
+        targetRateMicros = Math.round(args['targetRateMicros']);
+      } else if (
+        typeof args['targetRate'] === 'number' &&
+        Number.isFinite(args['targetRate']) &&
+        args['targetRate'] > 0
+      ) {
+        targetRateMicros = Math.round(args['targetRate'] * 1_000_000);
+      }
+      if (!targetRateMicros || targetRateMicros <= 0) {
+        throw new Error('targetRate or targetRateMicros must be a positive number.');
+      }
+
+      const alert = await ctx.store.createFxRateAlert({
+        workspaceId: ctx.workspaceId,
+        customerId: ctx.actorId,
+        whatsappUserId: wallet?.whatsappUserId ?? (ctx.channel === 'whatsapp' ? ctx.actorId : null),
+        baseCurrency,
+        quoteCurrency,
+        direction,
+        targetRateMicros,
+        status: 'active',
+      });
+
+      const targetDisplay = (targetRateMicros / 1_000_000).toFixed(4);
+      const pair = `${baseCurrency}/${quoteCurrency}`;
+      const summary = formatTemplate(msgs.stellar.rateAlertSet, {
+        pair,
+        direction,
+        target: targetDisplay,
+      });
+      await updatePersonalWalletPreferences(ctx.personalWalletStore, {
+        communicationNote: `FX rate alert ${pair} ${direction} ${targetDisplay} (${alert.id})`,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'wallet',
+        action: 'wallet.set_rate_alert',
+        targetType: 'fx_rate_alert',
+        targetId: alert.id,
+        metadata: {
+          channel: ctx.channel,
+          baseCurrency,
+          quoteCurrency,
+          direction,
+          targetRateMicros,
+        },
+      });
+      return { alert, summary };
+    },
+  },
 ];
 
 const CATALOG_MAP = new Map<string, CatalogToolDefinition>(
@@ -1287,6 +2551,13 @@ export function createDefaultCatalogContext(options: {
   readonly httpBackend?: CatalogHttpBackend;
   readonly transcribeAudio?: CatalogAudioTranscriber;
   readonly onBackendCall?: (toolName: string) => void;
+  readonly stellarNetwork?: StellarNetwork;
+  readonly sorobanRpcUrl?: string;
+  readonly horizonUrl?: string;
+  readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
+  readonly ravenToken?: string;
+  readonly ravenEndpoint?: string;
+  readonly fetchImpl?: typeof fetch;
 }): CatalogExecutionContext {
   return {
     store: options.store,
@@ -1303,6 +2574,13 @@ export function createDefaultCatalogContext(options: {
     httpBackend: options.httpBackend,
     transcribeAudio: options.transcribeAudio,
     onBackendCall: options.onBackendCall,
+    stellarNetwork: options.stellarNetwork,
+    sorobanRpcUrl: options.sorobanRpcUrl,
+    horizonUrl: options.horizonUrl,
+    ravenProvider: options.ravenProvider,
+    ravenToken: options.ravenToken,
+    ravenEndpoint: options.ravenEndpoint,
+    fetchImpl: options.fetchImpl,
   };
 }
 

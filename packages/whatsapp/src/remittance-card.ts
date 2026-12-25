@@ -1,8 +1,14 @@
+import {
+  formatTemplate,
+  getMessages,
+  isolateLtr,
+  resolveLanguageCode,
+} from '@stellar-whatsapp/i18n';
 import { type CustomerFiatCurrency, formatFiatMinorUnits } from './money';
 import type { ChannelCard } from './types';
 
 export interface CustomerRemittancePreview {
-  readonly locale?: 'es' | 'en';
+  readonly locale?: string;
   readonly recipientName: string;
   readonly destinationCountry: string;
   readonly bankName?: string;
@@ -17,7 +23,7 @@ export interface CustomerRemittancePreview {
 }
 
 export interface CustomerSettlementReceipt {
-  readonly locale?: 'es' | 'en';
+  readonly locale?: string;
   readonly recipientName: string;
   readonly bankName: string;
   readonly receiveAmountMinor: bigint | number;
@@ -39,22 +45,20 @@ export function assertFiatCustomerCopy(text: string): void {
 }
 
 export function buildRemittanceQuoteCard(preview: CustomerRemittancePreview): ChannelCard {
-  const isEs = (preview.locale ?? 'es') === 'es';
-  const intlLocale = isEs ? 'es-EC' : 'en-US';
-  const sendFormatted = formatFiatMinorUnits(
-    preview.sendAmountMinor,
-    preview.sendCurrency,
-    intlLocale
+  const rawLocale = preview.locale ?? 'es';
+  const lang = resolveLanguageCode(rawLocale, 'es');
+  const copy = getMessages(rawLocale, 'es').whatsapp.remittance;
+  const sendFormatted = isolateLtr(
+    formatFiatMinorUnits(preview.sendAmountMinor, preview.sendCurrency, rawLocale),
+    rawLocale
   );
-  const feeFormatted = formatFiatMinorUnits(
-    preview.feeAmountMinor,
-    preview.feeCurrency,
-    intlLocale
+  const feeFormatted = isolateLtr(
+    formatFiatMinorUnits(preview.feeAmountMinor, preview.feeCurrency, rawLocale),
+    rawLocale
   );
-  const receiveFormatted = formatFiatMinorUnits(
-    preview.receiveAmountMinor,
-    preview.receiveCurrency,
-    intlLocale
+  const receiveFormatted = isolateLtr(
+    formatFiatMinorUnits(preview.receiveAmountMinor, preview.receiveCurrency, rawLocale),
+    rawLocale
   );
   const expires = preview.expiresInMinutes ?? 5;
 
@@ -62,29 +66,34 @@ export function buildRemittanceQuoteCard(preview: CustomerRemittancePreview): Ch
     ? `${preview.bankName} (${preview.destinationCountry})`
     : preview.destinationCountry;
 
-  const body = isEs
-    ? `Encontré la mejor ruta para enviarle dinero directo a ${preview.recipientName} en ${destinationLabel}. Confirma con tu huella o Face ID dentro de ${expires} min.`
-    : `Ready to send money directly to ${preview.recipientName} in ${destinationLabel}. Confirm securely with your passkey within ${expires} min.`;
+  const body = formatTemplate(copy.reviewBody, {
+    recipientName: preview.recipientName,
+    destination: destinationLabel,
+    expires,
+  });
 
   assertFiatCustomerCopy(body);
 
   return {
-    title: isEs ? 'Pasillo · Revisar envío' : 'Pasillo · Review transfer',
+    title: copy.reviewTitle,
     body,
+    locale: lang,
     severity: 'warning',
     fields: [
-      { label: isEs ? 'Envías' : 'You send', value: sendFormatted },
-      { label: isEs ? 'Comisión estimada' : 'Estimated fee', value: feeFormatted },
+      { label: copy.fieldYouSend, value: sendFormatted },
+      { label: copy.fieldEstimatedFee, value: feeFormatted },
       {
-        label: isEs ? `${preview.recipientName} recibe` : `${preview.recipientName} receives`,
+        label: formatTemplate(copy.fieldRecipientReceives, {
+          recipientName: preview.recipientName,
+        }),
         value: receiveFormatted,
       },
-      { label: isEs ? 'Destino' : 'Destination', value: destinationLabel },
+      { label: copy.fieldDestination, value: destinationLabel },
     ],
     actions: [
       {
         kind: 'url',
-        label: isEs ? 'Revisar y confirmar' : 'Review & confirm',
+        label: copy.reviewAction,
         url: preview.approvalUrl,
       },
     ],
@@ -92,38 +101,39 @@ export function buildRemittanceQuoteCard(preview: CustomerRemittancePreview): Ch
 }
 
 export function buildSettlementReceiptCard(receipt: CustomerSettlementReceipt): ChannelCard {
-  const isEs = (receipt.locale ?? 'es') === 'es';
-  const intlLocale = isEs ? 'es-EC' : 'en-US';
-  const amountFormatted = formatFiatMinorUnits(
-    receipt.receiveAmountMinor,
-    receipt.receiveCurrency,
-    intlLocale
+  const rawLocale = receipt.locale ?? 'es';
+  const lang = resolveLanguageCode(rawLocale, 'es');
+  const copy = getMessages(rawLocale, 'es').whatsapp.remittance;
+  const amountFormatted = isolateLtr(
+    formatFiatMinorUnits(receipt.receiveAmountMinor, receipt.receiveCurrency, rawLocale),
+    rawLocale
   );
 
-  const body =
-    receipt.stage === 'deposited'
-      ? isEs
-        ? `Tu envío de ${amountFormatted} ya fue acreditado en ${receipt.bankName} para ${receipt.recipientName}.`
-        : `Your transfer of ${amountFormatted} has been deposited to ${receipt.bankName} for ${receipt.recipientName}.`
-      : isEs
-        ? `Tu envío de ${amountFormatted} fue confirmado. Estamos acreditando el depósito bancario en ${receipt.bankName} para ${receipt.recipientName}.`
-        : `Your transfer of ${amountFormatted} is confirmed. We are processing the bank deposit to ${receipt.bankName} for ${receipt.recipientName}.`;
+  const body = formatTemplate(
+    receipt.stage === 'deposited' ? copy.receiptBodyDeposited : copy.receiptBodyProcessing,
+    {
+      amount: amountFormatted,
+      bankName: receipt.bankName,
+      recipientName: receipt.recipientName,
+    }
+  );
 
   assertFiatCustomerCopy(body);
 
   return {
-    title: isEs ? 'Liquidación confirmada' : 'Transfer confirmed',
+    title: copy.receiptTitle,
     body,
+    locale: lang,
     severity: 'success',
     fields: [
-      { label: isEs ? 'Monto recibido' : 'Amount received', value: amountFormatted },
-      { label: isEs ? 'Banco' : 'Bank', value: receipt.bankName },
-      { label: isEs ? 'Referencia' : 'Reference', value: receipt.referenceCode },
+      { label: copy.fieldAmountReceived, value: amountFormatted },
+      { label: copy.fieldBank, value: receipt.bankName },
+      { label: copy.fieldReference, value: receipt.referenceCode },
     ],
     actions: [
       {
         kind: 'url',
-        label: isEs ? 'Ver comprobante' : 'View receipt',
+        label: copy.viewReceiptAction,
         url: receipt.receiptUrl,
       },
     ],

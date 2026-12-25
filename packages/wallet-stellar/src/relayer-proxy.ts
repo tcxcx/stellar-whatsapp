@@ -16,6 +16,7 @@ import {
   ALLOWED_TOKEN_CONTRACT_IDS,
   assertApprovedAccountWasmHash,
   assertSafeSessionRuleRemoval,
+  findPinnedStellarYieldVault,
   getStellarNetworkContracts,
   MAX_RESOURCE_FEE_STROOPS,
   STELLAR_PINNED_CONTRACTS,
@@ -236,6 +237,11 @@ export function validateRelayerHostFunction(
       return { kind: 'invoke_contract', contractAddress, functionName };
     }
 
+    const pinnedVault = findPinnedStellarYieldVault(input.network, contractAddress);
+    if (pinnedVault && (pinnedVault.allowedMethods as readonly string[]).includes(functionName)) {
+      return { kind: 'invoke_contract', contractAddress, functionName };
+    }
+
     if (input.allowCctpContracts === true) {
       if (contractAddress === net.usdcSac && functionName === 'approve') {
         if (invoke.args.length !== 4) {
@@ -376,7 +382,6 @@ type ChannelsPluginResponse<T> =
   | { readonly success: true; readonly data: T }
   | { readonly success: false; readonly error?: string; readonly data?: unknown };
 
-// Worker-safe Channels HTTP transport avoids importing the plugin root barrel (@actions/exec, axios).
 async function postChannelsRequest(
   config: {
     readonly baseUrl: string;

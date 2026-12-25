@@ -2,6 +2,7 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   transpilePackages: [
+    '@stellar-whatsapp/i18n',
     '@stellar-whatsapp/ui',
     '@stellar-whatsapp/db',
     '@stellar-whatsapp/harness',

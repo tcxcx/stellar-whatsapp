@@ -20,8 +20,11 @@
   "dependencies": {
     "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/harness": "workspace:*",
+    "@stellar-whatsapp/i18n": "workspace:*",
     "@stellar-whatsapp/intelligence": "workspace:*",
     "@stellar-whatsapp/ramp-core": "workspace:*",
+    "@stellar-whatsapp/stellar-raven": "workspace:*",
+    "@stellar-whatsapp/wallet-stellar": "workspace:*",
     "hono": "^5.0.0",
     "zod": "^4.0.0"
   },

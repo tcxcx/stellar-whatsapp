@@ -1,6 +1,11 @@
 import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { describe, expect, test } from 'bun:test';
+import { rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
+  type AnchorSessionRecord,
+  type ClaimablePaymentLinkRecord,
   createD1HarnessStore,
   createMemoryHarnessStore,
   type CustomerComplianceRecord,
@@ -8,11 +13,14 @@ import {
   type D1DatabaseLike,
   ensureD1Schema,
   type FxConversionStoreRecord,
+  type FxRateAlertRecord,
   type HarnessStore,
   hashSecretToken,
   type InboundDepositRecord,
   type WalletApprovalSessionKind,
   type WalletApprovalSessionRecord,
+  type WalletGuardianRecord,
+  type YieldPositionRecord,
 } from './index';
 import { createSqliteHarnessStore } from './sqlite-store';
 
@@ -38,7 +46,7 @@ function isRunnableStatement(value: unknown): value is { all(): Promise<unknown>
   );
 }
 
-function createSqliteBackedD1Shim(): { d1: D1DatabaseLike; close(): void } {
+function createSqliteBackedD1Shim(): { d1: D1DatabaseLike; sqlite: Database; close(): void } {
   const sqlite = new Database(':memory:');
 
   const makeStatement = (query: string, params: unknown[] = []) => ({
@@ -87,6 +95,7 @@ function createSqliteBackedD1Shim(): { d1: D1DatabaseLike; close(): void } {
 
   return {
     d1,
+    sqlite,
     close() {
       sqlite.close();
     },
@@ -1033,6 +1042,538 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
         store.close?.();
       }
     });
+
+    test(`${label}: persists wallet locale, onchain policy, and approval session locale with backwards-compatible defaults`, async () => {
+      const store = await create();
+      try {
+        expect(await store.updateCustomerWalletLocale('cust_missing', 'es-EC')).toBeNull();
+        expect(
+          await store.updateCustomerWalletOnchainPolicy('cust_missing', { dailyCapCents: 10000 })
+        ).toBeNull();
+
+        const created = await store.upsertCustomerWallet({
+          customerId: 'cust_locale',
+          workspaceId: 'ws_demo_stellar',
+          whatsappUserId: '15552223333',
+          displayName: 'Sofia',
+          stellarNetwork: 'stellar-testnet',
+          stellarAddress: 'CD77Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
+          stellarDeployed: true,
+          arcNetwork: 'arc-testnet',
+          arcAddress: '0x7777777777777777777777777777777777777777',
+          arcDeployed: true,
+          passkeyCredentialId: 'cred_sofia',
+          passkeyPublicKeySpki: 'spki_sofia',
+          passkeyRpId: 'approve.pasillo.example',
+          passkeyCounter: 1,
+          holdings: [],
+        });
+        expect(created.locale).toBeNull();
+        expect(created.onchainPolicy).toEqual({});
+
+        const withLocale = await store.updateCustomerWalletLocale('cust_locale', '  es-EC  ');
+        expect(withLocale?.locale).toBe('es-EC');
+
+        const withPolicy = await store.updateCustomerWalletOnchainPolicy('cust_locale', {
+          dailyLimitCents: 50000,
+          allowedAssets: ['USDC', 'EURC'],
+        });
+        expect(withPolicy?.onchainPolicy).toEqual({
+          dailyLimitCents: 50000,
+          allowedAssets: ['USDC', 'EURC'],
+        });
+
+        const legacyUpsert = await store.upsertCustomerWallet({
+          customerId: 'cust_locale',
+          workspaceId: 'ws_demo_stellar',
+          whatsappUserId: '15552223333',
+          displayName: 'Sofia R.',
+          stellarNetwork: 'stellar-testnet',
+          stellarAddress: 'CD77Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
+          stellarDeployed: true,
+          arcNetwork: 'arc-testnet',
+          arcAddress: '0x7777777777777777777777777777777777777777',
+          arcDeployed: true,
+          passkeyCredentialId: 'cred_sofia',
+          passkeyPublicKeySpki: 'spki_sofia',
+          passkeyRpId: 'approve.pasillo.example',
+          passkeyCounter: 2,
+          holdings: [],
+        });
+        expect(legacyUpsert.locale).toBe('es-EC');
+        expect(legacyUpsert.onchainPolicy).toEqual({
+          dailyLimitCents: 50000,
+          allowedAssets: ['USDC', 'EURC'],
+        });
+
+        const explicitUpdate = await store.upsertCustomerWallet({
+          customerId: 'cust_locale',
+          workspaceId: 'ws_demo_stellar',
+          whatsappUserId: '15552223333',
+          displayName: 'Sofia R.',
+          stellarNetwork: 'stellar-testnet',
+          stellarAddress: 'CD77Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ',
+          stellarDeployed: true,
+          arcNetwork: 'arc-testnet',
+          arcAddress: '0x7777777777777777777777777777777777777777',
+          arcDeployed: true,
+          passkeyCredentialId: 'cred_sofia',
+          passkeyPublicKeySpki: 'spki_sofia',
+          passkeyRpId: 'approve.pasillo.example',
+          passkeyCounter: 3,
+          holdings: [],
+          locale: 'pt-BR',
+          onchainPolicy: { dailyLimitCents: 25000 },
+        });
+        expect(explicitUpdate.locale).toBe('pt-BR');
+        expect(explicitUpdate.onchainPolicy).toEqual({ dailyLimitCents: 25000 });
+
+        const allNewKinds: WalletApprovalSessionKind[] = [
+          'claimable_link',
+          'policy_update',
+          'guardian_update',
+          'yield_deposit',
+          'yield_withdraw',
+          'anchor_cashout',
+        ];
+        const tokenHash = await hashSecretToken('session_locale_secret', 'wallet_approval');
+        for (const kind of allNewKinds) {
+          const saved = await store.saveWalletApprovalSession({
+            intentId: `wint_${kind}`,
+            approvalId: null,
+            workspaceId: 'ws_demo_stellar',
+            customerId: 'cust_locale',
+            sessionKind: kind,
+            tokenHash,
+            channelThreadId: null,
+            recipientDisplayName: 'Sofia',
+            bankDisplayName: 'Pasillo',
+            destinationCity: 'Quito',
+            prepared: { action: kind },
+            simulation: { ok: true },
+            steps: [],
+            executionResult: null,
+            locale: 'fr-FR',
+            expiresAt: '2026-12-26T00:00:00.000Z',
+            consumedAt: null,
+          });
+          expect(saved.sessionKind).toBe(kind);
+          expect(saved.locale).toBe('fr-FR');
+        }
+
+        const resavedWithoutLocale = await store.saveWalletApprovalSession({
+          intentId: 'wint_claimable_link',
+          approvalId: 'apr_link_1',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_locale',
+          sessionKind: 'claimable_link',
+          tokenHash,
+          channelThreadId: null,
+          recipientDisplayName: 'Sofia',
+          bankDisplayName: 'Pasillo',
+          destinationCity: 'Quito',
+          prepared: { action: 'claimable_link' },
+          simulation: { ok: true },
+          steps: [],
+          executionResult: null,
+          expiresAt: '2026-12-26T00:00:00.000Z',
+          consumedAt: null,
+        });
+        expect(resavedWithoutLocale.locale).toBe('fr-FR');
+        expect(resavedWithoutLocale.approvalId).toBe('apr_link_1');
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: manages claimable payment links with code-hash uniqueness, listing, and status updates`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getClaimablePaymentLink('cpl_missing')).toBeNull();
+        expect(await store.getClaimablePaymentLinkByCodeHash('hash_missing')).toBeNull();
+        expect(await store.listClaimablePaymentLinks('cust_ana')).toEqual([]);
+        expect(
+          await store.updateClaimablePaymentLinkStatus('cpl_missing', { status: 'claimed' })
+        ).toBeNull();
+
+        const link1: ClaimablePaymentLinkRecord = await store.saveClaimablePaymentLink({
+          id: 'cpl_1',
+          workspaceId: 'ws_demo_stellar',
+          senderCustomerId: 'cust_ana',
+          claimCodeHash: 'sha256_code_1',
+          recipientHint: '+593999111222',
+          assetCode: ' usdc ',
+          amountCents: 2500,
+          currency: ' usd ',
+          expiresAt: '2026-12-30T00:00:00.000Z',
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(link1).toEqual({
+          id: 'cpl_1',
+          workspaceId: 'ws_demo_stellar',
+          senderCustomerId: 'cust_ana',
+          kind: 'claimable_link',
+          claimCodeHash: 'sha256_code_1',
+          recipientHint: '+593999111222',
+          assetCode: 'USDC',
+          amountCents: 2500,
+          currency: 'USD',
+          escrowMode: 'soroban_escrow',
+          onchainEscrowId: null,
+          status: 'staged',
+          txHash: null,
+          claimTxHash: null,
+          claimedByCustomerId: null,
+          expiresAt: '2026-12-30T00:00:00.000Z',
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(await store.getClaimablePaymentLink('cpl_1')).toEqual(link1);
+        expect(await store.getClaimablePaymentLinkByCodeHash('sha256_code_1')).toEqual(link1);
+
+        await expect(
+          store.saveClaimablePaymentLink({
+            id: 'cpl_dup',
+            workspaceId: 'ws_demo_stellar',
+            senderCustomerId: 'cust_ana',
+            claimCodeHash: 'sha256_code_1',
+            amountCents: 1000,
+            expiresAt: '2026-12-30T00:00:00.000Z',
+          })
+        ).rejects.toThrow();
+
+        const link2 = await store.saveClaimablePaymentLink({
+          id: 'cpl_2',
+          workspaceId: 'ws_demo_stellar',
+          senderCustomerId: 'cust_ana',
+          claimCodeHash: 'sha256_code_2',
+          amountCents: 5000,
+          escrowMode: 'claimable_balance',
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          createdAt: '2026-12-25T11:00:00.000Z',
+          updatedAt: '2026-12-25T11:00:00.000Z',
+        });
+
+        const claimed = await store.updateClaimablePaymentLinkStatus('cpl_1', {
+          status: 'claimed',
+          onchainEscrowId: 'escrow_001',
+          txHash: 'stellar_fund_tx',
+          claimTxHash: 'stellar_claim_tx',
+          claimedByCustomerId: 'cust_bravo',
+          updatedAt: '2026-12-25T12:00:00.000Z',
+        });
+        expect(claimed?.status).toBe('claimed');
+        expect(claimed?.onchainEscrowId).toBe('escrow_001');
+        expect(claimed?.txHash).toBe('stellar_fund_tx');
+        expect(claimed?.claimTxHash).toBe('stellar_claim_tx');
+        expect(claimed?.claimedByCustomerId).toBe('cust_bravo');
+        expect(claimed?.createdAt).toBe('2026-12-25T10:00:00.000Z');
+
+        const listed = await store.listClaimablePaymentLinks('cust_ana');
+        expect(listed.map((item) => item.id)).toEqual([link2.id, link1.id]);
+        expect(await store.listClaimablePaymentLinks('cust_ana', 1)).toHaveLength(1);
+        expect(await store.listClaimablePaymentLinks('cust_ana', 0)).toEqual([]);
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: manages wallet guardians with upsert, per-customer listing, and recovery patches`, async () => {
+      const store = await create();
+      try {
+        expect(await store.listWalletGuardians('cust_ana')).toEqual([]);
+        expect(
+          await store.updateWalletGuardianStatus('grd_missing', { status: 'active' })
+        ).toBeNull();
+
+        const g1: WalletGuardianRecord = await store.upsertWalletGuardian({
+          id: 'grd_1',
+          customerId: 'cust_ana',
+          guardianLabel: 'Mom',
+          guardianWaId: '15551110001',
+          signerKey: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+          createdAt: '2026-12-25T09:00:00.000Z',
+          updatedAt: '2026-12-25T09:00:00.000Z',
+        });
+        expect(g1).toEqual({
+          id: 'grd_1',
+          customerId: 'cust_ana',
+          guardianLabel: 'Mom',
+          guardianWaId: '15551110001',
+          signerKey: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+          policyType: 'threshold',
+          contextRuleId: null,
+          weight: 1,
+          status: 'pending',
+          recoveryStatus: null,
+          recoveryUnlockAt: null,
+          recoveryNewPasskeySpki: null,
+          createdAt: '2026-12-25T09:00:00.000Z',
+          updatedAt: '2026-12-25T09:00:00.000Z',
+        });
+
+        await store.upsertWalletGuardian({
+          id: 'grd_2',
+          customerId: 'cust_ana',
+          guardianLabel: 'Brother',
+          signerKey: 'GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB4',
+          weight: 2,
+          status: 'active',
+          contextRuleId: 4,
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        await store.upsertWalletGuardian({
+          id: 'grd_other',
+          customerId: 'cust_bravo',
+          guardianLabel: 'Partner',
+          signerKey: 'GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCK',
+          createdAt: '2026-12-25T08:00:00.000Z',
+          updatedAt: '2026-12-25T08:00:00.000Z',
+        });
+
+        const updated = await store.updateWalletGuardianStatus('grd_1', {
+          status: 'active',
+          contextRuleId: 3,
+          recoveryStatus: 'timelocked',
+          recoveryUnlockAt: '2026-12-27T09:00:00.000Z',
+          recoveryNewPasskeySpki: 'spki_recovery_new',
+          updatedAt: '2026-12-25T11:00:00.000Z',
+        });
+        expect(updated?.status).toBe('active');
+        expect(updated?.contextRuleId).toBe(3);
+        expect(updated?.recoveryStatus).toBe('timelocked');
+        expect(updated?.recoveryUnlockAt).toBe('2026-12-27T09:00:00.000Z');
+        expect(updated?.recoveryNewPasskeySpki).toBe('spki_recovery_new');
+
+        const anaGuardians = await store.listWalletGuardians('cust_ana');
+        expect(anaGuardians.map((g) => g.id)).toEqual(['grd_1', 'grd_2']);
+        expect((await store.listWalletGuardians('cust_bravo')).map((g) => g.id)).toEqual([
+          'grd_other',
+        ]);
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: persists SEP-24 anchor sessions with lookup, ordered listing, and status updates`, async () => {
+      const store = await create();
+      try {
+        expect(await store.getAnchorSession('anc_missing')).toBeNull();
+        expect(await store.listAnchorSessions('cust_ana')).toEqual([]);
+        expect(
+          await store.updateAnchorSessionStatus('anc_missing', { status: 'completed' })
+        ).toBeNull();
+
+        const s1: AnchorSessionRecord = await store.saveAnchorSession({
+          id: 'anc_1',
+          customerId: 'cust_ana',
+          workspaceId: 'ws_demo_stellar',
+          anchorDomain: 'testanchor.stellar.org',
+          kind: 'withdraw',
+          assetCode: ' usdc ',
+          amountCents: 15000,
+          interactiveUrl: 'https://testanchor.stellar.org/sep24/interactive?id=1',
+          expiresAt: '2026-12-26T00:00:00.000Z',
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(s1.assetCode).toBe('USDC');
+        expect(s1.status).toBe('initiated');
+        expect(await store.getAnchorSession('anc_1')).toEqual(s1);
+
+        await store.saveAnchorSession({
+          id: 'anc_2',
+          customerId: 'cust_ana',
+          workspaceId: 'ws_demo_stellar',
+          anchorDomain: 'testanchor.stellar.org',
+          kind: 'deposit',
+          expiresAt: '2026-12-26T01:00:00.000Z',
+          createdAt: '2026-12-25T11:00:00.000Z',
+          updatedAt: '2026-12-25T11:00:00.000Z',
+        });
+
+        const updated = await store.updateAnchorSessionStatus('anc_1', {
+          status: 'pending_user_transfer_start',
+          externalTxId: 'anchor_ext_99',
+          memo: 'MEMO12345',
+          stellarTxHash: 'stellar_cashout_tx_1',
+          updatedAt: '2026-12-25T12:00:00.000Z',
+        });
+        expect(updated?.status).toBe('pending_user_transfer_start');
+        expect(updated?.externalTxId).toBe('anchor_ext_99');
+        expect(updated?.memo).toBe('MEMO12345');
+        expect(updated?.stellarTxHash).toBe('stellar_cashout_tx_1');
+
+        const listed = await store.listAnchorSessions('cust_ana');
+        expect(listed.map((s) => s.id)).toEqual(['anc_2', 'anc_1']);
+        expect(await store.listAnchorSessions('cust_ana', 1)).toHaveLength(1);
+        expect(await store.listAnchorSessions('cust_ana', 0)).toEqual([]);
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: upserts yield positions idempotently by (customerId, vaultAddress) and lists newest updates first`, async () => {
+      const store = await create();
+      try {
+        expect(await store.listYieldPositions('cust_ana')).toEqual([]);
+
+        const pos1: YieldPositionRecord = await store.upsertYieldPosition({
+          id: 'yld_1',
+          customerId: 'cust_ana',
+          protocol: 'defindex',
+          vaultAddress: 'CVAULT_USDC_1',
+          assetCode: ' usdc ',
+          principalUnits: '100000000',
+          sharesUnits: '99500000',
+          usdEquivalentCents: 10000,
+          apyBps: 485,
+          lastTxHash: 'tx_dep_1',
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(pos1.id).toBe('yld_1');
+        expect(pos1.assetCode).toBe('USDC');
+
+        const pos1Updated = await store.upsertYieldPosition({
+          customerId: 'cust_ana',
+          protocol: 'defindex',
+          vaultAddress: 'CVAULT_USDC_1',
+          principalUnits: '250000000',
+          sharesUnits: '248000000',
+          usdEquivalentCents: 25120,
+          apyBps: 510,
+          lastTxHash: 'tx_dep_2',
+          updatedAt: '2026-12-25T12:00:00.000Z',
+        });
+        expect(pos1Updated.id).toBe('yld_1');
+        expect(pos1Updated.createdAt).toBe('2026-12-25T10:00:00.000Z');
+        expect(pos1Updated.principalUnits).toBe('250000000');
+        expect(pos1Updated.usdEquivalentCents).toBe(25120);
+        expect(pos1Updated.apyBps).toBe(510);
+
+        const pos2 = await store.upsertYieldPosition({
+          id: 'yld_2',
+          customerId: 'cust_ana',
+          protocol: 'blend',
+          vaultAddress: 'CVAULT_EURC_2',
+          assetCode: 'eurc',
+          principalUnits: '50000000',
+          sharesUnits: '50000000',
+          usdEquivalentCents: 5400,
+          apyBps: 390,
+          createdAt: '2026-12-25T11:00:00.000Z',
+          updatedAt: '2026-12-25T11:00:00.000Z',
+        });
+
+        await store.upsertYieldPosition({
+          id: 'yld_bravo',
+          customerId: 'cust_bravo',
+          protocol: 'defindex',
+          vaultAddress: 'CVAULT_USDC_1',
+          principalUnits: '10000000',
+          sharesUnits: '10000000',
+          usdEquivalentCents: 1000,
+          apyBps: 510,
+        });
+
+        const anaPositions = await store.listYieldPositions('cust_ana');
+        expect(anaPositions.map((p) => p.id)).toEqual([pos1Updated.id, pos2.id]);
+        expect(await store.listYieldPositions('cust_bravo')).toHaveLength(1);
+      } finally {
+        store.close?.();
+      }
+    });
+
+    test(`${label}: creates, filters, and updates FX rate alerts`, async () => {
+      const store = await create();
+      try {
+        expect(await store.listFxRateAlerts()).toEqual([]);
+        expect(await store.updateFxRateAlert('fxa_missing', { status: 'cancelled' })).toBeNull();
+
+        const a1: FxRateAlertRecord = await store.createFxRateAlert({
+          id: 'fxa_1',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          whatsappUserId: '15551234567',
+          baseCurrency: ' usd ',
+          quoteCurrency: ' mxn ',
+          direction: 'above',
+          targetRateMicros: 20_500_000,
+          createdAt: '2026-12-25T10:00:00.000Z',
+          updatedAt: '2026-12-25T10:00:00.000Z',
+        });
+        expect(a1.baseCurrency).toBe('USD');
+        expect(a1.quoteCurrency).toBe('MXN');
+        expect(a1.status).toBe('active');
+        expect(a1.targetRateMicros).toBe(20_500_000);
+
+        const a2 = await store.createFxRateAlert({
+          id: 'fxa_2',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_ana',
+          baseCurrency: 'eur',
+          quoteCurrency: 'usd',
+          direction: 'below',
+          targetRateMicros: 1_050_000,
+          status: 'paused',
+          createdAt: '2026-12-25T11:00:00.000Z',
+          updatedAt: '2026-12-25T11:00:00.000Z',
+        });
+
+        const a3 = await store.createFxRateAlert({
+          id: 'fxa_3',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_bravo',
+          baseCurrency: 'USD',
+          quoteCurrency: 'MXN',
+          direction: 'below',
+          targetRateMicros: 19_000_000,
+          createdAt: '2026-12-25T12:00:00.000Z',
+          updatedAt: '2026-12-25T12:00:00.000Z',
+        });
+
+        expect((await store.listFxRateAlerts()).map((a) => a.id)).toEqual([a3.id, a2.id, a1.id]);
+        expect((await store.listFxRateAlerts({ customerId: 'cust_ana' })).map((a) => a.id)).toEqual(
+          [a2.id, a1.id]
+        );
+        expect((await store.listFxRateAlerts({ status: 'active' })).map((a) => a.id)).toEqual([
+          a3.id,
+          a1.id,
+        ]);
+        expect(
+          (await store.listFxRateAlerts({ customerId: 'cust_ana', status: 'active' })).map(
+            (a) => a.id
+          )
+        ).toEqual([a1.id]);
+        expect(
+          (
+            await store.listFxRateAlerts({
+              status: 'active',
+              baseCurrency: 'usd',
+              quoteCurrency: 'mxn',
+            })
+          ).map((a) => a.id)
+        ).toEqual([a3.id, a1.id]);
+
+        const triggered = await store.updateFxRateAlert('fxa_1', {
+          status: 'triggered',
+          lastTriggeredAt: '2026-12-25T13:00:00.000Z',
+          cooldownUntil: '2026-12-25T19:00:00.000Z',
+          updatedAt: '2026-12-25T13:00:00.000Z',
+        });
+        expect(triggered?.status).toBe('triggered');
+        expect(triggered?.lastTriggeredAt).toBe('2026-12-25T13:00:00.000Z');
+        expect(triggered?.cooldownUntil).toBe('2026-12-25T19:00:00.000Z');
+        expect((await store.listFxRateAlerts({ status: 'triggered' })).map((a) => a.id)).toEqual([
+          'fxa_1',
+        ]);
+      } finally {
+        store.close?.();
+      }
+    });
   }
 
   test('0003_didit_compliance.sql migration applies cleanly to SQLite', async () => {
@@ -1173,6 +1714,259 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
       );
     } finally {
       sqlite.close();
+    }
+  });
+
+  test('0005_stellar_native_features.sql applies cleanly on top of 0001-0004 migrations', async () => {
+    const migrations = [
+      '0001_initial.sql',
+      '0002_pasillo_durable_state.sql',
+      '0003_didit_compliance.sql',
+      '0004_inbound_deposits.sql',
+      '0005_stellar_native_features.sql',
+    ];
+    const sqlite = new Database(':memory:');
+    try {
+      for (const file of migrations) {
+        const sqlText = await Bun.file(new URL(`../migrations/${file}`, import.meta.url)).text();
+        sqlite.exec(sqlText);
+      }
+
+      const walletCols = (
+        sqlite.query('PRAGMA table_info(customer_wallets)').all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(walletCols).toContain('locale');
+      expect(walletCols).toContain('onchain_policy_json');
+
+      const sessionCols = (
+        sqlite.query('PRAGMA table_info(wallet_approval_sessions)').all() as Array<{ name: string }>
+      ).map((c) => c.name);
+      expect(sessionCols).toContain('locale');
+
+      const expectedTables: Record<string, string[]> = {
+        claimable_payment_links: [
+          'id',
+          'workspace_id',
+          'sender_customer_id',
+          'kind',
+          'claim_code_hash',
+          'recipient_hint',
+          'asset_code',
+          'amount_cents',
+          'currency',
+          'escrow_mode',
+          'onchain_escrow_id',
+          'status',
+          'tx_hash',
+          'claim_tx_hash',
+          'claimed_by_customer_id',
+          'expires_at',
+          'created_at',
+          'updated_at',
+        ],
+        wallet_guardians: [
+          'id',
+          'customer_id',
+          'guardian_label',
+          'guardian_wa_id',
+          'signer_key',
+          'policy_type',
+          'context_rule_id',
+          'weight',
+          'status',
+          'recovery_status',
+          'recovery_unlock_at',
+          'recovery_new_passkey_spki',
+          'created_at',
+          'updated_at',
+        ],
+        anchor_sessions: [
+          'id',
+          'customer_id',
+          'workspace_id',
+          'anchor_domain',
+          'kind',
+          'external_tx_id',
+          'interactive_url',
+          'asset_code',
+          'amount_cents',
+          'status',
+          'memo',
+          'stellar_tx_hash',
+          'expires_at',
+          'created_at',
+          'updated_at',
+        ],
+        yield_positions: [
+          'id',
+          'customer_id',
+          'protocol',
+          'vault_address',
+          'asset_code',
+          'principal_units',
+          'shares_units',
+          'usd_equivalent_cents',
+          'apy_bps',
+          'last_tx_hash',
+          'created_at',
+          'updated_at',
+        ],
+        fx_rate_alerts: [
+          'id',
+          'workspace_id',
+          'customer_id',
+          'whatsapp_user_id',
+          'base_currency',
+          'quote_currency',
+          'direction',
+          'target_rate_micros',
+          'status',
+          'cooldown_until',
+          'last_triggered_at',
+          'created_at',
+          'updated_at',
+        ],
+      };
+
+      for (const [tableName, expectedCols] of Object.entries(expectedTables)) {
+        const cols = (
+          sqlite.query(`PRAGMA table_info(${tableName})`).all() as Array<{ name: string }>
+        ).map((c) => c.name);
+        expect(cols).toEqual(expectedCols);
+      }
+
+      const claimIndexes = sqlite
+        .query('PRAGMA index_list(claimable_payment_links)')
+        .all() as Array<{ name: string; unique: number }>;
+      expect(
+        claimIndexes.find((i) => i.name === 'idx_claimable_payment_links_code_hash')?.unique
+      ).toBe(1);
+      expect(
+        claimIndexes.find((i) => i.name === 'idx_claimable_payment_links_sender_created')?.unique
+      ).toBe(0);
+
+      const yieldIndexes = sqlite.query('PRAGMA index_list(yield_positions)').all() as Array<{
+        name: string;
+        unique: number;
+      }>;
+      expect(
+        yieldIndexes.find((i) => i.name === 'idx_yield_positions_customer_vault')?.unique
+      ).toBe(1);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  test('sqlite and d1 stores idempotently upgrade pre-0005 databases lacking new columns and tables', async () => {
+    const preMigrations = [
+      '0001_initial.sql',
+      '0002_pasillo_durable_state.sql',
+      '0003_didit_compliance.sql',
+      '0004_inbound_deposits.sql',
+    ];
+    const preMigrationSqls = await Promise.all(
+      preMigrations.map((file) =>
+        Bun.file(new URL(`../migrations/${file}`, import.meta.url)).text()
+      )
+    );
+
+    const seedLegacyRows = (sqlite: Database) => {
+      for (const sqlText of preMigrationSqls) {
+        sqlite.exec(sqlText);
+      }
+      sqlite.exec(`
+        INSERT INTO customer_wallets (
+          customer_id, workspace_id, whatsapp_user_id, display_name,
+          stellar_network, stellar_address, stellar_deployed,
+          arc_network, arc_address, arc_deployed,
+          passkey_credential_id, passkey_public_key_spki, passkey_rp_id,
+          passkey_counter, holdings_json, created_at, updated_at
+        ) VALUES (
+          'cust_legacy', 'ws_demo_stellar', '15550009999', 'Legacy User',
+          'stellar-testnet', 'CLEGACY111', 1,
+          'arc-testnet', '0x9999999999999999999999999999999999999999', 1,
+          'cred_legacy', 'spki_legacy', 'approve.pasillo.example',
+          3, '[]', '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z'
+        );
+        INSERT INTO wallet_approval_sessions (
+          intent_id, approval_id, workspace_id, customer_id, session_kind,
+          token_hash, channel_thread_id, recipient_display_name, bank_display_name,
+          destination_city, prepared_json, simulation_json, steps_json,
+          execution_result_json, expires_at, consumed_at, created_at
+        ) VALUES (
+          'wint_legacy', NULL, 'ws_demo_stellar', 'cust_legacy', 'transfer',
+          'hash_legacy', NULL, 'Recipient', 'Bank',
+          'Quito', '{}', '{}', '[]',
+          NULL, '2026-12-30T00:00:00.000Z', NULL, '2026-12-20T00:00:00.000Z'
+        );
+      `);
+    };
+
+    const tmpDbPath = join(tmpdir(), `stellar-db-upgrade-${crypto.randomUUID()}.sqlite`);
+    try {
+      const legacyDb = new Database(tmpDbPath);
+      seedLegacyRows(legacyDb);
+      legacyDb.close();
+
+      const upgradedSqlite = createSqliteHarnessStore(tmpDbPath);
+      try {
+        const wallet = await upgradedSqlite.getCustomerWallet('cust_legacy');
+        expect(wallet?.locale).toBeNull();
+        expect(wallet?.onchainPolicy).toEqual({});
+        const session = await upgradedSqlite.getWalletApprovalSession('wint_legacy');
+        expect(session?.locale).toBeNull();
+
+        await upgradedSqlite.updateCustomerWalletLocale('cust_legacy', 'es-EC');
+        await upgradedSqlite.updateCustomerWalletOnchainPolicy('cust_legacy', { maxCents: 75000 });
+        await upgradedSqlite.createFxRateAlert({
+          id: 'fxa_legacy_upgrade',
+          workspaceId: 'ws_demo_stellar',
+          customerId: 'cust_legacy',
+          baseCurrency: 'USD',
+          quoteCurrency: 'EUR',
+          direction: 'below',
+          targetRateMicros: 920_000,
+        });
+      } finally {
+        upgradedSqlite.close();
+      }
+
+      const reopenedSqlite = createSqliteHarnessStore(tmpDbPath);
+      try {
+        const wallet = await reopenedSqlite.getCustomerWallet('cust_legacy');
+        expect(wallet?.locale).toBe('es-EC');
+        expect(wallet?.onchainPolicy).toEqual({ maxCents: 75000 });
+        expect(await reopenedSqlite.listFxRateAlerts({ customerId: 'cust_legacy' })).toHaveLength(
+          1
+        );
+      } finally {
+        reopenedSqlite.close();
+      }
+    } finally {
+      rmSync(tmpDbPath, { force: true });
+      rmSync(`${tmpDbPath}-wal`, { force: true });
+      rmSync(`${tmpDbPath}-shm`, { force: true });
+    }
+
+    const { d1, sqlite, close } = createSqliteBackedD1Shim();
+    try {
+      seedLegacyRows(sqlite);
+      await ensureD1Schema(d1);
+      await ensureD1Schema(d1);
+
+      const d1Store = createD1HarnessStore(d1);
+      const wallet = await d1Store.getCustomerWallet('cust_legacy');
+      expect(wallet?.locale).toBeNull();
+      expect(wallet?.onchainPolicy).toEqual({});
+      const session = await d1Store.getWalletApprovalSession('wint_legacy');
+      expect(session?.locale).toBeNull();
+
+      const updated = await d1Store.updateCustomerWalletLocale('cust_legacy', 'ja-JP');
+      expect(updated?.locale).toBe('ja-JP');
+      await ensureD1Schema(d1);
+      expect((await d1Store.getCustomerWallet('cust_legacy'))?.locale).toBe('ja-JP');
+    } finally {
+      close();
     }
   });
 });

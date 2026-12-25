@@ -1,10 +1,14 @@
 import {
+  formatLocaleMoney,
+  formatTemplate,
+  getMessages,
   LOCALE_CATALOG,
   normalizeSupportedLanguage,
   normalizeSupportedLocale,
+  resolveLanguageCode,
   SUPPORTED_LANGUAGE_CODES,
   type SupportedLanguageCode,
-} from './locale-catalog';
+} from '@stellar-whatsapp/i18n';
 import {
   buildRustViewerPrincipal,
   type RustContextPacket,
@@ -50,6 +54,8 @@ export interface WalletContactAlias {
   readonly destinationCity?: string;
   readonly stellarAddress?: string;
   readonly arcAddress?: string;
+  readonly federationHandle?: string;
+  readonly sorobanDomain?: string;
   readonly notes?: string;
   readonly memoryId: string;
   readonly updatedAt: string;
@@ -117,7 +123,17 @@ export interface SaveWalletContactInput {
   readonly destinationCity?: string;
   readonly stellarAddress?: string;
   readonly arcAddress?: string;
+  readonly federationHandle?: string;
+  readonly sorobanDomain?: string;
   readonly notes?: string;
+}
+
+export interface PortfolioBalanceSummary {
+  readonly totalDisplayUsdCents: number;
+  readonly balances: ReadonlyArray<{
+    readonly currency: string;
+    readonly formattedAmount: string;
+  }>;
 }
 
 export interface WalletPreferenceMutationResult {
@@ -375,6 +391,12 @@ export function synthesizePersonalWalletProfile(
             ...(typeof raw['arcAddress'] === 'string' && raw['arcAddress'].trim()
               ? { arcAddress: raw['arcAddress'].trim() }
               : {}),
+            ...(typeof raw['federationHandle'] === 'string' && raw['federationHandle'].trim()
+              ? { federationHandle: raw['federationHandle'].trim() }
+              : {}),
+            ...(typeof raw['sorobanDomain'] === 'string' && raw['sorobanDomain'].trim()
+              ? { sorobanDomain: raw['sorobanDomain'].trim() }
+              : {}),
             ...(typeof raw['notes'] === 'string' && raw['notes'].trim()
               ? { notes: raw['notes'].trim() }
               : {}),
@@ -623,6 +645,8 @@ export async function saveWalletContactAlias(
   const destinationCity = input.destinationCity?.trim() || existing?.destinationCity;
   const stellarAddress = input.stellarAddress?.trim() || existing?.stellarAddress;
   const arcAddress = input.arcAddress?.trim() || existing?.arcAddress;
+  const federationHandle = input.federationHandle?.trim() || existing?.federationHandle;
+  const sorobanDomain = input.sorobanDomain?.trim() || existing?.sorobanDomain;
   const notes = input.notes?.trim() || existing?.notes;
 
   const payload = {
@@ -633,6 +657,8 @@ export async function saveWalletContactAlias(
     ...(destinationCity ? { destinationCity } : {}),
     ...(stellarAddress ? { stellarAddress } : {}),
     ...(arcAddress ? { arcAddress } : {}),
+    ...(federationHandle ? { federationHandle } : {}),
+    ...(sorobanDomain ? { sorobanDomain } : {}),
     ...(notes ? { notes } : {}),
   };
 
@@ -645,6 +671,8 @@ export async function saveWalletContactAlias(
     destinationCity,
     stellarAddress,
     arcAddress,
+    federationHandle,
+    sorobanDomain,
   ].filter(Boolean);
 
   const outcome = await store.upsertSlotRecord({
@@ -663,6 +691,8 @@ export async function saveWalletContactAlias(
     ...(destinationCity ? { destinationCity } : {}),
     ...(stellarAddress ? { stellarAddress } : {}),
     ...(arcAddress ? { arcAddress } : {}),
+    ...(federationHandle ? { federationHandle } : {}),
+    ...(sorobanDomain ? { sorobanDomain } : {}),
     ...(notes ? { notes } : {}),
     memoryId: outcome.memoryId,
     updatedAt: outcome.updatedAt,
@@ -700,7 +730,9 @@ export function resolveContactFromProfile(
       normalizeMatchToken(contact.alias) === needle ||
       normalizeMatchToken(contact.displayName) === needle ||
       (contact.stellarAddress && contact.stellarAddress.toLowerCase() === needle) ||
-      (contact.arcAddress && contact.arcAddress.toLowerCase() === needle)
+      (contact.arcAddress && contact.arcAddress.toLowerCase() === needle) ||
+      (contact.federationHandle && contact.federationHandle.toLowerCase() === needle) ||
+      (contact.sorobanDomain && contact.sorobanDomain.toLowerCase() === needle)
     ) {
       return contact;
     }
@@ -709,9 +741,13 @@ export function resolveContactFromProfile(
   for (const contact of profile.contacts) {
     const aliasNorm = normalizeMatchToken(contact.alias);
     const displayNorm = normalizeMatchToken(contact.displayName);
+    const fedNorm = contact.federationHandle ? contact.federationHandle.toLowerCase() : '';
+    const domNorm = contact.sorobanDomain ? contact.sorobanDomain.toLowerCase() : '';
     if (
       (aliasNorm.length >= 3 && needle.includes(aliasNorm)) ||
-      (displayNorm.length >= 3 && needle.includes(displayNorm))
+      (displayNorm.length >= 3 && needle.includes(displayNorm)) ||
+      (fedNorm.length >= 3 && needle.includes(fedNorm)) ||
+      (domNorm.length >= 3 && needle.includes(domNorm))
     ) {
       return contact;
     }
@@ -725,14 +761,21 @@ export function evaluateTransferAgainstPersonalSecurity(
   transfer: {
     readonly recipientName?: string;
     readonly recipientAddress?: string;
+    readonly handle?: string;
     readonly amountCents: number;
+    readonly currency?: string;
     readonly memo?: string;
-  }
+  },
+  locale?: string
 ): TransferSecurityAssessment {
+  const effectiveLocale = locale ?? profile.language ?? profile.locale;
+  const resolvedLang = resolveLanguageCode(effectiveLocale, 'en');
+  const securityMessages = getMessages(resolvedLang, 'en').security;
   const warnings: string[] = [];
   let blocked = false;
 
   const matchedContact =
+    (transfer.handle ? resolveContactFromProfile(profile, transfer.handle) : null) ??
     (transfer.recipientAddress
       ? resolveContactFromProfile(profile, transfer.recipientAddress)
       : null) ??
@@ -741,15 +784,26 @@ export function evaluateTransferAgainstPersonalSecurity(
   if (matchedContact?.trust === 'blocked') {
     blocked = true;
     warnings.push(
-      `Blocked counterparty "${matchedContact.alias}" (${matchedContact.displayName}) matches your personal blocklist in Rust memory.`
+      formatTemplate(securityMessages.blockedCounterparty, {
+        alias: matchedContact.alias,
+        displayName: matchedContact.displayName,
+      })
     );
   } else if (matchedContact?.trust === 'watch') {
     warnings.push(
-      `Caution: "${matchedContact.alias}" (${matchedContact.displayName}) is marked on your personal watch list.`
+      formatTemplate(securityMessages.watchCounterparty, {
+        alias: matchedContact.alias,
+        displayName: matchedContact.displayName,
+      })
     );
   }
 
-  const combinedText = [transfer.recipientName, transfer.recipientAddress, transfer.memo]
+  const combinedText = [
+    transfer.recipientName,
+    transfer.recipientAddress,
+    transfer.handle,
+    transfer.memo,
+  ]
     .filter(Boolean)
     .join(' ')
     .toLowerCase();
@@ -757,9 +811,7 @@ export function evaluateTransferAgainstPersonalSecurity(
   for (const term of profile.security.blockedTermsOrAddresses) {
     if (term.trim() && combinedText.includes(term.trim().toLowerCase())) {
       blocked = true;
-      warnings.push(
-        `Blocked adversary term or address "${term}" matched your personal security policy.`
-      );
+      warnings.push(formatTemplate(securityMessages.blockedTerm, { term }));
     }
   }
 
@@ -768,20 +820,21 @@ export function evaluateTransferAgainstPersonalSecurity(
     profile.security.warnOnUnfamiliarAddress && !isTrustedFamiliar && !blocked;
 
   if (unfamiliarRecipient) {
-    const targetLabel = transfer.recipientAddress ?? transfer.recipientName ?? 'this recipient';
-    warnings.push(
-      `Unfamiliar recipient (${targetLabel}) is not in your trusted personal address book yet.`
-    );
+    const target =
+      transfer.handle ?? transfer.recipientAddress ?? transfer.recipientName ?? 'recipient';
+    warnings.push(formatTemplate(securityMessages.unfamiliarRecipient, { target }));
   }
 
   if (
     profile.security.requireExplicitConfirmAboveCents !== undefined &&
     transfer.amountCents > profile.security.requireExplicitConfirmAboveCents
   ) {
-    const limitDollars = (profile.security.requireExplicitConfirmAboveCents / 100).toFixed(2);
-    warnings.push(
-      `Amount exceeds your personal warning threshold of $${limitDollars}. Verify every detail before signing with Face ID.`
+    const limit = formatLocaleMoney(
+      profile.security.requireExplicitConfirmAboveCents,
+      transfer.currency ?? profile.displayCurrency ?? 'USD',
+      LOCALE_CATALOG[resolvedLang].defaultLocale
     );
+    warnings.push(formatTemplate(securityMessages.aboveThreshold, { limit }));
   }
 
   return {
@@ -790,6 +843,255 @@ export function evaluateTransferAgainstPersonalSecurity(
     matchedContact,
     warnings,
   };
+}
+
+interface LanguageTermMatcher {
+  readonly code: WalletLanguage;
+  readonly term: string;
+  readonly nonLatin: boolean;
+  readonly pattern?: RegExp;
+}
+
+const LATIN_ONLY_RE = /^[\p{Script=Latin}\s'-]+$/u;
+const LANGUAGE_SWITCH_TRIGGER_RE =
+  /(?:talk|speak|reply|answer|respond|switch|change|set|use|prefer|chat|write|habla|h[aá]blame|responde|contesta|cambia|idioma|language|fale|falar|responda|mude|mudar|말해|답해|언어|으로\s*(?:말|답)|로\s*(?:말|답)|話して|答えて|返信|言語|日本語で|说|回复|用中文|语言|تحدث|تكلم|أجب|رد|بالعربية|اللغة|parle|r[eé]ponds|langue|sprich|antworte|sprache|parla|lingua|говори|отвечай|язык|konu[sş]|dil|m[oó]w|j[eę]zyk|n[oó]i|ng[oô]n\s+ng[uữ]|bicara|bahasa|बोल|भाषा|பேச)/iu;
+const EXPLICIT_LANGUAGE_CODE_RE =
+  /(?:language|idioma|lang|언어|言語|语言|اللغة|langue|sprache|lingua|taal|язык|dil|j[eę]zyk|ng[oô]n\s+ng[uữ]|bahasa)\s*(?:to|a|para|en|em|in|=|:)?\s*([a-z]{2,3}(?:[-_][a-z]{2})?)(?![\p{L}\p{N}])/iu;
+
+function escapeRegexLiteral(raw: string): string {
+  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stripLatinDiacritics(raw: string): string {
+  return raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+const SUPPLEMENTARY_LANGUAGE_ALIASES: Readonly<Partial<Record<WalletLanguage, readonly string[]>>> =
+  {
+    ar: ['عربي', 'عربية'],
+    ja: ['にほんご'],
+    zh: ['汉语', '漢語'],
+  };
+
+const LANGUAGE_TERM_MATCHERS: readonly LanguageTermMatcher[] = (() => {
+  const seen = new Set<string>();
+  const items: LanguageTermMatcher[] = [];
+
+  for (const code of SUPPORTED_LANGUAGE_CODES) {
+    const entry = LOCALE_CATALOG[code];
+    const extra = SUPPLEMENTARY_LANGUAGE_ALIASES[code] ?? [];
+    const candidates = [entry.nativeName, entry.englishName, ...entry.aliases, ...extra];
+
+    for (const rawCandidate of candidates) {
+      const cleaned = rawCandidate.trim().toLowerCase();
+      if (!cleaned) continue;
+      const isLatin = LATIN_ONLY_RE.test(cleaned);
+      if (isLatin && cleaned.length < 3) continue;
+      if (!isLatin && cleaned.length < 2) continue;
+
+      const forms = isLatin ? [cleaned, stripLatinDiacritics(cleaned)] : [cleaned];
+      for (const form of forms) {
+        const dedupeKey = `${code}:${form}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        if (isLatin) {
+          items.push({
+            code,
+            term: form,
+            nonLatin: false,
+            pattern: new RegExp(
+              `(?<![\\p{L}\\p{N}])${escapeRegexLiteral(form)}(?![\\p{L}\\p{N}])`,
+              'iu'
+            ),
+          });
+        } else {
+          items.push({
+            code,
+            term: form,
+            nonLatin: true,
+          });
+        }
+      }
+    }
+  }
+
+  return items.sort((a, b) => b.term.length - a.term.length);
+})();
+
+export function detectRequestedLanguageSwitch(message: string): WalletLanguage | undefined {
+  const trimmed = message.trim();
+  if (!trimmed) return undefined;
+
+  const explicitCodeMatch = EXPLICIT_LANGUAGE_CODE_RE.exec(trimmed);
+  if (explicitCodeMatch?.[1]) {
+    const normalized = normalizeSupportedLanguage(explicitCodeMatch[1]);
+    if (normalized) return normalized;
+  }
+
+  if (!LANGUAGE_SWITCH_TRIGGER_RE.test(trimmed)) {
+    return undefined;
+  }
+
+  const lower = trimmed.toLowerCase();
+  const asciiFolded = stripLatinDiacritics(lower);
+
+  for (const matcher of LANGUAGE_TERM_MATCHERS) {
+    if (matcher.nonLatin) {
+      if (lower.includes(matcher.term)) {
+        return matcher.code;
+      }
+    } else if (
+      matcher.pattern &&
+      (matcher.pattern.test(lower) || matcher.pattern.test(asciiFolded))
+    ) {
+      return matcher.code;
+    }
+  }
+
+  return undefined;
+}
+
+export function parseNaturalPreferenceUpdate(message: string): Record<string, unknown> | null {
+  const lower = message.toLowerCase();
+  const patch: Record<string, unknown> = {};
+
+  const requestedLanguage = detectRequestedLanguageSwitch(message);
+  if (requestedLanguage) {
+    patch['language'] = requestedLanguage;
+  }
+
+  const localeMatch = /\blocale\s*(?:to|=|:)?\s*([a-z]{2,3}[-_][a-z]{2})\b/i.exec(message);
+  if (localeMatch?.[1]) {
+    const normalizedLocale = normalizeSupportedLocale(localeMatch[1]);
+    if (normalizedLocale) {
+      patch['locale'] = normalizedLocale;
+    }
+  }
+
+  if (
+    /(?:always\s+(?:reply|answer|respond)\s+(?:with\s+|in\s+)?(?:voice|audio)|siempre\s+(?:resp[oó]nde|contesta)\w*\s+(?:con\s+|en\s+)?(?:audio|voz)|sempre\s+(?:responda|fale)\s+(?:com\s+|em\s+)?(?:[aá]udio|voz)|prefer\s+(?:voice|audio)|음성으로\s*(?:답|말)|보이스\s*노트|音声で(?:返信|答|話)|(?:رد|أجب)\s*(?:بالصوت|بصوت)|语音回复)/iu.test(
+      message
+    )
+  ) {
+    patch['responseMode'] = /\b(?:both|ambos|text\s+and\s+audio)\b/i.test(lower) ? 'both' : 'audio';
+  } else if (
+    /(?:only\s+text|text\s+only|solo\s+texto|sin\s+audio|apenas\s+texto|somente\s+texto|텍스트로만|テキストのみ|نص\s+فقط|بالنص\s+فقط)/iu.test(
+      message
+    )
+  ) {
+    patch['responseMode'] = 'text';
+  } else if (/(?:mirror\s+mode|modo\s+espejo|modo\s+espelho)/iu.test(message)) {
+    patch['responseMode'] = 'mirror';
+  }
+
+  if (
+    /(?:block\s+(?:adversary|term|address|recipient)\s+|bloquea\s+(?:el\s+t[eé]rmino|la\s+direcci[oó]n)\s+|bloqueie\s+(?:o\s+termo|o\s+endere[cç]o)\s+)/iu.test(
+      message
+    )
+  ) {
+    const m =
+      /(?:block\s+(?:adversary|term|address|recipient)\s+|bloquea\s+(?:el\s+t[eé]rmino|la\s+direcci[oó]n)\s+|bloqueie\s+(?:o\s+termo|o\s+endere[cç]o)\s+)([^\n.,!?]+)/iu.exec(
+        message
+      );
+    if (m?.[1]?.trim()) {
+      patch['blockTermOrAddress'] = m[1].trim();
+    }
+  }
+
+  return Object.keys(patch).length > 0 ? patch : null;
+}
+
+function sanitizeBalanceCurrencyCode(raw: string): string {
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'USDC') return 'USD';
+  if (upper === 'EURC') return 'EUR';
+  return upper;
+}
+
+export function formatProfileSummaryReply(
+  profile: PersonalWalletProfile,
+  lang: WalletLanguage | undefined
+): string {
+  const effectiveLang = resolveLanguageCode(profile.language ?? lang, 'en');
+  if (effectiveLang === 'ko') {
+    return [
+      `개인 지갑 설정 (${profile.locale ?? 'ko-KR'}):`,
+      `- 언어: ${profile.language ?? 'auto'}`,
+      `- 응답 방식: ${profile.responseMode} (${profile.responseStyle})`,
+      `- 저장된 연락처: ${profile.contacts.length}개`,
+      `- 낯선 주소 경고: ${profile.security.warnOnUnfamiliarAddress ? '켜짐' : '꺼짐'}`,
+    ].join('\n');
+  }
+  if (effectiveLang === 'es') {
+    return [
+      `Tus preferencias de billetera personal (${profile.locale ?? 'es-EC'}):`,
+      `- Idioma: ${profile.language ?? 'auto'}`,
+      `- Modo de respuesta: ${profile.responseMode} (${profile.responseStyle})`,
+      `- Contactos familiares: ${profile.contacts.length}`,
+      `- Alerta en direcciones desconocidas: ${profile.security.warnOnUnfamiliarAddress ? 'activa' : 'inactiva'}`,
+    ].join('\n');
+  }
+  if (effectiveLang === 'en') {
+    return [
+      `Your personal agent wallet preferences (${profile.locale ?? 'en-US'}):`,
+      `- Language: ${profile.language ?? 'auto'}`,
+      `- Reply mode: ${profile.responseMode} (${profile.responseStyle})`,
+      `- Saved familiar contacts: ${profile.contacts.length}`,
+      `- Warn on unfamiliar addresses: ${profile.security.warnOnUnfamiliarAddress ? 'on' : 'off'}`,
+    ].join('\n');
+  }
+  const catalog = LOCALE_CATALOG[effectiveLang];
+  const msgs = getMessages(effectiveLang, 'en');
+  const activeLocale = profile.locale ?? catalog.defaultLocale;
+  return [
+    `${msgs.whatsapp.menu.sectionWallet} · ${catalog.nativeName} (${activeLocale}):`,
+    `- ${msgs.web.languageLabel}: ${catalog.nativeName} (${effectiveLang})`,
+    `- ${msgs.approval.rowDetails}: ${profile.responseMode} (${profile.responseStyle})`,
+    `- ${msgs.whatsapp.approvalCards.fieldRecipient}: ${profile.contacts.length}`,
+    `- ${msgs.approval.riskWarningTitle}: ${profile.security.warnOnUnfamiliarAddress ? 'on' : 'off'}`,
+  ].join('\n');
+}
+
+export function formatPortfolioReply(
+  portfolio: PortfolioBalanceSummary,
+  spanish: boolean,
+  language?: WalletLanguage
+): string {
+  const effectiveLang = resolveLanguageCode(language ?? (spanish ? 'es' : 'en'), 'en');
+  const catalog = LOCALE_CATALOG[effectiveLang];
+  const totalFormatted =
+    effectiveLang === 'en'
+      ? `${formatLocaleMoney(portfolio.totalDisplayUsdCents, 'USD', 'en-US')} USD`
+      : formatLocaleMoney(portfolio.totalDisplayUsdCents, 'USD', catalog.defaultLocale);
+
+  if (portfolio.balances.length === 0) {
+    if (effectiveLang === 'ko') {
+      return `현재 사용 가능한 잔액은 ${totalFormatted}입니다.`;
+    }
+    if (effectiveLang === 'es') {
+      return `Tu saldo disponible actualmente es de ${totalFormatted}.`;
+    }
+    if (effectiveLang === 'en') {
+      return `Your available balance is currently ${totalFormatted}.`;
+    }
+    const msgs = getMessages(effectiveLang, 'en');
+    return `${msgs.whatsapp.menu.sectionWallet} · ${msgs.whatsapp.menu.rowBalanceTitle}: ${totalFormatted}`;
+  }
+
+  const lines = portfolio.balances.map(
+    (entry) => `- ${sanitizeBalanceCurrencyCode(entry.currency)}: ${entry.formattedAmount}`
+  );
+  if (effectiveLang === 'ko') {
+    return `현재 사용 가능한 총 잔액은 ${totalFormatted}입니다:\n${lines.join('\n')}`;
+  }
+  if (effectiveLang === 'es') {
+    return `Tu saldo total disponible es de ${totalFormatted}:\n${lines.join('\n')}`;
+  }
+  if (effectiveLang === 'en') {
+    return `Your total available balance is ${totalFormatted}:\n${lines.join('\n')}`;
+  }
+  const msgs = getMessages(effectiveLang, 'en');
+  return `${msgs.whatsapp.menu.sectionWallet} · ${msgs.whatsapp.menu.rowBalanceTitle}: ${totalFormatted}\n${lines.join('\n')}`;
 }
 
 export function formatPersonalProfileForPrompt(
@@ -835,6 +1137,8 @@ export function formatPersonalProfileForPrompt(
         c.destinationCity,
         c.stellarAddress,
         c.arcAddress,
+        c.federationHandle,
+        c.sorobanDomain,
         `trust=${c.trust}`,
       ]
         .filter(Boolean)

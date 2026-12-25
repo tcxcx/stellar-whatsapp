@@ -1,17 +1,27 @@
 import type {
+  anchorSessions,
+  claimablePaymentLinks,
   customerCompliance,
   customerWallets,
   fxConversions,
+  fxRateAlerts,
   inboundDeposits,
   walletApprovalSessions,
+  walletGuardians,
+  yieldPositions,
 } from './schema';
 import type {
+  AnchorSessionRecord,
+  ClaimablePaymentLinkRecord,
   CustomerComplianceRecord,
   CustomerWalletRecord,
   FxConversionStoreRecord,
+  FxRateAlertRecord,
   InboundDepositRecord,
   RecordInboundDepositInput,
   WalletApprovalSessionRecord,
+  WalletGuardianRecord,
+  YieldPositionRecord,
 } from './store';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -73,6 +83,11 @@ export function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+export function isDuplicateColumnError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /duplicate column/i.test(message);
+}
+
 export function toCustomerWalletRecord(
   row: typeof customerWallets.$inferSelect
 ): CustomerWalletRecord {
@@ -92,6 +107,8 @@ export function toCustomerWalletRecord(
     passkeyRpId: row.passkeyRpId,
     passkeyCounter: row.passkeyCounter,
     holdings: safeJsonParseRecordArray(row.holdingsJson),
+    locale: row.locale ?? null,
+    onchainPolicy: safeJsonParse(row.onchainPolicyJson ?? '{}'),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -115,6 +132,7 @@ export function toWalletApprovalSessionRecord(
     simulation: safeJsonParse(row.simulationJson),
     steps: safeJsonParseRecordArray(row.stepsJson),
     executionResult: safeJsonParseNullable(row.executionResultJson),
+    locale: row.locale ?? null,
     expiresAt: row.expiresAt,
     consumedAt: row.consumedAt,
     createdAt: row.createdAt,
@@ -197,5 +215,110 @@ export function toInboundDepositRecord(
     notifiedAt: row.notifiedAt,
     whatsappMessageId: row.whatsappMessageId,
     createdAt: row.createdAt,
+  };
+}
+
+export function toClaimablePaymentLinkRecord(
+  row: typeof claimablePaymentLinks.$inferSelect
+): ClaimablePaymentLinkRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    senderCustomerId: row.senderCustomerId,
+    kind: row.kind,
+    claimCodeHash: row.claimCodeHash,
+    recipientHint: row.recipientHint,
+    assetCode: row.assetCode,
+    amountCents: row.amountCents,
+    currency: row.currency,
+    escrowMode: row.escrowMode,
+    onchainEscrowId: row.onchainEscrowId,
+    status: row.status,
+    txHash: row.txHash,
+    claimTxHash: row.claimTxHash,
+    claimedByCustomerId: row.claimedByCustomerId,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toWalletGuardianRecord(
+  row: typeof walletGuardians.$inferSelect
+): WalletGuardianRecord {
+  return {
+    id: row.id,
+    customerId: row.customerId,
+    guardianLabel: row.guardianLabel,
+    guardianWaId: row.guardianWaId,
+    signerKey: row.signerKey,
+    policyType: row.policyType,
+    contextRuleId: row.contextRuleId,
+    weight: row.weight,
+    status: row.status,
+    recoveryStatus: row.recoveryStatus,
+    recoveryUnlockAt: row.recoveryUnlockAt,
+    recoveryNewPasskeySpki: row.recoveryNewPasskeySpki,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toAnchorSessionRecord(
+  row: typeof anchorSessions.$inferSelect
+): AnchorSessionRecord {
+  return {
+    id: row.id,
+    customerId: row.customerId,
+    workspaceId: row.workspaceId,
+    anchorDomain: row.anchorDomain,
+    kind: row.kind,
+    externalTxId: row.externalTxId,
+    interactiveUrl: row.interactiveUrl,
+    assetCode: row.assetCode,
+    amountCents: row.amountCents,
+    status: row.status,
+    memo: row.memo,
+    stellarTxHash: row.stellarTxHash,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toYieldPositionRecord(
+  row: typeof yieldPositions.$inferSelect
+): YieldPositionRecord {
+  return {
+    id: row.id,
+    customerId: row.customerId,
+    protocol: row.protocol,
+    vaultAddress: row.vaultAddress,
+    assetCode: row.assetCode,
+    principalUnits: row.principalUnits,
+    sharesUnits: row.sharesUnits,
+    usdEquivalentCents: row.usdEquivalentCents,
+    apyBps: row.apyBps,
+    lastTxHash: row.lastTxHash,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toFxRateAlertRecord(row: typeof fxRateAlerts.$inferSelect): FxRateAlertRecord {
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    customerId: row.customerId,
+    whatsappUserId: row.whatsappUserId,
+    baseCurrency: row.baseCurrency,
+    quoteCurrency: row.quoteCurrency,
+    direction: row.direction,
+    targetRateMicros: row.targetRateMicros,
+    status: row.status,
+    cooldownUntil: row.cooldownUntil,
+    lastTriggeredAt: row.lastTriggeredAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   };
 }

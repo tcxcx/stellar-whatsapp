@@ -22,6 +22,9 @@
     "@ai-sdk/provider": "^4.0.4",
     "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/harness": "workspace:*",
+    "@stellar-whatsapp/i18n": "workspace:*",
+    "@stellar-whatsapp/stellar-raven": "workspace:*",
+    "@stellar-whatsapp/wallet-stellar": "workspace:*",
     "ai": "^7.0.41",
     "zod": "^4.0.0"
   },

@@ -20,10 +20,14 @@ import {
   type WalletPortfolioSummary,
 } from './turn-runner';
 import {
+  createInMemoryPersonalWalletStore,
   createRustPersonalWalletStore,
   evaluateTransferAgainstPersonalSecurity,
   formatPersonalProfileForPrompt,
+  formatPortfolioReply,
+  formatProfileSummaryReply,
   loadPersonalWalletProfile,
+  parseNaturalPreferenceUpdate,
   resolveContactFromProfile,
   saveWalletContactAlias,
   updatePersonalWalletPreferences,
@@ -367,5 +371,132 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
     expect(frVoice.language).toBe('fr');
     expect(frVoice.locale).toBe('fr-FR');
     expect(normalizeSupportedLocale('pt_br')).toBe('pt-BR');
+  });
+
+  test('supports multi-locale preference switching, localized security warnings, and Stellar handle contacts for Arabic, Portuguese, Korean, and Japanese', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace } = await store.seedDemoWorkspace();
+
+    for (const code of SUPPORTED_LANGUAGE_CODES) {
+      const entry = LOCALE_CATALOG[code];
+      expect(parseNaturalPreferenceUpdate(`Switch to ${entry.englishName}`)?.['language']).toBe(
+        code
+      );
+      expect(parseNaturalPreferenceUpdate(`Reply in ${entry.nativeName}`)?.['language']).toBe(code);
+    }
+
+    const walletStore = createInMemoryPersonalWalletStore('wa_multi_locale');
+    await saveWalletContactAlias(walletStore, {
+      alias: 'Sofia',
+      displayName: 'Sofia Silva',
+      trust: 'trusted',
+      stellarAddress: 'GDQNY3PBOJOKYZSRMK2S7LHHGWZIUISD4QORETLMXEWXBI7KFZZMKTL3',
+      federationHandle: 'sofia*pasillo.app',
+      sorobanDomain: 'sofia.xlm',
+    });
+
+    const loaded = await loadPersonalWalletProfile(walletStore);
+    expect(resolveContactFromProfile(loaded, 'sofia*pasillo.app')?.displayName).toBe('Sofia Silva');
+    expect(resolveContactFromProfile(loaded, 'sofia.xlm')?.federationHandle).toBe(
+      'sofia*pasillo.app'
+    );
+
+    const arEval = evaluateTransferAgainstPersonalSecurity(
+      loaded,
+      { recipientName: 'Stranger', amountCents: 10_000 },
+      'ar'
+    );
+    expect(arEval.unfamiliarRecipient).toBe(true);
+    expect(arEval.warnings[0]).toMatch(/[\u0600-\u06ff]/);
+
+    const jaEval = evaluateTransferAgainstPersonalSecurity(
+      loaded,
+      { recipientName: 'Stranger', amountCents: 10_000 },
+      'ja'
+    );
+    expect(jaEval.warnings[0]).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/);
+
+    const switchToArabic = await runAgentTurn({
+      message: 'تكلم معي بالعربية',
+      store,
+      workspaceId: workspace.id,
+      actorId: 'wa_multi_locale',
+      customerId: 'wa_multi_locale',
+      channel: 'whatsapp',
+      scope: 'personal',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore: walletStore,
+      walletPortfolioProvider: samplePortfolio,
+    });
+    expect(switchToArabic.personalProfile?.language).toBe('ar');
+    expect(switchToArabic.personalProfile?.locale).toBe('ar-SA');
+    expect(switchToArabic.text).toContain('العربية');
+
+    const arabicBalance = await runAgentTurn({
+      message: 'رصيدي',
+      store,
+      workspaceId: workspace.id,
+      actorId: 'wa_multi_locale',
+      customerId: 'wa_multi_locale',
+      channel: 'whatsapp',
+      scope: 'personal',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore: walletStore,
+      walletPortfolioProvider: samplePortfolio,
+    });
+    expect(arabicBalance.text).toMatch(/[\u0600-\u06ff]/);
+    expect(arabicBalance.text).toContain('$20.00');
+
+    const switchToPortuguese = await runAgentTurn({
+      message: 'Fale comigo em português',
+      store,
+      workspaceId: workspace.id,
+      actorId: 'wa_multi_locale',
+      customerId: 'wa_multi_locale',
+      channel: 'whatsapp',
+      scope: 'personal',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore: walletStore,
+      walletPortfolioProvider: samplePortfolio,
+    });
+    expect(switchToPortuguese.personalProfile?.language).toBe('pt');
+    expect(switchToPortuguese.personalProfile?.locale).toBe('pt-BR');
+    expect(switchToPortuguese.text).toContain('Português');
+
+    const switchToJapanese = await runAgentTurn({
+      message: '日本語で話して',
+      store,
+      workspaceId: workspace.id,
+      actorId: 'wa_multi_locale',
+      customerId: 'wa_multi_locale',
+      channel: 'whatsapp',
+      scope: 'personal',
+      modelConfig: { provider: 'mock' },
+      personalWalletStore: walletStore,
+      walletPortfolioProvider: samplePortfolio,
+    });
+    expect(switchToJapanese.personalProfile?.language).toBe('ja');
+    expect(switchToJapanese.personalProfile?.locale).toBe('ja-JP');
+    expect(switchToJapanese.text).toContain('日本語');
+
+    const jaPortfolio = formatPortfolioReply(
+      {
+        totalDisplayUsdCents: 31_500,
+        balances: [
+          { currency: 'USD', formattedAmount: '$250.00' },
+          { currency: 'EUR', formattedAmount: '€60.00' },
+        ],
+      },
+      false,
+      'ja'
+    );
+    expect(jaPortfolio).toContain('マイウォレット');
+    expect(jaPortfolio).toContain('$315.00');
+
+    const koProfile = formatProfileSummaryReply(
+      { ...(await loadPersonalWalletProfile(walletStore)), language: 'ko', locale: 'ko-KR' },
+      'ko'
+    );
+    expect(koProfile).toContain('개인 지갑 설정');
   });
 });

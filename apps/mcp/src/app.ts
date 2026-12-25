@@ -16,6 +16,8 @@ import {
   type RustMemoryClient,
   type TurnMemoryBackend,
 } from '@stellar-whatsapp/intelligence';
+import type { StellarRavenKnowledgeProvider } from '@stellar-whatsapp/stellar-raven';
+import type { StellarNetwork } from '@stellar-whatsapp/wallet-stellar';
 import { Hono } from 'hono';
 import { defineHandler } from 'hono/handler';
 import { type CatalogAudioTranscriber, type CatalogHttpBackend, KNOWN_TOOLSETS } from './catalog';
@@ -27,6 +29,14 @@ import {
   type McpCallerScope,
   parseToolsetsParam,
 } from './server';
+
+export interface McpAppEnv {
+  readonly STELLAR_RAVEN_OAUTH_TOKEN?: string;
+  readonly STELLAR_RAVEN_MCP_URL?: string;
+  readonly STELLAR_SOROBAN_RPC_URL?: string;
+  readonly STELLAR_HORIZON_URL?: string;
+  readonly STELLAR_NETWORK?: string;
+}
 
 export interface McpAppOptions {
   readonly store?: HarnessStore;
@@ -42,6 +52,13 @@ export interface McpAppOptions {
   readonly workerLoader?: WorkerLoaderBinding;
   readonly onBackendCall?: (toolName: string) => void;
   readonly sandboxTimeoutMs?: number;
+  readonly stellarNetwork?: StellarNetwork;
+  readonly sorobanRpcUrl?: string;
+  readonly horizonUrl?: string;
+  readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
+  readonly ravenToken?: string;
+  readonly ravenEndpoint?: string;
+  readonly fetchImpl?: typeof fetch;
   readonly posthog?: {
     readonly projectToken?: string;
     readonly host?: string;
@@ -82,10 +99,37 @@ export function createMcpApp(options: McpAppOptions = {}) {
     workerLoader: options.workerLoader,
     onBackendCall: options.onBackendCall,
     sandboxTimeoutMs: options.sandboxTimeoutMs,
+    stellarNetwork: options.stellarNetwork,
+    sorobanRpcUrl: options.sorobanRpcUrl,
+    horizonUrl: options.horizonUrl,
+    ravenProvider: options.ravenProvider,
+    ravenToken: options.ravenToken,
+    ravenEndpoint: options.ravenEndpoint,
+    fetchImpl: options.fetchImpl,
     posthog: options.posthog,
   });
 
-  const app = new Hono();
+  const app = new Hono<{ Bindings: McpAppEnv }>();
+
+  function resolveCallerStellarOverrides(env: McpAppEnv | undefined) {
+    const ravenToken = env?.STELLAR_RAVEN_OAUTH_TOKEN?.trim() || undefined;
+    const ravenEndpoint = env?.STELLAR_RAVEN_MCP_URL?.trim() || undefined;
+    const sorobanRpcUrl = env?.STELLAR_SOROBAN_RPC_URL?.trim() || undefined;
+    const horizonUrl = env?.STELLAR_HORIZON_URL?.trim() || undefined;
+    const stellarNetwork: StellarNetwork | undefined =
+      env?.STELLAR_NETWORK === 'stellar-mainnet'
+        ? 'stellar-mainnet'
+        : env?.STELLAR_NETWORK === 'stellar-testnet'
+          ? 'stellar-testnet'
+          : undefined;
+    return {
+      ...(ravenToken ? { ravenToken } : {}),
+      ...(ravenEndpoint ? { ravenEndpoint } : {}),
+      ...(sorobanRpcUrl ? { sorobanRpcUrl } : {}),
+      ...(horizonUrl ? { horizonUrl } : {}),
+      ...(stellarNetwork ? { stellarNetwork } : {}),
+    };
+  }
 
   app.get(
     '/health',
@@ -167,6 +211,7 @@ export function createMcpApp(options: McpAppOptions = {}) {
       sessionId,
       traceId: trace.traceId,
       channel,
+      ...resolveCallerStellarOverrides(c.env),
     };
 
     const response = await runWithPostHogContext(
@@ -200,7 +245,11 @@ export function createMcpApp(options: McpAppOptions = {}) {
     return { ok: true };
   }
 
-  function callerFromInternalHeaders(headers: Headers, readOnly: boolean): McpCallerScope {
+  function callerFromInternalHeaders(
+    headers: Headers,
+    readOnly: boolean,
+    env?: McpAppEnv
+  ): McpCallerScope {
     const trace = extractOrCreateTraceContext(headers);
     return {
       workspaceId: headers.get('x-workspace-id') ?? options.defaultWorkspaceId ?? DEMO_WORKSPACE_ID,
@@ -210,6 +259,7 @@ export function createMcpApp(options: McpAppOptions = {}) {
       traceId: trace.traceId,
       sessionId: headers.get('x-session-id') ?? undefined,
       channel: headers.get('x-channel') ?? 'api',
+      ...resolveCallerStellarOverrides(env),
     };
   }
 
@@ -228,7 +278,7 @@ export function createMcpApp(options: McpAppOptions = {}) {
       includeTypes?: boolean;
       readOnly?: boolean;
     };
-    const caller = callerFromInternalHeaders(c.req.raw.headers, Boolean(body.readOnly));
+    const caller = callerFromInternalHeaders(c.req.raw.headers, Boolean(body.readOnly), c.env);
     const data = server.searchCatalog(
       {
         query: body.query ?? '',
@@ -260,7 +310,7 @@ export function createMcpApp(options: McpAppOptions = {}) {
         400
       );
     }
-    const caller = callerFromInternalHeaders(c.req.raw.headers, Boolean(body.readOnly));
+    const caller = callerFromInternalHeaders(c.req.raw.headers, Boolean(body.readOnly), c.env);
     try {
       const data = await server.executeDirectCatalogTool(
         body.tool,
@@ -295,7 +345,7 @@ export function createMcpApp(options: McpAppOptions = {}) {
       calls?: BatchToolCallRequest[];
       readOnly?: boolean;
     };
-    const caller = callerFromInternalHeaders(c.req.raw.headers, Boolean(body.readOnly));
+    const caller = callerFromInternalHeaders(c.req.raw.headers, Boolean(body.readOnly), c.env);
     const outcomes = await server.executeCatalogBatch(
       body.calls ?? [],
       caller,

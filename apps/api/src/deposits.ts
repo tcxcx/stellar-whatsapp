@@ -5,6 +5,7 @@ import type {
   InboundDepositRecord,
   InboundDepositSource,
 } from '@stellar-whatsapp/db';
+import { formatTemplate, getMessages, isolateLtr } from '@stellar-whatsapp/i18n';
 import type { WalletPortfolioSummary } from '@stellar-whatsapp/intelligence';
 import { type ArcChainId, getCanonicalArcRegistry } from '@stellar-whatsapp/stablefx-client';
 import {
@@ -36,7 +37,7 @@ export interface DepositAssetMeta {
   readonly prefix: string;
 }
 
-export type DepositNotificationLocale = 'es' | 'en';
+export type DepositNotificationLocale = string;
 
 export interface FormatInboundDepositMessageInput {
   readonly network: InboundDepositNetwork;
@@ -526,50 +527,34 @@ export function formatInboundDepositWhatsAppMessage(
   input: FormatInboundDepositMessageInput
 ): string {
   const locale = input.locale ?? 'es';
+  const depositMsgs = getMessages(locale, 'es').whatsapp.deposit;
   const networkMeta = DEPOSIT_NETWORK_META[input.network];
-  const amountText = formatDepositAmountText(input.amountDisplayCents, input.currency);
+  const amountText = isolateLtr(
+    formatDepositAmountText(input.amountDisplayCents, input.currency),
+    locale
+  );
   const receiptUrl = `${networkMeta.explorerTxBaseUrl}${encodeURIComponent(input.txHash.trim())}`;
   const sender = input.senderAddress ? asNonEmptyString(input.senderAddress) : null;
   const newBalance = input.newBalanceText ? asNonEmptyString(input.newBalanceText) : null;
 
-  if (locale === 'en') {
-    const details: string[] = [];
-    if (newBalance) {
-      details.push(`*New balance:* ${newBalance}`);
-    }
-    details.push(`*Network:* ${networkMeta.label}`);
-    if (sender) {
-      details.push(`*From:* ${maskAddress(sender)}`);
-    }
-    details.push(`*Receipt:* ${receiptUrl}`);
-    return [
-      '*You just received money on Pasillo!* 🎉',
-      '',
-      `You just received *${amountText}* in your account.`,
-      '',
-      ...details,
-      '',
-      'You can check your balance, send it, or convert to euros right here in chat.',
-    ].join('\n');
-  }
-
   const details: string[] = [];
   if (newBalance) {
-    details.push(`*Nuevo saldo:* ${newBalance}`);
+    details.push(`${depositMsgs.newBalanceLabel} ${isolateLtr(newBalance, locale)}`);
   }
-  details.push(`*Red:* ${networkMeta.label}`);
+  details.push(`${depositMsgs.networkLabel} ${isolateLtr(networkMeta.label, locale)}`);
   if (sender) {
-    details.push(`*Origen:* ${maskAddress(sender)}`);
+    details.push(`${depositMsgs.fromLabel} ${isolateLtr(maskAddress(sender), locale)}`);
   }
-  details.push(`*Comprobante:* ${receiptUrl}`);
+  details.push(`${depositMsgs.receiptLabel} ${isolateLtr(receiptUrl, locale)}`);
+
   return [
-    '*¡Recibiste dinero en Pasillo!* 🎉',
+    depositMsgs.title,
     '',
-    `Te acaban de depositar *${amountText}* en tu cuenta.`,
+    formatTemplate(depositMsgs.receivedLine, { amount: amountText }),
     '',
     ...details,
     '',
-    'Ya puedes consultarlo, enviarlo o cambiarlo a euros desde este chat.',
+    depositMsgs.footerCta,
   ].join('\n');
 }
 
@@ -987,7 +972,7 @@ export async function processInboundDepositNotification(
     txHash: record.txHash,
     senderAddress: record.senderAddress,
     newBalanceText,
-    locale: input.locale ?? 'es',
+    locale: input.locale ?? input.wallet.locale ?? 'es',
   });
 
   const sendReceipt = input.sendWhatsAppReceiptImpl ?? sendWhatsAppTextReceipt;

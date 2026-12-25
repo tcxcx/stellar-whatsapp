@@ -38,6 +38,13 @@ import {
   verifyMotoraFxSignature,
 } from '@stellar-whatsapp/stablefx-client';
 import { submitArcReceiveMessage } from '@stellar-whatsapp/wallet-evm';
+import {
+  getStellarNetworkContracts,
+  type NativeStellarPathQuote,
+  quoteNativeStellarPath,
+  type StellarNetwork,
+  type StellarPathAsset,
+} from '@stellar-whatsapp/wallet-stellar';
 import { Hono } from 'hono';
 import { z } from 'zod';
 
@@ -62,6 +69,8 @@ export interface FxWorkerEnv {
   readonly ARC_SPONSOR_PRIVATE_KEY?: string;
   readonly CCTP_LIVE?: string;
   readonly IRIS_API_BASE_URL?: string;
+  readonly STELLAR_NETWORK?: string;
+  readonly STELLAR_HORIZON_URL?: string;
   readonly MOTORA_FX?: StableFxServiceBinding;
 }
 
@@ -69,6 +78,22 @@ const ProviderSelectionSchema = z.enum(['auto', 'lifi', 'stablefx', 'arc-dex', '
 const WalletModeSchema = z.enum(['customer_owned', 'institutional_principal']);
 const ChainIdSchema = z.union([z.literal(5042002), z.literal(5042)]);
 const DecimalAmountSchema = z.string().regex(/^\d+(?:\.\d{1,18})?$/);
+const StellarPathAssetSchema = z.enum(['USDC', 'XLM', 'EURC']);
+const StellarNetworkSchema = z.enum(['stellar-testnet', 'stellar-mainnet']);
+const StellarAmountSchema = z
+  .string()
+  .trim()
+  .regex(/^\d+(?:\.\d{1,7})?$/)
+  .refine((value) => Number.isFinite(Number(value)) && Number(value) > 0, {
+    message: 'sourceAmount must be greater than zero',
+  });
+
+const StellarPathQuoteBodySchema = z.object({
+  sourceAsset: StellarPathAssetSchema,
+  destinationAsset: StellarPathAssetSchema,
+  sourceAmount: StellarAmountSchema,
+  network: StellarNetworkSchema.optional(),
+});
 
 const QuoteBodySchema = z.object({
   fromAsset: z.string().trim().min(2).max(16),
@@ -82,6 +107,7 @@ const QuoteBodySchema = z.object({
   provider: ProviderSelectionSchema.default('auto'),
   walletMode: WalletModeSchema.default('customer_owned'),
   institutionalPrincipalAuthorized: z.boolean().optional(),
+  preferStellarNative: z.boolean().default(false),
 });
 
 const ExecuteBodySchema = z.object({
@@ -150,6 +176,12 @@ export interface CreateFxAppOptions {
   readonly liveCctp?: boolean;
   readonly arcSponsorPrivateKey?: `0x${string}`;
   readonly arcRpcUrl?: string;
+  readonly stellarNetwork?: StellarNetwork;
+  readonly stellarHorizonUrl?: string;
+}
+
+function isStellarPathAsset(asset: string): asset is StellarPathAsset {
+  return asset === 'USDC' || asset === 'XLM' || asset === 'EURC';
 }
 
 const ARC_SPONSOR_PRIVATE_KEY_RE = /^0x[0-9a-fA-F]{64}$/;
@@ -252,6 +284,45 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     const configured = env?.IRIS_API_BASE_URL?.trim();
     if (configured) return configured;
     return chainId === 5042 ? 'https://iris-api.circle.com' : 'https://iris-api-sandbox.circle.com';
+  }
+
+  function resolveStellarNetwork(
+    env: FxWorkerEnv | undefined,
+    chainId: ArcChainId,
+    explicitNetwork?: StellarNetwork
+  ): StellarNetwork {
+    if (explicitNetwork) return explicitNetwork;
+    if (options.stellarNetwork) return options.stellarNetwork;
+    const configured = env?.STELLAR_NETWORK?.trim();
+    if (configured === 'stellar-mainnet' || configured === 'stellar-testnet') {
+      return configured;
+    }
+    return chainId === 5042 ? 'stellar-mainnet' : 'stellar-testnet';
+  }
+
+  function resolveStellarHorizonUrl(env: FxWorkerEnv | undefined, network: StellarNetwork): string {
+    const configured = options.stellarHorizonUrl?.trim() || env?.STELLAR_HORIZON_URL?.trim();
+    if (configured) return configured;
+    return getStellarNetworkContracts(network).horizonUrl;
+  }
+
+  async function probeNativeStellarPath(
+    env: FxWorkerEnv | undefined,
+    input: {
+      readonly network: StellarNetwork;
+      readonly sourceAsset: StellarPathAsset;
+      readonly destinationAsset: StellarPathAsset;
+      readonly sourceAmount: string;
+    }
+  ): Promise<NativeStellarPathQuote> {
+    return quoteNativeStellarPath({
+      network: input.network,
+      sourceAsset: input.sourceAsset,
+      destinationAsset: input.destinationAsset,
+      sourceAmount: input.sourceAmount,
+      horizonUrl: resolveStellarHorizonUrl(env, input.network),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    });
   }
 
   function getDbId(dbBinding: D1DatabaseLike | undefined): number {
@@ -551,7 +622,52 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
       pairCount: registry.pairs.length,
       providers: ['lifi', 'arc-dex', 'stablefx', 'simulated-rfq'],
       mock: resolveMock(c.env),
+      stellarNativePathEnabled: true,
     });
+  });
+
+  app.post('/v1/fx/stellar-path-quote', async (c) => {
+    const rawBody = await c.req.text();
+    const okHmac = await enforceOptionalHmac(
+      c.env,
+      'POST',
+      '/v1/fx/stellar-path-quote',
+      rawBody,
+      c.req.header(MOTORA_FX_SIGNATURE_HEADER)
+    );
+    if (!okHmac) {
+      return c.json({ ok: false, error: 'Invalid or expired HMAC signature' }, 401);
+    }
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawBody);
+    } catch {
+      return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const parsed = StellarPathQuoteBodySchema.safeParse(parsedJson);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.message }, 400);
+    }
+
+    const network = resolveStellarNetwork(c.env, resolveChainId(c.env), parsed.data.network);
+    const quote = await probeNativeStellarPath(c.env, {
+      network,
+      sourceAsset: parsed.data.sourceAsset,
+      destinationAsset: parsed.data.destinationAsset,
+      sourceAmount: parsed.data.sourceAmount,
+    });
+
+    return c.json(
+      {
+        ok: true,
+        routeKind: 'stellar_native_path' as const,
+        quote,
+        fallbackRecommended: !quote.ok,
+      },
+      200
+    );
   });
 
   app.get('/v1/fx/pairs', async (c) => {
@@ -618,8 +734,28 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
       return c.json({ ok: false, error: 'fromAsset and toAsset must differ' }, 400);
     }
 
-    const { router } = await resolveEngine(c.env);
     const chainId = parsed.data.chainId ?? resolveChainId(c.env);
+    let stellarNativePath: NativeStellarPathQuote | undefined;
+    if (
+      parsed.data.preferStellarNative &&
+      isStellarPathAsset(fromAsset) &&
+      isStellarPathAsset(toAsset)
+    ) {
+      const stellarNetwork =
+        parsed.data.chainId !== undefined
+          ? parsed.data.chainId === 5042
+            ? 'stellar-mainnet'
+            : 'stellar-testnet'
+          : resolveStellarNetwork(c.env, chainId);
+      stellarNativePath = await probeNativeStellarPath(c.env, {
+        network: stellarNetwork,
+        sourceAsset: fromAsset,
+        destinationAsset: toAsset,
+        sourceAmount: parsed.data.fromAmount,
+      });
+    }
+
+    const { router } = await resolveEngine(c.env);
     const outcome = await router.quote({
       fromAsset,
       toAsset,
@@ -635,6 +771,21 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     });
 
     if (!outcome.ok) {
+      if (stellarNativePath?.ok && parsed.data.provider === 'auto') {
+        return c.json(
+          {
+            ok: true,
+            providerId: 'stellar-native-dex',
+            executionMode: 'stellar_native_path',
+            minReceiveAmount: stellarNativePath.destinationAmount,
+            simulated: false,
+            stellarNativePath,
+            recommendedRoute: 'stellar_native_path' as const,
+            attempts: outcome.attempts,
+          },
+          200
+        );
+      }
       return c.json(
         {
           ok: false,
@@ -643,6 +794,12 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
           providerUnavailable: outcome.providerUnavailable,
           error: outcome.message,
           attempts: outcome.attempts,
+          ...(stellarNativePath
+            ? {
+                stellarNativePath,
+                recommendedRoute: 'arc_cctp_lifi' as const,
+              }
+            : {}),
         },
         mapProviderErrorStatus(outcome.code)
       );
@@ -657,6 +814,14 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
         simulated: outcome.quote.simulated,
         quote: outcome.quote,
         attempts: outcome.attempts,
+        ...(stellarNativePath
+          ? {
+              stellarNativePath,
+              recommendedRoute: stellarNativePath.ok
+                ? ('stellar_native_path' as const)
+                : ('arc_cctp_lifi' as const),
+            }
+          : {}),
       },
       200
     );

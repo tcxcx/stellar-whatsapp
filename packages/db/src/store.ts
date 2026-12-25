@@ -1,6 +1,8 @@
 import type {
   ApprovalStatus,
   ChannelKind,
+  FxRateAlertDirection,
+  FxRateAlertStatus,
   InboundDepositNetwork,
   InboundDepositSource,
   OpsItemStatus,
@@ -129,6 +131,8 @@ export interface CustomerWalletRecord {
   readonly passkeyRpId: string;
   readonly passkeyCounter: number;
   readonly holdings: ReadonlyArray<Record<string, unknown>>;
+  readonly locale: string | null;
+  readonly onchainPolicy: Record<string, unknown>;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -148,6 +152,7 @@ export interface WalletApprovalSessionRecord {
   readonly simulation: Record<string, unknown>;
   readonly steps: ReadonlyArray<Record<string, unknown>>;
   readonly executionResult: Record<string, unknown> | null;
+  readonly locale: string | null;
   readonly expiresAt: string;
   readonly consumedAt: string | null;
   readonly createdAt: string;
@@ -193,12 +198,21 @@ export interface UpsertCustomerComplianceInput {
   readonly updatedAt?: string;
 }
 
-export type UpsertCustomerWalletInput = Omit<CustomerWalletRecord, 'createdAt' | 'updatedAt'> & {
+export type UpsertCustomerWalletInput = Omit<
+  CustomerWalletRecord,
+  'locale' | 'onchainPolicy' | 'createdAt' | 'updatedAt'
+> & {
+  readonly locale?: string | null;
+  readonly onchainPolicy?: Record<string, unknown>;
   readonly createdAt?: string;
   readonly updatedAt?: string;
 };
 
-export type SaveWalletApprovalSessionInput = Omit<WalletApprovalSessionRecord, 'createdAt'> & {
+export type SaveWalletApprovalSessionInput = Omit<
+  WalletApprovalSessionRecord,
+  'locale' | 'createdAt'
+> & {
+  readonly locale?: string | null;
   readonly createdAt?: string;
 };
 
@@ -259,6 +273,234 @@ export interface RecordInboundDepositResult {
 export interface MarkInboundDepositNotifiedInput {
   readonly notifiedAt: string;
   readonly whatsappMessageId?: string | null;
+}
+
+export interface ClaimablePaymentLinkRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly senderCustomerId: string;
+  readonly kind: string;
+  readonly claimCodeHash: string;
+  readonly recipientHint: string | null;
+  readonly assetCode: string;
+  readonly amountCents: number;
+  readonly currency: string;
+  readonly escrowMode: string;
+  readonly onchainEscrowId: string | null;
+  readonly status: string;
+  readonly txHash: string | null;
+  readonly claimTxHash: string | null;
+  readonly claimedByCustomerId: string | null;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface SaveClaimablePaymentLinkInput {
+  readonly id?: string;
+  readonly workspaceId: string;
+  readonly senderCustomerId: string;
+  readonly kind?: string;
+  readonly claimCodeHash: string;
+  readonly recipientHint?: string | null;
+  readonly assetCode?: string;
+  readonly amountCents: number;
+  readonly currency?: string;
+  readonly escrowMode?: string;
+  readonly onchainEscrowId?: string | null;
+  readonly status?: string;
+  readonly txHash?: string | null;
+  readonly claimTxHash?: string | null;
+  readonly claimedByCustomerId?: string | null;
+  readonly expiresAt: string;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface UpdateClaimablePaymentLinkStatusPatch {
+  readonly status?: string;
+  readonly escrowMode?: string;
+  readonly onchainEscrowId?: string | null;
+  readonly txHash?: string | null;
+  readonly claimTxHash?: string | null;
+  readonly claimedByCustomerId?: string | null;
+  readonly expiresAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface WalletGuardianRecord {
+  readonly id: string;
+  readonly customerId: string;
+  readonly guardianLabel: string;
+  readonly guardianWaId: string | null;
+  readonly signerKey: string;
+  readonly policyType: string;
+  readonly contextRuleId: number | null;
+  readonly weight: number;
+  readonly status: string;
+  readonly recoveryStatus: string | null;
+  readonly recoveryUnlockAt: string | null;
+  readonly recoveryNewPasskeySpki: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface UpsertWalletGuardianInput {
+  readonly id?: string;
+  readonly customerId: string;
+  readonly guardianLabel: string;
+  readonly guardianWaId?: string | null;
+  readonly signerKey: string;
+  readonly policyType?: string;
+  readonly contextRuleId?: number | null;
+  readonly weight?: number;
+  readonly status?: string;
+  readonly recoveryStatus?: string | null;
+  readonly recoveryUnlockAt?: string | null;
+  readonly recoveryNewPasskeySpki?: string | null;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface UpdateWalletGuardianStatusPatch {
+  readonly guardianLabel?: string;
+  readonly guardianWaId?: string | null;
+  readonly signerKey?: string;
+  readonly policyType?: string;
+  readonly contextRuleId?: number | null;
+  readonly weight?: number;
+  readonly status?: string;
+  readonly recoveryStatus?: string | null;
+  readonly recoveryUnlockAt?: string | null;
+  readonly recoveryNewPasskeySpki?: string | null;
+  readonly updatedAt?: string;
+}
+
+export interface AnchorSessionRecord {
+  readonly id: string;
+  readonly customerId: string;
+  readonly workspaceId: string;
+  readonly anchorDomain: string;
+  readonly kind: string;
+  readonly externalTxId: string | null;
+  readonly interactiveUrl: string | null;
+  readonly assetCode: string;
+  readonly amountCents: number;
+  readonly status: string;
+  readonly memo: string | null;
+  readonly stellarTxHash: string | null;
+  readonly expiresAt: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface SaveAnchorSessionInput {
+  readonly id?: string;
+  readonly customerId: string;
+  readonly workspaceId: string;
+  readonly anchorDomain: string;
+  readonly kind: string;
+  readonly externalTxId?: string | null;
+  readonly interactiveUrl?: string | null;
+  readonly assetCode?: string;
+  readonly amountCents?: number;
+  readonly status?: string;
+  readonly memo?: string | null;
+  readonly stellarTxHash?: string | null;
+  readonly expiresAt: string;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface UpdateAnchorSessionStatusPatch {
+  readonly status?: string;
+  readonly externalTxId?: string | null;
+  readonly interactiveUrl?: string | null;
+  readonly assetCode?: string;
+  readonly amountCents?: number;
+  readonly memo?: string | null;
+  readonly stellarTxHash?: string | null;
+  readonly expiresAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface YieldPositionRecord {
+  readonly id: string;
+  readonly customerId: string;
+  readonly protocol: string;
+  readonly vaultAddress: string;
+  readonly assetCode: string;
+  readonly principalUnits: string;
+  readonly sharesUnits: string;
+  readonly usdEquivalentCents: number;
+  readonly apyBps: number;
+  readonly lastTxHash: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface UpsertYieldPositionInput {
+  readonly id?: string;
+  readonly customerId: string;
+  readonly protocol: string;
+  readonly vaultAddress: string;
+  readonly assetCode?: string;
+  readonly principalUnits?: string;
+  readonly sharesUnits?: string;
+  readonly usdEquivalentCents?: number;
+  readonly apyBps?: number;
+  readonly lastTxHash?: string | null;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface FxRateAlertRecord {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly whatsappUserId: string | null;
+  readonly baseCurrency: string;
+  readonly quoteCurrency: string;
+  readonly direction: FxRateAlertDirection;
+  readonly targetRateMicros: number;
+  readonly status: FxRateAlertStatus;
+  readonly cooldownUntil: string | null;
+  readonly lastTriggeredAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CreateFxRateAlertInput {
+  readonly id?: string;
+  readonly workspaceId: string;
+  readonly customerId: string;
+  readonly whatsappUserId?: string | null;
+  readonly baseCurrency: string;
+  readonly quoteCurrency: string;
+  readonly direction: FxRateAlertDirection;
+  readonly targetRateMicros: number;
+  readonly status?: FxRateAlertStatus;
+  readonly cooldownUntil?: string | null;
+  readonly lastTriggeredAt?: string | null;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+}
+
+export interface ListFxRateAlertsFilter {
+  readonly customerId?: string;
+  readonly status?: FxRateAlertStatus;
+  readonly baseCurrency?: string;
+  readonly quoteCurrency?: string;
+}
+
+export interface UpdateFxRateAlertPatch {
+  readonly whatsappUserId?: string | null;
+  readonly direction?: FxRateAlertDirection;
+  readonly targetRateMicros?: number;
+  readonly status?: FxRateAlertStatus;
+  readonly cooldownUntil?: string | null;
+  readonly lastTriggeredAt?: string | null;
+  readonly updatedAt?: string;
 }
 
 export interface HarnessStore {
@@ -375,6 +617,14 @@ export interface HarnessStore {
     customerId: string,
     holdings: ReadonlyArray<Record<string, unknown>>
   ): Promise<CustomerWalletRecord | null>;
+  updateCustomerWalletLocale(
+    customerId: string,
+    locale: string
+  ): Promise<CustomerWalletRecord | null>;
+  updateCustomerWalletOnchainPolicy(
+    customerId: string,
+    policy: Record<string, unknown>
+  ): Promise<CustomerWalletRecord | null>;
   recordInboundDepositIfNew(input: RecordInboundDepositInput): Promise<RecordInboundDepositResult>;
   markInboundDepositNotified(
     id: string,
@@ -398,6 +648,37 @@ export interface HarnessStore {
   listFxConversions(limit?: number): Promise<FxConversionStoreRecord[]>;
   upsertCustomerCompliance(input: UpsertCustomerComplianceInput): Promise<CustomerComplianceRecord>;
   getCustomerCompliance(customerId: string): Promise<CustomerComplianceRecord | null>;
+  saveClaimablePaymentLink(
+    input: SaveClaimablePaymentLinkInput
+  ): Promise<ClaimablePaymentLinkRecord>;
+  getClaimablePaymentLink(id: string): Promise<ClaimablePaymentLinkRecord | null>;
+  getClaimablePaymentLinkByCodeHash(codeHash: string): Promise<ClaimablePaymentLinkRecord | null>;
+  listClaimablePaymentLinks(
+    senderCustomerId: string,
+    limit?: number
+  ): Promise<ClaimablePaymentLinkRecord[]>;
+  updateClaimablePaymentLinkStatus(
+    id: string,
+    patch: UpdateClaimablePaymentLinkStatusPatch
+  ): Promise<ClaimablePaymentLinkRecord | null>;
+  upsertWalletGuardian(input: UpsertWalletGuardianInput): Promise<WalletGuardianRecord>;
+  listWalletGuardians(customerId: string): Promise<WalletGuardianRecord[]>;
+  updateWalletGuardianStatus(
+    id: string,
+    patch: UpdateWalletGuardianStatusPatch
+  ): Promise<WalletGuardianRecord | null>;
+  saveAnchorSession(input: SaveAnchorSessionInput): Promise<AnchorSessionRecord>;
+  getAnchorSession(id: string): Promise<AnchorSessionRecord | null>;
+  listAnchorSessions(customerId: string, limit?: number): Promise<AnchorSessionRecord[]>;
+  updateAnchorSessionStatus(
+    id: string,
+    patch: UpdateAnchorSessionStatusPatch
+  ): Promise<AnchorSessionRecord | null>;
+  upsertYieldPosition(input: UpsertYieldPositionInput): Promise<YieldPositionRecord>;
+  listYieldPositions(customerId: string): Promise<YieldPositionRecord[]>;
+  createFxRateAlert(input: CreateFxRateAlertInput): Promise<FxRateAlertRecord>;
+  listFxRateAlerts(filter?: ListFxRateAlertsFilter): Promise<FxRateAlertRecord[]>;
+  updateFxRateAlert(id: string, patch: UpdateFxRateAlertPatch): Promise<FxRateAlertRecord | null>;
 }
 
 export const DEMO_WORKSPACE_ID = 'ws_demo_stellar';

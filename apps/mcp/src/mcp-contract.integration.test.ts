@@ -3,6 +3,7 @@ import { createMemoryHarnessStore, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '@stel
 import {
   createHarnessClient,
   HARNESS_SIGNATURE_HEADER,
+  isWriteOrStagingToolName,
   MAX_DECODED_STRING_BYTES,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
@@ -611,6 +612,202 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
         locale: 'ko-KR',
         responseMode: 'audio',
       },
+    });
+  });
+
+  test('exposes all 18 new Stellar tools under toolset=wallet, enforces read_only isolation, wires Stellar Raven screening, and preserves 4-tool budget', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+
+    for (const tool of CATALOG_TOOLS) {
+      if (tool.readOnly) {
+        expect(tool.destructive).toBe(false);
+        expect(isWriteOrStagingToolName(tool.name)).toBe(false);
+      }
+      expect(tool.tsSignature).not.toContain('unknown');
+      assertStrictSchemaRecursive(tool.inputSchema);
+    }
+
+    const fakeTxHash = 'a'.repeat(64);
+    const app = createMcpApp({
+      store,
+      ravenProvider: {
+        endpoint: 'https://raven.stellar.org/mcp',
+        mode: 'read_only_knowledge',
+        isConfigured: () => true,
+        listTools: async () => [{ name: 'search' }],
+        queryKnowledge: async () => ({
+          source: 'stellar-raven',
+          endpoint: 'https://raven.stellar.org/mcp',
+          toolName: 'search',
+          trustLevel: 'untrusted_external',
+          canAuthorizePayments: false,
+          content: 'Advisory: phishing drainer pattern matched this counterparty.',
+          truncated: false,
+          retrievedAt: '2026-12-25T21:00:00.000Z',
+        }),
+      },
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes(`/transactions/${fakeTxHash}/operations`)) {
+          return Response.json({
+            _embedded: {
+              records: [
+                {
+                  type: 'payment',
+                  from: 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N',
+                  to: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+                  amount: '42.00',
+                  asset_type: 'credit_alphanum4',
+                  asset_code: 'USDC',
+                },
+              ],
+            },
+          });
+        }
+        if (url.includes(`/transactions/${fakeTxHash}`)) {
+          return Response.json({
+            hash: fakeTxHash,
+            successful: true,
+            ledger: 123456,
+            created_at: '2026-12-25T20:00:00Z',
+            fee_charged: '100',
+          });
+        }
+        return new Response('{}', { status: 404 });
+      }) as unknown as typeof fetch,
+    });
+
+    const walletSearch = await rpc(app, '/mcp?toolsets=wallet', 'tools/call', {
+      name: 'search',
+      arguments: { query: '*', limit: 50, includeTypes: true },
+    });
+    expect(walletSearch.body.result?.['isError']).toBe(false);
+    const walletTools = (
+      JSON.parse(getFirstContentText(walletSearch.body)) as {
+        tools: Array<{ name: string; toolset: string }>;
+      }
+    ).tools;
+    expect(walletTools.every((t) => t.toolset === 'wallet')).toBe(true);
+    const walletNames = walletTools.map((t) => t.name);
+    for (const expectedName of [
+      'wallet.screen_counterparty',
+      'wallet.explain_activity',
+      'wallet.resolve_handle',
+      'wallet.discover_anchors',
+      'wallet.list_savings_vaults',
+      'wallet.get_spending_policy',
+      'wallet.list_guardians',
+      'wallet.list_payment_links',
+      'wallet.list_rate_alerts',
+      'wallet.quote_stellar_fx',
+      'wallet.stage_payment_link',
+      'wallet.stage_spending_limit',
+      'wallet.stage_guardian',
+      'wallet.stage_recovery_request',
+      'wallet.stage_anchor_cashout',
+      'wallet.stage_savings_deposit',
+      'wallet.stage_savings_withdraw',
+      'wallet.set_rate_alert',
+    ]) {
+      expect(walletNames).toContain(expectedName);
+    }
+
+    const screenRes = await rpc(app, '/mcp?read_only=true&toolsets=wallet', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'wallet.screen_counterparty',
+        argsJson: JSON.stringify({
+          counterparty: 'Suspicious Escrow',
+          amountCents: 10_000,
+        }),
+      },
+    });
+    expect(screenRes.body.result?.['isError']).toBe(false);
+    const screenData = JSON.parse(getFirstContentText(screenRes.body)) as {
+      riskLevel: string;
+      securityWarnings: string[];
+      riskAssessment: { ravenStatus: string };
+    };
+    expect(screenData.riskAssessment.ravenStatus).toBe('enriched');
+    expect(screenData.riskLevel).toBe('medium');
+    expect(screenData.securityWarnings.some((w) => w.includes('security advisory'))).toBe(true);
+
+    const explainRes = await rpc(app, '/mcp?read_only=true&toolsets=wallet', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'wallet.explain_activity',
+        argsJson: JSON.stringify({ txHash: fakeTxHash, locale: 'en' }),
+      },
+    });
+    expect(explainRes.body.result?.['isError']).toBe(false);
+    const explainData = JSON.parse(getFirstContentText(explainRes.body)) as {
+      found: boolean;
+      explanation: string;
+    };
+    expect(explainData.found).toBe(true);
+    expect(explainData.explanation).toContain('42.00 USD');
+    expect(explainData.explanation).not.toContain('USDC');
+
+    const blockedWriteTools = [
+      'wallet.stage_payment_link',
+      'wallet.stage_spending_limit',
+      'wallet.stage_guardian',
+      'wallet.stage_recovery_request',
+      'wallet.stage_anchor_cashout',
+      'wallet.stage_savings_deposit',
+      'wallet.stage_savings_withdraw',
+      'wallet.set_rate_alert',
+    ];
+    const blockedResults = await Promise.all(
+      blockedWriteTools.map((writeTool) =>
+        rpc(app, '/mcp?read_only=true&toolsets=wallet', 'tools/call', {
+          name: 'execute_read',
+          arguments: { tool: writeTool, argsJson: '{}' },
+        })
+      )
+    );
+    for (const blocked of blockedResults) {
+      expect(blocked.body.result?.['isError']).toBe(true);
+    }
+
+    const stageLinkRes = await rpc(app, '/mcp?toolsets=wallet', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.stage_payment_link',
+        argsJson: JSON.stringify({ amountCents: 3500, currency: 'USD', recipientName: 'Lucia' }),
+      },
+    });
+    expect(stageLinkRes.body.result?.['isError']).toBe(false);
+    const stageLinkData = JSON.parse(getFirstContentText(stageLinkRes.body)) as {
+      approval: { actionType: string; status: string };
+      paymentLink: { id: string; status: string };
+    };
+    expect(stageLinkData.approval.actionType).toBe('wallet.claimable_payment_link');
+    expect(stageLinkData.approval.status).toBe('pending');
+    expect(stageLinkData.paymentLink.status).toBe('staged');
+
+    const alertRes = await rpc(app, '/mcp?toolsets=wallet', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.set_rate_alert',
+        argsJson: JSON.stringify({
+          baseCurrency: 'USD',
+          quoteCurrency: 'EUR',
+          direction: 'above',
+          targetRate: 0.93,
+        }),
+      },
+    });
+    expect(alertRes.body.result?.['isError']).toBe(false);
+    const alertData = JSON.parse(getFirstContentText(alertRes.body)) as {
+      alert: { baseCurrency: string; quoteCurrency: string; targetRateMicros: number };
+    };
+    expect(alertData.alert).toMatchObject({
+      baseCurrency: 'USD',
+      quoteCurrency: 'EUR',
+      targetRateMicros: 930_000,
     });
   });
 });

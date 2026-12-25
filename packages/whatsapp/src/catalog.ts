@@ -1,4 +1,20 @@
-export type PasilloLocale = 'es' | 'en';
+import {
+  getMessages,
+  resolveLanguageCode,
+  SUPPORTED_LANGUAGE_CODES,
+  type SupportedLanguageCode,
+} from '@stellar-whatsapp/i18n';
+
+export type PasilloLocale = SupportedLanguageCode;
+
+export type PasilloFlowKey = 'pasillo_send_money_v1' | 'pasillo_fx_convert_v1';
+
+export interface PasilloFlowCopy {
+  readonly header: string;
+  readonly body: string;
+  readonly footer: string;
+  readonly ctaLabel: string;
+}
 
 export interface WhatsAppListMenuRow {
   readonly id: string;
@@ -40,7 +56,7 @@ export interface PasilloFlowScreenSpec {
 }
 
 export interface PasilloFlowSpec {
-  readonly key: 'pasillo_send_money_v1' | 'pasillo_fx_convert_v1';
+  readonly key: PasilloFlowKey;
   readonly version: '7.0';
   readonly header: Readonly<Record<PasilloLocale, string>>;
   readonly body: Readonly<Record<PasilloLocale, string>>;
@@ -64,11 +80,33 @@ export const WHATSAPP_META_LIMITS = {
   maxFlowCtaChars: 20,
 } as const;
 
+function buildFlowLocaleRecord(
+  flowField: 'flowSend' | 'flowFx',
+  prop: keyof PasilloFlowCopy
+): Readonly<Record<PasilloLocale, string>> {
+  const record = {} as Record<PasilloLocale, string>;
+  for (const lang of SUPPORTED_LANGUAGE_CODES) {
+    record[lang] = getMessages(lang).whatsapp[flowField][prop];
+  }
+  return record;
+}
+
+export function getPasilloFlowCopy(key: PasilloFlowKey, locale?: string): PasilloFlowCopy {
+  const whatsapp = getMessages(locale, 'es').whatsapp;
+  const copy = key === 'pasillo_send_money_v1' ? whatsapp.flowSend : whatsapp.flowFx;
+  return {
+    header: copy.header,
+    body: copy.body,
+    footer: copy.footer,
+    ctaLabel: copy.ctaLabel,
+  };
+}
+
 export const PASILLO_WHATSAPP_TEMPLATES: readonly PasilloTemplateSpec[] = [
   {
     name: 'pasillo_transfer_settled_v1',
     category: 'UTILITY',
-    languages: ['es', 'en'],
+    languages: [...SUPPORTED_LANGUAGE_CODES],
     libraryTemplateName: 'payment_confirmation_3',
     purpose: 'Async settlement receipt when transfer completes outside the 24-hour free window.',
     bodyParamCount: 3,
@@ -77,7 +115,7 @@ export const PASILLO_WHATSAPP_TEMPLATES: readonly PasilloTemplateSpec[] = [
   {
     name: 'pasillo_fx_completed_v1',
     category: 'UTILITY',
-    languages: ['es', 'en'],
+    languages: [...SUPPORTED_LANGUAGE_CODES],
     libraryTemplateName: 'payment_confirmation_3',
     purpose: 'Async multicurrency Stellar -> Arc conversion receipt outside the 24-hour window.',
     bodyParamCount: 3,
@@ -85,7 +123,7 @@ export const PASILLO_WHATSAPP_TEMPLATES: readonly PasilloTemplateSpec[] = [
   {
     name: 'pasillo_approval_needed_v1',
     category: 'UTILITY',
-    languages: ['es', 'en'],
+    languages: [...SUPPORTED_LANGUAGE_CODES],
     purpose: 'Notify customer that a staged transfer or conversion awaits Face ID confirmation.',
     bodyParamCount: 2,
     urlButtonBase: 'https://stellar-whatsapp-approval.tomas-cordero-esp.workers.dev/approve/',
@@ -93,7 +131,7 @@ export const PASILLO_WHATSAPP_TEMPLATES: readonly PasilloTemplateSpec[] = [
   {
     name: 'pasillo_kyc_status_v1',
     category: 'UTILITY',
-    languages: ['es', 'en'],
+    languages: [...SUPPORTED_LANGUAGE_CODES],
     libraryTemplateName: 'account_creation_confirmation_3',
     purpose: 'Push Didit identity verification status updates back to WhatsApp.',
     bodyParamCount: 2,
@@ -101,7 +139,7 @@ export const PASILLO_WHATSAPP_TEMPLATES: readonly PasilloTemplateSpec[] = [
   {
     name: 'pasillo_auth_otp_v1',
     category: 'AUTHENTICATION',
-    languages: ['es', 'en'],
+    languages: [...SUPPORTED_LANGUAGE_CODES],
     purpose: 'One-tap COPY_CODE verification code for linking or recovery.',
     bodyParamCount: 1,
     hasCopyCodeButton: true,
@@ -112,16 +150,10 @@ export const PASILLO_WHATSAPP_FLOWS: readonly PasilloFlowSpec[] = [
   {
     key: 'pasillo_send_money_v1',
     version: '7.0',
-    header: { es: 'Enviar dinero', en: 'Send money' },
-    body: {
-      es: 'Completa destinatario, monto y banco o cuenta en 3 pasos. Nada se envía sin tu Face ID.',
-      en: 'Enter recipient, amount, and bank or account in 3 steps. Nothing moves without Face ID.',
-    },
-    footer: {
-      es: 'Pasillo · Protección biométrica',
-      en: 'Pasillo · Biometric protection',
-    },
-    ctaLabel: { es: 'Enviar dinero', en: 'Send money' },
+    header: buildFlowLocaleRecord('flowSend', 'header'),
+    body: buildFlowLocaleRecord('flowSend', 'body'),
+    footer: buildFlowLocaleRecord('flowSend', 'footer'),
+    ctaLabel: buildFlowLocaleRecord('flowSend', 'ctaLabel'),
     entryScreenId: 'RECIPIENT',
     screens: [
       {
@@ -152,16 +184,10 @@ export const PASILLO_WHATSAPP_FLOWS: readonly PasilloFlowSpec[] = [
   {
     key: 'pasillo_fx_convert_v1',
     version: '7.0',
-    header: { es: 'Cambiar divisa', en: 'Convert currency' },
-    body: {
-      es: 'Elige monedas y monto para cotizar y confirmar tu cambio con huella o Face ID.',
-      en: 'Pick currencies and amount to quote and confirm your conversion with Face ID.',
-    },
-    footer: {
-      es: 'Pasillo · Multimoneda sin gas',
-      en: 'Pasillo · Gasless multicurrency',
-    },
-    ctaLabel: { es: 'Cambiar divisa', en: 'Convert' },
+    header: buildFlowLocaleRecord('flowFx', 'header'),
+    body: buildFlowLocaleRecord('flowFx', 'body'),
+    footer: buildFlowLocaleRecord('flowFx', 'footer'),
+    ctaLabel: buildFlowLocaleRecord('flowFx', 'ctaLabel'),
     entryScreenId: 'CONVERSION',
     screens: [
       {
@@ -191,91 +217,46 @@ export const PASILLO_ACTION_IDS = {
   approvals: 'pasillo::approvals',
 } as const;
 
-export function buildPasilloActionListMenu(locale: PasilloLocale): WhatsAppListMenuSpec {
-  if (locale === 'en') {
-    return {
-      header: 'Pasillo Menu',
-      body: 'Choose a quick action for your multicurrency wallet. Every transfer or conversion requires Face ID or Touch ID.',
-      footer: 'Pasillo · Biometric self-custody',
-      buttonText: 'Open menu',
-      sections: [
-        {
-          title: 'My Wallet',
-          rows: [
-            {
-              id: PASILLO_ACTION_IDS.balance,
-              title: 'Check balance',
-              description: 'View live USD, EUR, and multicurrency balances',
-            },
-            {
-              id: PASILLO_ACTION_IDS.wallet,
-              title: 'Deposit addresses',
-              description: 'Get copyable Stellar and Arc deposit addresses',
-            },
-          ],
-        },
-        {
-          title: 'Transfers & FX',
-          rows: [
-            {
-              id: PASILLO_ACTION_IDS.sendGuide,
-              title: 'Send money',
-              description: 'Send to Ecuador banks or any Stellar address',
-            },
-            {
-              id: PASILLO_ACTION_IDS.fxGuide,
-              title: 'Convert currency',
-              description: 'Swap USD to EUR, MXN, or BRL instantly',
-            },
-            {
-              id: PASILLO_ACTION_IDS.approvals,
-              title: 'Pending approvals',
-              description: 'Review staged transfers awaiting Face ID',
-            },
-          ],
-        },
-      ],
-    };
-  }
-
+export function buildPasilloActionListMenu(locale?: string): WhatsAppListMenuSpec {
+  const menu = getMessages(locale, 'es').whatsapp.menu;
   return {
-    header: 'Menú Pasillo',
-    body: 'Elige una acción rápida para tu cuenta multimoneda. Ningún envío ni cambio se ejecuta sin tu huella o Face ID.',
-    footer: 'Pasillo · Nada se mueve sin Face ID',
-    buttonText: 'Ver acciones',
+    header: menu.header,
+    body: menu.body,
+    footer: menu.footer,
+    buttonText: menu.buttonText,
     sections: [
       {
-        title: 'Mi cuenta',
+        title: menu.sectionWallet,
         rows: [
           {
             id: PASILLO_ACTION_IDS.balance,
-            title: 'Ver saldo',
-            description: 'Consulta tus saldos en USD, EUR y más divisas',
+            title: menu.rowBalanceTitle,
+            description: menu.rowBalanceDesc,
           },
           {
             id: PASILLO_ACTION_IDS.wallet,
-            title: 'Direcciones / Depositar',
-            description: 'Obtén tus direcciones Stellar y Arc listas para copiar',
+            title: menu.rowWalletTitle,
+            description: menu.rowWalletDesc,
           },
         ],
       },
       {
-        title: 'Envíos y divisas',
+        title: menu.sectionTransfers,
         rows: [
           {
             id: PASILLO_ACTION_IDS.sendGuide,
-            title: 'Enviar dinero',
-            description: 'Envía a bancos en Ecuador o direcciones Stellar',
+            title: menu.rowSendTitle,
+            description: menu.rowSendDesc,
           },
           {
             id: PASILLO_ACTION_IDS.fxGuide,
-            title: 'Cambiar divisa',
-            description: 'Cambia USD a EUR, MXN o BRL al instante',
+            title: menu.rowFxTitle,
+            description: menu.rowFxDesc,
           },
           {
             id: PASILLO_ACTION_IDS.approvals,
-            title: 'Aprobaciones pendientes',
-            description: 'Revisa operaciones esperando confirmación biométrica',
+            title: menu.rowApprovalsTitle,
+            description: menu.rowApprovalsDesc,
           },
         ],
       },
@@ -286,9 +267,9 @@ export function buildPasilloActionListMenu(locale: PasilloLocale): WhatsAppListM
 export function buildPasilloOtpTemplatePayload(input: {
   readonly to: string;
   readonly code: string;
-  readonly language?: PasilloLocale;
+  readonly language?: string;
 }) {
-  const language = input.language ?? 'es';
+  const language = resolveLanguageCode(input.language, 'es');
   return {
     messaging_product: 'whatsapp' as const,
     recipient_type: 'individual' as const,
@@ -313,7 +294,27 @@ export function buildPasilloOtpTemplatePayload(input: {
 export function validatePasilloWhatsAppCatalog(): readonly string[] {
   const errors: string[] = [];
 
-  for (const locale of ['es', 'en'] as const) {
+  for (const locale of SUPPORTED_LANGUAGE_CODES) {
+    const whatsapp = getMessages(locale).whatsapp;
+    if (whatsapp.ctaFooter.length > WHATSAPP_META_LIMITS.maxFooterChars) {
+      errors.push(`whatsapp.${locale}.ctaFooter exceeds ${WHATSAPP_META_LIMITS.maxFooterChars}`);
+    }
+    const buttonLabels: ReadonlyArray<readonly [string, string]> = [
+      ['onboardingActionLabel', whatsapp.onboardingActionLabel],
+      ['remittance.reviewAction', whatsapp.remittance.reviewAction],
+      ['remittance.viewReceiptAction', whatsapp.remittance.viewReceiptAction],
+      ['approvalCards.confirmButton', whatsapp.approvalCards.confirmButton],
+      ['otp.myWorkspacesAction', whatsapp.otp.myWorkspacesAction],
+      ['otp.approvalReviewAction', whatsapp.otp.approvalReviewAction],
+    ];
+    for (const [labelKey, labelValue] of buttonLabels) {
+      if (labelValue.length > WHATSAPP_META_LIMITS.maxButtonLabelChars) {
+        errors.push(
+          `whatsapp.${locale}.${labelKey} exceeds ${WHATSAPP_META_LIMITS.maxButtonLabelChars}`
+        );
+      }
+    }
+
     const menu = buildPasilloActionListMenu(locale);
     if (menu.header && menu.header.length > WHATSAPP_META_LIMITS.maxHeaderChars) {
       errors.push(`menu.${locale}.header exceeds ${WHATSAPP_META_LIMITS.maxHeaderChars}`);
@@ -364,7 +365,7 @@ export function validatePasilloWhatsAppCatalog(): readonly string[] {
   }
 
   for (const flow of PASILLO_WHATSAPP_FLOWS) {
-    for (const locale of ['es', 'en'] as const) {
+    for (const locale of SUPPORTED_LANGUAGE_CODES) {
       if (flow.header[locale].length > WHATSAPP_META_LIMITS.maxHeaderChars) {
         errors.push(`flow.${flow.key}.${locale}.header too long`);
       }

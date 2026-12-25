@@ -15,6 +15,8 @@ import {
   type RustMemoryClient,
   type TurnMemoryBackend,
 } from '@stellar-whatsapp/intelligence';
+import type { StellarRavenKnowledgeProvider } from '@stellar-whatsapp/stellar-raven';
+import type { StellarNetwork } from '@stellar-whatsapp/wallet-stellar';
 import {
   type CatalogAudioTranscriber,
   type CatalogHttpBackend,
@@ -63,6 +65,12 @@ export interface McpCallerScope {
   readonly sessionId?: string;
   readonly traceId?: string;
   readonly channel?: string;
+  readonly stellarNetwork?: StellarNetwork;
+  readonly sorobanRpcUrl?: string;
+  readonly horizonUrl?: string;
+  readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
+  readonly ravenToken?: string;
+  readonly ravenEndpoint?: string;
 }
 
 export interface JsonRpcRequest {
@@ -95,6 +103,13 @@ export interface CreateCodeModeMcpServerOptions {
   readonly workerLoader?: WorkerLoaderBinding;
   readonly onBackendCall?: (toolName: string) => void;
   readonly sandboxTimeoutMs?: number;
+  readonly stellarNetwork?: StellarNetwork;
+  readonly sorobanRpcUrl?: string;
+  readonly horizonUrl?: string;
+  readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
+  readonly ravenToken?: string;
+  readonly ravenEndpoint?: string;
+  readonly fetchImpl?: typeof fetch;
   readonly posthog?: {
     readonly projectToken?: string;
     readonly host?: string;
@@ -499,6 +514,14 @@ export function createCodeModeMcpServer(
       httpBackend: options.httpBackend,
       transcribeAudio: options.transcribeAudio,
       onBackendCall: options.onBackendCall,
+      stellarNetwork: caller.stellarNetwork ?? options.stellarNetwork,
+      sorobanRpcUrl: caller.sorobanRpcUrl ?? options.sorobanRpcUrl,
+      horizonUrl: caller.horizonUrl ?? options.horizonUrl,
+      ravenProvider:
+        caller.ravenProvider !== undefined ? caller.ravenProvider : options.ravenProvider,
+      ravenToken: caller.ravenToken ?? options.ravenToken,
+      ravenEndpoint: caller.ravenEndpoint ?? options.ravenEndpoint,
+      fetchImpl: options.fetchImpl,
     });
 
     return executeCatalogTool(rawTool, ctx, args);

@@ -3,6 +3,7 @@ import {
   createMemoryHarnessStore,
   type CustomerComplianceRecord,
   type D1DatabaseLike,
+  DEMO_WORKSPACE_ID,
   ensureD1Schema,
   type HarnessStore,
 } from '@stellar-whatsapp/db';
@@ -25,6 +26,11 @@ import {
   createStableFxClient,
   type StableFxServiceBinding,
 } from '@stellar-whatsapp/stablefx-client';
+import {
+  discoverStellarAnchor,
+  listVerifiedStellarAnchors,
+  startSep24InteractiveSession,
+} from '@stellar-whatsapp/wallet-stellar';
 import { Hono } from 'hono';
 import { z } from 'zod';
 
@@ -88,6 +94,33 @@ const SettleOfframpSchema = z.object({
   idempotencyKey: z.string().min(1).max(128),
 });
 
+const ANCHOR_SESSION_TTL_MS = 30 * 60 * 1000;
+
+const AnchorNetworkQuerySchema = z.enum(['stellar-testnet', 'stellar-mainnet']);
+const AnchorRegionQuerySchema = z.enum(['testnet', 'latam', 'europe', 'global']);
+
+const DiscoverAnchorSchema = z.object({
+  domain: z.string().trim().min(1).max(255),
+});
+
+const Sep24SessionSchema = z.object({
+  customerId: z.string().trim().min(1).max(120),
+  workspaceId: z.string().trim().min(1).max(120).optional(),
+  anchorDomain: z.string().trim().min(1).max(255),
+  kind: z.enum(['deposit', 'withdraw']),
+  assetCode: z.string().trim().min(1).max(16),
+  amount: z
+    .string()
+    .trim()
+    .regex(/^\d+(?:\.\d{1,7})?$/)
+    .refine((value) => Number.isFinite(Number(value)) && Number(value) > 0, {
+      message: 'amount must be greater than zero',
+    })
+    .optional(),
+  account: z.string().trim().min(1).max(128).optional(),
+  authToken: z.string().trim().min(1).max(4096).optional(),
+});
+
 export interface CreateRampAppOptions {
   readonly store?: HarnessStore;
   readonly diditClient?: DiditKycClient;
@@ -98,6 +131,14 @@ export interface CreateRampAppOptions {
   readonly mockStableFx?: boolean;
   readonly diditWebhookSecret?: string;
   readonly now?: () => Date;
+  readonly fetchImpl?: typeof fetch;
+}
+
+function parseDecimalToCents(raw: string | undefined): number {
+  if (!raw) return 0;
+  const numeric = Number(raw.trim());
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  return Math.round(numeric * 100);
 }
 
 function resolveBool(override: boolean | undefined, envValue: string | undefined): boolean {
@@ -186,7 +227,157 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
       corridors: ['US-EC', 'EU-EC', 'EC-EC'],
       banks: ['produbanco', 'pichincha'],
       circleMintReady: circleOk,
+      sep24AnchorsEnabled: true,
     });
+  });
+
+  app.get('/v1/ramp/anchors', (c) => {
+    const rawNetwork = c.req.query('network');
+    let network: z.infer<typeof AnchorNetworkQuerySchema> | undefined;
+    if (rawNetwork !== undefined && rawNetwork.trim().length > 0) {
+      const parsedNetwork = AnchorNetworkQuerySchema.safeParse(rawNetwork.trim().toLowerCase());
+      if (!parsedNetwork.success) {
+        return c.json(
+          {
+            ok: false,
+            error:
+              'Unsupported network query parameter. Expected stellar-testnet or stellar-mainnet.',
+          },
+          400
+        );
+      }
+      network = parsedNetwork.data;
+    }
+
+    const rawRegion = c.req.query('region');
+    let region: z.infer<typeof AnchorRegionQuerySchema> | undefined;
+    if (rawRegion !== undefined && rawRegion.trim().length > 0) {
+      const parsedRegion = AnchorRegionQuerySchema.safeParse(rawRegion.trim().toLowerCase());
+      if (!parsedRegion.success) {
+        return c.json(
+          {
+            ok: false,
+            error:
+              'Unsupported region query parameter. Expected testnet, latam, europe, or global.',
+          },
+          400
+        );
+      }
+      region = parsedRegion.data;
+    }
+
+    const listed = listVerifiedStellarAnchors(network);
+    const anchors = region ? listed.filter((entry) => entry.region === region) : listed;
+    return c.json(
+      {
+        ok: true,
+        count: anchors.length,
+        ...(network ? { network } : {}),
+        ...(region ? { region } : {}),
+        anchors,
+      },
+      200
+    );
+  });
+
+  app.post('/v1/ramp/anchors/discover', async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = DiscoverAnchorSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.message }, 400);
+    }
+
+    const anchor = await discoverStellarAnchor({
+      domain: parsed.data.domain,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    });
+    if (!anchor.ok) {
+      const status = anchor.reason?.startsWith('SECURITY_BLOCK:') ? 400 : 502;
+      return c.json(
+        {
+          ok: false,
+          error: anchor.reason ?? 'anchor_discovery_failed',
+          anchor,
+        },
+        status
+      );
+    }
+
+    return c.json({ ok: true, anchor }, 200);
+  });
+
+  app.post('/v1/ramp/anchors/sep24/session', async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = Sep24SessionSchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.message }, 400);
+    }
+
+    const store = await resolveStore(c.env);
+    const wallet =
+      !parsed.data.account || !parsed.data.workspaceId
+        ? await store.getCustomerWallet(parsed.data.customerId)
+        : null;
+    const account = parsed.data.account ?? wallet?.stellarAddress?.trim() ?? '';
+    if (!account) {
+      return c.json(
+        {
+          ok: false,
+          error: 'Stellar account is required to start a SEP-24 session.',
+        },
+        400
+      );
+    }
+    const workspaceId = parsed.data.workspaceId ?? wallet?.workspaceId?.trim() ?? DEMO_WORKSPACE_ID;
+
+    const sep24 = await startSep24InteractiveSession({
+      anchorDomain: parsed.data.anchorDomain,
+      kind: parsed.data.kind,
+      assetCode: parsed.data.assetCode,
+      ...(parsed.data.amount ? { amount: parsed.data.amount } : {}),
+      account,
+      ...(parsed.data.authToken ? { authToken: parsed.data.authToken } : {}),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    });
+
+    switch (sep24.status) {
+      case 'interactive_ready':
+      case 'auth_required': {
+        const nowDate = nowFn();
+        const nowIso = nowDate.toISOString();
+        const expiresAt = new Date(nowDate.getTime() + ANCHOR_SESSION_TTL_MS).toISOString();
+        const session = await store.saveAnchorSession({
+          customerId: parsed.data.customerId,
+          workspaceId,
+          anchorDomain: sep24.anchorDomain,
+          kind: sep24.kind,
+          externalTxId: sep24.transactionId ?? null,
+          interactiveUrl: sep24.interactiveUrl ?? null,
+          assetCode: sep24.assetCode,
+          amountCents: parseDecimalToCents(parsed.data.amount),
+          status: sep24.status,
+          expiresAt,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        return c.json({ ok: true, session, sep24 }, 201);
+      }
+      case 'invalid_request':
+        return c.json({ ok: false, error: sep24.reason ?? 'invalid_request', sep24 }, 400);
+      case 'anchor_unavailable':
+        return c.json(
+          { ok: false, error: sep24.reason ?? 'anchor_unavailable', sep24 },
+          sep24.reason?.startsWith('SECURITY_BLOCK:') ? 400 : 502
+        );
+      case 'sep24_unsupported':
+        return c.json({ ok: false, error: sep24.reason ?? 'sep24_unsupported', sep24 }, 422);
+      case 'anchor_error':
+        return c.json({ ok: false, error: sep24.reason ?? 'anchor_error', sep24 }, 502);
+      default: {
+        const _exhaustive: never = sep24.status;
+        return _exhaustive;
+      }
+    }
   });
 
   app.post('/v1/ramp/quote', async (c) => {

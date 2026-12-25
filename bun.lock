@@ -10,11 +10,13 @@
         "@stellar-whatsapp/didit": "workspace:*",
         "@stellar-whatsapp/fx": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
+        "@stellar-whatsapp/i18n": "workspace:*",
         "@stellar-whatsapp/intelligence": "workspace:*",
         "@stellar-whatsapp/mcp": "workspace:*",
         "@stellar-whatsapp/ramp": "workspace:*",
         "@stellar-whatsapp/ramp-core": "workspace:*",
         "@stellar-whatsapp/stablefx-client": "workspace:*",
+        "@stellar-whatsapp/stellar-raven": "workspace:*",
         "@stellar-whatsapp/wallet-approval": "workspace:*",
         "@stellar-whatsapp/wallet-core": "workspace:*",
         "@stellar-whatsapp/wallet-evm": "workspace:*",
@@ -39,8 +41,10 @@
       "dependencies": {
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
+        "@stellar-whatsapp/i18n": "workspace:*",
         "@stellar-whatsapp/intelligence": "workspace:*",
         "@stellar-whatsapp/stablefx-client": "workspace:*",
+        "@stellar-whatsapp/stellar-raven": "workspace:*",
         "@stellar-whatsapp/wallet-core": "workspace:*",
         "@stellar-whatsapp/wallet-evm": "workspace:*",
         "@stellar-whatsapp/wallet-stellar": "workspace:*",
@@ -60,6 +64,7 @@
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/stablefx-client": "workspace:*",
         "@stellar-whatsapp/wallet-evm": "workspace:*",
+        "@stellar-whatsapp/wallet-stellar": "workspace:*",
         "hono": "^5.0.0",
         "zod": "^4.0.0",
       },
@@ -75,8 +80,11 @@
       "dependencies": {
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
+        "@stellar-whatsapp/i18n": "workspace:*",
         "@stellar-whatsapp/intelligence": "workspace:*",
         "@stellar-whatsapp/ramp-core": "workspace:*",
+        "@stellar-whatsapp/stellar-raven": "workspace:*",
+        "@stellar-whatsapp/wallet-stellar": "workspace:*",
         "hono": "^5.0.0",
         "zod": "^4.0.0",
       },
@@ -102,6 +110,7 @@
         "@stellar-whatsapp/didit": "workspace:*",
         "@stellar-whatsapp/ramp-core": "workspace:*",
         "@stellar-whatsapp/stablefx-client": "workspace:*",
+        "@stellar-whatsapp/wallet-stellar": "workspace:*",
         "hono": "^5.0.0",
         "zod": "^4.0.0",
       },
@@ -117,6 +126,8 @@
       "dependencies": {
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/didit": "workspace:*",
+        "@stellar-whatsapp/i18n": "workspace:*",
+        "@stellar-whatsapp/stellar-raven": "workspace:*",
         "@stellar-whatsapp/wallet-core": "workspace:*",
         "@stellar-whatsapp/wallet-evm": "workspace:*",
         "@stellar-whatsapp/wallet-policy": "workspace:*",
@@ -137,6 +148,7 @@
       "dependencies": {
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
+        "@stellar-whatsapp/i18n": "workspace:*",
         "@stellar-whatsapp/intelligence": "workspace:*",
         "@stellar-whatsapp/ui": "workspace:*",
         "@stellar-whatsapp/whatsapp": "workspace:*",
@@ -200,6 +212,10 @@
         "typescript": "^5.9.3",
       },
     },
+    "packages/i18n": {
+      "name": "@stellar-whatsapp/i18n",
+      "version": "1.0.0",
+    },
     "packages/intelligence": {
       "name": "@stellar-whatsapp/intelligence",
       "version": "1.0.0",
@@ -210,6 +226,9 @@
         "@ai-sdk/provider": "^4.0.4",
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
+        "@stellar-whatsapp/i18n": "workspace:*",
+        "@stellar-whatsapp/stellar-raven": "workspace:*",
+        "@stellar-whatsapp/wallet-stellar": "workspace:*",
         "ai": "^7.0.41",
         "zod": "^4.0.0",
       },
@@ -254,6 +273,9 @@
     "packages/ui": {
       "name": "@stellar-whatsapp/ui",
       "version": "1.0.0",
+      "dependencies": {
+        "@stellar-whatsapp/i18n": "workspace:*",
+      },
       "devDependencies": {
         "@types/bun": "latest",
         "@types/react": "^19.2.0",
@@ -335,6 +357,7 @@
       "dependencies": {
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
+        "@stellar-whatsapp/i18n": "workspace:*",
         "@stellar-whatsapp/intelligence": "workspace:*",
       },
       "devDependencies": {
@@ -875,6 +898,8 @@
     "@stellar-whatsapp/fx": ["@stellar-whatsapp/fx@workspace:apps/fx"],
 
     "@stellar-whatsapp/harness": ["@stellar-whatsapp/harness@workspace:packages/harness"],
+
+    "@stellar-whatsapp/i18n": ["@stellar-whatsapp/i18n@workspace:packages/i18n"],
 
     "@stellar-whatsapp/intelligence": ["@stellar-whatsapp/intelligence@workspace:packages/intelligence"],
 

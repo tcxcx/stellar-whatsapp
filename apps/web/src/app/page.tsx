@@ -1,10 +1,28 @@
+import { cookies, headers } from 'next/headers';
 import { WorkspaceShell } from '@/components/workspace-shell';
+import { PASILLO_LOCALE_COOKIE, resolveServerWebLocale } from '@/lib/locale';
 import { getRuntimeContext } from '@/lib/runtime';
 
 export const dynamic = 'force-dynamic';
 
-export default async function HomePage() {
-  const { store, workspace } = await getRuntimeContext();
+interface HomePageProps {
+  readonly searchParams: Promise<{ readonly lang?: string | string[] }>;
+}
+
+export default async function HomePage({ searchParams }: HomePageProps) {
+  const [query, cookieStore, headerStore, { store, workspace }] = await Promise.all([
+    searchParams,
+    cookies(),
+    headers(),
+    getRuntimeContext(),
+  ]);
+
+  const localeBundle = resolveServerWebLocale({
+    searchParamLang: query.lang,
+    cookieLang: cookieStore.get(PASILLO_LOCALE_COOKIE)?.value,
+    acceptLanguage: headerStore.get('accept-language'),
+  });
+
   const [approvals, opsItems, auditEvents] = await Promise.all([
     store.listPendingApprovals(workspace.id),
     store.listOpsItems(workspace.id),
@@ -26,6 +44,7 @@ export default async function HomePage() {
       initialMcpUrl={initialMcpUrl}
       initialAppUrl={initialAppUrl}
       aiProviderLabel={aiProviderLabel}
+      initialLocale={localeBundle.language}
     />
   );
 }

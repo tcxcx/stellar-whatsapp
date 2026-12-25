@@ -1,16 +1,46 @@
-import type { ApprovalStatus, HarnessStore, OpsItemStatus } from '@stellar-whatsapp/db';
+import {
+  type ApprovalStatus,
+  type HarnessStore,
+  hashSecretToken,
+  type OpsItemStatus,
+} from '@stellar-whatsapp/db';
 import { type HarnessScope, isWriteOrStagingToolName } from '@stellar-whatsapp/harness';
 import {
+  formatLocaleMoney,
+  formatTemplate,
+  getMessages,
+  LOCALE_CATALOG,
+  resolveLanguageCode,
+} from '@stellar-whatsapp/i18n';
+import {
   createInMemoryPersonalWalletStore,
+  formatExplainedTransactionReply,
   loadPersonalWalletProfile,
   normalizeResponseMode,
   normalizeResponseStyle,
+  normalizeStellarPathAsset,
   normalizeWalletLanguage,
   type PersonalWalletMemoryStore,
+  resolveContactFromProfile,
+  resolveStellarNetworkArg,
   saveWalletContactAlias,
+  screenStellarCounterparty,
   updatePersonalWalletPreferences,
   type WalletEntityTrust,
 } from '@stellar-whatsapp/intelligence';
+import type { StellarRavenKnowledgeProvider } from '@stellar-whatsapp/stellar-raven';
+import {
+  detectHandleAddressChange,
+  discoverStellarAnchor,
+  explainStellarTransaction,
+  getStellarYieldVault,
+  listStellarYieldVaults,
+  listVerifiedStellarAnchors,
+  normalizeSafeAnchorDomain,
+  quoteNativeStellarPath,
+  resolveStellarHandle,
+  type StellarNetwork,
+} from '@stellar-whatsapp/wallet-stellar';
 import {
   type ChannelAdapterConfig,
   downloadWhatsAppMedia,
@@ -28,11 +58,17 @@ export interface CodeModeDispatchContext {
   readonly adapterConfig?: ChannelAdapterConfig;
   readonly audioConfig?: WhatsAppAudioConfig;
   readonly personalWalletStore?: PersonalWalletMemoryStore;
+  readonly stellarNetwork?: StellarNetwork;
+  readonly sorobanRpcUrl?: string;
+  readonly horizonUrl?: string;
+  readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
+  readonly ravenToken?: string;
+  readonly fetchImpl?: typeof fetch;
 }
 
 export interface CodeModeCatalogDescriptor {
   readonly name: string;
-  readonly toolset: 'whatsapp' | 'approvals' | 'memory' | 'session';
+  readonly toolset: 'whatsapp' | 'wallet' | 'approvals' | 'memory' | 'session';
   readonly readOnly: boolean;
   readonly description: string;
 }
@@ -96,6 +132,123 @@ export const API_CODEMODE_CATALOG: readonly CodeModeCatalogDescriptor[] = [
     readOnly: false,
     description:
       'Stage an outbound WhatsApp native OGG/Opus PTT voice note reply as a pending HITL approval.',
+  },
+  {
+    name: 'wallet.screen_counterparty',
+    toolset: 'wallet',
+    readOnly: true,
+    description:
+      'Screen a Stellar address, handle, or recipient against personal security policy and Stellar Raven risk intelligence.',
+  },
+  {
+    name: 'wallet.explain_activity',
+    toolset: 'wallet',
+    readOnly: true,
+    description:
+      'Look up a Stellar transaction hash and return a localized plain-language summary without crypto jargon.',
+  },
+  {
+    name: 'wallet.resolve_handle',
+    toolset: 'wallet',
+    readOnly: true,
+    description:
+      'Resolve a Stellar SEP-2 federation handle or Soroban .xlm domain and flag destination changes.',
+  },
+  {
+    name: 'wallet.discover_anchors',
+    toolset: 'wallet',
+    readOnly: true,
+    description:
+      'List verified Stellar SEP-24 cash-in/cash-out anchors and optionally inspect a live stellar.toml domain.',
+  },
+  {
+    name: 'wallet.list_savings_vaults',
+    toolset: 'wallet',
+    readOnly: true,
+    description:
+      'List pinned Stellar savings vaults (DeFindex, Blend) with estimated APY and active customer positions.',
+  },
+  {
+    name: 'wallet.get_spending_policy',
+    toolset: 'wallet',
+    readOnly: true,
+    description:
+      'Read the customer on-chain spending limit policy and personal memory security policy.',
+  },
+  {
+    name: 'wallet.list_guardians',
+    toolset: 'wallet',
+    readOnly: true,
+    description: 'List configured social recovery guardians for the customer passkey wallet.',
+  },
+  {
+    name: 'wallet.list_payment_links',
+    toolset: 'wallet',
+    readOnly: true,
+    description: 'List claimable payment links and payment requests created by the customer.',
+  },
+  {
+    name: 'wallet.list_rate_alerts',
+    toolset: 'wallet',
+    readOnly: true,
+    description: 'List FX rate alerts configured for the customer.',
+  },
+  {
+    name: 'wallet.quote_stellar_fx',
+    toolset: 'wallet',
+    readOnly: true,
+    description:
+      'Quote a live Stellar-native DEX path payment for supported Stellar pairs (USDC, XLM, EURC).',
+  },
+  {
+    name: 'wallet.stage_payment_link',
+    toolset: 'wallet',
+    readOnly: false,
+    description: 'Stage a claimable payment link or payment request for Face ID approval.',
+  },
+  {
+    name: 'wallet.stage_spending_limit',
+    toolset: 'wallet',
+    readOnly: false,
+    description: 'Stage an on-chain spending policy update for Face ID approval.',
+  },
+  {
+    name: 'wallet.stage_guardian',
+    toolset: 'wallet',
+    readOnly: false,
+    description: 'Stage adding a social recovery guardian for Face ID approval.',
+  },
+  {
+    name: 'wallet.stage_recovery_request',
+    toolset: 'wallet',
+    readOnly: false,
+    description: 'Stage a timelocked passkey wallet recovery request for HITL approval.',
+  },
+  {
+    name: 'wallet.stage_anchor_cashout',
+    toolset: 'wallet',
+    readOnly: false,
+    description: 'Stage a Stellar SEP-24 anchor cash-out session for Face ID approval.',
+  },
+  {
+    name: 'wallet.stage_savings_deposit',
+    toolset: 'wallet',
+    readOnly: false,
+    description:
+      'Stage a deposit into a pinned Stellar savings vault (DeFindex or Blend) for Face ID approval.',
+  },
+  {
+    name: 'wallet.stage_savings_withdraw',
+    toolset: 'wallet',
+    readOnly: false,
+    description: 'Stage a withdrawal from a pinned Stellar savings vault for Face ID approval.',
+  },
+  {
+    name: 'wallet.set_rate_alert',
+    toolset: 'wallet',
+    readOnly: false,
+    description:
+      'Save an FX rate alert in the store and persist a summary note in personal wallet memory.',
   },
   {
     name: 'wallet.get_preferences',
@@ -183,6 +336,29 @@ function asOptionalInteger(value: unknown, fallback: number, min = 0): number {
   return Math.max(min, Math.round(value));
 }
 
+function resolveOptionalPositiveCents(rawCents: unknown, rawAmount: unknown): number | undefined {
+  if (typeof rawCents === 'number' && Number.isFinite(rawCents) && rawCents > 0) {
+    return Math.max(1, Math.round(rawCents));
+  }
+  if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount > 0) {
+    return Math.max(1, Math.round(rawAmount * 100));
+  }
+  if (typeof rawAmount === 'string') {
+    const parsed = Number.parseFloat(rawAmount.replace(/[,$\s€£]/g, ''));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(1, Math.round(parsed * 100));
+    }
+  }
+  return undefined;
+}
+
+function sanitizeFiatCurrency(raw: string | undefined, fallback = 'USD'): string {
+  const upper = (raw?.trim() || fallback).toUpperCase();
+  if (upper === 'USDC') return 'USD';
+  if (upper === 'EURC') return 'EUR';
+  return upper;
+}
+
 const VALID_OPS_STATUSES = new Set<OpsItemStatus>([
   'draft',
   'open',
@@ -240,6 +416,21 @@ export async function dispatchCodeModeTool(
       403,
       'READ_ONLY_BLOCKED'
     );
+  }
+
+  const defaultStellarNetwork: StellarNetwork = ctx.stellarNetwork ?? 'stellar-testnet';
+
+  async function loadWalletLocaleAndProfile() {
+    const walletStore = ctx.personalWalletStore ?? createInMemoryPersonalWalletStore(ctx.actorId);
+    const [profile, wallet] = await Promise.all([
+      loadPersonalWalletProfile(walletStore),
+      ctx.store.getCustomerWallet(ctx.actorId),
+    ]);
+    const activeLang = resolveLanguageCode(
+      asOptionalString(args.locale) ?? profile?.language ?? profile?.locale ?? wallet?.locale,
+      'en'
+    );
+    return { walletStore, profile, wallet, activeLang };
   }
 
   switch (normalizedTool) {
@@ -513,6 +704,717 @@ export async function dispatchCodeModeTool(
       return { approval };
     }
 
+    case 'wallet.screen_counterparty': {
+      const { profile, activeLang } = await loadWalletLocaleAndProfile();
+      const network = resolveStellarNetworkArg(args.network, defaultStellarNetwork);
+      const address =
+        asOptionalString(args.address) ??
+        asOptionalString(args.recipientAddress) ??
+        asOptionalString(args.destinationAddress);
+      const handle = asOptionalString(args.handle);
+      const counterparty =
+        asOptionalString(args.counterparty) ??
+        asOptionalString(args.recipientDisplayName) ??
+        asOptionalString(args.recipientName);
+      const amountCents = resolveOptionalPositiveCents(args.amountCents, args.amount) ?? 0;
+      const currency = sanitizeFiatCurrency(
+        asOptionalString(args.currency) ?? profile?.displayCurrency,
+        'USD'
+      );
+      const memo = asOptionalString(args.memo);
+
+      const screened = await screenStellarCounterparty({
+        profile,
+        address,
+        handle,
+        counterparty,
+        amountCents,
+        currency,
+        memo,
+        locale: activeLang,
+        network,
+        runRavenWhenNoAddress: true,
+        sorobanRpcUrl: ctx.sorobanRpcUrl,
+        horizonUrl: ctx.horizonUrl,
+        ravenProvider: ctx.ravenProvider,
+        ravenToken: ctx.ravenToken,
+        fetchImpl: ctx.fetchImpl,
+      });
+      return { ...screened };
+    }
+
+    case 'wallet.explain_activity': {
+      const txHash = asRequiredString(args.txHash, 'txHash');
+      const { profile, wallet, activeLang } = await loadWalletLocaleAndProfile();
+      const network = resolveStellarNetworkArg(args.network, defaultStellarNetwork);
+      const accountAddress = asOptionalString(args.accountAddress) ?? wallet?.stellarAddress;
+
+      const explained = await explainStellarTransaction({
+        txHash,
+        network,
+        ...(accountAddress ? { accountAddress } : {}),
+        ...(ctx.horizonUrl ? { horizonUrl: ctx.horizonUrl } : {}),
+        ...(ctx.sorobanRpcUrl ? { sorobanRpcUrl: ctx.sorobanRpcUrl } : {}),
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+      });
+      const formatted = formatExplainedTransactionReply(explained, activeLang, profile);
+      return {
+        found: explained.found,
+        title: formatted.title,
+        explanation: formatted.explanation,
+        transaction: explained,
+      };
+    }
+
+    case 'wallet.resolve_handle': {
+      const handle = asRequiredString(args.handle, 'handle');
+      const { profile, activeLang } = await loadWalletLocaleAndProfile();
+      const network = resolveStellarNetworkArg(args.network, defaultStellarNetwork);
+      const resolved = await resolveStellarHandle({
+        handle,
+        network,
+        ...(ctx.sorobanRpcUrl ? { sorobanRpcUrl: ctx.sorobanRpcUrl } : {}),
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+      });
+      const savedContact = profile ? resolveContactFromProfile(profile, handle) : null;
+      const msgs = getMessages(activeLang, 'en');
+      if (!resolved.ok) {
+        return {
+          ...resolved,
+          savedContact,
+          warnings: [],
+        };
+      }
+      const addressChange = detectHandleAddressChange({
+        handle: resolved.handle,
+        previousAddress: savedContact?.stellarAddress,
+        resolvedAddress: resolved.accountId,
+      });
+      const warnings = addressChange.changed
+        ? [formatTemplate(msgs.security.handleChangedWarning, { handle: resolved.handle })]
+        : [];
+      const summary = addressChange.changed
+        ? warnings[0]!
+        : formatTemplate(msgs.stellar.handleResolvedSummary, { handle: resolved.handle });
+      return {
+        ...resolved,
+        savedContact,
+        addressChange,
+        ...(addressChange.warningCode ? { warningCode: addressChange.warningCode } : {}),
+        warnings,
+        summary,
+      };
+    }
+
+    case 'wallet.discover_anchors': {
+      const requestedNetwork = asOptionalString(args.network)
+        ? resolveStellarNetworkArg(args.network, defaultStellarNetwork)
+        : undefined;
+      const anchors = listVerifiedStellarAnchors(requestedNetwork);
+      const domain = asOptionalString(args.domain);
+      const discovered = domain
+        ? await discoverStellarAnchor({
+            domain,
+            ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+          })
+        : undefined;
+      return {
+        network: requestedNetwork ?? defaultStellarNetwork,
+        anchors,
+        count: anchors.length,
+        ...(discovered ? { discovered } : {}),
+      };
+    }
+
+    case 'wallet.list_savings_vaults': {
+      const network = resolveStellarNetworkArg(args.network, defaultStellarNetwork);
+      const vaults = listStellarYieldVaults(network);
+      const positions = await ctx.store.listYieldPositions(ctx.actorId);
+      return {
+        network,
+        vaults,
+        positions,
+        count: vaults.length,
+      };
+    }
+
+    case 'wallet.get_spending_policy': {
+      const { profile, wallet } = await loadWalletLocaleAndProfile();
+      return {
+        customerId: ctx.actorId,
+        walletFound: Boolean(wallet),
+        onchainPolicy: wallet?.onchainPolicy ?? {},
+        personalSecurity: profile?.security ?? null,
+      };
+    }
+
+    case 'wallet.list_guardians': {
+      const guardians = await ctx.store.listWalletGuardians(ctx.actorId);
+      return {
+        customerId: ctx.actorId,
+        guardians,
+        count: guardians.length,
+      };
+    }
+
+    case 'wallet.list_payment_links': {
+      const limit = Math.min(50, asOptionalInteger(args.limit, 20, 1));
+      const links = await ctx.store.listClaimablePaymentLinks(ctx.actorId, limit);
+      return {
+        customerId: ctx.actorId,
+        links,
+        count: links.length,
+      };
+    }
+
+    case 'wallet.list_rate_alerts': {
+      const statusRaw = asOptionalString(args.status);
+      const status =
+        statusRaw === 'active' ||
+        statusRaw === 'triggered' ||
+        statusRaw === 'paused' ||
+        statusRaw === 'cancelled'
+          ? statusRaw
+          : undefined;
+      const baseCurrency = asOptionalString(args.baseCurrency)?.toUpperCase();
+      const quoteCurrency = asOptionalString(args.quoteCurrency)?.toUpperCase();
+      const alerts = await ctx.store.listFxRateAlerts({
+        customerId: ctx.actorId,
+        ...(status ? { status } : {}),
+        ...(baseCurrency ? { baseCurrency } : {}),
+        ...(quoteCurrency ? { quoteCurrency } : {}),
+      });
+      return {
+        customerId: ctx.actorId,
+        alerts,
+        count: alerts.length,
+      };
+    }
+
+    case 'wallet.quote_stellar_fx': {
+      const network = resolveStellarNetworkArg(args.network, defaultStellarNetwork);
+      const sourceAsset = normalizeStellarPathAsset(args.sourceAsset) ?? 'USDC';
+      const destinationAsset =
+        normalizeStellarPathAsset(args.destinationAsset) ??
+        (sourceAsset === 'USDC' ? 'EURC' : 'USDC');
+      let sourceAmount = '100.00';
+      if (typeof args.sourceAmount === 'string' && args.sourceAmount.trim()) {
+        sourceAmount = args.sourceAmount.trim();
+      } else if (
+        typeof args.sourceAmount === 'number' &&
+        Number.isFinite(args.sourceAmount) &&
+        args.sourceAmount > 0
+      ) {
+        sourceAmount = args.sourceAmount.toFixed(2);
+      } else {
+        const amountCents = resolveOptionalPositiveCents(args.amountCents, args.amount);
+        if (amountCents !== undefined) {
+          sourceAmount = (amountCents / 100).toFixed(2);
+        }
+      }
+      const quote = await quoteNativeStellarPath({
+        network,
+        sourceAsset,
+        destinationAsset,
+        sourceAmount,
+        ...(ctx.horizonUrl ? { horizonUrl: ctx.horizonUrl } : {}),
+        ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
+      });
+      return { quote };
+    }
+
+    case 'wallet.stage_payment_link': {
+      const { profile, activeLang } = await loadWalletLocaleAndProfile();
+      const msgs = getMessages(activeLang, 'en');
+      const kind = args.kind === 'payment_request' ? 'payment_request' : 'claimable_link';
+      const amountCents = resolveOptionalPositiveCents(args.amountCents, args.amount) ?? 2_500;
+      const linkCurrency = sanitizeFiatCurrency(
+        asOptionalString(args.currency) ?? profile?.displayCurrency,
+        'USD'
+      );
+      const recipientName =
+        asOptionalString(args.recipientName) ?? asOptionalString(args.recipientDisplayName);
+      const expiresInHours = Math.min(720, asOptionalInteger(args.expiresInHours, 72, 1));
+      const expiresAt = new Date(Date.now() + expiresInHours * 3_600_000).toISOString();
+      const rawClaimCode = crypto.randomUUID().replace(/-/g, '');
+      const claimCodeHash = await hashSecretToken(rawClaimCode, 'pasillo:claim-link:v1');
+
+      const paymentLink = await ctx.store.saveClaimablePaymentLink({
+        workspaceId: ctx.workspaceId,
+        senderCustomerId: ctx.actorId,
+        kind,
+        claimCodeHash,
+        recipientHint: recipientName ?? null,
+        assetCode: linkCurrency === 'EUR' ? 'EURC' : 'USDC',
+        amountCents,
+        currency: linkCurrency,
+        status: 'staged',
+        expiresAt,
+      });
+
+      const formattedAmount = formatLocaleMoney(
+        amountCents,
+        linkCurrency,
+        LOCALE_CATALOG[activeLang].defaultLocale
+      );
+      const summary = recipientName
+        ? `${msgs.approval.claimLinkHeading}: ${formattedAmount} (${recipientName})`
+        : `${msgs.approval.claimLinkHeading}: ${formattedAmount}`;
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.claimable_payment_link',
+        summary,
+        amountCents,
+        currency: linkCurrency,
+        payload: {
+          kind,
+          paymentLinkId: paymentLink.id,
+          customerId: ctx.actorId,
+          amountCents,
+          currency: linkCurrency,
+          ...(recipientName ? { recipientName } : {}),
+          expiresAt,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_payment_link',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: {
+          channel: ctx.channel,
+          paymentLinkId: paymentLink.id,
+          kind,
+          amountCents,
+          currency: linkCurrency,
+        },
+      });
+      return { approval, paymentLink };
+    }
+
+    case 'wallet.stage_spending_limit': {
+      const { profile, activeLang } = await loadWalletLocaleAndProfile();
+      const msgs = getMessages(activeLang, 'en');
+      const dailyLimitCents = resolveOptionalPositiveCents(args.dailyLimitCents, args.dailyLimit);
+      const singleTxLimitCents = resolveOptionalPositiveCents(
+        args.singleTxLimitCents,
+        args.singleTxLimit
+      );
+      if (dailyLimitCents === undefined && singleTxLimitCents === undefined) {
+        throw new CodeModeDispatchError(
+          'dailyLimitCents or singleTxLimitCents must be a positive amount.',
+          400,
+          'INVALID_ARGS'
+        );
+      }
+      const resolvedDaily = dailyLimitCents ?? singleTxLimitCents!;
+      const policyCurrency = sanitizeFiatCurrency(
+        asOptionalString(args.currency) ?? profile?.displayCurrency,
+        'USD'
+      );
+      const formattedLimit = formatLocaleMoney(
+        resolvedDaily,
+        policyCurrency,
+        LOCALE_CATALOG[activeLang].defaultLocale
+      );
+      const summary = formatTemplate(msgs.stellar.spendingLimitSummary, {
+        limit: formattedLimit,
+      });
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.update_spending_policy',
+        summary,
+        amountCents: resolvedDaily,
+        currency: policyCurrency,
+        payload: {
+          customerId: ctx.actorId,
+          dailyLimitCents: resolvedDaily,
+          ...(singleTxLimitCents !== undefined ? { singleTxLimitCents } : {}),
+          currency: policyCurrency,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_spending_limit',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: {
+          channel: ctx.channel,
+          dailyLimitCents: resolvedDaily,
+          ...(singleTxLimitCents !== undefined ? { singleTxLimitCents } : {}),
+          currency: policyCurrency,
+        },
+      });
+      return { approval };
+    }
+
+    case 'wallet.stage_guardian': {
+      const { profile, activeLang } = await loadWalletLocaleAndProfile();
+      const msgs = getMessages(activeLang, 'en');
+      const guardianLabel =
+        asOptionalString(args.guardianLabel) ??
+        asOptionalString(args.name) ??
+        asOptionalString(args.label);
+      if (!guardianLabel) {
+        throw new CodeModeDispatchError(
+          'guardianLabel is required to stage a recovery guardian.',
+          400,
+          'INVALID_ARGS'
+        );
+      }
+      const guardianWaId = asOptionalString(args.guardianWaId);
+      const contactMatch = profile ? resolveContactFromProfile(profile, guardianLabel) : null;
+      const signerKey = asOptionalString(args.signerKey) ?? contactMatch?.stellarAddress;
+      if (!signerKey) {
+        throw new CodeModeDispatchError(
+          'signerKey is required to stage a recovery guardian.',
+          400,
+          'INVALID_ARGS'
+        );
+      }
+      const threshold = asOptionalInteger(args.threshold, 1, 1);
+      const weight = asOptionalInteger(args.weight, 1, 1);
+
+      const guardian = await ctx.store.upsertWalletGuardian({
+        customerId: ctx.actorId,
+        guardianLabel,
+        guardianWaId: guardianWaId ?? null,
+        signerKey,
+        policyType: threshold > 1 ? 'weighted' : 'threshold',
+        weight,
+        status: 'pending',
+      });
+
+      const summary = formatTemplate(msgs.stellar.guardianAddedSummary, {
+        name: guardianLabel,
+      });
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.add_guardian',
+        summary,
+        amountCents: 0,
+        currency: 'USD',
+        payload: {
+          customerId: ctx.actorId,
+          guardianId: guardian.id,
+          guardianLabel,
+          ...(guardianWaId ? { guardianWaId } : {}),
+          signerKey,
+          threshold,
+          weight,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_guardian',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: {
+          channel: ctx.channel,
+          guardianId: guardian.id,
+          guardianLabel,
+          threshold,
+        },
+      });
+      return { approval, guardian };
+    }
+
+    case 'wallet.stage_recovery_request': {
+      const { activeLang } = await loadWalletLocaleAndProfile();
+      const msgs = getMessages(activeLang, 'en');
+      const reason = asOptionalString(args.reason) ?? 'Passkey wallet recovery requested';
+      const timelockSeconds =
+        typeof args.timelockSeconds === 'number' && Number.isFinite(args.timelockSeconds)
+          ? Math.round(args.timelockSeconds)
+          : 86_400;
+      if (timelockSeconds < 86_400) {
+        throw new CodeModeDispatchError(
+          'SECURITY_BLOCK: Recovery timelockSeconds must be at least 86400 seconds (24 hours).',
+          400,
+          'SECURITY_BLOCK'
+        );
+      }
+      const guardianApprovals = Array.isArray(args.guardianApprovals)
+        ? args.guardianApprovals.filter((entry): entry is string => typeof entry === 'string')
+        : [];
+      const unlockAt = new Date(Date.now() + timelockSeconds * 1_000).toISOString();
+      const summary = `${msgs.approval.guardianHeading}: ${reason} (${Math.round(timelockSeconds / 3_600)}h timelock)`;
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.initiate_recovery',
+        summary,
+        amountCents: 0,
+        currency: 'USD',
+        payload: {
+          customerId: ctx.actorId,
+          reason,
+          guardianApprovals,
+          timelockSeconds,
+          unlockAt,
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_recovery_request',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: { channel: ctx.channel, timelockSeconds, reason },
+      });
+      return { approval };
+    }
+
+    case 'wallet.stage_anchor_cashout': {
+      const { profile, activeLang } = await loadWalletLocaleAndProfile();
+      const msgs = getMessages(activeLang, 'en');
+      const defaultDomain =
+        defaultStellarNetwork === 'stellar-mainnet' ? 'mykobo.co' : 'testanchor.stellar.org';
+      const rawDomain =
+        asOptionalString(args.anchorDomain) ?? asOptionalString(args.domain) ?? defaultDomain;
+      let anchorDomain: string;
+      try {
+        anchorDomain = normalizeSafeAnchorDomain(rawDomain);
+      } catch (err) {
+        throw new CodeModeDispatchError(
+          err instanceof Error ? err.message : 'Invalid anchor domain.',
+          400,
+          'SECURITY_BLOCK'
+        );
+      }
+      const amountCents = resolveOptionalPositiveCents(args.amountCents, args.amount) ?? 5_000;
+      const cashoutCurrency = sanitizeFiatCurrency(
+        asOptionalString(args.currency) ?? profile?.displayCurrency,
+        'USD'
+      );
+      const destinationCity = asOptionalString(args.destinationCity);
+      const anchorKind = args.kind === 'deposit' ? 'deposit' : 'withdraw';
+      const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+
+      const anchorSession = await ctx.store.saveAnchorSession({
+        customerId: ctx.actorId,
+        workspaceId: ctx.workspaceId,
+        anchorDomain,
+        kind: anchorKind,
+        assetCode: cashoutCurrency,
+        amountCents,
+        status: 'staged',
+        expiresAt,
+      });
+
+      const summary = formatTemplate(msgs.stellar.anchorReadySummary, { anchor: anchorDomain });
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: 'wallet.anchor_cashout',
+        summary,
+        amountCents,
+        currency: cashoutCurrency,
+        payload: {
+          customerId: ctx.actorId,
+          anchorSessionId: anchorSession.id,
+          anchorDomain,
+          kind: anchorKind,
+          amountCents,
+          currency: cashoutCurrency,
+          ...(destinationCity ? { destinationCity } : {}),
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: 'wallet.stage_anchor_cashout',
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: {
+          channel: ctx.channel,
+          anchorSessionId: anchorSession.id,
+          anchorDomain,
+          amountCents,
+          currency: cashoutCurrency,
+        },
+      });
+      return { approval, anchorSession };
+    }
+
+    case 'wallet.stage_savings_deposit':
+    case 'wallet.stage_savings_withdraw': {
+      const isDeposit = normalizedTool === 'wallet.stage_savings_deposit';
+      const { activeLang } = await loadWalletLocaleAndProfile();
+      const msgs = getMessages(activeLang, 'en');
+      const network = resolveStellarNetworkArg(args.network, defaultStellarNetwork);
+      const rawVaultId =
+        asOptionalString(args.vaultId) ??
+        asOptionalString(args.protocol) ??
+        asOptionalString(args.vaultAddress) ??
+        '';
+      const vault = rawVaultId
+        ? getStellarYieldVault(network, rawVaultId)
+        : listStellarYieldVaults(network)[0];
+      if (!vault) {
+        throw new CodeModeDispatchError(
+          `SECURITY_BLOCK: Unpinned or unknown Stellar savings vault "${rawVaultId}".`,
+          400,
+          'SECURITY_BLOCK'
+        );
+      }
+      const amountCents = resolveOptionalPositiveCents(args.amountCents, args.amount) ?? 5_000;
+      const savingsCurrency = sanitizeFiatCurrency(asOptionalString(args.currency) ?? vault.asset);
+      const formattedAmount = formatLocaleMoney(
+        amountCents,
+        savingsCurrency,
+        LOCALE_CATALOG[activeLang].defaultLocale
+      );
+      const apy = `${(vault.apyBpsEstimate / 100).toFixed(2)}%`;
+      const summary = formatTemplate(msgs.stellar.savingsSummary, {
+        vault: vault.name,
+        amount: formattedAmount,
+        apy,
+      });
+
+      const approval = await ctx.store.stageApproval({
+        workspaceId: ctx.workspaceId,
+        createdByUserId: ctx.actorId,
+        actionType: isDeposit ? 'wallet.yield_deposit' : 'wallet.yield_withdraw',
+        summary,
+        amountCents,
+        currency: savingsCurrency,
+        payload: {
+          customerId: ctx.actorId,
+          vaultId: vault.id,
+          protocol: vault.protocol,
+          vaultAddress: vault.contractId,
+          vaultName: vault.name,
+          asset: vault.asset,
+          apyBpsEstimate: vault.apyBpsEstimate,
+          amountCents,
+          currency: savingsCurrency,
+          network,
+          operation: isDeposit ? 'deposit' : 'withdraw',
+        },
+        sourceChannel: ctx.channel,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'approval',
+        action: normalizedTool,
+        targetType: 'pending_approval',
+        targetId: approval.id,
+        metadata: {
+          channel: ctx.channel,
+          vaultId: vault.id,
+          amountCents,
+          currency: savingsCurrency,
+          network,
+        },
+      });
+      return { approval, vault };
+    }
+
+    case 'wallet.set_rate_alert': {
+      const { walletStore, wallet, activeLang } = await loadWalletLocaleAndProfile();
+      const msgs = getMessages(activeLang, 'en');
+      const baseCurrency = sanitizeFiatCurrency(asOptionalString(args.baseCurrency), 'USD');
+      const quoteCurrency = sanitizeFiatCurrency(
+        asOptionalString(args.quoteCurrency),
+        baseCurrency === 'USD' ? 'EUR' : 'USD'
+      );
+      const rawDir = asOptionalString(args.direction)?.toLowerCase() ?? '';
+      const direction: 'above' | 'below' =
+        rawDir === 'below' || rawDir === 'under' || rawDir === 'lower' || rawDir === 'down'
+          ? 'below'
+          : 'above';
+
+      let targetRateMicros: number | undefined;
+      if (
+        typeof args.targetRateMicros === 'number' &&
+        Number.isFinite(args.targetRateMicros) &&
+        args.targetRateMicros > 0
+      ) {
+        targetRateMicros = Math.round(args.targetRateMicros);
+      } else if (
+        typeof args.targetRate === 'number' &&
+        Number.isFinite(args.targetRate) &&
+        args.targetRate > 0
+      ) {
+        targetRateMicros = Math.round(args.targetRate * 1_000_000);
+      } else if (typeof args.targetRate === 'string') {
+        const parsedRate = Number.parseFloat(args.targetRate.trim());
+        if (Number.isFinite(parsedRate) && parsedRate > 0) {
+          targetRateMicros = Math.round(parsedRate * 1_000_000);
+        }
+      }
+      if (!targetRateMicros || targetRateMicros <= 0) {
+        throw new CodeModeDispatchError(
+          'targetRate or targetRateMicros must be a positive number.',
+          400,
+          'INVALID_ARGS'
+        );
+      }
+
+      const alert = await ctx.store.createFxRateAlert({
+        workspaceId: ctx.workspaceId,
+        customerId: ctx.actorId,
+        whatsappUserId: wallet?.whatsappUserId ?? (ctx.channel === 'whatsapp' ? ctx.actorId : null),
+        baseCurrency,
+        quoteCurrency,
+        direction,
+        targetRateMicros,
+        status: 'active',
+      });
+
+      const targetDisplay = (targetRateMicros / 1_000_000).toFixed(4);
+      const pair = `${baseCurrency}/${quoteCurrency}`;
+      const summary = formatTemplate(msgs.stellar.rateAlertSet, {
+        pair,
+        direction,
+        target: targetDisplay,
+      });
+      const noteUpdate = await updatePersonalWalletPreferences(walletStore, {
+        communicationNote: `FX rate alert ${pair} ${direction} ${targetDisplay} (${alert.id})`,
+      });
+      await ctx.store.recordAuditEvent({
+        workspaceId: ctx.workspaceId,
+        actorUserId: ctx.actorId,
+        category: 'wallet',
+        action: 'wallet.set_rate_alert',
+        targetType: 'fx_rate_alert',
+        targetId: alert.id,
+        metadata: {
+          channel: ctx.channel,
+          baseCurrency,
+          quoteCurrency,
+          direction,
+          targetRateMicros,
+        },
+      });
+      return {
+        alert,
+        summary,
+        profile: noteUpdate.profile,
+      };
+    }
+
     case 'wallet.get_preferences': {
       const walletStore = ctx.personalWalletStore ?? createInMemoryPersonalWalletStore(ctx.actorId);
       const profile = await loadPersonalWalletProfile(walletStore);
@@ -604,6 +1506,12 @@ export async function dispatchCodeModeTool(
           : {}),
         ...(asOptionalString(args.arcAddress)
           ? { arcAddress: asOptionalString(args.arcAddress) }
+          : {}),
+        ...(asOptionalString(args.federationHandle)
+          ? { federationHandle: asOptionalString(args.federationHandle) }
+          : {}),
+        ...(asOptionalString(args.sorobanDomain)
+          ? { sorobanDomain: asOptionalString(args.sorobanDomain) }
           : {}),
         ...(asOptionalString(args.notes) ? { notes: asOptionalString(args.notes) } : {}),
       });

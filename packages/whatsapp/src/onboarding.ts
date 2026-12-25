@@ -4,6 +4,13 @@ import {
   hashSecretToken,
   type PendingApprovalRecord,
 } from '@stellar-whatsapp/db';
+import {
+  detectMessageLocale,
+  formatTemplate,
+  getMessages,
+  isolateLtr,
+  resolveLanguageCode,
+} from '@stellar-whatsapp/i18n';
 import type {
   ChannelCard,
   ChannelType,
@@ -269,6 +276,7 @@ export class ChannelOnboardingCore {
     channel: ChannelType;
     threadId?: string | null;
     ttlSeconds?: number;
+    locale?: string;
   }): Promise<MintedApprovalIntent> {
     const token = generateOpaqueToken();
     const tokenHash = await hashSecretToken(token);
@@ -281,24 +289,32 @@ export class ChannelOnboardingCore {
       channelThreadId: input.threadId ?? null,
       ttlSeconds: input.ttlSeconds ?? DEFAULT_APPROVAL_INTENT_TTL_SECONDS,
     });
+    const resolvedLocale = resolveLanguageCode(input.locale, 'en');
+    const messages = getMessages(resolvedLocale, 'en');
+    const otp = messages.whatsapp.otp;
+    const web = messages.web;
     const approvalUrl = `${this.appBaseUrl}/approve/${intent.id}?token=${encodeURIComponent(token)}`;
     const card: ChannelCard = {
-      title: 'Approval Required',
+      title: otp.approvalRequiredTitle,
       subtitle: input.approval.actionType,
       body: input.approval.summary,
+      locale: resolvedLocale,
       severity: 'warning',
       fields: [
         {
-          label: 'Amount',
-          value: formatCents(input.approval.amountCents, input.approval.currency),
+          label: web.amountLabel,
+          value: isolateLtr(
+            formatCents(input.approval.amountCents, input.approval.currency),
+            resolvedLocale
+          ),
         },
-        { label: 'Approval ID', value: input.approval.id },
+        { label: web.approvalIdLabel, value: input.approval.id },
         { label: 'Expires', value: intent.expiresAt },
       ],
       actions: [
         {
           kind: 'url',
-          label: 'Review & Approve',
+          label: otp.approvalReviewAction,
           url: approvalUrl,
         },
       ],
@@ -313,8 +329,15 @@ export class ChannelOnboardingCore {
     };
   }
 
-  async handleInbound(message: InboundChannelMessage): Promise<OnboardingStepOutcome> {
+  async handleInbound(
+    message: InboundChannelMessage,
+    locale?: string
+  ): Promise<OnboardingStepOutcome> {
     const trimmed = message.text.trim();
+    const resolvedLocale = locale
+      ? resolveLanguageCode(locale, 'en')
+      : detectMessageLocale(message.text, 'en');
+    const otp = getMessages(resolvedLocale, 'en').whatsapp.otp;
     const activeIdentity = await this.store.getActiveChannelIdentity(
       message.channel,
       message.externalUserId
@@ -331,16 +354,17 @@ export class ChannelOnboardingCore {
         if (!verified.ok) {
           const reasonCopy =
             verified.reason === 'too_many_attempts'
-              ? 'Too many incorrect attempts. Send your work email again to request a fresh code.'
+              ? otp.tooManyAttempts
               : verified.reason === 'expired'
-                ? 'That verification code expired. Send your work email again for a fresh code.'
-                : 'Invalid verification code. Double-check the 6-digit code or send your work email to start over.';
+                ? otp.codeExpired
+                : otp.invalidCode;
           return {
             kind: 'handled',
             reply: {
               channel: message.channel,
               threadId: message.threadId,
               text: reasonCopy,
+              locale: resolvedLocale,
               outcomeReaction: 'clarify',
             },
           };
@@ -351,17 +375,19 @@ export class ChannelOnboardingCore {
           reply: {
             channel: message.channel,
             threadId: message.threadId,
-            text: `Linked to ${verified.workspaceName}. Ask anything, or say "my workspaces" to switch workspaces.`,
+            text: formatTemplate(otp.linkedText, { workspaceName: verified.workspaceName }),
+            locale: resolvedLocale,
             outcomeReaction: 'celebrate',
             card: {
-              title: 'Channel Linked',
-              body: `Active workspace: ${verified.workspaceName}`,
+              title: otp.linkedCardTitle,
+              body: formatTemplate(otp.linkedCardBody, { workspaceName: verified.workspaceName }),
+              locale: resolvedLocale,
               severity: 'success',
               actions: [
                 {
                   kind: 'reply',
                   id: 'list_workspaces',
-                  label: 'My Workspaces',
+                  label: otp.myWorkspacesAction,
                   value: 'my workspaces',
                 },
               ],
@@ -382,7 +408,8 @@ export class ChannelOnboardingCore {
             reply: {
               channel: message.channel,
               threadId: message.threadId,
-              text: 'Too many verification requests. Please wait a few minutes before requesting another code.',
+              text: otp.rateLimited,
+              locale: resolvedLocale,
               outcomeReaction: 'error',
             },
           };
@@ -392,7 +419,8 @@ export class ChannelOnboardingCore {
           reply: {
             channel: message.channel,
             threadId: message.threadId,
-            text: 'If that email can access a workspace, a 6-digit verification code has been sent. Reply with the 6-digit code within 10 minutes.',
+            text: otp.codeSent,
+            locale: resolvedLocale,
             outcomeReaction: 'clarify',
           },
         };
@@ -403,11 +431,13 @@ export class ChannelOnboardingCore {
         reply: {
           channel: message.channel,
           threadId: message.threadId,
-          text: 'Welcome! Reply with your work email to receive a one-time 6-digit code and link your workspace.',
+          text: otp.welcomeText,
+          locale: resolvedLocale,
           outcomeReaction: 'clarify',
           card: {
-            title: 'Link Your Workspace',
-            body: 'Send your work email address here to start one-time 6-digit verification.',
+            title: otp.cardTitle,
+            body: otp.cardBody,
+            locale: resolvedLocale,
             severity: 'info',
           },
         },
@@ -437,12 +467,14 @@ export class ChannelOnboardingCore {
           threadId: message.threadId,
           text:
             lines.length > 0
-              ? `Your workspaces:\n${lines.join('\n')}\nReply "switch workspace <name>" to switch.`
-              : 'No workspaces found for your account.',
+              ? formatTemplate(otp.workspacesHeader, { lines: lines.join('\n') })
+              : otp.workspacesNone,
+          locale: resolvedLocale,
           outcomeReaction: 'done',
           card: {
-            title: 'Workspaces',
-            body: lines.join('\n') || 'No workspaces found.',
+            title: otp.myWorkspacesAction,
+            body: lines.join('\n') || otp.workspacesNone,
+            locale: resolvedLocale,
             severity: 'info',
             actions: switchActions,
           },
@@ -452,7 +484,8 @@ export class ChannelOnboardingCore {
 
     const switchMatch = SWITCH_WORKSPACE_RE.exec(trimmed);
     if (switchMatch) {
-      const query = (switchMatch[1] ?? '').trim().toLowerCase();
+      const rawQuery = switchMatch[1]?.trim() ?? '';
+      const query = rawQuery.toLowerCase();
       const memberships = await this.store.listUserWorkspaces(activeIdentity.userId);
       const target = memberships.find(
         (ws) =>
@@ -466,7 +499,8 @@ export class ChannelOnboardingCore {
           reply: {
             channel: message.channel,
             threadId: message.threadId,
-            text: `Workspace "${switchMatch[1]?.trim()}" not found. Reply "my workspaces" to view your available workspaces.`,
+            text: formatTemplate(otp.workspaceNotFound, { query: rawQuery }),
+            locale: resolvedLocale,
             outcomeReaction: 'clarify',
           },
         };
@@ -503,7 +537,8 @@ export class ChannelOnboardingCore {
         reply: {
           channel: message.channel,
           threadId: message.threadId,
-          text: `Switched active workspace to ${target.workspaceName}.`,
+          text: formatTemplate(otp.workspaceSwitched, { workspaceName: target.workspaceName }),
+          locale: resolvedLocale,
           outcomeReaction: 'done',
         },
       };

@@ -2,31 +2,43 @@ import { Database } from 'bun:sqlite';
 import { and, asc, desc, eq, gte, isNull, or, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
 import {
+  isDuplicateColumnError,
   normalizeInboundDepositRecord,
   safeJsonParse,
+  toAnchorSessionRecord,
+  toClaimablePaymentLinkRecord,
   toCustomerComplianceRecord,
   toCustomerWalletRecord,
   toFxConversionStoreRecord,
+  toFxRateAlertRecord,
   toInboundDepositRecord,
   toWalletApprovalSessionRecord,
+  toWalletGuardianRecord,
+  toYieldPositionRecord,
 } from './row-mappers';
 import * as schema from './schema';
 import {
+  anchorSessions,
   approvalIntents,
   auditEvents,
   channelIdentities,
   channelOtps,
+  claimablePaymentLinks,
   customerCompliance,
   customerWallets,
   fxConversions,
+  fxRateAlerts,
   inboundDeposits,
   opsItems,
   pendingApprovals,
   SCHEMA_DDL_STATEMENTS,
+  SCHEMA_MIGRATION_ALTER_STATEMENTS,
   users,
   walletApprovalSessions,
+  walletGuardians,
   workspaceMembers,
   workspaces,
+  yieldPositions,
 } from './schema';
 import { DEMO_USER_EMAIL, DEMO_USER_ID, DEMO_WORKSPACE_ID, type HarnessStore } from './store';
 
@@ -35,6 +47,15 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
   sqlite.exec('PRAGMA journal_mode = WAL;');
   for (const ddl of SCHEMA_DDL_STATEMENTS) {
     sqlite.exec(ddl);
+  }
+  for (const alterSql of SCHEMA_MIGRATION_ALTER_STATEMENTS) {
+    try {
+      sqlite.exec(alterSql);
+    } catch (error) {
+      if (!isDuplicateColumnError(error)) {
+        throw error;
+      }
+    }
   }
   const db = drizzle(sqlite, { schema });
 
@@ -648,6 +669,29 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
       const now = new Date().toISOString();
       const createdAt = input.createdAt ?? now;
       const updatedAt = input.updatedAt ?? now;
+      const updateSet: Partial<typeof customerWallets.$inferInsert> = {
+        workspaceId: input.workspaceId,
+        whatsappUserId: input.whatsappUserId,
+        displayName: input.displayName,
+        stellarNetwork: input.stellarNetwork,
+        stellarAddress: input.stellarAddress,
+        stellarDeployed: input.stellarDeployed,
+        arcNetwork: input.arcNetwork,
+        arcAddress: input.arcAddress,
+        arcDeployed: input.arcDeployed,
+        passkeyCredentialId: input.passkeyCredentialId,
+        passkeyPublicKeySpki: input.passkeyPublicKeySpki,
+        passkeyRpId: input.passkeyRpId,
+        passkeyCounter: input.passkeyCounter,
+        holdingsJson: JSON.stringify(input.holdings),
+        updatedAt,
+      };
+      if (input.locale !== undefined) {
+        updateSet.locale = input.locale;
+      }
+      if (input.onchainPolicy !== undefined) {
+        updateSet.onchainPolicyJson = JSON.stringify(input.onchainPolicy);
+      }
       const row = db
         .insert(customerWallets)
         .values({
@@ -666,28 +710,14 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
           passkeyRpId: input.passkeyRpId,
           passkeyCounter: input.passkeyCounter,
           holdingsJson: JSON.stringify(input.holdings),
+          locale: input.locale ?? null,
+          onchainPolicyJson: JSON.stringify(input.onchainPolicy ?? {}),
           createdAt,
           updatedAt,
         })
         .onConflictDoUpdate({
           target: customerWallets.customerId,
-          set: {
-            workspaceId: input.workspaceId,
-            whatsappUserId: input.whatsappUserId,
-            displayName: input.displayName,
-            stellarNetwork: input.stellarNetwork,
-            stellarAddress: input.stellarAddress,
-            stellarDeployed: input.stellarDeployed,
-            arcNetwork: input.arcNetwork,
-            arcAddress: input.arcAddress,
-            arcDeployed: input.arcDeployed,
-            passkeyCredentialId: input.passkeyCredentialId,
-            passkeyPublicKeySpki: input.passkeyPublicKeySpki,
-            passkeyRpId: input.passkeyRpId,
-            passkeyCounter: input.passkeyCounter,
-            holdingsJson: JSON.stringify(input.holdings),
-            updatedAt,
-          },
+          set: updateSet,
         })
         .returning()
         .get();
@@ -760,6 +790,32 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
       return row ? toCustomerWalletRecord(row) : null;
     },
 
+    async updateCustomerWalletLocale(customerId, locale) {
+      const row = db
+        .update(customerWallets)
+        .set({
+          locale: locale.trim(),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(customerWallets.customerId, customerId))
+        .returning()
+        .get();
+      return row ? toCustomerWalletRecord(row) : null;
+    },
+
+    async updateCustomerWalletOnchainPolicy(customerId, policy) {
+      const row = db
+        .update(customerWallets)
+        .set({
+          onchainPolicyJson: JSON.stringify(policy),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(customerWallets.customerId, customerId))
+        .returning()
+        .get();
+      return row ? toCustomerWalletRecord(row) : null;
+    },
+
     async recordInboundDepositIfNew(input) {
       const normalized = normalizeInboundDepositRecord(input);
       const inserted = db
@@ -817,6 +873,26 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
       const createdAt = input.createdAt ?? new Date().toISOString();
       const executionResultJson =
         input.executionResult === null ? null : JSON.stringify(input.executionResult);
+      const updateSet: Partial<typeof walletApprovalSessions.$inferInsert> = {
+        approvalId: input.approvalId,
+        workspaceId: input.workspaceId,
+        customerId: input.customerId,
+        sessionKind: input.sessionKind,
+        tokenHash: input.tokenHash,
+        channelThreadId: input.channelThreadId,
+        recipientDisplayName: input.recipientDisplayName,
+        bankDisplayName: input.bankDisplayName,
+        destinationCity: input.destinationCity,
+        preparedJson: JSON.stringify(input.prepared),
+        simulationJson: JSON.stringify(input.simulation),
+        stepsJson: JSON.stringify(input.steps),
+        executionResultJson,
+        expiresAt: input.expiresAt,
+        consumedAt: input.consumedAt,
+      };
+      if (input.locale !== undefined) {
+        updateSet.locale = input.locale;
+      }
       const row = db
         .insert(walletApprovalSessions)
         .values({
@@ -834,29 +910,14 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
           simulationJson: JSON.stringify(input.simulation),
           stepsJson: JSON.stringify(input.steps),
           executionResultJson,
+          locale: input.locale ?? null,
           expiresAt: input.expiresAt,
           consumedAt: input.consumedAt,
           createdAt,
         })
         .onConflictDoUpdate({
           target: walletApprovalSessions.intentId,
-          set: {
-            approvalId: input.approvalId,
-            workspaceId: input.workspaceId,
-            customerId: input.customerId,
-            sessionKind: input.sessionKind,
-            tokenHash: input.tokenHash,
-            channelThreadId: input.channelThreadId,
-            recipientDisplayName: input.recipientDisplayName,
-            bankDisplayName: input.bankDisplayName,
-            destinationCity: input.destinationCity,
-            preparedJson: JSON.stringify(input.prepared),
-            simulationJson: JSON.stringify(input.simulation),
-            stepsJson: JSON.stringify(input.steps),
-            executionResultJson,
-            expiresAt: input.expiresAt,
-            consumedAt: input.consumedAt,
-          },
+          set: updateSet,
         })
         .returning()
         .get();
@@ -1021,6 +1082,404 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
         .where(eq(customerCompliance.customerId, customerId))
         .get();
       return row ? toCustomerComplianceRecord(row) : null;
+    },
+
+    async saveClaimablePaymentLink(input) {
+      const now = new Date().toISOString();
+      const id = input.id ?? `cpl_${crypto.randomUUID().slice(0, 12)}`;
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const updateSet: Partial<typeof claimablePaymentLinks.$inferInsert> = {
+        workspaceId: input.workspaceId,
+        senderCustomerId: input.senderCustomerId,
+        claimCodeHash: input.claimCodeHash,
+        amountCents: input.amountCents,
+        expiresAt: input.expiresAt,
+        updatedAt,
+      };
+      if (input.kind !== undefined) updateSet.kind = input.kind;
+      if (input.recipientHint !== undefined) updateSet.recipientHint = input.recipientHint;
+      if (input.assetCode !== undefined) updateSet.assetCode = input.assetCode.trim().toUpperCase();
+      if (input.currency !== undefined) updateSet.currency = input.currency.trim().toUpperCase();
+      if (input.escrowMode !== undefined) updateSet.escrowMode = input.escrowMode;
+      if (input.onchainEscrowId !== undefined) updateSet.onchainEscrowId = input.onchainEscrowId;
+      if (input.status !== undefined) updateSet.status = input.status;
+      if (input.txHash !== undefined) updateSet.txHash = input.txHash;
+      if (input.claimTxHash !== undefined) updateSet.claimTxHash = input.claimTxHash;
+      if (input.claimedByCustomerId !== undefined) {
+        updateSet.claimedByCustomerId = input.claimedByCustomerId;
+      }
+      const row = db
+        .insert(claimablePaymentLinks)
+        .values({
+          id,
+          workspaceId: input.workspaceId,
+          senderCustomerId: input.senderCustomerId,
+          kind: input.kind ?? 'claimable_link',
+          claimCodeHash: input.claimCodeHash,
+          recipientHint: input.recipientHint ?? null,
+          assetCode: input.assetCode !== undefined ? input.assetCode.trim().toUpperCase() : 'USDC',
+          amountCents: input.amountCents,
+          currency: input.currency !== undefined ? input.currency.trim().toUpperCase() : 'USD',
+          escrowMode: input.escrowMode ?? 'soroban_escrow',
+          onchainEscrowId: input.onchainEscrowId ?? null,
+          status: input.status ?? 'staged',
+          txHash: input.txHash ?? null,
+          claimTxHash: input.claimTxHash ?? null,
+          claimedByCustomerId: input.claimedByCustomerId ?? null,
+          expiresAt: input.expiresAt,
+          createdAt,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: claimablePaymentLinks.id,
+          set: updateSet,
+        })
+        .returning()
+        .get();
+      return toClaimablePaymentLinkRecord(row);
+    },
+
+    async getClaimablePaymentLink(id) {
+      const row = db
+        .select()
+        .from(claimablePaymentLinks)
+        .where(eq(claimablePaymentLinks.id, id))
+        .get();
+      return row ? toClaimablePaymentLinkRecord(row) : null;
+    },
+
+    async getClaimablePaymentLinkByCodeHash(codeHash) {
+      const row = db
+        .select()
+        .from(claimablePaymentLinks)
+        .where(eq(claimablePaymentLinks.claimCodeHash, codeHash))
+        .get();
+      return row ? toClaimablePaymentLinkRecord(row) : null;
+    },
+
+    async listClaimablePaymentLinks(senderCustomerId, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const rows = db
+        .select()
+        .from(claimablePaymentLinks)
+        .where(eq(claimablePaymentLinks.senderCustomerId, senderCustomerId))
+        .orderBy(desc(claimablePaymentLinks.createdAt), desc(claimablePaymentLinks.id))
+        .limit(safeLimit)
+        .all();
+      return rows.map(toClaimablePaymentLinkRecord);
+    },
+
+    async updateClaimablePaymentLinkStatus(id, patch) {
+      const updateSet: Partial<typeof claimablePaymentLinks.$inferInsert> = {
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      if (patch.status !== undefined) updateSet.status = patch.status;
+      if (patch.escrowMode !== undefined) updateSet.escrowMode = patch.escrowMode;
+      if (patch.onchainEscrowId !== undefined) updateSet.onchainEscrowId = patch.onchainEscrowId;
+      if (patch.txHash !== undefined) updateSet.txHash = patch.txHash;
+      if (patch.claimTxHash !== undefined) updateSet.claimTxHash = patch.claimTxHash;
+      if (patch.claimedByCustomerId !== undefined) {
+        updateSet.claimedByCustomerId = patch.claimedByCustomerId;
+      }
+      if (patch.expiresAt !== undefined) updateSet.expiresAt = patch.expiresAt;
+      const row = db
+        .update(claimablePaymentLinks)
+        .set(updateSet)
+        .where(eq(claimablePaymentLinks.id, id))
+        .returning()
+        .get();
+      return row ? toClaimablePaymentLinkRecord(row) : null;
+    },
+
+    async upsertWalletGuardian(input) {
+      const now = new Date().toISOString();
+      const id = input.id ?? `grd_${crypto.randomUUID().slice(0, 12)}`;
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const updateSet: Partial<typeof walletGuardians.$inferInsert> = {
+        customerId: input.customerId,
+        guardianLabel: input.guardianLabel,
+        signerKey: input.signerKey,
+        updatedAt,
+      };
+      if (input.guardianWaId !== undefined) updateSet.guardianWaId = input.guardianWaId;
+      if (input.policyType !== undefined) updateSet.policyType = input.policyType;
+      if (input.contextRuleId !== undefined) updateSet.contextRuleId = input.contextRuleId;
+      if (input.weight !== undefined) updateSet.weight = input.weight;
+      if (input.status !== undefined) updateSet.status = input.status;
+      if (input.recoveryStatus !== undefined) updateSet.recoveryStatus = input.recoveryStatus;
+      if (input.recoveryUnlockAt !== undefined) updateSet.recoveryUnlockAt = input.recoveryUnlockAt;
+      if (input.recoveryNewPasskeySpki !== undefined) {
+        updateSet.recoveryNewPasskeySpki = input.recoveryNewPasskeySpki;
+      }
+      const row = db
+        .insert(walletGuardians)
+        .values({
+          id,
+          customerId: input.customerId,
+          guardianLabel: input.guardianLabel,
+          guardianWaId: input.guardianWaId ?? null,
+          signerKey: input.signerKey,
+          policyType: input.policyType ?? 'threshold',
+          contextRuleId: input.contextRuleId ?? null,
+          weight: input.weight ?? 1,
+          status: input.status ?? 'pending',
+          recoveryStatus: input.recoveryStatus ?? null,
+          recoveryUnlockAt: input.recoveryUnlockAt ?? null,
+          recoveryNewPasskeySpki: input.recoveryNewPasskeySpki ?? null,
+          createdAt,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: walletGuardians.id,
+          set: updateSet,
+        })
+        .returning()
+        .get();
+      return toWalletGuardianRecord(row);
+    },
+
+    async listWalletGuardians(customerId) {
+      const rows = db
+        .select()
+        .from(walletGuardians)
+        .where(eq(walletGuardians.customerId, customerId))
+        .orderBy(asc(walletGuardians.createdAt), asc(walletGuardians.id))
+        .all();
+      return rows.map(toWalletGuardianRecord);
+    },
+
+    async updateWalletGuardianStatus(id, patch) {
+      const updateSet: Partial<typeof walletGuardians.$inferInsert> = {
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      if (patch.guardianLabel !== undefined) updateSet.guardianLabel = patch.guardianLabel;
+      if (patch.guardianWaId !== undefined) updateSet.guardianWaId = patch.guardianWaId;
+      if (patch.signerKey !== undefined) updateSet.signerKey = patch.signerKey;
+      if (patch.policyType !== undefined) updateSet.policyType = patch.policyType;
+      if (patch.contextRuleId !== undefined) updateSet.contextRuleId = patch.contextRuleId;
+      if (patch.weight !== undefined) updateSet.weight = patch.weight;
+      if (patch.status !== undefined) updateSet.status = patch.status;
+      if (patch.recoveryStatus !== undefined) updateSet.recoveryStatus = patch.recoveryStatus;
+      if (patch.recoveryUnlockAt !== undefined) updateSet.recoveryUnlockAt = patch.recoveryUnlockAt;
+      if (patch.recoveryNewPasskeySpki !== undefined) {
+        updateSet.recoveryNewPasskeySpki = patch.recoveryNewPasskeySpki;
+      }
+      const row = db
+        .update(walletGuardians)
+        .set(updateSet)
+        .where(eq(walletGuardians.id, id))
+        .returning()
+        .get();
+      return row ? toWalletGuardianRecord(row) : null;
+    },
+
+    async saveAnchorSession(input) {
+      const now = new Date().toISOString();
+      const id = input.id ?? `anc_${crypto.randomUUID().slice(0, 12)}`;
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const updateSet: Partial<typeof anchorSessions.$inferInsert> = {
+        customerId: input.customerId,
+        workspaceId: input.workspaceId,
+        anchorDomain: input.anchorDomain,
+        kind: input.kind,
+        expiresAt: input.expiresAt,
+        updatedAt,
+      };
+      if (input.externalTxId !== undefined) updateSet.externalTxId = input.externalTxId;
+      if (input.interactiveUrl !== undefined) updateSet.interactiveUrl = input.interactiveUrl;
+      if (input.assetCode !== undefined) updateSet.assetCode = input.assetCode.trim().toUpperCase();
+      if (input.amountCents !== undefined) updateSet.amountCents = input.amountCents;
+      if (input.status !== undefined) updateSet.status = input.status;
+      if (input.memo !== undefined) updateSet.memo = input.memo;
+      if (input.stellarTxHash !== undefined) updateSet.stellarTxHash = input.stellarTxHash;
+      const row = db
+        .insert(anchorSessions)
+        .values({
+          id,
+          customerId: input.customerId,
+          workspaceId: input.workspaceId,
+          anchorDomain: input.anchorDomain,
+          kind: input.kind,
+          externalTxId: input.externalTxId ?? null,
+          interactiveUrl: input.interactiveUrl ?? null,
+          assetCode: input.assetCode !== undefined ? input.assetCode.trim().toUpperCase() : 'USD',
+          amountCents: input.amountCents ?? 0,
+          status: input.status ?? 'initiated',
+          memo: input.memo ?? null,
+          stellarTxHash: input.stellarTxHash ?? null,
+          expiresAt: input.expiresAt,
+          createdAt,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: anchorSessions.id,
+          set: updateSet,
+        })
+        .returning()
+        .get();
+      return toAnchorSessionRecord(row);
+    },
+
+    async getAnchorSession(id) {
+      const row = db.select().from(anchorSessions).where(eq(anchorSessions.id, id)).get();
+      return row ? toAnchorSessionRecord(row) : null;
+    },
+
+    async listAnchorSessions(customerId, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const rows = db
+        .select()
+        .from(anchorSessions)
+        .where(eq(anchorSessions.customerId, customerId))
+        .orderBy(desc(anchorSessions.createdAt), desc(anchorSessions.id))
+        .limit(safeLimit)
+        .all();
+      return rows.map(toAnchorSessionRecord);
+    },
+
+    async updateAnchorSessionStatus(id, patch) {
+      const updateSet: Partial<typeof anchorSessions.$inferInsert> = {
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      if (patch.status !== undefined) updateSet.status = patch.status;
+      if (patch.externalTxId !== undefined) updateSet.externalTxId = patch.externalTxId;
+      if (patch.interactiveUrl !== undefined) updateSet.interactiveUrl = patch.interactiveUrl;
+      if (patch.assetCode !== undefined) updateSet.assetCode = patch.assetCode.trim().toUpperCase();
+      if (patch.amountCents !== undefined) updateSet.amountCents = patch.amountCents;
+      if (patch.memo !== undefined) updateSet.memo = patch.memo;
+      if (patch.stellarTxHash !== undefined) updateSet.stellarTxHash = patch.stellarTxHash;
+      if (patch.expiresAt !== undefined) updateSet.expiresAt = patch.expiresAt;
+      const row = db
+        .update(anchorSessions)
+        .set(updateSet)
+        .where(eq(anchorSessions.id, id))
+        .returning()
+        .get();
+      return row ? toAnchorSessionRecord(row) : null;
+    },
+
+    async upsertYieldPosition(input) {
+      const now = new Date().toISOString();
+      const id = input.id ?? `yld_${crypto.randomUUID().slice(0, 12)}`;
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const updateSet: Partial<typeof yieldPositions.$inferInsert> = {
+        protocol: input.protocol,
+        updatedAt,
+      };
+      if (input.assetCode !== undefined) updateSet.assetCode = input.assetCode.trim().toUpperCase();
+      if (input.principalUnits !== undefined) updateSet.principalUnits = input.principalUnits;
+      if (input.sharesUnits !== undefined) updateSet.sharesUnits = input.sharesUnits;
+      if (input.usdEquivalentCents !== undefined) {
+        updateSet.usdEquivalentCents = input.usdEquivalentCents;
+      }
+      if (input.apyBps !== undefined) updateSet.apyBps = input.apyBps;
+      if (input.lastTxHash !== undefined) updateSet.lastTxHash = input.lastTxHash;
+      const row = db
+        .insert(yieldPositions)
+        .values({
+          id,
+          customerId: input.customerId,
+          protocol: input.protocol,
+          vaultAddress: input.vaultAddress,
+          assetCode: input.assetCode !== undefined ? input.assetCode.trim().toUpperCase() : 'USDC',
+          principalUnits: input.principalUnits ?? '0',
+          sharesUnits: input.sharesUnits ?? '0',
+          usdEquivalentCents: input.usdEquivalentCents ?? 0,
+          apyBps: input.apyBps ?? 0,
+          lastTxHash: input.lastTxHash ?? null,
+          createdAt,
+          updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: [yieldPositions.customerId, yieldPositions.vaultAddress],
+          set: updateSet,
+        })
+        .returning()
+        .get();
+      return toYieldPositionRecord(row);
+    },
+
+    async listYieldPositions(customerId) {
+      const rows = db
+        .select()
+        .from(yieldPositions)
+        .where(eq(yieldPositions.customerId, customerId))
+        .orderBy(desc(yieldPositions.updatedAt), desc(yieldPositions.id))
+        .all();
+      return rows.map(toYieldPositionRecord);
+    },
+
+    async createFxRateAlert(input) {
+      const now = new Date().toISOString();
+      const id = input.id ?? `fxa_${crypto.randomUUID().slice(0, 12)}`;
+      const createdAt = input.createdAt ?? now;
+      const updatedAt = input.updatedAt ?? now;
+      const row = db
+        .insert(fxRateAlerts)
+        .values({
+          id,
+          workspaceId: input.workspaceId,
+          customerId: input.customerId,
+          whatsappUserId: input.whatsappUserId ?? null,
+          baseCurrency: input.baseCurrency.trim().toUpperCase(),
+          quoteCurrency: input.quoteCurrency.trim().toUpperCase(),
+          direction: input.direction,
+          targetRateMicros: input.targetRateMicros,
+          status: input.status ?? 'active',
+          cooldownUntil: input.cooldownUntil ?? null,
+          lastTriggeredAt: input.lastTriggeredAt ?? null,
+          createdAt,
+          updatedAt,
+        })
+        .returning()
+        .get();
+      return toFxRateAlertRecord(row);
+    },
+
+    async listFxRateAlerts(filter) {
+      const conditions = [];
+      if (filter?.customerId !== undefined) {
+        conditions.push(eq(fxRateAlerts.customerId, filter.customerId));
+      }
+      if (filter?.status !== undefined) {
+        conditions.push(eq(fxRateAlerts.status, filter.status));
+      }
+      if (filter?.baseCurrency !== undefined) {
+        conditions.push(eq(fxRateAlerts.baseCurrency, filter.baseCurrency.trim().toUpperCase()));
+      }
+      if (filter?.quoteCurrency !== undefined) {
+        conditions.push(eq(fxRateAlerts.quoteCurrency, filter.quoteCurrency.trim().toUpperCase()));
+      }
+      const query = db.select().from(fxRateAlerts);
+      const rows = (conditions.length > 0 ? query.where(and(...conditions)) : query)
+        .orderBy(desc(fxRateAlerts.createdAt), desc(fxRateAlerts.id))
+        .all();
+      return rows.map(toFxRateAlertRecord);
+    },
+
+    async updateFxRateAlert(id, patch) {
+      const updateSet: Partial<typeof fxRateAlerts.$inferInsert> = {
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      if (patch.whatsappUserId !== undefined) updateSet.whatsappUserId = patch.whatsappUserId;
+      if (patch.direction !== undefined) updateSet.direction = patch.direction;
+      if (patch.targetRateMicros !== undefined) updateSet.targetRateMicros = patch.targetRateMicros;
+      if (patch.status !== undefined) updateSet.status = patch.status;
+      if (patch.cooldownUntil !== undefined) updateSet.cooldownUntil = patch.cooldownUntil;
+      if (patch.lastTriggeredAt !== undefined) updateSet.lastTriggeredAt = patch.lastTriggeredAt;
+      const row = db
+        .update(fxRateAlerts)
+        .set(updateSet)
+        .where(eq(fxRateAlerts.id, id))
+        .returning()
+        .get();
+      return row ? toFxRateAlertRecord(row) : null;
     },
   };
 

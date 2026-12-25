@@ -1,8 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore, DEMO_USER_EMAIL, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
-import { type OtpDeliveryPayload, signWhatsAppPayload } from '@stellar-whatsapp/whatsapp';
+import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
+import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
+import {
+  type OtpDeliveryPayload,
+  type SendWhatsAppTextReceiptInput,
+  signWhatsAppPayload,
+} from '@stellar-whatsapp/whatsapp';
 import { createApiApp } from './app';
+import { createPasilloChannelHooks } from './pasillo-wiring';
+
+const ALERT_EVAL_NOW = () => new Date('2026-12-25T21:00:00.000Z');
+const CARD_MINT_NOW = () => new Date('2026-12-25T21:15:00.000Z');
 
 describe('stellar-whatsapp-api Hono v5 application', () => {
   const previousAiProvider = process.env.AI_PROVIDER;
@@ -456,5 +466,337 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     expect(body.uiSpecs).toHaveLength(1);
     expect(body.stagedApprovals).toEqual([]);
     expect(body.traceId.length).toBeGreaterThan(0);
+  });
+
+  test('POST /internal/alerts/evaluate enforces HMAC, short-circuits with zero upstream calls when empty, and triggers localized WhatsApp rate alerts without moving funds', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const hmacSecret = 'alerts-test-hmac-secret-0123456789';
+    const fixedNowSecs = Math.floor(ALERT_EVAL_NOW().getTime() / 1000);
+    const sentMessages: SendWhatsAppTextReceiptInput[] = [];
+    let upstreamCalls = 0;
+
+    const app = createApiApp({
+      store,
+      hmacSecret,
+      now: ALERT_EVAL_NOW,
+      fetchImpl: (async () => {
+        upstreamCalls += 1;
+        throw new Error('Zero upstream calls expected');
+      }) as unknown as typeof fetch,
+      sendWhatsAppReceiptImpl: async (input) => {
+        sentMessages.push(input);
+        return {
+          ok: true,
+          status: 200,
+          messageId: `wamid.alert.${sentMessages.length}`,
+          responseBody: { messages: [{ id: `wamid.alert.${sentMessages.length}` }] },
+        };
+      },
+    });
+
+    const unauthRes = await app.request('/internal/alerts/evaluate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(unauthRes.status).toBe(401);
+
+    const emptySig = await signHmacPayload('{}', hmacSecret, fixedNowSecs);
+    const emptyRes = await app.request('/internal/alerts/evaluate', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [HARNESS_SIGNATURE_HEADER]: emptySig.header,
+      },
+      body: '{}',
+    });
+    expect(emptyRes.status).toBe(200);
+    expect(await emptyRes.json()).toEqual({
+      ok: true,
+      checked: 0,
+      triggered: 0,
+      alerts: [],
+    });
+    expect(upstreamCalls).toBe(0);
+
+    await store.upsertCustomerWallet({
+      customerId: 'cust_ko_alert',
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '821012345678',
+      displayName: 'Minji',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01',
+      arcDeployed: true,
+      passkeyCredentialId: 'cred_ko_1',
+      passkeyPublicKeySpki: 'spki_ko_1',
+      passkeyRpId: 'pasillo.example',
+      passkeyCounter: 1,
+      holdings: [],
+      locale: 'ko-KR',
+    });
+
+    const triggeredAlert = await store.createFxRateAlert({
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId: 'cust_ko_alert',
+      whatsappUserId: '821012345678',
+      baseCurrency: 'USD',
+      quoteCurrency: 'EUR',
+      direction: 'above',
+      targetRateMicros: 900_000,
+      status: 'active',
+    });
+
+    const nonTriggeredAlert = await store.createFxRateAlert({
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId: 'cust_ko_alert',
+      whatsappUserId: '821012345678',
+      baseCurrency: 'USD',
+      quoteCurrency: 'EUR',
+      direction: 'below',
+      targetRateMicros: 800_000,
+      status: 'active',
+    });
+
+    const evalRes = await app.request(
+      '/internal/alerts/evaluate',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [HARNESS_SIGNATURE_HEADER]: emptySig.header,
+        },
+        body: '{}',
+      },
+      { STELLAR_LIVE_RPC: 'false' }
+    );
+    expect(evalRes.status).toBe(200);
+    const evalJson = (await evalRes.json()) as {
+      ok: boolean;
+      checked: number;
+      triggered: number;
+      alerts: Array<{ alertId: string; pair: string; locale: string; notified: boolean }>;
+    };
+    expect(evalJson.ok).toBe(true);
+    expect(evalJson.checked).toBe(2);
+    expect(evalJson.triggered).toBe(1);
+    expect(evalJson.alerts[0]).toMatchObject({
+      alertId: triggeredAlert.id,
+      pair: 'USD/EUR',
+      locale: 'ko',
+      notified: true,
+    });
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0]?.to).toBe('821012345678');
+    expect(sentMessages[0]?.body).toContain('환율 알림');
+    expect(sentMessages[0]?.body).toContain('USD/EUR');
+    expect(sentMessages[0]?.body).toContain('Face ID');
+
+    const remainingActive = await store.listFxRateAlerts({ status: 'active' });
+    expect(remainingActive.map((a) => a.id)).toEqual([nonTriggeredAlert.id]);
+    const triggeredList = await store.listFxRateAlerts({ status: 'triggered' });
+    expect(triggeredList).toHaveLength(1);
+    expect(triggeredList[0]?.lastTriggeredAt).toBe(ALERT_EVAL_NOW().toISOString());
+
+    const pendingApprovals = await store.listPendingApprovals(DEMO_WORKSPACE_ID, 'pending');
+    expect(pendingApprovals.some((p) => p.createdByUserId === 'cust_ko_alert')).toBe(false);
+  });
+
+  test('mints localized passkey approval cards with masked risk warnings and OZ v0.8.0 / vault steps for new Stellar actions', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const stellarAdapter = createStellarWalletAdapter({
+      mode: 'deterministic',
+      now: CARD_MINT_NOW,
+    });
+
+    const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spkiBase64Url = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', keyPair.publicKey))
+    );
+    const createdAccount = await stellarAdapter.createAccount({
+      customerId: 'cust_pt_1',
+      network: 'stellar-testnet',
+      passkey: {
+        credentialId: 'cred_pt_1',
+        publicKeySpkiBase64Url: spkiBase64Url,
+        rpId: 'pasillo.example',
+        counter: 0,
+        createdAt: CARD_MINT_NOW().toISOString(),
+      },
+    });
+
+    await store.upsertCustomerWallet({
+      customerId: 'cust_pt_1',
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '5511999998888',
+      displayName: 'Joao',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: createdAccount.address,
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01',
+      arcDeployed: true,
+      passkeyCredentialId: 'cred_pt_1',
+      passkeyPublicKeySpki: spkiBase64Url,
+      passkeyRpId: 'pasillo.example',
+      passkeyCounter: 0,
+      holdings: [],
+      locale: 'pt-BR',
+    });
+
+    const stagedPayloads: Array<{ path: string; body: Record<string, unknown> }> = [];
+    const hooks = createPasilloChannelHooks({
+      store,
+      stellarAdapter,
+      liveRpc: false,
+      approvalPublicUrl: 'https://pay.pasillo.example',
+      now: CARD_MINT_NOW,
+      approvalService: {
+        async fetch(input, init) {
+          const req = input instanceof Request ? input : new Request(input, init);
+          const url = new URL(req.url);
+          const body = (await req.json()) as Record<string, unknown>;
+          stagedPayloads.push({ path: url.pathname, body });
+          if (url.pathname === '/v1/onboarding/sessions') {
+            return Response.json(
+              {
+                ok: true,
+                onboardingUrl:
+                  'https://approval.internal/onboard/onb_pt_1?token=tok_pt_123456789012',
+              },
+              { status: 201 }
+            );
+          }
+          const intent = (body['prepared'] as { intent?: { intentId?: string } } | undefined)
+            ?.intent;
+          const intentId = intent?.intentId ?? 'wint_test_1';
+          return Response.json(
+            {
+              ok: true,
+              intentId,
+              token: 'tok_intent_123456789012',
+              approvalUrl: `https://approval.internal/approve/${intentId}?token=tok_intent_123456789012`,
+              expiresAt: new Date(CARD_MINT_NOW().getTime() + 300_000).toISOString(),
+            },
+            { status: 201 }
+          );
+        },
+      },
+    });
+
+    const onboardRes = await hooks.ensureCustomerOnboarded!({
+      externalUserId: '5511000011111',
+      displayName: 'Carla',
+      messageText: 'Olá, quero ver meu saldo',
+    });
+    expect(onboardRes.kind).toBe('needs_onboarding');
+    if (onboardRes.kind === 'needs_onboarding') {
+      expect(onboardRes.reply.locale).toBe('pt');
+      expect(onboardRes.reply.card?.title).toBe('Ativar Pasillo');
+      expect(stagedPayloads[0]?.body['locale']).toBe('pt');
+    }
+
+    const policyApproval = await store.stageApproval({
+      workspaceId: DEMO_WORKSPACE_ID,
+      createdByUserId: 'cust_pt_1',
+      actionType: 'wallet.update_spending_policy',
+      summary: 'Daily spending limit $250.00',
+      amountCents: 25_000,
+      currency: 'USD',
+      payload: {
+        dailyLimitCents: 25_000,
+        currency: 'USD',
+        riskLevel: 'medium',
+        securityWarnings: [
+          'Caution for GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N on USDC',
+        ],
+      },
+      sourceChannel: 'whatsapp',
+    });
+
+    const mintedPolicy = await hooks.mintPasskeyApprovalCard!({
+      approval: policyApproval,
+      userId: 'cust_pt_1',
+      customerId: 'cust_pt_1',
+      channel: 'whatsapp',
+      threadId: '5511999998888',
+      locale: 'pt',
+    });
+    expect(mintedPolicy).not.toBeNull();
+    expect(mintedPolicy?.card.title).toBe('Confirmar limite de gastos');
+    expect(mintedPolicy?.card.body).toContain('Verificação de segurança');
+    expect(mintedPolicy?.card.body).not.toContain(
+      'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N'
+    );
+    expect(mintedPolicy?.card.body).not.toContain('USDC');
+    const policyStageBody = stagedPayloads[1]?.body;
+    expect(policyStageBody?.['sessionKind']).toBe('policy_update');
+    expect(policyStageBody?.['locale']).toBe('pt');
+    expect(policyStageBody?.['riskLevel']).toBe('medium');
+    const policySteps = policyStageBody?.['steps'] as Array<{ kind: string }> | undefined;
+    expect(Array.isArray(policySteps)).toBe(true);
+    expect(policySteps?.[0]?.kind).toBe('add_spending_limit_rule');
+
+    const guardianApproval = await store.stageApproval({
+      workspaceId: DEMO_WORKSPACE_ID,
+      createdByUserId: 'cust_pt_1',
+      actionType: 'wallet.add_guardian',
+      summary: 'Add guardian Ana',
+      amountCents: 0,
+      currency: 'USD',
+      payload: {
+        guardianLabel: 'Ana',
+        signerKey: 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N',
+        threshold: 1,
+      },
+      sourceChannel: 'whatsapp',
+    });
+    const mintedGuardian = await hooks.mintPasskeyApprovalCard!({
+      approval: guardianApproval,
+      userId: 'cust_pt_1',
+      customerId: 'cust_pt_1',
+      channel: 'whatsapp',
+      threadId: '5511999998888',
+      locale: 'pt',
+    });
+    expect(mintedGuardian?.card.title).toBe('Confirmar guardião de recuperação');
+    const guardianStageBody = stagedPayloads[2]?.body;
+    expect(guardianStageBody?.['sessionKind']).toBe('guardian_update');
+    const guardianSteps = guardianStageBody?.['steps'] as Array<{ kind: string }> | undefined;
+    expect(guardianSteps?.[0]?.kind).toBe('add_guardian_rule');
+
+    const yieldApproval = await store.stageApproval({
+      workspaceId: DEMO_WORKSPACE_ID,
+      createdByUserId: 'cust_pt_1',
+      actionType: 'wallet.yield_deposit',
+      summary: 'Deposit $50 to DeFindex',
+      amountCents: 5_000,
+      currency: 'USD',
+      payload: {
+        vaultId: 'defindex-usdc-testnet',
+        amountCents: 5_000,
+      },
+      sourceChannel: 'whatsapp',
+    });
+    const mintedYield = await hooks.mintPasskeyApprovalCard!({
+      approval: yieldApproval,
+      userId: 'cust_pt_1',
+      customerId: 'cust_pt_1',
+      channel: 'whatsapp',
+      threadId: '5511999998888',
+      locale: 'pt',
+    });
+    expect(mintedYield?.card.title).toBe('Confirmar depósito na poupança');
+    const yieldStageBody = stagedPayloads[3]?.body;
+    expect(yieldStageBody?.['sessionKind']).toBe('yield_deposit');
+    const yieldSteps = yieldStageBody?.['steps'] as Array<{ kind: string }> | undefined;
+    expect(yieldSteps?.[0]?.kind).toBe('yield_deposit');
   });
 });

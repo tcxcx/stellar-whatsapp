@@ -3,3 +3,8 @@ export * from './soroban-xdr';
 export * from './relayer-proxy';
 export * from './adapter';
 export * from './deposits';
+export * from './native-stellar';
+export * from './sep-anchor';
+export * from './tx-explainer';
+export * from './handles';
+export * from './yield-vaults';

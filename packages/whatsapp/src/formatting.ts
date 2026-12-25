@@ -191,9 +191,12 @@ export function stripDuplicateCtaUrlFromText(text: string, ctaUrl: string): stri
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-    .replace(/[:\-–—]+\s*$/, '')
+    .replace(/[:：؛\-–—]+\s*$/, '')
     .trim()
-    .replace(/\b(?:aquí|aqui|here)\s*$/iu, '')
+    .replace(
+      /(?:(?:^|\s)(?:aquí|aqui|here|ici|hier|qui|burada|buradan|tutaj|tu|här|her|täällä|tästä|di\s+sini|sini|tại\s+đây|здесь|тут|هنا|여기에서|여기서|여기|यहाँ|यहां)|(?:こちらから|こちら|点击这里|这里))\s*$/iu,
+      ''
+    )
     .trim();
   return stripped;
 }

@@ -1439,4 +1439,176 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
       { currency: 'EUR', formattedAmount: '€5.06' },
     ]);
   });
+
+  test('renders multi-locale deposit notifications (pt, ko, ar with BiDi LRI/PDI), honors persisted wallet.locale, rejects unknown locale codes, and includes yield positions in portfolio', async () => {
+    const ptMsg = formatInboundDepositWhatsAppMessage({
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      amountDisplayCents: 2000,
+      currency: 'USD',
+      txHash: 'pttx1234',
+      senderAddress: STELLAR_SENDER_ADDRESS,
+      newBalanceText: '$20.00 USD',
+      locale: 'pt',
+    });
+    expect(ptMsg).toContain('*Você acabou de receber dinheiro no Pasillo!* 🎉');
+    expect(ptMsg).toContain('*+$20.00 USD*');
+    expect(ptMsg).toContain('*Novo saldo:* $20.00 USD');
+    expect(ptMsg).toContain('*Rede:* Stellar Testnet');
+
+    const koMsg = formatInboundDepositWhatsAppMessage({
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      amountDisplayCents: 2500,
+      currency: 'USD',
+      txHash: 'kotx1234',
+      senderAddress: STELLAR_SENDER_ADDRESS,
+      newBalanceText: '$25.00 USD',
+      locale: 'ko',
+    });
+    expect(koMsg).toContain('*Pasillo로 입금이 도착했습니다!* 🎉');
+    expect(koMsg).toContain('*+$25.00 USD*');
+    expect(koMsg).toContain('*새 잔액:* $25.00 USD');
+    expect(koMsg).toContain('*네트워크:* Stellar Testnet');
+
+    const arMsg = formatInboundDepositWhatsAppMessage({
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      amountDisplayCents: 3000,
+      currency: 'USD',
+      txHash: 'artx1234',
+      senderAddress: STELLAR_SENDER_ADDRESS,
+      newBalanceText: '$30.00 USD',
+      locale: 'ar',
+    });
+    expect(arMsg).toContain('*لقد استلمت أموالًا عبر Pasillo!* 🎉');
+    expect(arMsg).toContain('\u2066+$30.00 USD\u2069');
+    expect(arMsg).toContain('\u2066$30.00 USD\u2069');
+    expect(arMsg).toContain('\u2066Stellar Testnet\u2069');
+    expect(arMsg).toContain('\u2066GAAH4O...WQ4N\u2069');
+    expect(arMsg).toContain('\u2066https://stellar.expert/explorer/testnet/tx/artx1234\u2069');
+
+    const store = createMemoryHarnessStore();
+    const wallet = await seedCustomerWallet(store);
+    await store.updateCustomerWalletLocale(wallet.customerId, 'ko-KR');
+
+    const sent: SendWhatsAppTextReceiptInput[] = [];
+    const app = createApiApp({
+      store,
+      hmacSecret: TEST_HMAC_SECRET,
+      stellarAdapter: createDeterministicStellarAdapter(),
+      now: FIXED_NOW,
+      sendWhatsAppReceiptImpl: async (input) => {
+        sent.push(input);
+        return {
+          ok: true,
+          status: 200,
+          messageId: `wamid.i18n.${sent.length}`,
+          responseBody: { messages: [{ id: `wamid.i18n.${sent.length}` }] },
+        };
+      },
+    });
+
+    const goldskyBody = JSON.stringify([
+      {
+        eventId: '6440999-ko001-op-0-event-1',
+        network: 'stellar-testnet',
+        asset: 'USDC',
+        recipientAddress: STELLAR_CUSTOMER_ADDRESS,
+        senderAddress: STELLAR_SENDER_ADDRESS,
+        amountMinor: '150000000',
+        txHash: 'gskolocale01',
+      },
+    ]);
+    const goldskyRes = await app.request(
+      '/v1/webhooks/goldsky',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-goldsky-secret': TEST_STELLAR_WEBHOOK_SECRET,
+        },
+        body: goldskyBody,
+      },
+      { ...DETERMINISTIC_ENV, STELLAR_WEBHOOK_SECRET: TEST_STELLAR_WEBHOOK_SECRET }
+    );
+    expect(goldskyRes.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).toContain('*Pasillo로 입금이 도착했습니다!* 🎉');
+
+    const badLocaleBody = JSON.stringify({
+      customerId: wallet.customerId,
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      amountCents: 1000,
+      txHash: 'bad-locale-tx',
+      locale: 'zz-INVALID',
+    });
+    const badLocaleSig = await signHmacPayload(badLocaleBody, TEST_HMAC_SECRET, FIXED_NOW_SECONDS);
+    const badLocaleRes = await app.request(
+      '/v1/webhooks/deposits',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'X-Bufi-Harness-Signature': badLocaleSig.header,
+        },
+        body: badLocaleBody,
+      },
+      DETERMINISTIC_ENV
+    );
+    expect(badLocaleRes.status).toBe(400);
+
+    const validPtBody = JSON.stringify({
+      customerId: wallet.customerId,
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      amountCents: 1000,
+      txHash: 'valid-pt-tx',
+      locale: 'pt-BR',
+    });
+    const validPtSig = await signHmacPayload(validPtBody, TEST_HMAC_SECRET, FIXED_NOW_SECONDS);
+    const validPtRes = await app.request(
+      '/v1/webhooks/deposits',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'X-Bufi-Harness-Signature': validPtSig.header,
+        },
+        body: validPtBody,
+      },
+      DETERMINISTIC_ENV
+    );
+    expect(validPtRes.status).toBe(200);
+    expect(sent[1]?.body).toContain('*Você acabou de receber dinheiro no Pasillo!* 🎉');
+
+    await store.upsertYieldPosition({
+      customerId: wallet.customerId,
+      protocol: 'defindex',
+      vaultAddress: 'CBMVK2JK6NTOT2O4HNQAIQFJY232BHKGLIMXDVQVHIIZKDACXDFZDWHN',
+      assetCode: 'USDC',
+      principalUnits: '1000000000',
+      sharesUnits: '1000000000',
+      usdEquivalentCents: 10_000,
+      apyBps: 480,
+    });
+
+    const provider = createPasilloWalletPortfolioProvider({
+      store,
+      stellarAdapter: createDeterministicStellarAdapter(),
+      liveRpc: false,
+      now: FIXED_NOW,
+    });
+    const withSavings = await provider({
+      workspaceId: wallet.workspaceId,
+      actorId: wallet.customerId,
+      customerId: wallet.customerId,
+    });
+    expect(withSavings?.totalDisplayUsdCents).toBe(60_000);
+    expect(withSavings?.balances).toContainEqual({
+      currency: 'USD (Savings)',
+      formattedAmount: '$100.00',
+    });
+  });
 });

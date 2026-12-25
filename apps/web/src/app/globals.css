@@ -50,3 +50,16 @@ button {
 button:active:not(:disabled) {
   transform: scale(0.985);
 }
+
+[dir='rtl'] .font-editorial {
+  letter-spacing: 0;
+}
+
+[dir='rtl'] .uppercase {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+[dir='rtl'] [class*='tracking-'] {
+  letter-spacing: 0;
+}

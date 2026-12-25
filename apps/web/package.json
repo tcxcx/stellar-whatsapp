@@ -14,6 +14,7 @@
   "dependencies": {
     "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/harness": "workspace:*",
+    "@stellar-whatsapp/i18n": "workspace:*",
     "@stellar-whatsapp/intelligence": "workspace:*",
     "@stellar-whatsapp/ui": "workspace:*",
     "@stellar-whatsapp/whatsapp": "workspace:*",

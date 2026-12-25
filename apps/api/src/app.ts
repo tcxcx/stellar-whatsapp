@@ -6,7 +6,7 @@ import {
   createWhatsAppBot,
   type OtpDeliveryPayload,
   sendWhatsAppCloudReply,
-  type sendWhatsAppTextReceipt,
+  sendWhatsAppTextReceipt,
   type WebhookReplayStore,
   type WhatsAppAudioConfig,
   type WorkersAiRunner,
@@ -31,18 +31,33 @@ import {
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
 import {
+  formatTemplate,
+  getMessages,
+  isolateLtr,
+  normalizeSupportedLanguage,
+  resolveLanguageCode,
+} from '@stellar-whatsapp/i18n';
+import {
   createRustMemoryClient,
   createRustPersonalWalletStore,
   createRustTurnMemoryBackend,
   type ModelConfig,
+  normalizeStellarPathAsset,
   type PersonalWalletMemoryStore,
   runAgentTurn,
   type RustMemoryClient,
 } from '@stellar-whatsapp/intelligence';
+import { CURRENCY_USD_REFERENCE_RATES } from '@stellar-whatsapp/stablefx-client';
+import {
+  createStellarRavenKnowledgeProvider,
+  type StellarRavenKnowledgeProvider,
+} from '@stellar-whatsapp/stellar-raven';
 import type { scanArcInboundDeposits } from '@stellar-whatsapp/wallet-evm';
 import {
   createStellarWalletAdapter,
+  quoteNativeStellarPath,
   type scanStellarInboundDeposits,
+  type StellarNetwork,
   type StellarWalletAdapter,
 } from '@stellar-whatsapp/wallet-stellar';
 import { Hono } from 'hono';
@@ -99,7 +114,11 @@ export interface ApiWorkerEnv {
   readonly WHATSAPP_ACCESS_TOKEN?: string;
   readonly WHATSAPP_PHONE_NUMBER_ID?: string;
   readonly STELLAR_LIVE_RPC?: string;
+  readonly STELLAR_NETWORK?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
+  readonly STELLAR_HORIZON_URL?: string;
+  readonly STELLAR_RAVEN_OAUTH_TOKEN?: string;
+  readonly STELLAR_RAVEN_MCP_URL?: string;
   readonly STELLAR_DEFAULT_TREASURY_ADDRESS?: string;
   readonly ARC_RPC_URL?: string;
   readonly PASILLO_PASSKEY_ONBOARDING?: string;
@@ -129,6 +148,8 @@ export interface CreateApiAppDeps {
   readonly replayStore?: WebhookReplayStore;
   readonly approvalService?: ServiceBindingFetcher;
   readonly approvalPublicUrl?: string;
+  readonly fxService?: ServiceBindingFetcher;
+  readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
   readonly stellarAdapter?: StellarWalletAdapter;
   readonly dispatchOutboundWhatsApp?: boolean;
   readonly sendWhatsAppReplyImpl?: typeof sendWhatsAppCloudReply;
@@ -295,7 +316,13 @@ const InboundDepositNetworkEnum = z.enum([
   'arc-mainnet',
 ]);
 
-const DepositLocaleEnum = z.enum(['es', 'en']);
+const DepositLocaleEnum = z
+  .string()
+  .min(2)
+  .max(16)
+  .refine((value) => normalizeSupportedLanguage(value) !== undefined, {
+    message: 'Unsupported locale code.',
+  });
 
 const CanonicalDepositWebhookBodySchema = z
   .object({
@@ -351,7 +378,11 @@ type StringEnvKey =
   | 'WHATSAPP_ACCESS_TOKEN'
   | 'WHATSAPP_PHONE_NUMBER_ID'
   | 'STELLAR_LIVE_RPC'
+  | 'STELLAR_NETWORK'
   | 'STELLAR_SOROBAN_RPC_URL'
+  | 'STELLAR_HORIZON_URL'
+  | 'STELLAR_RAVEN_OAUTH_TOKEN'
+  | 'STELLAR_RAVEN_MCP_URL'
   | 'STELLAR_DEFAULT_TREASURY_ADDRESS'
   | 'ARC_RPC_URL'
   | 'PASILLO_PASSKEY_ONBOARDING'
@@ -387,6 +418,279 @@ function readEnvValue(env: ApiWorkerEnv | undefined, key: StringEnvKey): string 
 
 function readDepositHarnessSignature(getHeader: (name: string) => string | undefined) {
   return getHeader(BUFI_HARNESS_SIGNATURE_HEADER) ?? getHeader(HARNESS_SIGNATURE_HEADER);
+}
+
+export interface EvaluateFxRateAlertsInput {
+  readonly store: HarnessStore;
+  readonly adapterConfig: ChannelAdapterConfig;
+  readonly fxService?: ServiceBindingFetcher;
+  readonly horizonUrl?: string;
+  readonly allowLiveHorizon?: boolean;
+  readonly stellarNetwork?: StellarNetwork;
+  readonly sendWhatsAppReceiptImpl?: typeof sendWhatsAppTextReceipt;
+  readonly fetchImpl?: typeof fetch;
+  readonly now?: () => Date;
+}
+
+export interface EvaluatedFxRateAlertOutcome {
+  readonly alertId: string;
+  readonly pair: string;
+  readonly currentRate: number;
+  readonly targetRate: number;
+  readonly locale: string;
+  readonly notified: boolean;
+}
+
+export interface EvaluateFxRateAlertsResult {
+  readonly ok: true;
+  readonly checked: number;
+  readonly triggered: number;
+  readonly alerts: readonly EvaluatedFxRateAlertOutcome[];
+}
+
+const FX_ALERT_ASSET_CODE_MAP: Readonly<Record<string, string>> = {
+  USD: 'USDC',
+  EUR: 'EURC',
+  MXN: 'MXNB',
+  BRL: 'BRLA',
+  GBP: 'GBPA',
+  JPY: 'JPYC',
+  CAD: 'QCAD',
+  AUD: 'AUDD',
+  CHF: 'CHFAU',
+  SEK: 'SEKAU',
+  KRW: 'KRW1',
+  ZAR: 'ZARU',
+  PHP: 'PHPC',
+};
+
+function mapCurrencyToFxServiceAsset(currency: string): string {
+  const upper = currency.trim().toUpperCase();
+  return FX_ALERT_ASSET_CODE_MAP[upper] ?? upper;
+}
+
+function parsePositiveRateNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value.trim());
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+async function quoteFxAlertRate(input: {
+  readonly baseCurrency: string;
+  readonly quoteCurrency: string;
+  readonly fxService?: ServiceBindingFetcher;
+  readonly horizonUrl?: string;
+  readonly allowLiveHorizon?: boolean;
+  readonly stellarNetwork: StellarNetwork;
+  readonly fetchImpl?: typeof fetch;
+}): Promise<number | null> {
+  const base = input.baseCurrency.trim().toUpperCase();
+  const quote = input.quoteCurrency.trim().toUpperCase();
+  if (base === quote) return 1;
+
+  const sourcePathAsset = normalizeStellarPathAsset(base);
+  const destPathAsset = normalizeStellarPathAsset(quote);
+  if (
+    sourcePathAsset &&
+    destPathAsset &&
+    sourcePathAsset !== destPathAsset &&
+    (input.horizonUrl || input.allowLiveHorizon)
+  ) {
+    try {
+      const pathQuote = await quoteNativeStellarPath({
+        network: input.stellarNetwork,
+        sourceAsset: sourcePathAsset,
+        destinationAsset: destPathAsset,
+        sourceAmount: '100',
+        ...(input.horizonUrl ? { horizonUrl: input.horizonUrl } : {}),
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      });
+      const rate = pathQuote.ok ? parsePositiveRateNumber(pathQuote.effectiveRate) : null;
+      if (rate !== null) {
+        return rate;
+      }
+    } catch {}
+  }
+
+  if (input.fxService) {
+    try {
+      const fromAsset = mapCurrencyToFxServiceAsset(base);
+      const toAsset = mapCurrencyToFxServiceAsset(quote);
+      const res = await input.fxService.fetch(
+        new Request('http://fx.internal/v1/fx/quote', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            fromAsset,
+            toAsset,
+            fromAmount: '100.00',
+            preferStellarNative: false,
+          }),
+        })
+      );
+      if (res.ok) {
+        const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+        const quoteObj =
+          body && typeof body['quote'] === 'object' && body['quote'] !== null
+            ? (body['quote'] as Record<string, unknown>)
+            : null;
+        const directRate =
+          parsePositiveRateNumber(quoteObj?.['rate']) ??
+          parsePositiveRateNumber(quoteObj?.['effectiveRate']);
+        if (directRate !== null) {
+          return directRate;
+        }
+        const toAmount =
+          parsePositiveRateNumber(quoteObj?.['toAmount']) ??
+          parsePositiveRateNumber(body?.['minReceiveAmount']);
+        if (toAmount !== null) {
+          return toAmount / 100;
+        }
+      }
+    } catch {}
+  }
+
+  const baseUsd = CURRENCY_USD_REFERENCE_RATES[base];
+  const quoteUsd = CURRENCY_USD_REFERENCE_RATES[quote];
+  if (baseUsd && quoteUsd && baseUsd > 0 && quoteUsd > 0) {
+    return baseUsd / quoteUsd;
+  }
+
+  return null;
+}
+
+export async function evaluateActiveFxRateAlerts(
+  input: EvaluateFxRateAlertsInput
+): Promise<EvaluateFxRateAlertsResult> {
+  const activeAlerts = await input.store.listFxRateAlerts({ status: 'active' });
+  if (activeAlerts.length === 0) {
+    return { ok: true, checked: 0, triggered: 0, alerts: [] };
+  }
+
+  const nowFn = input.now ?? (() => new Date());
+  const nowIso = nowFn().toISOString();
+  const stellarNetwork: StellarNetwork = input.stellarNetwork ?? 'stellar-testnet';
+  const sendReceipt = input.sendWhatsAppReceiptImpl ?? sendWhatsAppTextReceipt;
+
+  const eligibleAlerts = activeAlerts.filter(
+    (alert) => !alert.cooldownUntil || alert.cooldownUntil <= nowIso
+  );
+
+  const distinctPairs = new Map<string, { readonly base: string; readonly quote: string }>();
+  for (const alert of eligibleAlerts) {
+    const base = alert.baseCurrency.trim().toUpperCase();
+    const quote = alert.quoteCurrency.trim().toUpperCase();
+    const pairKey = `${base}/${quote}`;
+    if (!distinctPairs.has(pairKey)) {
+      distinctPairs.set(pairKey, { base, quote });
+    }
+  }
+
+  const quotedEntries = await Promise.all(
+    Array.from(distinctPairs.entries()).map(async ([pairKey, { base, quote }]) => {
+      const rate = await quoteFxAlertRate({
+        baseCurrency: base,
+        quoteCurrency: quote,
+        fxService: input.fxService,
+        horizonUrl: input.horizonUrl,
+        allowLiveHorizon: input.allowLiveHorizon,
+        stellarNetwork,
+        fetchImpl: input.fetchImpl,
+      });
+      return [pairKey, rate] as const;
+    })
+  );
+  const rateByPair = new Map<string, number | null>(quotedEntries);
+
+  const triggeredOutcomes = await Promise.all(
+    eligibleAlerts.map(async (alert): Promise<EvaluatedFxRateAlertOutcome | null> => {
+      const base = alert.baseCurrency.trim().toUpperCase();
+      const quote = alert.quoteCurrency.trim().toUpperCase();
+      const pairKey = `${base}/${quote}`;
+      const currentRate = rateByPair.get(pairKey) ?? null;
+      if (currentRate === null) {
+        return null;
+      }
+
+      const targetRate = alert.targetRateMicros / 1_000_000;
+      const isTriggered =
+        alert.direction === 'below' ? currentRate <= targetRate : currentRate >= targetRate;
+      if (!isTriggered) {
+        return null;
+      }
+
+      const wallet = await input.store.getCustomerWallet(alert.customerId);
+      const locale = resolveLanguageCode(wallet?.locale, 'es');
+      const recipientWaId = alert.whatsappUserId?.trim() || wallet?.whatsappUserId?.trim() || '';
+      const body = formatTemplate(getMessages(locale, 'es').stellar.rateAlertTriggered, {
+        pair: isolateLtr(pairKey, locale),
+        current: isolateLtr(currentRate.toFixed(4), locale),
+        target: isolateLtr(targetRate.toFixed(4), locale),
+      });
+
+      let notified = false;
+      if (recipientWaId) {
+        const delivery = await sendReceipt({
+          to: recipientWaId,
+          body,
+          config: input.adapterConfig,
+          fetchImpl: input.fetchImpl,
+        });
+        notified = delivery.ok;
+      }
+
+      await Promise.all([
+        input.store.updateFxRateAlert(alert.id, {
+          status: 'triggered',
+          lastTriggeredAt: nowIso,
+          updatedAt: nowIso,
+        }),
+        input.store.recordAuditEvent({
+          workspaceId: alert.workspaceId,
+          actorUserId: alert.customerId,
+          category: 'alerts',
+          action: 'alerts.fx_rate_triggered',
+          targetType: 'fx_rate_alert',
+          targetId: alert.id,
+          metadata: {
+            pair: pairKey,
+            direction: alert.direction,
+            currentRate,
+            targetRate,
+            locale,
+            notified,
+          },
+        }),
+      ]);
+
+      return {
+        alertId: alert.id,
+        pair: pairKey,
+        currentRate,
+        targetRate,
+        locale,
+        notified,
+      };
+    })
+  );
+
+  const triggeredAlerts = triggeredOutcomes.filter(
+    (entry): entry is EvaluatedFxRateAlertOutcome => entry !== null
+  );
+
+  return {
+    ok: true,
+    checked: activeAlerts.length,
+    triggered: triggeredAlerts.length,
+    alerts: triggeredAlerts,
+  };
 }
 
 interface ApiAppEnv {
@@ -558,6 +862,28 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     });
     stellarAdapterCache.set(cacheKey, adapter);
     return adapter;
+  }
+
+  function resolveRavenRuntime(env: ApiWorkerEnv | undefined) {
+    const ravenToken = readEnvValue(env, 'STELLAR_RAVEN_OAUTH_TOKEN');
+    const ravenEndpoint = readEnvValue(env, 'STELLAR_RAVEN_MCP_URL');
+    const ravenProvider =
+      deps?.ravenProvider !== undefined
+        ? deps.ravenProvider
+        : ravenToken
+          ? createStellarRavenKnowledgeProvider({
+              bearerToken: ravenToken,
+              ...(ravenEndpoint ? { endpoint: ravenEndpoint } : {}),
+              ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+              now: nowFn,
+            })
+          : undefined;
+    const sorobanRpcUrl = readEnvValue(env, 'STELLAR_SOROBAN_RPC_URL');
+    const horizonUrl = readEnvValue(env, 'STELLAR_HORIZON_URL');
+    const configuredNetwork = readEnvValue(env, 'STELLAR_NETWORK');
+    const stellarNetwork: StellarNetwork =
+      configuredNetwork === 'stellar-mainnet' ? 'stellar-mainnet' : 'stellar-testnet';
+    return { ravenToken, ravenProvider, sorobanRpcUrl, horizonUrl, stellarNetwork };
   }
 
   function resolveWalletPortfolioProvider(store: HarnessStore, env: ApiWorkerEnv | undefined) {
@@ -1045,45 +1371,65 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const modelConfig = resolveModelConfigFromEnv(c.env);
     const audioConfig = resolveAudioConfig(c.env);
     const rustMemoryClient = resolveRustMemoryClient(c.env);
+    const raven = resolveRavenRuntime(c.env);
     const baseRunner = deps?.runTurn ?? runAgentTurn;
-    const turnRunner: AgentTurnRunner | undefined =
-      pasillo || modelConfig || rustMemoryClient || deps?.personalWalletStore
-        ? (turnInput) => {
-            const profileUserId = turnInput.customerId ?? turnInput.actorId;
-            const personalWalletStore =
-              turnInput.personalWalletStore ??
-              deps?.personalWalletStore ??
-              (rustMemoryClient
-                ? createRustPersonalWalletStore(rustMemoryClient, {
-                    userId: profileUserId,
-                    workspaceId: turnInput.workspaceId,
-                    nowSecs: () => Math.floor(nowFn().getTime() / 1000),
-                  })
-                : undefined);
-            const memoryBackend =
-              turnInput.memoryBackend ??
-              (rustMemoryClient
-                ? createRustTurnMemoryBackend(rustMemoryClient, {
-                    workspaceId: turnInput.workspaceId,
-                    actorId: profileUserId,
-                    scope: turnInput.scope ?? 'workspace',
-                    nowSecs: () => Math.floor(nowFn().getTime() / 1000),
-                  })
-                : undefined);
-            return baseRunner({
-              ...turnInput,
-              ...(pasillo
-                ? {
-                    walletPortfolioProvider:
-                      turnInput.walletPortfolioProvider ?? pasillo.walletPortfolioProvider,
-                  }
-                : {}),
-              ...(modelConfig ? { modelConfig: turnInput.modelConfig ?? modelConfig } : {}),
-              ...(personalWalletStore ? { personalWalletStore } : {}),
-              ...(memoryBackend ? { memoryBackend } : {}),
-            });
-          }
-        : deps?.runTurn;
+    const turnRunner: AgentTurnRunner = async (turnInput) => {
+      const profileUserId = turnInput.customerId ?? turnInput.actorId;
+      const personalWalletStore =
+        turnInput.personalWalletStore ??
+        deps?.personalWalletStore ??
+        (rustMemoryClient
+          ? createRustPersonalWalletStore(rustMemoryClient, {
+              userId: profileUserId,
+              workspaceId: turnInput.workspaceId,
+              nowSecs: () => Math.floor(nowFn().getTime() / 1000),
+            })
+          : undefined);
+      const memoryBackend =
+        turnInput.memoryBackend ??
+        (rustMemoryClient
+          ? createRustTurnMemoryBackend(rustMemoryClient, {
+              workspaceId: turnInput.workspaceId,
+              actorId: profileUserId,
+              scope: turnInput.scope ?? 'workspace',
+              nowSecs: () => Math.floor(nowFn().getTime() / 1000),
+            })
+          : undefined);
+      const result = await baseRunner({
+        ...turnInput,
+        ...(pasillo
+          ? {
+              walletPortfolioProvider:
+                turnInput.walletPortfolioProvider ?? pasillo.walletPortfolioProvider,
+            }
+          : {}),
+        ...(modelConfig ? { modelConfig: turnInput.modelConfig ?? modelConfig } : {}),
+        ...(personalWalletStore ? { personalWalletStore } : {}),
+        ...(memoryBackend ? { memoryBackend } : {}),
+        ...(raven.ravenToken ? { ravenToken: turnInput.ravenToken ?? raven.ravenToken } : {}),
+        ...(raven.ravenProvider !== undefined
+          ? { ravenProvider: turnInput.ravenProvider ?? raven.ravenProvider }
+          : {}),
+        ...(raven.sorobanRpcUrl
+          ? { sorobanRpcUrl: turnInput.sorobanRpcUrl ?? raven.sorobanRpcUrl }
+          : {}),
+        ...(raven.horizonUrl ? { horizonUrl: turnInput.horizonUrl ?? raven.horizonUrl } : {}),
+        stellarNetwork: turnInput.stellarNetwork ?? raven.stellarNetwork,
+        ...(deps?.fetchImpl ? { fetchImpl: turnInput.fetchImpl ?? deps.fetchImpl } : {}),
+      });
+      const detectedLocale = result.personalProfile?.locale ?? result.personalProfile?.language;
+      if (detectedLocale && profileUserId) {
+        const persistPromise = store
+          .updateCustomerWalletLocale(profileUserId, detectedLocale)
+          .catch(() => undefined);
+        try {
+          c.executionCtx.waitUntil(persistPromise);
+        } catch {
+          void persistPromise;
+        }
+      }
+      return result;
+    };
     const sendReplyImpl = resolveSendWhatsAppReply();
 
     const bot = createWhatsAppBot({
@@ -1120,6 +1466,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       const pasillo = resolvePasilloRuntime(store, c.env);
       const modelConfig = resolveModelConfigFromEnv(c.env);
       const rustMemoryClient = resolveRustMemoryClient(c.env);
+      const raven = resolveRavenRuntime(c.env);
       const personalWalletStore = resolvePersonalWalletStoreForActor(c.env, actorId, workspaceId);
       const memoryBackend = rustMemoryClient
         ? createRustTurnMemoryBackend(rustMemoryClient, {
@@ -1147,7 +1494,25 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         ...(modelConfig ? { modelConfig } : {}),
         ...(personalWalletStore ? { personalWalletStore } : {}),
         ...(memoryBackend ? { memoryBackend } : {}),
+        ...(raven.ravenToken ? { ravenToken: raven.ravenToken } : {}),
+        ...(raven.ravenProvider !== undefined ? { ravenProvider: raven.ravenProvider } : {}),
+        ...(raven.sorobanRpcUrl ? { sorobanRpcUrl: raven.sorobanRpcUrl } : {}),
+        ...(raven.horizonUrl ? { horizonUrl: raven.horizonUrl } : {}),
+        stellarNetwork: raven.stellarNetwork,
+        ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       });
+
+      const detectedLocale = result.personalProfile?.locale ?? result.personalProfile?.language;
+      if (detectedLocale && actorId) {
+        const persistPromise = store
+          .updateCustomerWalletLocale(actorId, detectedLocale)
+          .catch(() => undefined);
+        try {
+          c.executionCtx.waitUntil(persistPromise);
+        } catch {
+          void persistPromise;
+        }
+      }
 
       return c.json(
         {
@@ -1212,6 +1577,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           logIndex: event.logIndex,
           senderAddress: event.senderAddress,
           source: event.source,
+          locale: wallet.locale ?? 'es',
           adapterConfig,
           walletPortfolioProvider,
           sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,
@@ -1546,6 +1912,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
 
     const audioConfig = resolveAudioConfig(c.env);
     const personalWalletStore = resolvePersonalWalletStoreForActor(c.env, actorId, workspaceId);
+    const raven = resolveRavenRuntime(c.env);
 
     try {
       const data = await dispatchCodeModeTool(
@@ -1559,6 +1926,12 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           adapterConfig: resolveAdapterConfig(c.env),
           ...(audioConfig ? { audioConfig } : {}),
           ...(personalWalletStore ? { personalWalletStore } : {}),
+          stellarNetwork: raven.stellarNetwork,
+          ...(raven.sorobanRpcUrl ? { sorobanRpcUrl: raven.sorobanRpcUrl } : {}),
+          ...(raven.horizonUrl ? { horizonUrl: raven.horizonUrl } : {}),
+          ...(raven.ravenProvider !== undefined ? { ravenProvider: raven.ravenProvider } : {}),
+          ...(raven.ravenToken ? { ravenToken: raven.ravenToken } : {}),
+          ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
         },
         parsed.data.tool,
         parsed.data.args
@@ -1608,6 +1981,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const audioConfig = resolveAudioConfig(c.env);
     const personalWalletStore = resolvePersonalWalletStoreForActor(c.env, actorId, workspaceId);
     const adapterConfig = resolveAdapterConfig(c.env);
+    const raven = resolveRavenRuntime(c.env);
 
     const results = await Promise.all(
       parsed.data.calls.map(async (call) => {
@@ -1623,6 +1997,12 @@ export function createApiApp(deps?: CreateApiAppDeps) {
               adapterConfig,
               ...(audioConfig ? { audioConfig } : {}),
               ...(personalWalletStore ? { personalWalletStore } : {}),
+              stellarNetwork: raven.stellarNetwork,
+              ...(raven.sorobanRpcUrl ? { sorobanRpcUrl: raven.sorobanRpcUrl } : {}),
+              ...(raven.horizonUrl ? { horizonUrl: raven.horizonUrl } : {}),
+              ...(raven.ravenProvider !== undefined ? { ravenProvider: raven.ravenProvider } : {}),
+              ...(raven.ravenToken ? { ravenToken: raven.ravenToken } : {}),
+              ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
             },
             call.tool,
             call.args
@@ -1640,6 +2020,34 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       { success: true, ok: true, data: { results }, results, traceId: trace.traceId },
       200
     );
+  });
+
+  app.post('/internal/alerts/evaluate', async (c) => {
+    const rawBody = await c.req.text();
+    const verification = await verifyInternalHmacRequest(
+      rawBody,
+      readDepositHarnessSignature((name) => c.req.header(name)),
+      c.env
+    );
+    if (!verification.ok) {
+      return c.json({ ok: false, error: verification.reason }, 401);
+    }
+
+    const store = await resolveStore(c.env);
+    const raven = resolveRavenRuntime(c.env);
+    const result = await evaluateActiveFxRateAlerts({
+      store,
+      adapterConfig: resolveAdapterConfig(c.env),
+      fxService: deps?.fxService ?? c.env?.FX,
+      horizonUrl: raven.horizonUrl,
+      allowLiveHorizon: readEnvValue(c.env, 'STELLAR_LIVE_RPC') === 'true',
+      stellarNetwork: raven.stellarNetwork,
+      sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,
+      fetchImpl: deps?.fetchImpl,
+      now: nowFn,
+    });
+
+    return c.json(result, 200);
   });
 
   return app;

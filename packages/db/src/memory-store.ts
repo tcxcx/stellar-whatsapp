@@ -7,30 +7,36 @@ import {
 } from './row-mappers';
 import type { WorkspaceRole } from './schema';
 import {
+  type AnchorSessionRecord,
   type ApprovalIntentRecord,
   type AuditEventRecord,
   type ChannelIdentityRecord,
   type ChannelOtpRecord,
+  type ClaimablePaymentLinkRecord,
   type CustomerComplianceRecord,
   type CustomerWalletRecord,
   DEMO_USER_EMAIL,
   DEMO_USER_ID,
   DEMO_WORKSPACE_ID,
   type FxConversionStoreRecord,
+  type FxRateAlertRecord,
   type HarnessStore,
   type InboundDepositRecord,
   type OpsItemRecord,
   type PendingApprovalRecord,
   type UserRecord,
   type WalletApprovalSessionRecord,
+  type WalletGuardianRecord,
   type WorkspaceMembershipRecord,
   type WorkspaceRecord,
+  type YieldPositionRecord,
 } from './store';
 
 function cloneCustomerWallet(record: CustomerWalletRecord): CustomerWalletRecord {
   return {
     ...record,
     holdings: cloneRecordArray(record.holdings),
+    onchainPolicy: cloneRecord(record.onchainPolicy),
   };
 }
 
@@ -89,6 +95,10 @@ function inboundDepositEventKey(network: string, txHash: string, logIndex: numbe
   return `${network}\0${txHash}\0${logIndex}`;
 }
 
+function yieldPositionCustomerVaultKey(customerId: string, vaultAddress: string): string {
+  return `${customerId}\0${vaultAddress}`;
+}
+
 function compareFxByUpdatedDesc(a: FxConversionStoreRecord, b: FxConversionStoreRecord): number {
   return b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt);
 }
@@ -131,6 +141,13 @@ export function createMemoryHarnessStore(): HarnessStore {
   const customerComplianceRecords = new Map<string, CustomerComplianceRecord>();
   const inboundDeposits = new Map<string, InboundDepositRecord>();
   const inboundDepositIdByEventKey = new Map<string, string>();
+  const claimablePaymentLinks = new Map<string, ClaimablePaymentLinkRecord>();
+  const claimablePaymentLinkIdByCodeHash = new Map<string, string>();
+  const walletGuardians = new Map<string, WalletGuardianRecord>();
+  const anchorSessions = new Map<string, AnchorSessionRecord>();
+  const yieldPositions = new Map<string, YieldPositionRecord>();
+  const yieldPositionIdByCustomerVault = new Map<string, string>();
+  const fxRateAlerts = new Map<string, FxRateAlertRecord>();
 
   const store: HarnessStore = {
     async seedDemoWorkspace() {
@@ -527,6 +544,11 @@ export function createMemoryHarnessStore(): HarnessStore {
         passkeyRpId: input.passkeyRpId,
         passkeyCounter: input.passkeyCounter,
         holdings: cloneRecordArray(input.holdings),
+        locale: input.locale !== undefined ? input.locale : (existing?.locale ?? null),
+        onchainPolicy:
+          input.onchainPolicy !== undefined
+            ? cloneRecord(input.onchainPolicy)
+            : cloneRecord(existing?.onchainPolicy ?? {}),
         createdAt: existing?.createdAt ?? input.createdAt ?? now,
         updatedAt: input.updatedAt ?? now,
       };
@@ -584,6 +606,30 @@ export function createMemoryHarnessStore(): HarnessStore {
       const updated: CustomerWalletRecord = {
         ...existing,
         holdings: cloneRecordArray(holdings),
+        updatedAt: new Date().toISOString(),
+      };
+      customerWallets.set(customerId, updated);
+      return cloneCustomerWallet(updated);
+    },
+
+    async updateCustomerWalletLocale(customerId, locale) {
+      const existing = customerWallets.get(customerId);
+      if (!existing) return null;
+      const updated: CustomerWalletRecord = {
+        ...existing,
+        locale: locale.trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      customerWallets.set(customerId, updated);
+      return cloneCustomerWallet(updated);
+    },
+
+    async updateCustomerWalletOnchainPolicy(customerId, policy) {
+      const existing = customerWallets.get(customerId);
+      if (!existing) return null;
+      const updated: CustomerWalletRecord = {
+        ...existing,
+        onchainPolicy: cloneRecord(policy),
         updatedAt: new Date().toISOString(),
       };
       customerWallets.set(customerId, updated);
@@ -655,6 +701,7 @@ export function createMemoryHarnessStore(): HarnessStore {
         simulation: cloneRecord(input.simulation),
         steps: cloneRecordArray(input.steps),
         executionResult: cloneNullableRecord(input.executionResult),
+        locale: input.locale !== undefined ? input.locale : (existing?.locale ?? null),
         expiresAt: input.expiresAt,
         consumedAt: input.consumedAt,
         createdAt: existing?.createdAt ?? input.createdAt ?? new Date().toISOString(),
@@ -771,6 +818,379 @@ export function createMemoryHarnessStore(): HarnessStore {
     async getCustomerCompliance(customerId) {
       const existing = customerComplianceRecords.get(customerId);
       return existing ? cloneCustomerCompliance(existing) : null;
+    },
+
+    async saveClaimablePaymentLink(input) {
+      const id = input.id ?? `cpl_${crypto.randomUUID().slice(0, 12)}`;
+      const existingOwner = claimablePaymentLinkIdByCodeHash.get(input.claimCodeHash);
+      if (existingOwner && existingOwner !== id) {
+        throw new Error('UNIQUE constraint failed: claimable_payment_links.claim_code_hash');
+      }
+      const existing = claimablePaymentLinks.get(id);
+      if (existing && existing.claimCodeHash !== input.claimCodeHash) {
+        claimablePaymentLinkIdByCodeHash.delete(existing.claimCodeHash);
+      }
+      const now = new Date().toISOString();
+      const record: ClaimablePaymentLinkRecord = {
+        id,
+        workspaceId: input.workspaceId,
+        senderCustomerId: input.senderCustomerId,
+        kind: input.kind ?? existing?.kind ?? 'claimable_link',
+        claimCodeHash: input.claimCodeHash,
+        recipientHint:
+          input.recipientHint !== undefined
+            ? input.recipientHint
+            : (existing?.recipientHint ?? null),
+        assetCode:
+          input.assetCode !== undefined
+            ? input.assetCode.trim().toUpperCase()
+            : (existing?.assetCode ?? 'USDC'),
+        amountCents: input.amountCents,
+        currency:
+          input.currency !== undefined
+            ? input.currency.trim().toUpperCase()
+            : (existing?.currency ?? 'USD'),
+        escrowMode: input.escrowMode ?? existing?.escrowMode ?? 'soroban_escrow',
+        onchainEscrowId:
+          input.onchainEscrowId !== undefined
+            ? input.onchainEscrowId
+            : (existing?.onchainEscrowId ?? null),
+        status: input.status ?? existing?.status ?? 'staged',
+        txHash: input.txHash !== undefined ? input.txHash : (existing?.txHash ?? null),
+        claimTxHash:
+          input.claimTxHash !== undefined ? input.claimTxHash : (existing?.claimTxHash ?? null),
+        claimedByCustomerId:
+          input.claimedByCustomerId !== undefined
+            ? input.claimedByCustomerId
+            : (existing?.claimedByCustomerId ?? null),
+        expiresAt: input.expiresAt,
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      claimablePaymentLinks.set(record.id, record);
+      claimablePaymentLinkIdByCodeHash.set(record.claimCodeHash, record.id);
+      return { ...record };
+    },
+
+    async getClaimablePaymentLink(id) {
+      const existing = claimablePaymentLinks.get(id);
+      return existing ? { ...existing } : null;
+    },
+
+    async getClaimablePaymentLinkByCodeHash(codeHash) {
+      const id = claimablePaymentLinkIdByCodeHash.get(codeHash);
+      if (!id) return null;
+      const existing = claimablePaymentLinks.get(id);
+      return existing ? { ...existing } : null;
+    },
+
+    async listClaimablePaymentLinks(senderCustomerId, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const matching = [...claimablePaymentLinks.values()].filter(
+        (item) => item.senderCustomerId === senderCustomerId
+      );
+      return sortItems(
+        matching,
+        (a, b) => compareAscii(b.createdAt, a.createdAt) || compareAscii(b.id, a.id)
+      )
+        .slice(0, safeLimit)
+        .map((item) => ({ ...item }));
+    },
+
+    async updateClaimablePaymentLinkStatus(id, patch) {
+      const existing = claimablePaymentLinks.get(id);
+      if (!existing) return null;
+      const updated: ClaimablePaymentLinkRecord = {
+        ...existing,
+        status: patch.status !== undefined ? patch.status : existing.status,
+        escrowMode: patch.escrowMode !== undefined ? patch.escrowMode : existing.escrowMode,
+        onchainEscrowId:
+          patch.onchainEscrowId !== undefined ? patch.onchainEscrowId : existing.onchainEscrowId,
+        txHash: patch.txHash !== undefined ? patch.txHash : existing.txHash,
+        claimTxHash: patch.claimTxHash !== undefined ? patch.claimTxHash : existing.claimTxHash,
+        claimedByCustomerId:
+          patch.claimedByCustomerId !== undefined
+            ? patch.claimedByCustomerId
+            : existing.claimedByCustomerId,
+        expiresAt: patch.expiresAt !== undefined ? patch.expiresAt : existing.expiresAt,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      claimablePaymentLinks.set(id, updated);
+      return { ...updated };
+    },
+
+    async upsertWalletGuardian(input) {
+      const id = input.id ?? `grd_${crypto.randomUUID().slice(0, 12)}`;
+      const existing = walletGuardians.get(id);
+      const now = new Date().toISOString();
+      const record: WalletGuardianRecord = {
+        id,
+        customerId: input.customerId,
+        guardianLabel: input.guardianLabel,
+        guardianWaId:
+          input.guardianWaId !== undefined ? input.guardianWaId : (existing?.guardianWaId ?? null),
+        signerKey: input.signerKey,
+        policyType: input.policyType ?? existing?.policyType ?? 'threshold',
+        contextRuleId:
+          input.contextRuleId !== undefined
+            ? input.contextRuleId
+            : (existing?.contextRuleId ?? null),
+        weight: input.weight ?? existing?.weight ?? 1,
+        status: input.status ?? existing?.status ?? 'pending',
+        recoveryStatus:
+          input.recoveryStatus !== undefined
+            ? input.recoveryStatus
+            : (existing?.recoveryStatus ?? null),
+        recoveryUnlockAt:
+          input.recoveryUnlockAt !== undefined
+            ? input.recoveryUnlockAt
+            : (existing?.recoveryUnlockAt ?? null),
+        recoveryNewPasskeySpki:
+          input.recoveryNewPasskeySpki !== undefined
+            ? input.recoveryNewPasskeySpki
+            : (existing?.recoveryNewPasskeySpki ?? null),
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      walletGuardians.set(id, record);
+      return { ...record };
+    },
+
+    async listWalletGuardians(customerId) {
+      const matching = [...walletGuardians.values()].filter(
+        (item) => item.customerId === customerId
+      );
+      return sortItems(
+        matching,
+        (a, b) => compareAscii(a.createdAt, b.createdAt) || compareAscii(a.id, b.id)
+      ).map((item) => ({ ...item }));
+    },
+
+    async updateWalletGuardianStatus(id, patch) {
+      const existing = walletGuardians.get(id);
+      if (!existing) return null;
+      const updated: WalletGuardianRecord = {
+        ...existing,
+        guardianLabel:
+          patch.guardianLabel !== undefined ? patch.guardianLabel : existing.guardianLabel,
+        guardianWaId: patch.guardianWaId !== undefined ? patch.guardianWaId : existing.guardianWaId,
+        signerKey: patch.signerKey !== undefined ? patch.signerKey : existing.signerKey,
+        policyType: patch.policyType !== undefined ? patch.policyType : existing.policyType,
+        contextRuleId:
+          patch.contextRuleId !== undefined ? patch.contextRuleId : existing.contextRuleId,
+        weight: patch.weight !== undefined ? patch.weight : existing.weight,
+        status: patch.status !== undefined ? patch.status : existing.status,
+        recoveryStatus:
+          patch.recoveryStatus !== undefined ? patch.recoveryStatus : existing.recoveryStatus,
+        recoveryUnlockAt:
+          patch.recoveryUnlockAt !== undefined ? patch.recoveryUnlockAt : existing.recoveryUnlockAt,
+        recoveryNewPasskeySpki:
+          patch.recoveryNewPasskeySpki !== undefined
+            ? patch.recoveryNewPasskeySpki
+            : existing.recoveryNewPasskeySpki,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      walletGuardians.set(id, updated);
+      return { ...updated };
+    },
+
+    async saveAnchorSession(input) {
+      const id = input.id ?? `anc_${crypto.randomUUID().slice(0, 12)}`;
+      const existing = anchorSessions.get(id);
+      const now = new Date().toISOString();
+      const record: AnchorSessionRecord = {
+        id,
+        customerId: input.customerId,
+        workspaceId: input.workspaceId,
+        anchorDomain: input.anchorDomain,
+        kind: input.kind,
+        externalTxId:
+          input.externalTxId !== undefined ? input.externalTxId : (existing?.externalTxId ?? null),
+        interactiveUrl:
+          input.interactiveUrl !== undefined
+            ? input.interactiveUrl
+            : (existing?.interactiveUrl ?? null),
+        assetCode:
+          input.assetCode !== undefined
+            ? input.assetCode.trim().toUpperCase()
+            : (existing?.assetCode ?? 'USD'),
+        amountCents: input.amountCents ?? existing?.amountCents ?? 0,
+        status: input.status ?? existing?.status ?? 'initiated',
+        memo: input.memo !== undefined ? input.memo : (existing?.memo ?? null),
+        stellarTxHash:
+          input.stellarTxHash !== undefined
+            ? input.stellarTxHash
+            : (existing?.stellarTxHash ?? null),
+        expiresAt: input.expiresAt,
+        createdAt: existing?.createdAt ?? input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      anchorSessions.set(id, record);
+      return { ...record };
+    },
+
+    async getAnchorSession(id) {
+      const existing = anchorSessions.get(id);
+      return existing ? { ...existing } : null;
+    },
+
+    async listAnchorSessions(customerId, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const matching = [...anchorSessions.values()].filter(
+        (item) => item.customerId === customerId
+      );
+      return sortItems(
+        matching,
+        (a, b) => compareAscii(b.createdAt, a.createdAt) || compareAscii(b.id, a.id)
+      )
+        .slice(0, safeLimit)
+        .map((item) => ({ ...item }));
+    },
+
+    async updateAnchorSessionStatus(id, patch) {
+      const existing = anchorSessions.get(id);
+      if (!existing) return null;
+      const updated: AnchorSessionRecord = {
+        ...existing,
+        status: patch.status !== undefined ? patch.status : existing.status,
+        externalTxId: patch.externalTxId !== undefined ? patch.externalTxId : existing.externalTxId,
+        interactiveUrl:
+          patch.interactiveUrl !== undefined ? patch.interactiveUrl : existing.interactiveUrl,
+        assetCode:
+          patch.assetCode !== undefined ? patch.assetCode.trim().toUpperCase() : existing.assetCode,
+        amountCents: patch.amountCents !== undefined ? patch.amountCents : existing.amountCents,
+        memo: patch.memo !== undefined ? patch.memo : existing.memo,
+        stellarTxHash:
+          patch.stellarTxHash !== undefined ? patch.stellarTxHash : existing.stellarTxHash,
+        expiresAt: patch.expiresAt !== undefined ? patch.expiresAt : existing.expiresAt,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      anchorSessions.set(id, updated);
+      return { ...updated };
+    },
+
+    async upsertYieldPosition(input) {
+      const key = yieldPositionCustomerVaultKey(input.customerId, input.vaultAddress);
+      const existingId = yieldPositionIdByCustomerVault.get(key);
+      const existing = existingId ? yieldPositions.get(existingId) : undefined;
+      const now = new Date().toISOString();
+      if (existing) {
+        const updated: YieldPositionRecord = {
+          ...existing,
+          protocol: input.protocol,
+          assetCode:
+            input.assetCode !== undefined
+              ? input.assetCode.trim().toUpperCase()
+              : existing.assetCode,
+          principalUnits:
+            input.principalUnits !== undefined ? input.principalUnits : existing.principalUnits,
+          sharesUnits: input.sharesUnits !== undefined ? input.sharesUnits : existing.sharesUnits,
+          usdEquivalentCents:
+            input.usdEquivalentCents !== undefined
+              ? input.usdEquivalentCents
+              : existing.usdEquivalentCents,
+          apyBps: input.apyBps !== undefined ? input.apyBps : existing.apyBps,
+          lastTxHash: input.lastTxHash !== undefined ? input.lastTxHash : existing.lastTxHash,
+          updatedAt: input.updatedAt ?? now,
+        };
+        yieldPositions.set(existing.id, updated);
+        return { ...updated };
+      }
+      const id = input.id ?? `yld_${crypto.randomUUID().slice(0, 12)}`;
+      if (yieldPositions.has(id)) {
+        throw new Error(`UNIQUE constraint failed: yield_positions.id (${id})`);
+      }
+      const record: YieldPositionRecord = {
+        id,
+        customerId: input.customerId,
+        protocol: input.protocol,
+        vaultAddress: input.vaultAddress,
+        assetCode: input.assetCode !== undefined ? input.assetCode.trim().toUpperCase() : 'USDC',
+        principalUnits: input.principalUnits ?? '0',
+        sharesUnits: input.sharesUnits ?? '0',
+        usdEquivalentCents: input.usdEquivalentCents ?? 0,
+        apyBps: input.apyBps ?? 0,
+        lastTxHash: input.lastTxHash ?? null,
+        createdAt: input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      yieldPositions.set(id, record);
+      yieldPositionIdByCustomerVault.set(key, id);
+      return { ...record };
+    },
+
+    async listYieldPositions(customerId) {
+      const matching = [...yieldPositions.values()].filter(
+        (item) => item.customerId === customerId
+      );
+      return sortItems(
+        matching,
+        (a, b) => compareAscii(b.updatedAt, a.updatedAt) || compareAscii(b.id, a.id)
+      ).map((item) => ({ ...item }));
+    },
+
+    async createFxRateAlert(input) {
+      const id = input.id ?? `fxa_${crypto.randomUUID().slice(0, 12)}`;
+      if (fxRateAlerts.has(id)) {
+        throw new Error(`UNIQUE constraint failed: fx_rate_alerts.id (${id})`);
+      }
+      const now = new Date().toISOString();
+      const record: FxRateAlertRecord = {
+        id,
+        workspaceId: input.workspaceId,
+        customerId: input.customerId,
+        whatsappUserId: input.whatsappUserId ?? null,
+        baseCurrency: input.baseCurrency.trim().toUpperCase(),
+        quoteCurrency: input.quoteCurrency.trim().toUpperCase(),
+        direction: input.direction,
+        targetRateMicros: input.targetRateMicros,
+        status: input.status ?? 'active',
+        cooldownUntil: input.cooldownUntil ?? null,
+        lastTriggeredAt: input.lastTriggeredAt ?? null,
+        createdAt: input.createdAt ?? now,
+        updatedAt: input.updatedAt ?? now,
+      };
+      fxRateAlerts.set(id, record);
+      return { ...record };
+    },
+
+    async listFxRateAlerts(filter) {
+      const baseCurrency = filter?.baseCurrency?.trim().toUpperCase();
+      const quoteCurrency = filter?.quoteCurrency?.trim().toUpperCase();
+      const matching = [...fxRateAlerts.values()].filter((item) => {
+        if (filter?.customerId !== undefined && item.customerId !== filter.customerId) return false;
+        if (filter?.status !== undefined && item.status !== filter.status) return false;
+        if (baseCurrency !== undefined && item.baseCurrency !== baseCurrency) return false;
+        if (quoteCurrency !== undefined && item.quoteCurrency !== quoteCurrency) return false;
+        return true;
+      });
+      return sortItems(
+        matching,
+        (a, b) => compareAscii(b.createdAt, a.createdAt) || compareAscii(b.id, a.id)
+      ).map((item) => ({ ...item }));
+    },
+
+    async updateFxRateAlert(id, patch) {
+      const existing = fxRateAlerts.get(id);
+      if (!existing) return null;
+      const updated: FxRateAlertRecord = {
+        ...existing,
+        whatsappUserId:
+          patch.whatsappUserId !== undefined ? patch.whatsappUserId : existing.whatsappUserId,
+        direction: patch.direction !== undefined ? patch.direction : existing.direction,
+        targetRateMicros:
+          patch.targetRateMicros !== undefined ? patch.targetRateMicros : existing.targetRateMicros,
+        status: patch.status !== undefined ? patch.status : existing.status,
+        cooldownUntil:
+          patch.cooldownUntil !== undefined ? patch.cooldownUntil : existing.cooldownUntil,
+        lastTriggeredAt:
+          patch.lastTriggeredAt !== undefined ? patch.lastTriggeredAt : existing.lastTriggeredAt,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      };
+      fxRateAlerts.set(id, updated);
+      return { ...updated };
     },
   };
 

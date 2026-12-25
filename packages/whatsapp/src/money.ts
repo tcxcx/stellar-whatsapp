@@ -1,3 +1,9 @@
+import {
+  LOCALE_CATALOG,
+  normalizeSupportedLanguage,
+  normalizeSupportedLocale,
+} from '@stellar-whatsapp/i18n';
+
 declare const canonicalDecimalBrand: unique symbol;
 declare const minorUnitsBrand: unique symbol;
 
@@ -177,10 +183,22 @@ export function parseFiatAmountInput(params: {
   };
 }
 
+function resolveFiatIntlLocale(locale?: string): string {
+  const trimmed = locale?.trim();
+  if (!trimmed) return 'es-EC';
+  const lang = normalizeSupportedLanguage(trimmed);
+  if (lang) {
+    const baseLocale =
+      normalizeSupportedLocale(trimmed, lang) ?? LOCALE_CATALOG[lang].defaultLocale;
+    return lang === 'ar' ? `${baseLocale}-u-nu-latn` : baseLocale;
+  }
+  return trimmed.replace(/_/g, '-');
+}
+
 export function formatFiatMinorUnits(
   minorUnits: bigint | number,
   currency: CustomerFiatCurrency,
-  locale: 'es-EC' | 'en-US' = 'es-EC'
+  locale?: string
 ): string {
   const scale = FIAT_CURRENCY_SCALE[currency];
   const value = typeof minorUnits === 'bigint' ? minorUnits : BigInt(Math.round(minorUnits));
@@ -190,9 +208,10 @@ export function formatFiatMinorUnits(
   const whole = abs / factor;
   const frac = (abs % factor).toString().padStart(scale, '0');
   const numeric = Number(`${negative ? '-' : ''}${whole.toString()}.${frac}`);
+  const intlLocale = resolveFiatIntlLocale(locale);
 
   try {
-    return new Intl.NumberFormat(locale, {
+    return new Intl.NumberFormat(intlLocale, {
       style: 'currency',
       currency,
       minimumFractionDigits: scale,

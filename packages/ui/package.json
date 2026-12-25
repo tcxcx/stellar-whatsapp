@@ -13,6 +13,9 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test src/"
   },
+  "dependencies": {
+    "@stellar-whatsapp/i18n": "workspace:*"
+  },
   "devDependencies": {
     "@types/bun": "latest",
     "@types/react": "^19.2.0",
