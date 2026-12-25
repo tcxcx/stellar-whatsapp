@@ -6,6 +6,7 @@ import {
   createWhatsAppBot,
   type OtpDeliveryPayload,
   sendWhatsAppCloudReply,
+  type sendWhatsAppTextReceipt,
   type WebhookReplayStore,
 } from '@stellar-whatsapp/whatsapp';
 import {
@@ -28,8 +29,10 @@ import {
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
 import { type ModelConfig, runAgentTurn } from '@stellar-whatsapp/intelligence';
+import type { scanArcInboundDeposits } from '@stellar-whatsapp/wallet-evm';
 import {
   createStellarWalletAdapter,
+  type scanStellarInboundDeposits,
   type StellarWalletAdapter,
 } from '@stellar-whatsapp/wallet-stellar';
 import { Hono } from 'hono';
@@ -42,6 +45,20 @@ import {
   searchCodeModeCatalog,
 } from './codemode-dispatch';
 import {
+  centsToAmountMinor,
+  constantTimeEqualSecret,
+  minorToDisplayCents,
+  parseAlchemyAddressActivityPayload,
+  type ParsedExternalDeposit,
+  parseStellarPushWebhookPayload,
+  processInboundDepositNotification,
+  type ProcessInboundDepositNotificationResult,
+  reconcileInboundDeposits,
+  registerAlchemyWebhookAddresses,
+  resolveDepositAssetMeta,
+  verifyAlchemyWebhookSignature,
+} from './deposits';
+import {
   createPasilloChannelHooks,
   createPasilloWalletPortfolioProvider,
   createUrlServiceFetcher,
@@ -49,6 +66,8 @@ import {
 
 export const DEV_DEFAULT_HMAC_SECRET = 'dev-local-hmac-secret-change-in-production';
 export const DEFAULT_APPROVAL_INTENT_TTL_SECONDS = 300;
+const BUFI_HARNESS_SIGNATURE_HEADER = 'x-bufi-harness-signature';
+const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
 export interface ServiceBindingFetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
@@ -73,6 +92,10 @@ export interface ApiWorkerEnv {
   readonly STELLAR_DEFAULT_TREASURY_ADDRESS?: string;
   readonly ARC_RPC_URL?: string;
   readonly PASILLO_PASSKEY_ONBOARDING?: string;
+  readonly ALCHEMY_WEBHOOK_SIGNING_KEY?: string;
+  readonly ALCHEMY_AUTH_TOKEN?: string;
+  readonly ALCHEMY_ARC_WEBHOOK_ID?: string;
+  readonly STELLAR_WEBHOOK_SECRET?: string;
   readonly AI_PROVIDER?: string;
   readonly AI_DEFAULT_MODEL?: string;
   readonly GOOGLE_GENERATIVE_AI_API_KEY?: string;
@@ -94,6 +117,9 @@ export interface CreateApiAppDeps {
   readonly stellarAdapter?: StellarWalletAdapter;
   readonly dispatchOutboundWhatsApp?: boolean;
   readonly sendWhatsAppReplyImpl?: typeof sendWhatsAppCloudReply;
+  readonly sendWhatsAppReceiptImpl?: typeof sendWhatsAppTextReceipt;
+  readonly scanStellarDepositsImpl?: typeof scanStellarInboundDeposits;
+  readonly scanArcDepositsImpl?: typeof scanArcInboundDeposits;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -247,6 +273,59 @@ const ChannelParamSchema = z.object({
   channel: z.literal('whatsapp'),
 });
 
+const InboundDepositNetworkEnum = z.enum([
+  'stellar-testnet',
+  'stellar-mainnet',
+  'arc-testnet',
+  'arc-mainnet',
+]);
+
+const DepositLocaleEnum = z.enum(['es', 'en']);
+
+const CanonicalDepositWebhookBodySchema = z
+  .object({
+    customerId: z.string().min(1).max(160).optional(),
+    whatsappUserId: z.string().min(1).max(160).optional(),
+    address: z.string().min(1).max(160).optional(),
+    network: InboundDepositNetworkEnum,
+    asset: z.string().min(1).max(32),
+    amountMinor: z
+      .string()
+      .regex(/^\d+$/, 'amountMinor must be a positive integer string')
+      .optional(),
+    amountCents: z.number().int().positive().optional(),
+    txHash: z.string().min(1).max(200),
+    logIndex: z.number().int().min(0).optional(),
+    senderAddress: z.string().min(1).max(160).nullable().optional(),
+    locale: DepositLocaleEnum.optional(),
+  })
+  .refine((data) => Boolean(data.customerId || data.whatsappUserId || data.address), {
+    message: 'At least one of customerId, whatsappUserId, or address is required.',
+  })
+  .refine(
+    (data) =>
+      (data.amountMinor !== undefined && BigInt(data.amountMinor) > 0n) ||
+      (data.amountCents !== undefined && data.amountCents > 0),
+    {
+      message: 'A positive amountMinor or amountCents is required.',
+    }
+  );
+
+const ReconcileDepositsBodySchema = z.object({
+  customerId: z.string().min(1).max(160).optional(),
+  address: z.string().min(1).max(160).optional(),
+  lookbackLedgers: z.number().int().min(1).max(5_000).optional(),
+  lookbackBlocks: z.number().int().min(1).max(10_000).optional(),
+  locale: DepositLocaleEnum.optional(),
+});
+
+const ListDepositsQuerySchema = z.object({
+  customerId: z.string().min(1).max(160).optional(),
+  whatsappUserId: z.string().min(1).max(160).optional(),
+  address: z.string().min(1).max(160).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+
 type StringEnvKey =
   | 'APPROVAL_BASE_URL'
   | 'APPROVAL_PUBLIC_URL'
@@ -260,7 +339,11 @@ type StringEnvKey =
   | 'STELLAR_SOROBAN_RPC_URL'
   | 'STELLAR_DEFAULT_TREASURY_ADDRESS'
   | 'ARC_RPC_URL'
-  | 'PASILLO_PASSKEY_ONBOARDING';
+  | 'PASILLO_PASSKEY_ONBOARDING'
+  | 'ALCHEMY_WEBHOOK_SIGNING_KEY'
+  | 'ALCHEMY_AUTH_TOKEN'
+  | 'ALCHEMY_ARC_WEBHOOK_ID'
+  | 'STELLAR_WEBHOOK_SECRET';
 
 function generateRandomTokenHex(byteLength = 24): string {
   const bytes = new Uint8Array(byteLength);
@@ -279,6 +362,10 @@ function readEnvValue(env: ApiWorkerEnv | undefined, key: StringEnvKey): string 
   return typeof fromProcess === 'string' && fromProcess.trim().length > 0
     ? fromProcess.trim()
     : undefined;
+}
+
+function readDepositHarnessSignature(getHeader: (name: string) => string | undefined) {
+  return getHeader(BUFI_HARNESS_SIGNATURE_HEADER) ?? getHeader(HARNESS_SIGNATURE_HEADER);
 }
 
 interface ApiAppEnv {
@@ -390,6 +477,20 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     return adapter;
   }
 
+  function resolveWalletPortfolioProvider(store: HarnessStore, env: ApiWorkerEnv | undefined) {
+    const liveRpc = readEnvValue(env, 'STELLAR_LIVE_RPC') === 'true';
+    const stellarAdapter = resolveStellarAdapter(env);
+    const arcRpcUrl = readEnvValue(env, 'ARC_RPC_URL');
+    return createPasilloWalletPortfolioProvider({
+      store,
+      stellarAdapter,
+      liveRpc,
+      arcRpcUrl,
+      fetchImpl: deps?.fetchImpl,
+      now: nowFn,
+    });
+  }
+
   function resolvePasilloRuntime(store: HarnessStore, env: ApiWorkerEnv | undefined) {
     const approvalService = resolveApprovalService(env);
     if (!approvalService) return null;
@@ -410,14 +511,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           now: nowFn,
         })
       : undefined;
-    const walletPortfolioProvider = createPasilloWalletPortfolioProvider({
-      store,
-      stellarAdapter,
-      liveRpc,
-      arcRpcUrl,
-      fetchImpl: deps?.fetchImpl,
-      now: nowFn,
-    });
+    const walletPortfolioProvider = resolveWalletPortfolioProvider(store, env);
     return { hooks, walletPortfolioProvider };
   }
 
@@ -965,6 +1059,335 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       nowSeconds: Math.floor(nowFn().getTime() / 1000),
     });
   }
+
+  async function processExternalDepositBatch(
+    events: ReadonlyArray<ParsedExternalDeposit>,
+    store: HarnessStore,
+    env: ApiWorkerEnv | undefined
+  ) {
+    const adapterConfig = resolveAdapterConfig(env);
+    const walletPortfolioProvider = resolveWalletPortfolioProvider(store, env);
+    const outcomes = await Promise.all(
+      events.map(async (event) => {
+        const wallet = await store.getCustomerWalletByAddress(event.recipientAddress);
+        if (!wallet) {
+          return { kind: 'ignored' as const };
+        }
+        const result = await processInboundDepositNotification({
+          store,
+          wallet,
+          network: event.network,
+          asset: event.asset,
+          amountMinor: event.amountMinor,
+          amountDisplayCents: event.amountDisplayCents,
+          currency: event.currency,
+          txHash: event.txHash,
+          logIndex: event.logIndex,
+          senderAddress: event.senderAddress,
+          source: event.source,
+          adapterConfig,
+          walletPortfolioProvider,
+          sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,
+          fetchImpl: deps?.fetchImpl,
+          now: nowFn,
+        });
+        return { kind: 'processed' as const, result };
+      })
+    );
+
+    let processed = 0;
+    let notified = 0;
+    let duplicates = 0;
+    let ignored = 0;
+    let failed = 0;
+    const results: ProcessInboundDepositNotificationResult[] = [];
+
+    for (const outcome of outcomes) {
+      if (outcome.kind === 'ignored') {
+        ignored += 1;
+        continue;
+      }
+      processed += 1;
+      results.push(outcome.result);
+      if (outcome.result.notified) {
+        notified += 1;
+      } else if (outcome.result.duplicate) {
+        duplicates += 1;
+      } else {
+        failed += 1;
+      }
+    }
+
+    return { processed, notified, duplicates, ignored, failed, results };
+  }
+
+  app.post('/v1/webhooks/alchemy', async (c) => {
+    const rawBody = await c.req.text();
+    const verification = await verifyAlchemyWebhookSignature(
+      rawBody,
+      c.req.header('x-alchemy-signature'),
+      readEnvValue(c.env, 'ALCHEMY_WEBHOOK_SIGNING_KEY')
+    );
+    if (!verification.ok) {
+      return c.json({ ok: false, error: verification.reason }, 401);
+    }
+
+    let payload: unknown;
+    try {
+      payload = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const events = parseAlchemyAddressActivityPayload(payload);
+    const store = await resolveStore(c.env);
+    const summary = await processExternalDepositBatch(events, store, c.env);
+    return c.json({ ok: true, ...summary }, 200);
+  });
+
+  app.post('/v1/webhooks/alchemy/sync', async (c) => {
+    const rawBody = await c.req.text();
+    const verification = await verifyInternalHmacRequest(
+      rawBody,
+      readDepositHarnessSignature((name) => c.req.header(name)),
+      c.env
+    );
+    if (!verification.ok) {
+      return c.json({ ok: false, error: verification.reason }, 401);
+    }
+
+    const authToken = readEnvValue(c.env, 'ALCHEMY_AUTH_TOKEN');
+    const webhookId = readEnvValue(c.env, 'ALCHEMY_ARC_WEBHOOK_ID');
+    if (!authToken || !webhookId) {
+      return c.json(
+        { ok: false, error: 'ALCHEMY_AUTH_TOKEN and ALCHEMY_ARC_WEBHOOK_ID are required' },
+        503
+      );
+    }
+
+    const store = await resolveStore(c.env);
+    const wallets = await store.listCustomerWallets();
+    const addresses = wallets
+      .map((wallet) => wallet.arcAddress.trim())
+      .filter((addr) => EVM_ADDRESS_RE.test(addr));
+
+    const synced = await registerAlchemyWebhookAddresses({
+      authToken,
+      webhookId,
+      addressesToAdd: addresses,
+      fetchImpl: deps?.fetchImpl,
+    });
+    if (!synced.ok) {
+      return c.json({ ok: false, error: synced.error }, 502);
+    }
+
+    return c.json(
+      {
+        ok: true,
+        syncedCount: synced.syncedAddresses.length,
+        addresses: synced.syncedAddresses,
+      },
+      200
+    );
+  });
+
+  app.post('/v1/webhooks/stellar-events', async (c) => {
+    const rawBody = await c.req.text();
+    const sigHeader = readDepositHarnessSignature((name) => c.req.header(name));
+    const hmacCheck = sigHeader
+      ? await verifyInternalHmacRequest(rawBody, sigHeader, c.env)
+      : { ok: false as const, reason: 'missing_header' };
+
+    const configuredSecret = readEnvValue(c.env, 'STELLAR_WEBHOOK_SECRET');
+    const providedSecret = c.req.header('x-webhook-secret') ?? c.req.header('x-goldsky-secret');
+    const secretValid = Boolean(
+      configuredSecret &&
+      providedSecret &&
+      constantTimeEqualSecret(providedSecret.trim(), configuredSecret)
+    );
+
+    if (!hmacCheck.ok && !secretValid) {
+      return c.json({ ok: false, error: 'unauthorized' }, 401);
+    }
+
+    let payload: unknown;
+    try {
+      payload = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const events = parseStellarPushWebhookPayload(payload);
+    const store = await resolveStore(c.env);
+    const summary = await processExternalDepositBatch(events, store, c.env);
+    return c.json({ ok: true, ...summary }, 200);
+  });
+
+  app.post('/v1/webhooks/deposits', async (c) => {
+    const rawBody = await c.req.text();
+    const verification = await verifyInternalHmacRequest(
+      rawBody,
+      readDepositHarnessSignature((name) => c.req.header(name)),
+      c.env
+    );
+    if (!verification.ok) {
+      return c.json({ ok: false, error: verification.reason }, 401);
+    }
+
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(rawBody);
+    } catch {
+      return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const parsed = CanonicalDepositWebhookBodySchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.message }, 400);
+    }
+
+    const store = await resolveStore(c.env);
+    const wallet =
+      (parsed.data.customerId ? await store.getCustomerWallet(parsed.data.customerId) : null) ??
+      (parsed.data.whatsappUserId
+        ? await store.getCustomerWalletByWhatsApp(parsed.data.whatsappUserId)
+        : null) ??
+      (parsed.data.address ? await store.getCustomerWalletByAddress(parsed.data.address) : null);
+
+    if (!wallet) {
+      return c.json({ ok: false, error: 'Customer wallet not found' }, 404);
+    }
+
+    const assetMeta = resolveDepositAssetMeta(parsed.data.network, parsed.data.asset);
+    const amountMinor =
+      parsed.data.amountMinor ??
+      (parsed.data.amountCents !== undefined
+        ? centsToAmountMinor(parsed.data.amountCents, assetMeta.decimals)
+        : '0');
+    const amountDisplayCents =
+      parsed.data.amountCents ?? minorToDisplayCents(amountMinor, assetMeta.decimals);
+
+    const result = await processInboundDepositNotification({
+      store,
+      wallet,
+      network: parsed.data.network,
+      asset: assetMeta.asset,
+      amountMinor,
+      amountDisplayCents,
+      currency: assetMeta.currency,
+      txHash: parsed.data.txHash,
+      logIndex: parsed.data.logIndex ?? 0,
+      senderAddress: parsed.data.senderAddress ?? null,
+      source: 'webhook',
+      locale: parsed.data.locale,
+      adapterConfig: resolveAdapterConfig(c.env),
+      walletPortfolioProvider: resolveWalletPortfolioProvider(store, c.env),
+      sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,
+      fetchImpl: deps?.fetchImpl,
+      now: nowFn,
+    });
+
+    return c.json(
+      {
+        ok: true,
+        deposit: result.deposit,
+        duplicate: result.duplicate,
+        notified: result.notified,
+        ...(result.reason ? { reason: result.reason } : {}),
+        ...(result.delivery ? { delivery: result.delivery } : {}),
+      },
+      200
+    );
+  });
+
+  app.post('/v1/deposits/reconcile', async (c) => {
+    const rawBody = await c.req.text();
+    const verification = await verifyInternalHmacRequest(
+      rawBody,
+      readDepositHarnessSignature((name) => c.req.header(name)),
+      c.env
+    );
+    if (!verification.ok) {
+      return c.json({ ok: false, error: verification.reason }, 401);
+    }
+
+    let rawJson: unknown = {};
+    if (rawBody.trim().length > 0) {
+      try {
+        rawJson = JSON.parse(rawBody);
+      } catch {
+        return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
+      }
+    }
+
+    const parsed = ReconcileDepositsBodySchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.message }, 400);
+    }
+
+    const store = await resolveStore(c.env);
+    const summary = await reconcileInboundDeposits({
+      store,
+      adapterConfig: resolveAdapterConfig(c.env),
+      customerId: parsed.data.customerId,
+      address: parsed.data.address,
+      lookbackLedgers: parsed.data.lookbackLedgers,
+      lookbackBlocks: parsed.data.lookbackBlocks,
+      locale: parsed.data.locale,
+      stellarRpcUrl: readEnvValue(c.env, 'STELLAR_SOROBAN_RPC_URL'),
+      arcRpcUrl: readEnvValue(c.env, 'ARC_RPC_URL'),
+      walletPortfolioProvider: resolveWalletPortfolioProvider(store, c.env),
+      sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,
+      scanStellarDepositsImpl: deps?.scanStellarDepositsImpl,
+      scanArcDepositsImpl: deps?.scanArcDepositsImpl,
+      fetchImpl: deps?.fetchImpl,
+      now: nowFn,
+    });
+
+    return c.json({ ok: true, ...summary }, 200);
+  });
+
+  app.get(
+    '/v1/deposits',
+    defineApiHandler({ query: ListDepositsQuerySchema })(async (c, { query }) => {
+      const store = await resolveStore(c.env);
+      let resolvedCustomerId = query.customerId;
+      if (!resolvedCustomerId && query.whatsappUserId) {
+        const wallet = await store.getCustomerWalletByWhatsApp(query.whatsappUserId);
+        if (!wallet) {
+          return c.json({ ok: false, error: 'Customer wallet not found' }, 404);
+        }
+        resolvedCustomerId = wallet.customerId;
+      } else if (!resolvedCustomerId && query.address) {
+        const wallet = await store.getCustomerWalletByAddress(query.address);
+        if (!wallet) {
+          return c.json({ ok: false, error: 'Customer wallet not found' }, 404);
+        }
+        resolvedCustomerId = wallet.customerId;
+      }
+
+      if (!resolvedCustomerId) {
+        return c.json(
+          {
+            ok: false,
+            error: 'At least one of customerId, whatsappUserId, or address is required',
+          },
+          400
+        );
+      }
+
+      const deposits = await store.listInboundDeposits(resolvedCustomerId, query.limit ?? 50);
+      return c.json(
+        {
+          ok: true,
+          customerId: resolvedCustomerId,
+          deposits,
+          count: deposits.length,
+        },
+        200
+      );
+    })
+  );
 
   app.post('/internal/codemode/search', async (c) => {
     const rawBody = await c.req.text();
