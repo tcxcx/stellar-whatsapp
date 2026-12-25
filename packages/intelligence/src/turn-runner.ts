@@ -55,12 +55,27 @@ export interface TurnMemoryBackend {
   }): Promise<TurnMemoryEntry>;
 }
 
+export interface WalletAccountSummary {
+  readonly customerId: string;
+  readonly displayName?: string | null;
+  readonly stellarAddress: string;
+  readonly stellarNetwork: string;
+  readonly stellarDeployed: boolean;
+  readonly stellarExplorerUrl: string;
+  readonly arcAddress: string;
+  readonly arcNetwork: string;
+  readonly arcDeployed: boolean;
+  readonly arcExplorerUrl: string;
+  readonly usdcContractAddress: string;
+}
+
 export interface WalletPortfolioSummary {
   readonly totalDisplayUsdCents: number;
   readonly balances: ReadonlyArray<{
     readonly currency: string;
     readonly formattedAmount: string;
   }>;
+  readonly wallet?: WalletAccountSummary;
 }
 
 export interface RunAgentTurnInput {
@@ -100,6 +115,7 @@ export interface RunAgentTurnInput {
 
 export interface RunAgentTurnResult {
   readonly text: string;
+  readonly followUpTexts?: readonly string[];
   readonly toolCalls: readonly RecordedToolInvocation[];
   readonly stagedApprovals: readonly PendingApprovalRecord[];
   readonly uiSpecs: readonly UiRenderSpec[];
@@ -192,10 +208,18 @@ const CATALOG_DESCRIPTORS = [
     description: 'Aggregate workspace linked WhatsApp threads, items, and pending approvals.',
   },
   {
+    name: 'whatsapp.get_wallet',
+    toolset: 'whatsapp',
+    readOnly: true,
+    description:
+      'Get customer Pasillo wallet account details, Stellar smart account deposit address (C...), Arc address (0x...), explorer URLs, deployment status, and funding/receive info.',
+  },
+  {
     name: 'whatsapp.get_balance',
     toolset: 'whatsapp',
     readOnly: true,
-    description: 'Read customer multicurrency fiat balances (USD, EUR, etc.) in pure fiat format.',
+    description:
+      'Read customer multicurrency wallet balances (USD, EUR, etc.) and account summary.',
   },
   {
     name: 'whatsapp.draft_message',
@@ -207,13 +231,15 @@ const CATALOG_DESCRIPTORS = [
     name: 'whatsapp.stage_transfer',
     toolset: 'whatsapp',
     readOnly: false,
-    description: 'Stage a remittance or Stellar payment over WhatsApp for HITL approval.',
+    description:
+      'Stage a remittance or Stellar payment over WhatsApp for HITL biometric approval. Args: amountCents (or amount), currency, recipientDisplayName, bankDisplayName?, destinationCity?, recipientAddress?, kind?.',
   },
   {
     name: 'whatsapp.stage_fx_convert',
     toolset: 'whatsapp',
     readOnly: false,
-    description: 'Stage a multicurrency FX conversion (e.g. USD to EUR/MXN) for HITL approval.',
+    description:
+      'Stage a multicurrency FX conversion (e.g. USD to EUR/MXN) for HITL biometric approval. Args: amountCents (or amount), fromCurrency, toCurrency.',
   },
   {
     name: 'whatsapp.stage_outbound',
@@ -274,6 +300,9 @@ const SPANISH_HINT_RE =
 
 const BALANCE_INTENT_RE =
   /(?:^|[\s¿¡,.;:])(?:saldos?|mi\s+saldo|cu[aá]nto\s+tengo|balances?|my\s+money|wallet)(?=$|[\s.,!?;:])/iu;
+
+const WALLET_ADDRESS_INTENT_RE =
+  /(?:^|[\s¿¡,.;:])(?:direcci[oó]n(?:es)?|address(?:es)?|depositar|deposit|fondear|fund|recibir|receive|mi\s+cuenta\s+stellar|cuenta\s+arc|wallet\s+address)(?=$|[\s.,!?;:])/iu;
 
 const FX_CONVERT_INTENT_RE =
   /(?:^|[\s¿¡,.;:])(?:convert|convierte|convierta|convertir|cambiar|cambia|cambio|swap|intercambiar)(?=$|[\s.,!?;:])/iu;
@@ -670,6 +699,117 @@ function parseCounterpartyFromText(text: string): string {
   return extractRecipientDisplayName(text, bankMatchText);
 }
 
+function resolveAmountCentsFromArgs(args: Record<string, unknown>, fallbackCents: number): number {
+  const rawCents = args['amountCents'];
+  if (typeof rawCents === 'number' && Number.isFinite(rawCents) && rawCents > 0) {
+    return Math.max(1, Math.round(rawCents));
+  }
+  const rawAmount = args['amount'] ?? args['value'];
+  if (typeof rawAmount === 'number' && Number.isFinite(rawAmount) && rawAmount > 0) {
+    return Math.max(1, Math.round(rawAmount * 100));
+  }
+  if (typeof rawAmount === 'string') {
+    const parsed = Number.parseFloat(rawAmount.replace(/[,$\s€£]/g, ''));
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(1, Math.round(parsed * 100));
+    }
+  }
+  return fallbackCents;
+}
+
+const INTERNAL_TOOL_LEAK_RE =
+  /`?(?:codemode_(?:search|execute)|knowledge_(?:recall|remember)|whatsapp\.(?:get_wallet|get_balance|stage_transfer|stage_fx_convert|stage_outbound|draft_message|list_threads|list_items|get_summary)|approvals\.(?:list_pending|get_status|cancel_own)|session\.(?:context|self_test))`?/g;
+
+const CHANNEL_TURN_DEADLINE_MS = 22_000;
+
+function sanitizeUserFacingChannelText(text: string, spanish: boolean): string {
+  return text
+    .replace(
+      /\bLOOP_DETECTED\b/g,
+      spanish ? 'se detuvo una repetición automática' : 'stopped a repeated automatic request'
+    )
+    .replace(
+      /\bHITL_YELLOW_TRAY_REQUIRED\b/g,
+      spanish ? 'requiere tu confirmación biométrica' : 'requires your biometric confirmation'
+    )
+    .replace(/\bINSUFFICIENT_FUNDS\b/g, spanish ? 'saldo insuficiente' : 'insufficient balance')
+    .replace(
+      /\bRATE_LIMITED\b/g,
+      spanish ? 'límite temporal alcanzado' : 'temporary rate limit reached'
+    )
+    .replace(INTERNAL_TOOL_LEAK_RE, spanish ? 'la consulta de cuenta' : 'account lookup')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function extractCopyableAddressFollowUps(input: {
+  readonly message: string;
+  readonly toolCalls: readonly RecordedToolInvocation[];
+}): readonly string[] {
+  let wallet: WalletAccountSummary | null = null;
+  let calledWalletTool = false;
+  for (const call of input.toolCalls) {
+    const catalogTool = call.args['tool'];
+    if (
+      catalogTool === 'whatsapp.get_wallet' &&
+      call.ok &&
+      call.output &&
+      typeof call.output === 'object'
+    ) {
+      calledWalletTool = true;
+      const candidate = (call.output as { wallet?: WalletAccountSummary | null }).wallet;
+      if (candidate?.stellarAddress) {
+        wallet = candidate;
+      }
+    } else if (
+      catalogTool === 'whatsapp.get_balance' &&
+      call.ok &&
+      call.output &&
+      typeof call.output === 'object'
+    ) {
+      const candidate = (
+        call.output as { portfolio?: { wallet?: WalletAccountSummary | null } | null }
+      ).portfolio?.wallet;
+      if (candidate?.stellarAddress) {
+        wallet = candidate;
+      }
+    }
+  }
+  if (!wallet) return [];
+  const askedForAddress = calledWalletTool || WALLET_ADDRESS_INTENT_RE.test(input.message);
+  if (!askedForAddress) return [];
+
+  const out: string[] = [wallet.stellarAddress];
+  if (
+    wallet.arcAddress &&
+    /\b(?:arc|evm|0x|eur|eurc|multimoneda|ambas|both|todas|all)\b/i.test(input.message)
+  ) {
+    out.push(wallet.arcAddress);
+  }
+  return out;
+}
+
+function formatWalletAddressReply(wallet: WalletAccountSummary, spanish: boolean): string {
+  if (spanish) {
+    return [
+      'Aquí tienes las direcciones de tu cuenta Pasillo:',
+      `- Stellar (${wallet.stellarNetwork}): ${wallet.stellarAddress}`,
+      `- Explorador Stellar: ${wallet.stellarExplorerUrl}`,
+      `- Arc (${wallet.arcNetwork}): ${wallet.arcAddress}`,
+      `- Explorador Arc: ${wallet.arcExplorerUrl}`,
+      `Para fondear en testnet, envía USDC (${wallet.usdcContractAddress}) a tu dirección Stellar.`,
+    ].join('\n');
+  }
+  return [
+    'Here are your active Pasillo wallet addresses:',
+    `- Stellar (${wallet.stellarNetwork}): ${wallet.stellarAddress}`,
+    `- Stellar Explorer: ${wallet.stellarExplorerUrl}`,
+    `- Arc (${wallet.arcNetwork}): ${wallet.arcAddress}`,
+    `- Arc Explorer: ${wallet.arcExplorerUrl}`,
+    `To fund on testnet, send USDC (${wallet.usdcContractAddress}) to your Stellar address.`,
+  ].join('\n');
+}
+
 function formatPortfolioReply(portfolio: WalletPortfolioSummary, spanish: boolean): string {
   const totalFormatted = formatCurrency(portfolio.totalDisplayUsdCents, 'USD');
   if (portfolio.balances.length === 0) {
@@ -754,16 +894,21 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     async search({ query, toolsets, limit = 10 }) {
       const q = query.trim().toLowerCase();
       const setFilter = toolsets && toolsets.length > 0 ? new Set(toolsets) : null;
-      return CATALOG_DESCRIPTORS.filter((entry) => {
+      const allowed = CATALOG_DESCRIPTORS.filter((entry) => {
         if (effectiveReadOnly && !entry.readOnly) return false;
         if (setFilter && !setFilter.has(entry.toolset)) return false;
-        if (!q || q === '*') return true;
-        return (
-          entry.name.toLowerCase().includes(q) ||
-          entry.toolset.toLowerCase().includes(q) ||
-          entry.description.toLowerCase().includes(q)
-        );
-      }).slice(0, limit);
+        return true;
+      });
+      if (!q || q === '*') {
+        return allowed.slice(0, limit);
+      }
+      const tokens = q.split(/\s+/).filter((token) => token.length > 1);
+      const matched = allowed.filter((entry) => {
+        const haystack = `${entry.name} ${entry.toolset} ${entry.description}`.toLowerCase();
+        if (haystack.includes(q)) return true;
+        return tokens.some((token) => haystack.includes(token));
+      });
+      return (matched.length > 0 ? matched : allowed).slice(0, limit);
     },
 
     async execute({ tool: catalogTool, args, readOnly }) {
@@ -807,6 +952,22 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             pendingApprovalsCount: pending.length,
             totalAmountCents,
             formattedTotal: formatCurrency(totalAmountCents, currency),
+          };
+        }
+        case 'whatsapp.get_wallet': {
+          if (!input.walletPortfolioProvider) {
+            return { available: false, wallet: null, portfolio: null };
+          }
+          const portfolio = await input.walletPortfolioProvider({
+            workspaceId: input.workspaceId,
+            actorId: input.actorId,
+            ...(input.customerId ? { customerId: input.customerId } : {}),
+          });
+          return {
+            available: Boolean(portfolio?.wallet),
+            wallet: portfolio?.wallet ?? null,
+            balances: portfolio?.balances ?? [],
+            totalDisplayUsdCents: portfolio?.totalDisplayUsdCents ?? 0,
           };
         }
         case 'whatsapp.get_balance': {
@@ -868,14 +1029,16 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           return { item };
         }
         case 'whatsapp.stage_transfer': {
-          const amountCents =
-            typeof args['amountCents'] === 'number' && Number.isFinite(args['amountCents'])
-              ? Math.max(1, Math.round(args['amountCents']))
-              : 50_000;
+          const amountCents = resolveAmountCentsFromArgs(args, 50_000);
           const counterparty =
             typeof args['counterparty'] === 'string' && args['counterparty'].trim()
               ? args['counterparty'].trim()
-              : 'Stellar Recipient';
+              : typeof args['recipientDisplayName'] === 'string' &&
+                  args['recipientDisplayName'].trim()
+                ? args['recipientDisplayName'].trim()
+                : typeof args['recipient'] === 'string' && args['recipient'].trim()
+                  ? args['recipient'].trim()
+                  : 'Stellar Recipient';
           const transferCurrency =
             typeof args['currency'] === 'string' && args['currency'].trim()
               ? args['currency'].trim()
@@ -969,10 +1132,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           return { approval: staged };
         }
         case 'whatsapp.stage_fx_convert': {
-          const amountCents =
-            typeof args['amountCents'] === 'number' && Number.isFinite(args['amountCents'])
-              ? Math.max(1, Math.round(args['amountCents']))
-              : 50_000;
+          const amountCents = resolveAmountCentsFromArgs(args, 50_000);
           const fromCurrency =
             typeof args['fromCurrency'] === 'string' && args['fromCurrency'].trim()
               ? sanitizeFiatCurrencyLabel(args['fromCurrency'])
@@ -1257,14 +1417,62 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               })),
               { role: 'user' as const, content: input.message },
             ];
+            const spanishTurn = isSpanishPrompt(input.message, input.locale);
 
-            const generated = await generateText({
-              model: resolvedModel.model,
-              system: promptParts.fullPrompt,
-              messages,
-              tools: activeTools,
-              stopWhen: stepCountIs(5),
-            });
+            let generated: Awaited<ReturnType<typeof generateText>> | null = null;
+            try {
+              generated = await generateText({
+                model: resolvedModel.model,
+                system: promptParts.fullPrompt,
+                messages,
+                tools: activeTools,
+                stopWhen: stepCountIs(10),
+                abortSignal: AbortSignal.timeout(CHANNEL_TURN_DEADLINE_MS),
+              });
+            } catch (err) {
+              const isAbort =
+                err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
+              if (!isAbort) {
+                throw err;
+              }
+            }
+
+            let finalText = generated?.text.trim() ?? '';
+            if (!finalText && generated) {
+              const synthesis = await generateText({
+                model: resolvedModel.model,
+                system: promptParts.fullPrompt,
+                messages: [
+                  ...messages,
+                  ...generated.response.messages,
+                  {
+                    role: 'user' as const,
+                    content:
+                      'Summarize the observed tool results directly for the user in their language.',
+                  },
+                ],
+                abortSignal: AbortSignal.timeout(8_000),
+              }).catch(() => null);
+              finalText = synthesis?.text.trim() ?? '';
+            }
+            if (!finalText) {
+              if (stagedApprovals.length > 0) {
+                finalText = spanishTurn
+                  ? `Preparé tu operación (${stagedApprovals[0]!.summary}). Confírmala con tu huella o Face ID para continuar.`
+                  : `Prepared your operation (${stagedApprovals[0]!.summary}). Confirm with your passkey to continue.`;
+              } else {
+                finalText = spanishTurn
+                  ? 'Consulté tu cuenta Pasillo. Pregúntame por tu saldo, tus direcciones de depósito, un envío o un cambio de divisa.'
+                  : 'I checked your Pasillo account. Ask me for your balance, deposit addresses, a transfer, or a currency conversion.';
+              }
+            }
+            if (input.channel === 'whatsapp') {
+              finalText = sanitizeUserFacingChannelText(finalText, spanishTurn);
+            }
+            const followUpTexts =
+              input.channel === 'whatsapp'
+                ? extractCopyableAddressFollowUps({ message: input.message, toolCalls })
+                : [];
 
             for (const approval of stagedApprovals) {
               turnCtx.markHitlRequired(approval.id);
@@ -1285,11 +1493,11 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             await capturePostHogAiGeneration({
               model: resolvedModel.fullModelId,
               provider: resolvedModel.provider,
-              inputTokens: generated.usage.inputTokens ?? 0,
-              outputTokens: generated.usage.outputTokens ?? 0,
+              inputTokens: generated?.usage.inputTokens ?? 0,
+              outputTokens: generated?.usage.outputTokens ?? 0,
               latencyMs: Math.max(0, Date.now() - genStart),
               inputPreview: input.message,
-              outputPreview: generated.text,
+              outputPreview: finalText,
               channel: input.channel,
               workspaceId: input.workspaceId,
               sessionId,
@@ -1303,7 +1511,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
                 ? 'approval_staged'
                 : 'completed';
 
-            return { text: generated.text, reactionOutcome };
+            return { text: finalText, followUpTexts, reactionOutcome };
           }
 
           const lower = input.message.toLowerCase();
@@ -1384,6 +1592,30 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
                   })
               )) as { entry: TurnMemoryEntry };
               text = `Saved memory ${res.entry.id} in "${scope}" scope: "${res.entry.content}".`;
+            }
+          } else if (
+            input.walletPortfolioProvider &&
+            WALLET_ADDRESS_INTENT_RE.test(input.message) &&
+            !FX_CONVERT_INTENT_RE.test(input.message) &&
+            !TRANSFER_OR_REMITTANCE_INTENT_RE.test(input.message)
+          ) {
+            const res = (await runMockTool(
+              'codemode_execute',
+              { tool: 'whatsapp.get_wallet', args: {} },
+              () =>
+                backend.execute({
+                  tool: 'whatsapp.get_wallet',
+                  args: {},
+                  readOnly: true,
+                })
+            )) as { available: boolean; wallet: WalletAccountSummary | null };
+
+            if (res.wallet) {
+              text = formatWalletAddressReply(res.wallet, spanish);
+            } else {
+              text = spanish
+                ? 'Todavía no encuentro una cuenta Pasillo activa. Completa tu activación para ver tus direcciones.'
+                : 'I could not find an active Pasillo wallet yet. Complete onboarding to view your deposit addresses.';
             }
           } else if (
             input.walletPortfolioProvider &&
@@ -1718,7 +1950,12 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             ...input.posthog,
           });
 
-          return { text, reactionOutcome };
+          const followUpTexts =
+            input.channel === 'whatsapp'
+              ? extractCopyableAddressFollowUps({ message: input.message, toolCalls })
+              : [];
+
+          return { text, followUpTexts, reactionOutcome };
         }
       );
 
@@ -1739,6 +1976,9 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
 
       return {
         text: lifecycle.value.text,
+        ...(lifecycle.value.followUpTexts && lifecycle.value.followUpTexts.length > 0
+          ? { followUpTexts: lifecycle.value.followUpTexts }
+          : {}),
         toolCalls,
         stagedApprovals,
         uiSpecs,

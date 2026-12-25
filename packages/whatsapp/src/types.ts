@@ -1,3 +1,6 @@
+import type { WhatsAppListMenuSpec } from './catalog';
+import type { WhatsAppDeliveryErrorClassification } from './delivery-errors';
+
 export type ChannelType = 'whatsapp';
 
 export type ChannelReactionOutcome =
@@ -23,6 +26,7 @@ export interface InboundChannelMessage {
   readonly threadId: string;
   readonly displayName?: string;
   readonly text: string;
+  readonly interactiveActionId?: string;
   readonly attachments: readonly ChannelAttachment[];
   readonly timestamp: string;
   readonly raw?: unknown;
@@ -51,6 +55,7 @@ export interface ChannelCard {
   readonly title: string;
   readonly subtitle?: string;
   readonly body: string;
+  readonly footer?: string;
   readonly fields?: readonly ChannelCardField[];
   readonly actions?: readonly ChannelAction[];
   readonly severity?: 'info' | 'warning' | 'success' | 'danger';
@@ -62,6 +67,8 @@ export interface OutboundChannelReply {
   readonly text: string;
   readonly card?: ChannelCard;
   readonly cards?: readonly ChannelCard[];
+  readonly listMenu?: WhatsAppListMenuSpec;
+  readonly followUpTexts?: readonly string[];
   readonly receiveReactionEmoji?: string;
   readonly outcomeReaction?: ChannelReactionOutcome;
   readonly outcomeReactionEmoji?: string;
@@ -91,6 +98,7 @@ export interface OutboundDeliveryResult {
   readonly delivered: boolean;
   readonly messageId?: string;
   readonly error?: string;
+  readonly classification?: WhatsAppDeliveryErrorClassification;
 }
 
 export interface ChannelUiAdapter<TPayload = unknown> {

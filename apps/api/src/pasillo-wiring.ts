@@ -762,9 +762,34 @@ export function createPasilloWalletPortfolioProvider(
       formattedAmount: formatCurrencyDisplayAmount(entry.currencyCode, entry.displayAmount),
     }));
 
+    const isMainnetStellar = stellarNetwork === 'stellar-mainnet';
+    const isMainnetArc = wallet.arcNetwork === 'arc-mainnet';
+    const stellarExplorerBase = isMainnetStellar
+      ? 'https://stellar.expert/explorer/public/contract/'
+      : 'https://stellar.expert/explorer/testnet/contract/';
+    const arcExplorerBase = isMainnetArc
+      ? 'https://arcscan.app/address/'
+      : 'https://testnet.arcscan.app/address/';
+    const usdcContractAddress = isMainnetStellar
+      ? STELLAR_PINNED_CONTRACTS.mainnet.usdcSac
+      : STELLAR_PINNED_CONTRACTS.testnet.usdcSac;
+
     return {
       totalDisplayUsdCents: portfolio.totalUsdEquivalentCents,
       balances,
+      wallet: {
+        customerId: wallet.customerId,
+        displayName: wallet.displayName,
+        stellarAddress: wallet.stellarAddress,
+        stellarNetwork: wallet.stellarNetwork,
+        stellarDeployed: wallet.stellarDeployed,
+        stellarExplorerUrl: `${stellarExplorerBase}${wallet.stellarAddress}`,
+        arcAddress: wallet.arcAddress,
+        arcNetwork: wallet.arcNetwork,
+        arcDeployed: wallet.arcDeployed,
+        arcExplorerUrl: `${arcExplorerBase}${wallet.arcAddress}`,
+        usdcContractAddress,
+      },
     };
   };
 }

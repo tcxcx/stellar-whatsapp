@@ -4,6 +4,8 @@ export type InboundReactionIntent =
   | 'audio'
   | 'receipt'
   | 'transfer'
+  | 'fx'
+  | 'wallet'
   | 'compliance'
   | 'analytics'
   | 'collab'
@@ -50,6 +52,18 @@ const TEXT_REACTION_RULES: readonly TextReactionRule[] = [
     intent: 'transfer',
     receiveEmoji: '💸',
     pattern: QUALIFIED_PRIVATE_PAYMENT_RE,
+  },
+  {
+    intent: 'fx',
+    receiveEmoji: '💱',
+    pattern:
+      /\b(?:convert\w*|convierte|convierta|convertir|cambiar|cambia|cambio\s+de\s+divisa|swap|intercambiar|fx|euros?\s+a\s+d[oó]lares?|d[oó]lares?\s+a\s+euros?)\b/iu,
+  },
+  {
+    intent: 'wallet',
+    receiveEmoji: '🏦',
+    pattern:
+      /\b(?:direcci[oó]n(?:es)?|address(?:es)?|depositar|deposit|fondear|fund|recibir|receive|wallet\s+address)\b/iu,
   },
   {
     intent: 'receipt',

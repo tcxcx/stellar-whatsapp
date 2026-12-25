@@ -287,7 +287,10 @@ function resolvePostHogConfig(override?: {
     token: token || null,
     host,
     waitUntil: override?.waitUntil ?? ctx?.waitUntil,
-    fetchImpl: override?.fetchImpl ?? ctx?.fetchImpl ?? globalThis.fetch,
+    fetchImpl:
+      override?.fetchImpl ??
+      ctx?.fetchImpl ??
+      (((input, init) => globalThis.fetch(input, init)) as typeof fetch),
   };
 }
 
@@ -309,12 +312,12 @@ function dispatchPostHogEvent(
     timestamp: new Date().toISOString(),
   });
 
-  const task = config
-    .fetchImpl(`${config.host}/capture/`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body,
-    })
+  const fetchFn = config.fetchImpl;
+  const task = fetchFn(`${config.host}/capture/`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body,
+  })
     .then((res) => res.ok)
     .catch(() => false);
 

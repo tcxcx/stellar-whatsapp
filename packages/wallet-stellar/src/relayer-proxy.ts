@@ -401,7 +401,8 @@ async function postChannelsRequest(
     headers[config.apiKeyHeader ?? 'x-api-key'] = config.apiKey;
   }
 
-  const response = await config.fetchImpl(endpoint, {
+  const fetchFn = config.fetchImpl;
+  const response = await fetchFn(endpoint, {
     method: 'POST',
     headers,
     body: JSON.stringify({ params: request }),
@@ -434,7 +435,8 @@ export function createOpenZeppelinChannelsRelayerProxy(
       'createOpenZeppelinChannelsRelayerProxy requires either channelsClient or both baseUrl and apiKey.'
     );
   }
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl: typeof fetch =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const timeoutMs = config.timeoutMs ?? 30_000;
 
   async function submitHostFunction(

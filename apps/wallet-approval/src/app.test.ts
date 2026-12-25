@@ -1720,4 +1720,110 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       },
     ]);
   });
+
+  test('serves privacy, terms, and data-deletion legal pages with strict framing headers', async () => {
+    const app = createWalletApprovalApp({
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const pages = [
+      ['/privacy', 'Pasillo Privacy Policy'],
+      ['/terms', 'Pasillo Terms of Service'],
+      ['/data-deletion', 'Pasillo User Data Deletion Instructions'],
+    ] as const;
+
+    const results = await Promise.all(
+      pages.map(async ([path, heading]) => {
+        const res = await app.request(path);
+        const body = await res.text();
+        return { heading, res, body };
+      })
+    );
+
+    for (const { heading, res, body } of results) {
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toContain('text/html');
+      expect(res.headers.get('x-frame-options')).toBe('DENY');
+      expect(res.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+      expect(body).toContain(heading);
+      expect(body).toContain('tomas@bufi.tech');
+    }
+  });
+
+  test('does not burn onboarding session when deployAccount fails so retry succeeds', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    let deployAttempts = 0;
+    const baseAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const flakyAdapter: typeof baseAdapter = {
+      ...baseAdapter,
+      async deployAccount(input) {
+        deployAttempts += 1;
+        if (deployAttempts === 1) {
+          throw new Error('Simulated transient Channels error');
+        }
+        return baseAdapter.deployAccount(input);
+      },
+    };
+
+    const app = createWalletApprovalApp({
+      store,
+      stellarAdapter: flakyAdapter,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const startRes = await app.request('/v1/onboarding/sessions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_retry_onboard',
+        whatsappUserId: '593980000111',
+        displayName: 'Tomás',
+      }),
+    });
+    expect(startRes.status).toBe(201);
+    const { sessionId, token } = (await startRes.json()) as { sessionId: string; token: string };
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+    const payload = JSON.stringify({
+      token,
+      passkey: {
+        credentialId: 'cred_retry_onboard',
+        publicKeySpkiBase64Url: spki,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+      },
+    });
+
+    const firstRes = await app.request(`/v1/onboarding/${sessionId}/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+    });
+    expect(firstRes.status).toBe(400);
+    expect(await store.getCustomerWallet('cust_retry_onboard')).toBeNull();
+
+    const retryRes = await app.request(`/v1/onboarding/${sessionId}/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+    });
+    expect(retryRes.status).toBe(200);
+    expect(await store.getCustomerWallet('cust_retry_onboard')).not.toBeNull();
+
+    const replayRes = await app.request(`/v1/onboarding/${sessionId}/complete`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+    });
+    expect(replayRes.status).toBe(409);
+  });
 });

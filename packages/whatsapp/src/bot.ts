@@ -8,9 +8,12 @@ import {
   extractWhatsAppMessageId,
   sendWhatsAppCloudReply,
   type SendWhatsAppCloudReplyOptions,
+  sendWhatsAppReaction,
+  sendWhatsAppTypingAndReadReceipt,
   whatsappAdapter,
   type WhatsAppInteractiveReplyPayload,
 } from './adapters/whatsapp';
+import { buildPasilloActionListMenu, PASILLO_ACTION_IDS, type PasilloLocale } from './catalog';
 import {
   ChannelOnboardingCore,
   type MintedApprovalIntent,
@@ -31,6 +34,7 @@ import type {
 
 export interface ChannelAgentTurnResult {
   readonly text: string;
+  readonly followUpTexts?: readonly string[];
   readonly toolCalls?: readonly unknown[];
   readonly stagedApprovals?: readonly PendingApprovalRecord[];
   readonly uiSpecs?: readonly unknown[];
@@ -133,6 +137,28 @@ export interface ChannelBot {
   handleWebhookRequest(channel: ChannelType, request: Request): Promise<Response>;
 }
 
+const MENU_COMMAND_RE = /^[¿¡\s]*(?:men[uú]|ayuda|help|acciones|opciones|start|inicio)[!?\s]*$/iu;
+const ENGLISH_MENU_RE = /\b(?:help|start|menu)\b/i;
+
+function detectSimpleLocale(text: string): PasilloLocale {
+  return ENGLISH_MENU_RE.test(text) && !/[¿¡áéíóúñ]|ayuda|menú|saldo|enviar/iu.test(text)
+    ? 'en'
+    : 'es';
+}
+
+function mapActionIdToTurnMessage(actionId: string | undefined, fallbackText: string): string {
+  switch (actionId) {
+    case PASILLO_ACTION_IDS.balance:
+      return '¿Cuál es mi saldo?';
+    case PASILLO_ACTION_IDS.wallet:
+      return '¿Cuál es mi dirección para depositar?';
+    case PASILLO_ACTION_IDS.approvals:
+      return 'Muestra mis aprobaciones pendientes.';
+    default:
+      return fallbackText;
+  }
+}
+
 export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
   const appBaseUrl = (deps.appBaseUrl ?? 'http://localhost:3000').replace(/\/+$/, '');
   const onboarding = new ChannelOnboardingCore({
@@ -208,8 +234,59 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       };
     }
 
+    if (MENU_COMMAND_RE.test(message.text) && !message.interactiveActionId) {
+      const locale = detectSimpleLocale(message.text);
+      const listMenu = buildPasilloActionListMenu(locale);
+      const reply: OutboundChannelReply = {
+        channel: message.channel,
+        threadId: message.threadId,
+        text: listMenu.body,
+        listMenu,
+        receiveReactionEmoji: reactionPlan.receiveEmoji,
+        outcomeReaction: 'done',
+        outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
+      };
+      return {
+        reply,
+        rendered: adapter.renderReply(reply),
+      };
+    }
+
+    if (message.interactiveActionId === PASILLO_ACTION_IDS.sendGuide) {
+      const guideText =
+        '*Enviar dinero con Pasillo*\nDime monto, destinatario y banco o dirección Stellar.\n- Ejemplo banco: "Envía $50 a Mamá en Produbanco"\n- Ejemplo Stellar: "Envía 20 USDC a G..."\nConfirmarás el envío con tu huella o Face ID.';
+      const reply: OutboundChannelReply = {
+        channel: message.channel,
+        threadId: message.threadId,
+        text: guideText,
+        receiveReactionEmoji: '💸',
+        outcomeReaction: 'done',
+        outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
+      };
+      return { reply, rendered: adapter.renderReply(reply) };
+    }
+
+    if (message.interactiveActionId === PASILLO_ACTION_IDS.fxGuide) {
+      const guideText =
+        '*Cambiar divisa en Pasillo*\nDime cuánto y a qué moneda quieres cambiar (USD, EUR, MXN o BRL).\n- Ejemplo: "Cambia $20 USD a euros"\nConfirmarás la conversión con tu huella o Face ID.';
+      const reply: OutboundChannelReply = {
+        channel: message.channel,
+        threadId: message.threadId,
+        text: guideText,
+        receiveReactionEmoji: '💱',
+        outcomeReaction: 'done',
+        outcomeReactionEmoji: OUTCOME_EMOJI_MAP.done,
+      };
+      return { reply, rendered: adapter.renderReply(reply) };
+    }
+
+    const effectiveMessageText = mapActionIdToTurnMessage(
+      message.interactiveActionId,
+      message.text
+    );
+
     const turn = await runTurn({
-      message: message.text,
+      message: effectiveMessageText,
       store: deps.store,
       workspaceId: caller.workspaceId,
       actorId: caller.userId,
@@ -222,6 +299,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     });
 
     const stagedList = turn.stagedApprovals ?? [];
+    const mintErrors: string[] = [];
     const mintedIntents = await Promise.all(
       stagedList.map(async (approval) => {
         const resolved =
@@ -230,14 +308,21 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
             : null;
         if (!resolved) return null;
         if (pasilloHooks?.mintPasskeyApprovalCard) {
-          const minted = await pasilloHooks.mintPasskeyApprovalCard({
-            approval: resolved,
-            userId: caller.userId,
-            customerId: caller.customerId ?? caller.userId,
-            channel: message.channel,
-            threadId: message.threadId,
-          });
-          if (minted) return minted;
+          try {
+            const minted = await pasilloHooks.mintPasskeyApprovalCard({
+              approval: resolved,
+              userId: caller.userId,
+              customerId: caller.customerId ?? caller.userId,
+              channel: message.channel,
+              threadId: message.threadId,
+            });
+            if (minted) return minted;
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            console.error('[whatsapp.mint_card] failed:', errMsg);
+            mintErrors.push(errMsg);
+            return null;
+          }
         }
         return onboarding.createApprovalIntentCard({
           approval: resolved,
@@ -256,14 +341,28 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     }
 
     const outcome = mapTurnOutcomeToChannelReaction(turn.reactionOutcome, cards.length > 0);
+    let replyText = turn.text.trim();
+    if (mintErrors.length > 0 && cards.length === 0) {
+      const note =
+        'No pudimos preparar la confirmación en red en este momento (verifica que tengas saldo suficiente en tu cuenta Pasillo).';
+      replyText = replyText ? `${replyText}\n\n${note}` : note;
+    }
+    if (!replyText) {
+      replyText =
+        cards[0]?.body ??
+        'Recibí tu mensaje. Pregúntame por tu saldo, tus direcciones de depósito, un envío o un cambio de divisa.';
+    }
 
     const reply: OutboundChannelReply = {
       channel: message.channel,
       threadId: message.threadId,
-      text: turn.text,
+      text: replyText,
       ...(cards.length === 1 ? { card: cards[0] } : {}),
       ...(cards.length > 0 ? { cards } : {}),
       ...(approvalUrls.length > 0 ? { approvalUrls } : {}),
+      ...(turn.followUpTexts && turn.followUpTexts.length > 0
+        ? { followUpTexts: turn.followUpTexts }
+        : {}),
       receiveReactionEmoji: reactionPlan.receiveEmoji,
       outcomeReaction: outcome,
       outcomeReactionEmoji: OUTCOME_EMOJI_MAP[outcome],
@@ -276,27 +375,51 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     };
   }
 
-  async function dispatchReplyIfConfigured(
-    rendered: WhatsAppInteractiveReplyPayload
-  ): Promise<OutboundDeliveryResult | undefined> {
+  function resolveDispatchOptions(): SendWhatsAppCloudReplyOptions | null {
     const hasCredentials = Boolean(
       adapterConfig.whatsappAccessToken?.trim() && adapterConfig.whatsappPhoneNumberId?.trim()
     );
     const shouldDispatch =
       deps.dispatchOutboundReply !== undefined ? deps.dispatchOutboundReply : hasCredentials;
     if (!shouldDispatch) {
-      return undefined;
+      return null;
     }
-
-    const options: SendWhatsAppCloudReplyOptions = {
+    return {
       ...adapterConfig,
       accessToken: adapterConfig.whatsappAccessToken,
       phoneNumberId: adapterConfig.whatsappPhoneNumberId,
     };
+  }
+
+  async function dispatchReplyIfConfigured(
+    rendered: WhatsAppInteractiveReplyPayload,
+    followUpTexts?: readonly string[]
+  ): Promise<OutboundDeliveryResult | undefined> {
+    const options = resolveDispatchOptions();
+    if (!options) {
+      return undefined;
+    }
 
     try {
       const result = await sendReply(rendered, options);
       if (result.ok) {
+        if (followUpTexts && followUpTexts.length > 0) {
+          await followUpTexts.reduce<Promise<void>>(async (prev, rawFollowUp) => {
+            await prev;
+            const body = rawFollowUp.trim();
+            if (!body) return;
+            await sendReply(
+              {
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: rendered.to,
+                type: 'text',
+                text: { body: body.slice(0, 4096), preview_url: false },
+              },
+              options
+            ).catch(() => undefined);
+          }, Promise.resolve());
+        }
         const messageId = result.messageId ?? extractWhatsAppMessageId(result.responseBody);
         return {
           delivered: true,
@@ -306,6 +429,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       return {
         delivered: false,
         error: result.error,
+        ...(result.classification ? { classification: result.classification } : {}),
       };
     } catch (err) {
       return {
@@ -363,8 +487,57 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       );
     }
 
+    const liveFeedbackOptions = !deps.sendReplyImpl ? resolveDispatchOptions() : null;
+    if (liveFeedbackOptions && parsed.message.externalMessageId) {
+      const initialReaction = classifyInboundReaction({
+        text: parsed.message.text,
+        attachments: parsed.message.attachments,
+      });
+      await Promise.allSettled([
+        sendWhatsAppTypingAndReadReceipt(
+          { messageId: parsed.message.externalMessageId },
+          liveFeedbackOptions
+        ),
+        sendWhatsAppReaction(
+          {
+            to: parsed.message.threadId,
+            messageId: parsed.message.externalMessageId,
+            emoji: initialReaction.receiveEmoji,
+          },
+          liveFeedbackOptions
+        ),
+      ]);
+    }
+
     const { reply, rendered } = await handleMessage(parsed.message);
-    const delivery = await dispatchReplyIfConfigured(rendered);
+    const delivery = await dispatchReplyIfConfigured(rendered, reply.followUpTexts);
+    if (liveFeedbackOptions && parsed.message.externalMessageId && reply.outcomeReactionEmoji) {
+      await sendWhatsAppReaction(
+        {
+          to: parsed.message.threadId,
+          messageId: parsed.message.externalMessageId,
+          emoji: delivery && !delivery.delivered ? '⚠️' : reply.outcomeReactionEmoji,
+        },
+        liveFeedbackOptions
+      ).catch(() => undefined);
+    }
+    if (delivery && !delivery.delivered) {
+      console.error(
+        '[whatsapp.delivery] failed:',
+        delivery.classification ? JSON.stringify(delivery.classification) : delivery.error
+      );
+    }
+    console.log(
+      '[whatsapp.webhook]',
+      JSON.stringify({
+        replyType: rendered.type,
+        textLen: reply.text.length,
+        followUps: reply.followUpTexts?.length ?? 0,
+        hasCard: Boolean(reply.card || (reply.cards && reply.cards.length > 0)),
+        delivered: delivery?.delivered ?? null,
+        errorCode: delivery?.classification?.code ?? null,
+      })
+    );
     return new Response(
       JSON.stringify({
         ok: true,

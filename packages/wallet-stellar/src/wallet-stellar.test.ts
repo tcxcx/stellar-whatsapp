@@ -1777,4 +1777,78 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     expect(requests[1]?.url).toBe('https://channels.openzeppelin.com/testnet/');
     expect(requests[1]?.authorization).toBe('Bearer primary-oz-key');
   });
+
+  test('deployAccount signs CreateContractV2 SorobanAuthorizationEntry when deployerSecret is configured', async () => {
+    const deployer = Keypair.random();
+    const { spkiBase64Url } = await generatePasskeyFixture();
+    const passkey = {
+      credentialId: 'cred_deployer_signed',
+      publicKeySpkiBase64Url: spkiBase64Url,
+      rpId: 'approve.pasillo.app',
+      counter: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const submitted: Array<{ readonly funcXdr: string; readonly authXdrs: readonly string[] }> = [];
+
+    const mockFetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+      if (body.method === 'getLedgerEntries') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { entries: [] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (body.method === 'getLatestLedger') {
+        return new Response(
+          JSON.stringify({ jsonrpc: '2.0', id: 1, result: { sequence: 6_400_000 } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected RPC method ${body.method}`);
+    }) as typeof fetch;
+
+    const adapter = createStellarWalletAdapter({
+      mode: 'rpc',
+      deployerSecret: deployer.secret(),
+      fetchImpl: mockFetch,
+      relayerProxy: {
+        async submitSorobanAuth() {
+          throw new Error('not expected');
+        },
+        async submitHostFunction(input) {
+          submitted.push({ funcXdr: input.funcXdr, authXdrs: input.authXdrs });
+          return { txHash: 'e'.repeat(64), ledger: 6_400_001 };
+        },
+      },
+    });
+
+    const account = await adapter.createAccount({
+      customerId: 'cust_deployer_signed',
+      network: 'stellar-testnet',
+      passkey,
+    });
+    const deployed = await adapter.deployAccount({ account, passkey });
+
+    expect(deployed).toEqual({
+      deployed: true,
+      txHash: 'e'.repeat(64),
+      ledger: 6_400_001,
+      alreadyDeployed: false,
+    });
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]?.authXdrs).toHaveLength(1);
+
+    const parsedAuth = xdr.SorobanAuthorizationEntry.fromXdr(submitted[0]!.authXdrs[0]!, 'base64');
+    expect(parsedAuth.credentials.type).toBe('sorobanCredentialsAddress');
+    if (parsedAuth.credentials.type !== 'sorobanCredentialsAddress') {
+      throw new Error('Expected address credentials');
+    }
+    const addrCreds = parsedAuth.credentials.address;
+    expect(Address.fromScAddress(addrCreds.address).toString()).toBe(deployer.publicKey());
+    expect(addrCreds.signatureExpirationLedger).toBe(6_400_720);
+    expect(addrCreds.signature.type).not.toBe('scvVoid');
+    expect(parsedAuth.rootInvocation.function.type).toBe(
+      'sorobanAuthorizedFunctionTypeCreateContractV2HostFn'
+    );
+  });
 });

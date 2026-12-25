@@ -2,13 +2,26 @@ import { describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import {
   sendWhatsAppCloudReply,
+  sendWhatsAppReaction,
   sendWhatsAppTextReceipt,
+  sendWhatsAppTypingAndReadReceipt,
   signWhatsAppPayload,
   truncateWhatsAppLabel,
   whatsappAdapter,
   type WhatsAppInteractiveReplyPayload,
 } from './adapters/whatsapp';
 import { createWhatsAppBot, handleWhatsAppWebhookRequest } from './bot';
+import {
+  buildPasilloOtpTemplatePayload,
+  PASILLO_ACTION_IDS,
+  validatePasilloWhatsAppCatalog,
+} from './catalog';
+import { classifyWhatsAppDeliveryError } from './delivery-errors';
+import {
+  formatWhatsAppMarkdown,
+  splitWhatsAppMessage,
+  stripDuplicateCtaUrlFromText,
+} from './formatting';
 import { formatFiatMinorUnits, parseFiatAmountInput } from './money';
 import { ChannelOnboardingCore, type OtpDeliveryPayload } from './onboarding';
 import { classifyInboundReaction, OUTCOME_EMOJI_MAP } from './reactions';
@@ -189,7 +202,7 @@ describe('WhatsApp adapter cryptographic signature verification and UI rendering
       }) as unknown as typeof fetch,
     });
     expect(okRes.ok).toBe(true);
-    expect(capturedUrl).toBe('https://graph.facebook.com/v22.0/100200300/messages');
+    expect(capturedUrl).toBe('https://graph.facebook.com/v25.0/100200300/messages');
     expect(capturedAuth).toBe('Bearer wa_token_test');
   });
 });
@@ -904,11 +917,196 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
     expect(postedBodies).toHaveLength(1);
     expect(postedBodies[0]).toEqual({
       messaging_product: 'whatsapp',
+      recipient_type: 'individual',
       to: '593991112233',
       type: 'text',
       text: {
         body: 'Liquidación confirmada: $199.20 USD acreditados en Produbanco para Mamá.',
+        preview_url: false,
       },
     });
+  });
+
+  test('formats WhatsApp markdown cleanly, splits long text, classifies Meta error codes, and validates Pasillo catalog invariants', async () => {
+    const formatted = formatWhatsAppMarkdown(
+      [
+        '### Saldo Actual',
+        '**Total:** `$250.00 USD` ~~$200~~',
+        '* Revisa [Stellar](https://stellar.expert/explorer/testnet)',
+        '',
+        '| Moneda | Saldo |',
+        '| --- | --- |',
+        '| USD | $250.00 |',
+        '| EUR | €60.00 |',
+      ].join('\n')
+    );
+    expect(formatted).toContain('*Saldo Actual*');
+    expect(formatted).toContain('*Total:* $250.00 USD ~$200~');
+    expect(formatted).toContain('- Revisa Stellar: https://stellar.expert/explorer/testnet');
+    expect(formatted).toContain('- *USD*: $250.00');
+    expect(formatted).not.toContain('**');
+    expect(formatted).not.toContain('| --- |');
+
+    expect(
+      stripDuplicateCtaUrlFromText(
+        'Confirma aquí: https://approve.pasillo.app/approve/123',
+        'https://approve.pasillo.app/approve/123'
+      )
+    ).toBe('Confirma');
+
+    const longText = `${'A'.repeat(3000)}\n\n${'B'.repeat(2000)}`;
+    const chunks = splitWhatsAppMessage(longText, 4096);
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]?.length).toBeLessThanOrEqual(4096);
+    expect(chunks[1]?.length).toBeLessThanOrEqual(4096);
+
+    expect(
+      classifyWhatsAppDeliveryError({
+        status: 400,
+        error: '{"error":{"code":131037,"message":"display name approval"}}',
+      }).kind
+    ).toBe('terminal_ops_outage');
+    expect(
+      classifyWhatsAppDeliveryError({
+        status: 400,
+        error: '{"error":{"code":130429,"message":"rate limit"}}',
+      }).kind
+    ).toBe('retryable');
+    expect(
+      classifyWhatsAppDeliveryError({
+        status: 400,
+        error: '{"error":{"code":131047,"message":"24h window"}}',
+      }).kind
+    ).toBe('terminal_recipient_or_payload');
+
+    expect(validatePasilloWhatsAppCatalog()).toEqual([]);
+
+    const otpPayload = buildPasilloOtpTemplatePayload({
+      to: '593980668984',
+      code: '482913',
+      language: 'es',
+    });
+    expect(otpPayload.template.name).toBe('pasillo_auth_otp_v1');
+    expect(otpPayload.template.components).toHaveLength(2);
+    expect(otpPayload.template.components[1]?.sub_type).toBe('url');
+
+    const posted: Array<Record<string, unknown>> = [];
+    const mockFetch = (async (_url: RequestInfo | URL, init?: RequestInit) => {
+      posted.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      return Response.json({ success: true }, { status: 200 });
+    }) as unknown as typeof fetch;
+
+    await sendWhatsAppTypingAndReadReceipt(
+      { messageId: 'wamid.typing.1' },
+      { accessToken: 'tok', phoneNumberId: '123', fetchImpl: mockFetch }
+    );
+    await sendWhatsAppReaction(
+      { to: '593980668984', messageId: 'wamid.typing.1', emoji: '🏦' },
+      { accessToken: 'tok', phoneNumberId: '123', fetchImpl: mockFetch }
+    );
+    expect(posted[0]).toEqual({
+      messaging_product: 'whatsapp',
+      status: 'read',
+      message_id: 'wamid.typing.1',
+      typing_indicator: { type: 'text' },
+    });
+    expect(posted[1]).toEqual({
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to: '593980668984',
+      type: 'reaction',
+      reaction: { message_id: 'wamid.typing.1', emoji: '🏦' },
+    });
+  });
+
+  test('renders interactive Pasillo list menu, routes list actions, and dispatches copyable address follow-up bubbles', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const appSecret = 'wa-menu-secret';
+    const dispatched: WhatsAppInteractiveReplyPayload[] = [];
+
+    const bot = createWhatsAppBot({
+      store,
+      adapterConfig: {
+        whatsappAppSecret: appSecret,
+        whatsappAccessToken: 'wa_tok',
+        whatsappPhoneNumberId: '1473269182545975',
+      },
+      pasilloHooks: {
+        ensureCustomerOnboarded: async () => ({
+          kind: 'ready',
+          workspaceId: workspace.id,
+          userId: user.id,
+          customerId: 'wa_593980668984',
+        }),
+      },
+      sendReplyImpl: async (payload) => {
+        dispatched.push(payload);
+        return {
+          ok: true,
+          status: 200,
+          messageId: `wamid.out.${dispatched.length}`,
+          responseBody: {},
+        };
+      },
+      runTurn: async ({ message }) => ({
+        text: `Recibido: ${message}`,
+        followUpTexts: ['CDTTW4FTV7TL57UCUCFJM3VCBTU5C7DNUWU3C5EBOJZORCVUVZ5ELUAZ'],
+      }),
+    });
+
+    const menuRes = await bot.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '593980668984',
+      externalMessageId: 'wamid.menu.1',
+      threadId: '593980668984',
+      text: 'menú',
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(menuRes.rendered.type).toBe('interactive');
+    expect(menuRes.rendered.interactive?.type).toBe('list');
+
+    const body = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                messages: [
+                  {
+                    id: 'wamid.list.reply.1',
+                    from: '593980668984',
+                    timestamp: '1750000100',
+                    type: 'interactive',
+                    interactive: {
+                      list_reply: {
+                        id: PASILLO_ACTION_IDS.wallet,
+                        title: 'Direcciones / Depositar',
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const sig = await signWhatsAppPayload(body, appSecret);
+    const webhookRes = await bot.handleWebhookRequest(
+      'whatsapp',
+      new Request('https://api.example/v1/channels/whatsapp/webhook', {
+        method: 'POST',
+        headers: { 'x-hub-signature-256': sig },
+        body,
+      })
+    );
+    expect(webhookRes.status).toBe(200);
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched[0]?.text?.body).toContain('¿Cuál es mi dirección para depositar?');
+    expect(dispatched[1]?.text?.body).toBe(
+      'CDTTW4FTV7TL57UCUCFJM3VCBTU5C7DNUWU3C5EBOJZORCVUVZ5ELUAZ'
+    );
   });
 });

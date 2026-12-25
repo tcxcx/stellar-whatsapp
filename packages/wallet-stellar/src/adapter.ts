@@ -1,9 +1,12 @@
 import {
   Account,
   Address,
+  authorizeEntry,
   BASE_FEE,
+  Keypair,
   Operation,
   scValToNative,
+  StrKey,
   TransactionBuilder,
   xdr,
 } from '@stellar/stellar-sdk';
@@ -64,6 +67,7 @@ export interface StellarWalletAdapterConfig {
   readonly mainnetRpcUrl?: string;
   readonly mainnetHorizonUrl?: string;
   readonly deployerPublicKey?: string;
+  readonly deployerSecret?: string;
   readonly defaultSignatureExpirationLedger?: number;
   readonly relayerProxy?: StellarRelayerProxy;
   readonly fetchImpl?: typeof fetch;
@@ -311,10 +315,26 @@ export function createStellarWalletAdapter(
   config: StellarWalletAdapterConfig = {}
 ): StellarWalletAdapter {
   const mode = config.mode ?? 'deterministic';
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl: typeof fetch =
+    config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const nowFn = config.now ?? (() => new Date());
+  const rawDeployerSecret = config.deployerSecret?.trim();
+  let deployerKeypair: Keypair | undefined;
+  if (rawDeployerSecret) {
+    if (!StrKey.isValidEd25519SecretSeed(rawDeployerSecret)) {
+      throw new Error(
+        'Invalid deployerSecret: expected a valid Stellar Ed25519 secret seed (S...).'
+      );
+    }
+    deployerKeypair = Keypair.fromSecret(rawDeployerSecret);
+  }
   const deployerPublicKey =
-    config.deployerPublicKey ?? STELLAR_PINNED_CONTRACTS.sharedDeployerAddress;
+    config.deployerPublicKey ??
+    deployerKeypair?.publicKey() ??
+    STELLAR_PINNED_CONTRACTS.sharedDeployerAddress;
+  if (deployerKeypair && deployerPublicKey !== deployerKeypair.publicKey()) {
+    throw new Error('deployerSecret public key does not match deployerPublicKey.');
+  }
   const fallbackExpirationLedger =
     config.defaultSignatureExpirationLedger ?? DEFAULT_SIGNATURE_EXPIRATION_LEDGER;
 
@@ -447,11 +467,46 @@ export function createStellarWalletAdapter(
         return { deployed: true, alreadyDeployed: true };
       }
 
+      let authXdrs: string[] = [];
+      if (deployerKeypair) {
+        if (artifact.hostFunction.type !== 'hostFunctionTypeCreateContractV2') {
+          throw new Error('Expected CreateContractV2 host function for deployment authorization.');
+        }
+        const expirationLedger = await resolveExpirationLedger(input.account.network);
+        const nonceBytes = new Uint8Array(8);
+        crypto.getRandomValues(nonceBytes);
+        const nonce = new DataView(nonceBytes.buffer).getBigInt64(0) & 0x7fff_ffff_ffff_ffffn;
+        const unsignedEntry = new xdr.SorobanAuthorizationEntry({
+          credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+            new xdr.SorobanAddressCredentials({
+              address: Address.fromString(deployerPublicKey).toScAddress(),
+              nonce: xdr.Int64.fromString(nonce.toString()),
+              signatureExpirationLedger: expirationLedger,
+              signature: xdr.ScVal.scvVoid(),
+            })
+          ),
+          rootInvocation: new xdr.SorobanAuthorizedInvocation({
+            function:
+              xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeCreateContractV2HostFn(
+                artifact.hostFunction.createContractV2
+              ),
+            subInvocations: [],
+          }),
+        });
+        const signedEntry = await authorizeEntry(
+          unsignedEntry,
+          deployerKeypair,
+          expirationLedger,
+          net.networkPassphrase
+        );
+        authXdrs = [signedEntry.toXdr('base64')];
+      }
+
       try {
         const relayed = await config.relayerProxy.submitHostFunction({
           network: input.account.network,
           funcXdr: artifact.hostFunctionXdrBase64,
-          authXdrs: [],
+          authXdrs,
           estimatedResourceFeeStroops: DEFAULT_DEPLOY_RESOURCE_FEE_STROOPS,
           allowedSmartAccountAddress: artifact.contractAddress,
         });

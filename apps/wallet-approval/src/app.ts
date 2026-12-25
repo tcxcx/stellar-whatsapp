@@ -1059,6 +1059,138 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
   return html;
 }
 
+interface LegalPageSection {
+  readonly heading: string;
+  readonly paragraphs: readonly string[];
+}
+
+interface LegalPageSpec {
+  readonly title: string;
+  readonly updated: string;
+  readonly summary: string;
+  readonly sections: readonly LegalPageSection[];
+}
+
+const LEGAL_PAGES: Readonly<Record<'privacy' | 'terms' | 'data-deletion', LegalPageSpec>> = {
+  privacy: {
+    title: 'Pasillo Privacy Policy',
+    updated: 'December 25, 2026',
+    summary:
+      'Pasillo provides WhatsApp-based multicurrency account and transfer workflows protected by biometric passkeys.',
+    sections: [
+      {
+        heading: 'Information We Process',
+        paragraphs: [
+          'When you message Pasillo on WhatsApp, we process your WhatsApp phone number, profile display name, and message content solely to respond to your requests and stage account operations you explicitly initiate.',
+          'When you activate your account, we store your WebAuthn public passkey credential, smart account addresses, and short-lived approval session metadata. Private passkey material remains on your device.',
+        ],
+      },
+      {
+        heading: 'Compliance and Telemetry',
+        paragraphs: [
+          'Identity verification and transaction risk screening are performed through Didit when required. Operational telemetry hashes phone numbers with SHA-256 and redacts tokens and secrets before storage.',
+          'We do not sell personal data or share WhatsApp message content with advertisers.',
+        ],
+      },
+      {
+        heading: 'Your Rights and Contact',
+        paragraphs: [
+          'You may request access to or deletion of off-chain account metadata at any time by emailing tomas@bufi.tech from an email associated with your request or by following our Data Deletion instructions.',
+        ],
+      },
+    ],
+  },
+  terms: {
+    title: 'Pasillo Terms of Service',
+    updated: 'December 25, 2026',
+    summary:
+      'These terms govern your use of the Pasillo WhatsApp assistant and passkey approval web pages.',
+    sections: [
+      {
+        heading: 'Self-Custody Authorization',
+        paragraphs: [
+          'Pasillo never executes a transfer or currency conversion without explicit human confirmation through your device passkey (Face ID, Touch ID, or platform authenticator).',
+          'You are responsible for maintaining access to your WhatsApp account and device passkeys.',
+        ],
+      },
+      {
+        heading: 'Testnet and Compliance Controls',
+        paragraphs: [
+          'Sandbox and testnet deployments are provided for evaluation and development. Transactions may be blocked or delayed when automated compliance screening flags elevated risk.',
+        ],
+      },
+      {
+        heading: 'Contact',
+        paragraphs: ['Questions about these terms may be sent to tomas@bufi.tech.'],
+      },
+    ],
+  },
+  'data-deletion': {
+    title: 'Pasillo User Data Deletion Instructions',
+    updated: 'December 25, 2026',
+    summary: 'Follow these steps to request deletion of your off-chain Pasillo and WhatsApp data.',
+    sections: [
+      {
+        heading: 'How to Request Deletion',
+        paragraphs: [
+          'Send an email to tomas@bufi.tech with the subject line "Pasillo Data Deletion" and include the WhatsApp phone number used with Pasillo.',
+          'Within 7 calendar days we delete your off-chain WhatsApp mapping, pending approval sessions, conversion history, and local compliance cache from our database and confirm completion by email.',
+        ],
+      },
+      {
+        heading: 'On-Chain Records',
+        paragraphs: [
+          'Transactions already broadcast to public networks cannot be altered or erased, but all off-chain links between your WhatsApp identity and those records are removed upon deletion.',
+        ],
+      },
+    ],
+  },
+};
+
+function renderLegalPageHtml(slug: keyof typeof LEGAL_PAGES): string {
+  const page = LEGAL_PAGES[slug];
+  const sectionsHtml = page.sections
+    .map(
+      (section) =>
+        `<section><h2>${escapeHtml(section.heading)}</h2>${section.paragraphs
+          .map((paragraph) => `<p>${escapeHtml(paragraph)}</p>`)
+          .join('')}</section>`
+    )
+    .join('');
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${escapeHtml(page.title)}</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; color: #0f172a; line-height: 1.6; }
+    main { max-width: 720px; margin: 40px auto; padding: 32px 24px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; }
+    h1 { margin: 0 0 8px; font-size: 28px; }
+    h2 { margin: 24px 0 8px; font-size: 18px; }
+    p { margin: 0 0 12px; color: #334155; }
+    .meta { font-size: 14px; color: #64748b; margin-bottom: 20px; }
+    nav { margin-top: 28px; padding-top: 16px; border-top: 1px solid #e2e8f0; font-size: 14px; display: flex; gap: 16px; flex-wrap: wrap; }
+    nav a { color: #0f766e; text-decoration: none; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>${escapeHtml(page.title)}</h1>
+    <p class="meta">Effective date: ${escapeHtml(page.updated)} · Contact: tomas@bufi.tech</p>
+    <p>${escapeHtml(page.summary)}</p>
+    ${sectionsHtml}
+    <nav>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+      <a href="/data-deletion">Data Deletion</a>
+    </nav>
+  </main>
+</body>
+</html>`;
+}
+
 export interface CreateWalletApprovalAppOptions {
   readonly stellarAdapter?: WalletAdapter | StellarWalletAdapter;
   readonly evmAdapter?: WalletAdapter;
@@ -1147,9 +1279,11 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     const cached = stellarAdapterCache.get(cacheKey);
     if (cached) return cached;
 
+    const deployerSecret = env?.STELLAR_SPONSOR_SECRET?.trim();
     const adapter = createStellarWalletAdapter({
       mode: liveRpc ? 'rpc' : 'deterministic',
       ...(relayerProxy ? { relayerProxy } : {}),
+      ...(deployerSecret ? { deployerSecret } : {}),
       ...(rpcUrl ? { testnetRpcUrl: rpcUrl } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       now: nowFn,
@@ -1324,6 +1458,10 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     })
   );
 
+  app.get('/privacy', (c) => c.html(renderLegalPageHtml('privacy'), 200));
+  app.get('/terms', (c) => c.html(renderLegalPageHtml('terms'), 200));
+  app.get('/data-deletion', (c) => c.html(renderLegalPageHtml('data-deletion'), 200));
+
   app.post('/v1/onboarding/sessions', async (c) => {
     const body = await c.req.json().catch(() => null);
     const parsed = CreateOnboardingSessionSchema.safeParse(body);
@@ -1445,15 +1583,6 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return c.json({ ok: false, error: 'Onboarding session expired or already consumed' }, 409);
     }
 
-    const consumed = await store.consumeWalletApprovalSession({
-      intentId: sessionId,
-      tokenHash: providedHash,
-      nowIso,
-    });
-    if (!consumed) {
-      return c.json({ ok: false, error: 'Onboarding session expired or already consumed' }, 409);
-    }
-
     const stellarAdapter = resolveStellarAdapter(c.env);
     const passkey: PasskeyPublicCredential = {
       ...parsed.data.passkey,
@@ -1480,13 +1609,19 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         ? await stellarAdapter.deployAccount({ account: stellarAccount, passkey })
         : { deployed: stellarAccount.deployed };
     } catch (err) {
-      return c.json(
-        {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Failed to create or deploy customer account',
-        },
-        400
-      );
+      const message =
+        err instanceof Error ? err.message : 'Failed to create or deploy customer account';
+      console.error('[onboarding.complete] account provisioning failed:', message);
+      return c.json({ ok: false, error: message }, 400);
+    }
+
+    const consumed = await store.consumeWalletApprovalSession({
+      intentId: sessionId,
+      tokenHash: providedHash,
+      nowIso,
+    });
+    if (!consumed) {
+      return c.json({ ok: false, error: 'Onboarding session expired or already consumed' }, 409);
     }
 
     const existingWallet = await store.getCustomerWallet(session.customerId);

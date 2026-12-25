@@ -425,5 +425,41 @@ describe('turn-runner & Code Mode tool branding', () => {
     });
     expect(readOnlyFx.stagedApprovals).toHaveLength(0);
     expect(jargonRe.test(readOnlyFx.text)).toBe(false);
+
+    const walletAddressProvider = async (): Promise<WalletPortfolioSummary> => ({
+      ...(await samplePortfolioProvider()),
+      wallet: {
+        customerId: 'wa_593980668984',
+        displayName: 'Tomás',
+        stellarAddress: 'CDTTW4FTV7TL57UCUCFJM3VCBTU5C7DNUWU3C5EBOJZORCVUVZ5ELUAZ',
+        stellarNetwork: 'stellar-testnet',
+        stellarDeployed: true,
+        stellarExplorerUrl:
+          'https://stellar.expert/explorer/testnet/contract/CDTTW4FTV7TL57UCUCFJM3VCBTU5C7DNUWU3C5EBOJZORCVUVZ5ELUAZ',
+        arcAddress: '0xe1ba1942ed312d58409d06929167c4db0254df0e',
+        arcNetwork: 'arc-testnet',
+        arcDeployed: true,
+        arcExplorerUrl:
+          'https://testnet.arcscan.app/address/0xe1ba1942ed312d58409d06929167c4db0254df0e',
+        usdcContractAddress: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+      },
+    });
+
+    const addressEs = await runAgentTurn({
+      message: '¿Cuál es mi dirección para depositar?',
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      channel: 'whatsapp',
+      modelConfig: { provider: 'mock' },
+      walletPortfolioProvider: walletAddressProvider,
+    });
+    expect(addressEs.reactionOutcome).toBe('completed');
+    expect(addressEs.toolCalls[0]?.args['tool']).toBe('whatsapp.get_wallet');
+    expect(addressEs.text).toContain('CDTTW4FTV7TL57UCUCFJM3VCBTU5C7DNUWU3C5EBOJZORCVUVZ5ELUAZ');
+    expect(addressEs.text).toContain('0xe1ba1942ed312d58409d06929167c4db0254df0e');
+    expect(addressEs.followUpTexts).toEqual([
+      'CDTTW4FTV7TL57UCUCFJM3VCBTU5C7DNUWU3C5EBOJZORCVUVZ5ELUAZ',
+    ]);
   });
 });
