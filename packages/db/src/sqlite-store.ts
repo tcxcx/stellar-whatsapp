@@ -1,11 +1,13 @@
 import { Database } from 'bun:sqlite';
-import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNull, or, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/bun-sqlite';
 import {
+  normalizeInboundDepositRecord,
   safeJsonParse,
   toCustomerComplianceRecord,
   toCustomerWalletRecord,
   toFxConversionStoreRecord,
+  toInboundDepositRecord,
   toWalletApprovalSessionRecord,
 } from './row-mappers';
 import * as schema from './schema';
@@ -17,6 +19,7 @@ import {
   customerCompliance,
   customerWallets,
   fxConversions,
+  inboundDeposits,
   opsItems,
   pendingApprovals,
   SCHEMA_DDL_STATEMENTS,
@@ -709,6 +712,31 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
       return row ? toCustomerWalletRecord(row) : null;
     },
 
+    async listCustomerWallets() {
+      const rows = db
+        .select()
+        .from(customerWallets)
+        .orderBy(asc(customerWallets.createdAt), asc(customerWallets.customerId))
+        .all();
+      return rows.map(toCustomerWalletRecord);
+    },
+
+    async getCustomerWalletByAddress(address) {
+      const trimmed = address.trim();
+      if (!trimmed) return null;
+      const row = db
+        .select()
+        .from(customerWallets)
+        .where(
+          or(
+            eq(customerWallets.stellarAddress, trimmed),
+            sql`lower(${customerWallets.arcAddress}) = lower(${trimmed})`
+          )
+        )
+        .get();
+      return row ? toCustomerWalletRecord(row) : null;
+    },
+
     async updateCustomerWalletPasskeyCounter(customerId, counter) {
       db.update(customerWallets)
         .set({
@@ -730,6 +758,59 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
         .returning()
         .get();
       return row ? toCustomerWalletRecord(row) : null;
+    },
+
+    async recordInboundDepositIfNew(input) {
+      const normalized = normalizeInboundDepositRecord(input);
+      const inserted = db
+        .insert(inboundDeposits)
+        .values(normalized)
+        .onConflictDoNothing()
+        .returning()
+        .get();
+      if (inserted) {
+        return { record: toInboundDepositRecord(inserted), created: true };
+      }
+      const existing = db
+        .select()
+        .from(inboundDeposits)
+        .where(
+          and(
+            eq(inboundDeposits.network, normalized.network),
+            eq(inboundDeposits.txHash, normalized.txHash),
+            eq(inboundDeposits.logIndex, normalized.logIndex)
+          )
+        )
+        .get();
+      if (!existing) {
+        throw new Error(`UNIQUE constraint failed: inbound_deposits.id (${normalized.id})`);
+      }
+      return { record: toInboundDepositRecord(existing), created: false };
+    },
+
+    async markInboundDepositNotified(id, input) {
+      const whatsappMessageId = input.whatsappMessageId ?? null;
+      const row = db
+        .update(inboundDeposits)
+        .set({
+          notifiedAt: sql`COALESCE(${inboundDeposits.notifiedAt}, ${input.notifiedAt})`,
+          whatsappMessageId: sql`COALESCE(${inboundDeposits.whatsappMessageId}, ${whatsappMessageId})`,
+        })
+        .where(eq(inboundDeposits.id, id))
+        .returning()
+        .get();
+      return row ? toInboundDepositRecord(row) : null;
+    },
+
+    async listInboundDeposits(customerId, limit = 50) {
+      const rows = db
+        .select()
+        .from(inboundDeposits)
+        .where(eq(inboundDeposits.customerId, customerId))
+        .orderBy(desc(inboundDeposits.createdAt), desc(inboundDeposits.id))
+        .limit(Math.max(0, Math.trunc(limit)))
+        .all();
+      return rows.map(toInboundDepositRecord);
     },
 
     async saveWalletApprovalSession(input) {

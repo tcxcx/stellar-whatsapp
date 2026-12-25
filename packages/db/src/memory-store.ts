@@ -3,6 +3,7 @@ import {
   cloneRecord,
   cloneRecordArray,
   constantTimeEqual,
+  normalizeInboundDepositRecord,
 } from './row-mappers';
 import type { WorkspaceRole } from './schema';
 import {
@@ -17,6 +18,7 @@ import {
   DEMO_WORKSPACE_ID,
   type FxConversionStoreRecord,
   type HarnessStore,
+  type InboundDepositRecord,
   type OpsItemRecord,
   type PendingApprovalRecord,
   type UserRecord,
@@ -59,22 +61,48 @@ function cloneCustomerCompliance(record: CustomerComplianceRecord): CustomerComp
   };
 }
 
+function cloneInboundDeposit(record: InboundDepositRecord): InboundDepositRecord {
+  return {
+    id: record.id,
+    customerId: record.customerId,
+    workspaceId: record.workspaceId,
+    network: record.network,
+    asset: record.asset,
+    amountMinor: record.amountMinor,
+    amountDisplayCents: record.amountDisplayCents,
+    currency: record.currency,
+    txHash: record.txHash,
+    logIndex: record.logIndex,
+    senderAddress: record.senderAddress,
+    source: record.source,
+    notifiedAt: record.notifiedAt,
+    whatsappMessageId: record.whatsappMessageId,
+    createdAt: record.createdAt,
+  };
+}
+
+function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function inboundDepositEventKey(network: string, txHash: string, logIndex: number): string {
+  return `${network}\0${txHash}\0${logIndex}`;
+}
+
 function compareFxByUpdatedDesc(a: FxConversionStoreRecord, b: FxConversionStoreRecord): number {
   return b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt);
 }
 
-function sortFxConversionsDesc(
-  items: readonly FxConversionStoreRecord[]
-): FxConversionStoreRecord[] {
+function sortItems<T>(items: readonly T[], compare: (a: T, b: T) => number): T[] {
   if (items.length <= 1) return [...items];
   const mid = Math.floor(items.length / 2);
-  const left = sortFxConversionsDesc(items.slice(0, mid));
-  const right = sortFxConversionsDesc(items.slice(mid));
-  const merged: FxConversionStoreRecord[] = [];
+  const left = sortItems(items.slice(0, mid), compare);
+  const right = sortItems(items.slice(mid), compare);
+  const merged: T[] = [];
   let i = 0;
   let j = 0;
   while (i < left.length && j < right.length) {
-    if (compareFxByUpdatedDesc(left[i]!, right[j]!) <= 0) {
+    if (compare(left[i]!, right[j]!) <= 0) {
       merged.push(left[i]!);
       i += 1;
     } else {
@@ -101,6 +129,8 @@ export function createMemoryHarnessStore(): HarnessStore {
   const fxConversions = new Map<string, FxConversionStoreRecord>();
   const fxConversionIdByIdempotencyKey = new Map<string, string>();
   const customerComplianceRecords = new Map<string, CustomerComplianceRecord>();
+  const inboundDeposits = new Map<string, InboundDepositRecord>();
+  const inboundDepositIdByEventKey = new Map<string, string>();
 
   const store: HarnessStore = {
     async seedDemoWorkspace() {
@@ -519,6 +549,25 @@ export function createMemoryHarnessStore(): HarnessStore {
       return existing ? cloneCustomerWallet(existing) : null;
     },
 
+    async listCustomerWallets() {
+      return sortItems(
+        [...customerWallets.values()],
+        (a, b) => compareAscii(a.createdAt, b.createdAt) || compareAscii(a.customerId, b.customerId)
+      ).map(cloneCustomerWallet);
+    },
+
+    async getCustomerWalletByAddress(address) {
+      const trimmed = address.trim();
+      if (!trimmed) return null;
+      const lowered = trimmed.toLowerCase();
+      for (const wallet of customerWallets.values()) {
+        if (wallet.stellarAddress === trimmed || wallet.arcAddress.toLowerCase() === lowered) {
+          return cloneCustomerWallet(wallet);
+        }
+      }
+      return null;
+    },
+
     async updateCustomerWalletPasskeyCounter(customerId, counter) {
       const existing = customerWallets.get(customerId);
       if (!existing) return;
@@ -539,6 +588,54 @@ export function createMemoryHarnessStore(): HarnessStore {
       };
       customerWallets.set(customerId, updated);
       return cloneCustomerWallet(updated);
+    },
+
+    async recordInboundDepositIfNew(input) {
+      const normalized = normalizeInboundDepositRecord(input);
+      const eventKey = inboundDepositEventKey(
+        normalized.network,
+        normalized.txHash,
+        normalized.logIndex
+      );
+      const existingId = inboundDepositIdByEventKey.get(eventKey);
+      if (existingId) {
+        const existing = inboundDeposits.get(existingId);
+        if (existing) {
+          return { record: cloneInboundDeposit(existing), created: false };
+        }
+      }
+      if (inboundDeposits.has(normalized.id)) {
+        throw new Error(`UNIQUE constraint failed: inbound_deposits.id (${normalized.id})`);
+      }
+      inboundDeposits.set(normalized.id, normalized);
+      inboundDepositIdByEventKey.set(eventKey, normalized.id);
+      return { record: cloneInboundDeposit(normalized), created: true };
+    },
+
+    async markInboundDepositNotified(id, input) {
+      const existing = inboundDeposits.get(id);
+      if (!existing) return null;
+      const updated: InboundDepositRecord = {
+        ...existing,
+        notifiedAt: existing.notifiedAt ?? input.notifiedAt,
+        whatsappMessageId: existing.whatsappMessageId ?? input.whatsappMessageId ?? null,
+      };
+      inboundDeposits.set(id, updated);
+      return cloneInboundDeposit(updated);
+    },
+
+    async listInboundDeposits(customerId, limit = 50) {
+      const safeLimit = Math.max(0, Math.trunc(limit));
+      if (safeLimit === 0) return [];
+      const matching = [...inboundDeposits.values()].filter(
+        (item) => item.customerId === customerId
+      );
+      return sortItems(
+        matching,
+        (a, b) => compareAscii(b.createdAt, a.createdAt) || compareAscii(b.id, a.id)
+      )
+        .slice(0, safeLimit)
+        .map(cloneInboundDeposit);
     },
 
     async saveWalletApprovalSession(input) {
@@ -637,7 +734,7 @@ export function createMemoryHarnessStore(): HarnessStore {
     },
 
     async listFxConversions(limit = 50) {
-      return sortFxConversionsDesc([...fxConversions.values()])
+      return sortItems([...fxConversions.values()], compareFxByUpdatedDesc)
         .slice(0, limit)
         .map(cloneFxConversion);
     },

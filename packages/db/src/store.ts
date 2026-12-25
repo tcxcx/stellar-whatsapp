@@ -1,6 +1,8 @@
 import type {
   ApprovalStatus,
   ChannelKind,
+  InboundDepositNetwork,
+  InboundDepositSource,
   OpsItemStatus,
   WalletApprovalSessionKind,
   WorkspaceRole,
@@ -215,6 +217,50 @@ export interface SaveFxConversionInput {
   readonly updatedAt?: string;
 }
 
+export interface InboundDepositRecord {
+  readonly id: string;
+  readonly customerId: string;
+  readonly workspaceId: string;
+  readonly network: InboundDepositNetwork;
+  readonly asset: string;
+  readonly amountMinor: string;
+  readonly amountDisplayCents: number;
+  readonly currency: string;
+  readonly txHash: string;
+  readonly logIndex: number;
+  readonly senderAddress: string | null;
+  readonly source: InboundDepositSource;
+  readonly notifiedAt: string | null;
+  readonly whatsappMessageId: string | null;
+  readonly createdAt: string;
+}
+
+export interface RecordInboundDepositInput {
+  readonly id?: string;
+  readonly customerId: string;
+  readonly workspaceId: string;
+  readonly network: InboundDepositNetwork;
+  readonly asset: string;
+  readonly amountMinor: string;
+  readonly amountDisplayCents: number;
+  readonly currency: string;
+  readonly txHash: string;
+  readonly logIndex?: number;
+  readonly senderAddress?: string | null;
+  readonly source: InboundDepositSource;
+  readonly createdAt?: string;
+}
+
+export interface RecordInboundDepositResult {
+  readonly record: InboundDepositRecord;
+  readonly created: boolean;
+}
+
+export interface MarkInboundDepositNotifiedInput {
+  readonly notifiedAt: string;
+  readonly whatsappMessageId?: string | null;
+}
+
 export interface HarnessStore {
   seedDemoWorkspace(): Promise<{ workspace: WorkspaceRecord; user: UserRecord }>;
   getWorkspace(workspaceId: string): Promise<WorkspaceRecord | null>;
@@ -322,11 +368,19 @@ export interface HarnessStore {
   upsertCustomerWallet(input: UpsertCustomerWalletInput): Promise<CustomerWalletRecord>;
   getCustomerWallet(customerId: string): Promise<CustomerWalletRecord | null>;
   getCustomerWalletByWhatsApp(whatsappUserId: string): Promise<CustomerWalletRecord | null>;
+  listCustomerWallets(): Promise<CustomerWalletRecord[]>;
+  getCustomerWalletByAddress(address: string): Promise<CustomerWalletRecord | null>;
   updateCustomerWalletPasskeyCounter(customerId: string, counter: number): Promise<void>;
   updateCustomerWalletHoldings(
     customerId: string,
     holdings: ReadonlyArray<Record<string, unknown>>
   ): Promise<CustomerWalletRecord | null>;
+  recordInboundDepositIfNew(input: RecordInboundDepositInput): Promise<RecordInboundDepositResult>;
+  markInboundDepositNotified(
+    id: string,
+    input: MarkInboundDepositNotifiedInput
+  ): Promise<InboundDepositRecord | null>;
+  listInboundDeposits(customerId: string, limit?: number): Promise<InboundDepositRecord[]>;
   saveWalletApprovalSession(
     input: SaveWalletApprovalSessionInput
   ): Promise<WalletApprovalSessionRecord>;

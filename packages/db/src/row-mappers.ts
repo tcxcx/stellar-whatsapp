@@ -2,12 +2,15 @@ import type {
   customerCompliance,
   customerWallets,
   fxConversions,
+  inboundDeposits,
   walletApprovalSessions,
 } from './schema';
 import type {
   CustomerComplianceRecord,
   CustomerWalletRecord,
   FxConversionStoreRecord,
+  InboundDepositRecord,
+  RecordInboundDepositInput,
   WalletApprovalSessionRecord,
 } from './store';
 
@@ -147,5 +150,52 @@ export function toCustomerComplianceRecord(
     walletAlerts: safeJsonParseRecordArray(row.walletAlertsJson),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+  };
+}
+
+export function normalizeInboundDepositRecord(
+  input: RecordInboundDepositInput
+): InboundDepositRecord {
+  return {
+    id: input.id ?? `dep_${crypto.randomUUID().slice(0, 12)}`,
+    customerId: input.customerId,
+    workspaceId: input.workspaceId,
+    network: input.network,
+    asset: input.asset.trim().toUpperCase(),
+    amountMinor: input.amountMinor,
+    amountDisplayCents: input.amountDisplayCents,
+    currency: input.currency.trim().toUpperCase(),
+    txHash: input.txHash.trim().toLowerCase(),
+    logIndex: input.logIndex ?? 0,
+    senderAddress:
+      input.senderAddress === undefined || input.senderAddress === null
+        ? null
+        : input.senderAddress.trim() || null,
+    source: input.source,
+    notifiedAt: null,
+    whatsappMessageId: null,
+    createdAt: input.createdAt ?? new Date().toISOString(),
+  };
+}
+
+export function toInboundDepositRecord(
+  row: typeof inboundDeposits.$inferSelect
+): InboundDepositRecord {
+  return {
+    id: row.id,
+    customerId: row.customerId,
+    workspaceId: row.workspaceId,
+    network: row.network,
+    asset: row.asset,
+    amountMinor: row.amountMinor,
+    amountDisplayCents: row.amountDisplayCents,
+    currency: row.currency,
+    txHash: row.txHash,
+    logIndex: row.logIndex,
+    senderAddress: row.senderAddress,
+    source: row.source,
+    notifiedAt: row.notifiedAt,
+    whatsappMessageId: row.whatsappMessageId,
+    createdAt: row.createdAt,
   };
 }

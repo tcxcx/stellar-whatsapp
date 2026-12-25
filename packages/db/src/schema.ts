@@ -6,6 +6,17 @@ export type ChannelKind = 'whatsapp';
 export type OpsItemStatus = 'draft' | 'open' | 'approved' | 'executed' | 'rejected';
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled';
 export type WalletApprovalSessionKind = 'transfer' | 'cctp_convert' | 'onboarding';
+export type InboundDepositNetwork =
+  | 'stellar-testnet'
+  | 'stellar-mainnet'
+  | 'arc-testnet'
+  | 'arc-mainnet';
+export type InboundDepositSource =
+  | 'webhook'
+  | 'alchemy_webhook'
+  | 'stellar_webhook'
+  | 'stellar_rpc_poll'
+  | 'arc_rpc_poll';
 
 export const workspaces = sqliteTable('workspaces', {
   id: text('id').primaryKey(),
@@ -224,6 +235,35 @@ export const customerCompliance = sqliteTable(
   ]
 );
 
+export const inboundDeposits = sqliteTable(
+  'inbound_deposits',
+  {
+    id: text('id').primaryKey(),
+    customerId: text('customer_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    network: text('network').$type<InboundDepositNetwork>().notNull(),
+    asset: text('asset').notNull(),
+    amountMinor: text('amount_minor').notNull(),
+    amountDisplayCents: integer('amount_display_cents').notNull().default(0),
+    currency: text('currency').notNull().default('USD'),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull().default(0),
+    senderAddress: text('sender_address'),
+    source: text('source').$type<InboundDepositSource>().notNull(),
+    notifiedAt: text('notified_at'),
+    whatsappMessageId: text('whatsapp_message_id'),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_inbound_deposits_unique_event').on(
+      table.network,
+      table.txHash,
+      table.logIndex
+    ),
+    index('idx_inbound_deposits_customer_created').on(table.customerId, table.createdAt),
+  ]
+);
+
 export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -393,4 +433,23 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   );`,
   `CREATE INDEX IF NOT EXISTS idx_customer_compliance_didit_session ON customer_compliance (didit_session_id);`,
   `CREATE INDEX IF NOT EXISTS idx_customer_compliance_kyc_status ON customer_compliance (kyc_status);`,
+  `CREATE TABLE IF NOT EXISTS inbound_deposits (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    network TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    amount_minor TEXT NOT NULL,
+    amount_display_cents INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    tx_hash TEXT NOT NULL,
+    log_index INTEGER NOT NULL DEFAULT 0,
+    sender_address TEXT,
+    source TEXT NOT NULL,
+    notified_at TEXT,
+    whatsapp_message_id TEXT,
+    created_at TEXT NOT NULL
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbound_deposits_unique_event ON inbound_deposits (network, tx_hash, log_index);`,
+  `CREATE INDEX IF NOT EXISTS idx_inbound_deposits_customer_created ON inbound_deposits (customer_id, created_at DESC);`,
 ];
