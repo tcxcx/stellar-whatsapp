@@ -1182,6 +1182,8 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
         actualReceivedAmount?: string;
         syntheticAssetIssued: boolean;
       };
+      convertedHoldingSummary?: string;
+      updatedBalancesSummary?: string;
       whatsappReceipt: { ok: boolean; messageId?: string };
     };
     expect(authJson.ok).toBe(true);
@@ -1194,8 +1196,12 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(authJson.fxConversion.sourceBurnTxHash).toBe(authJson.stepSubmissions[1]?.txHash);
     expect(authJson.fxConversion.toAsset).toBe('EURC');
     expect(authJson.fxConversion.syntheticAssetIssued).toBe(false);
+    expect(authJson.convertedHoldingSummary).toContain('EUR');
+    expect(authJson.updatedBalancesSummary).toContain('EUR');
     expect(authJson.whatsappReceipt.ok).toBe(true);
     expect(authJson.whatsappReceipt.messageId).toBe('wamid.cctp.receipt.1');
+    expect(sentReceipts[0]?.body).toContain('*Saldo actualizado:*');
+    expect(sentReceipts[0]?.body).toContain('EUR');
 
     const persistedWallet = await store.getCustomerWallet('cust_cctp_eur');
     expect(persistedWallet).not.toBeNull();

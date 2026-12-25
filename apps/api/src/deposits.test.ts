@@ -1299,4 +1299,144 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     );
     expect(unknownAddr.status).toBe(404);
   });
+
+  test('ignores internal CCTP swap bridge mints, formats full multi-currency deposit balances, and avoids double-counting Arc bridge USDC', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const wallet = await seedCustomerWallet(store);
+
+    await store.updateCustomerWalletHoldings(wallet.customerId, [
+      {
+        currencyCode: 'EUR',
+        tokenSymbol: 'EURC',
+        network: 'arc-testnet',
+        decimals: 6,
+        rawAmount: '5060122',
+        displayAmount: '5.06',
+        usdEquivalentCents: 500,
+        synthetic: false,
+      },
+    ]);
+
+    const bridgeTxHash = '0xab6ae114dd637be30151b301ab27f3f9c0122e86ddbd8bc41bfd5923242ebd8e';
+    await store.saveFxConversion({
+      conversionId: 'conv_bridge_1',
+      idempotencyKey: 'conv_wint_fx_1',
+      payload: {
+        conversionId: 'conv_bridge_1',
+        status: 'completed',
+        arcWalletAddress: wallet.arcAddress,
+        bridgeAmountUsdc: '5.00',
+        destinationMintTxHash: bridgeTxHash,
+      },
+      createdAt: FIXED_NOW().toISOString(),
+      updatedAt: FIXED_NOW().toISOString(),
+    });
+
+    const sent: Array<{ to: string; body: string }> = [];
+    const bridgeResult = await processInboundDepositNotification({
+      store,
+      wallet: (await store.getCustomerWallet(wallet.customerId))!,
+      network: 'arc-testnet',
+      asset: 'USDC',
+      amountMinor: '5000000',
+      amountDisplayCents: 500,
+      currency: 'USD',
+      txHash: bridgeTxHash,
+      logIndex: 2,
+      senderAddress: null,
+      source: 'goldsky_webhook',
+      adapterConfig: {
+        whatsappAccessToken: 'tok_test',
+        whatsappPhoneNumberId: 'phone_test',
+      },
+      sendWhatsAppReceiptImpl: async (input) => {
+        sent.push({ to: input.to, body: input.body });
+        return { ok: true, status: 200, messageId: 'wamid.should.not.send', responseBody: {} };
+      },
+      now: FIXED_NOW,
+    });
+    expect(bridgeResult.ignored).toBe(true);
+    expect(bridgeResult.notified).toBe(false);
+    expect(bridgeResult.reason).toBe('internal_fx_bridge_mint');
+    expect(sent).toHaveLength(0);
+    expect(await store.listInboundDeposits(wallet.customerId)).toHaveLength(0);
+
+    const externalResult = await processInboundDepositNotification({
+      store,
+      wallet: (await store.getCustomerWallet(wallet.customerId))!,
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      amountMinor: '100000000',
+      amountDisplayCents: 1000,
+      currency: 'USD',
+      txHash: 'stellar-ext-multi-1',
+      logIndex: 0,
+      senderAddress: 'GAYF33NNNMI2Z6VNRFXQ64D4E4SF77PM46NW3ZUZEEU5X7FCHAZCMHKU',
+      source: 'goldsky_webhook',
+      adapterConfig: {
+        whatsappAccessToken: 'tok_test',
+        whatsappPhoneNumberId: 'phone_test',
+      },
+      walletPortfolioProvider: async () => ({
+        totalDisplayUsdCents: 2000,
+        balances: [
+          { currency: 'USD', formattedAmount: '$15.00' },
+          { currency: 'EUR', formattedAmount: '€5.06' },
+        ],
+      }),
+      sendWhatsAppReceiptImpl: async (input) => {
+        sent.push({ to: input.to, body: input.body });
+        return { ok: true, status: 200, messageId: 'wamid.multi.1', responseBody: {} };
+      },
+      now: FIXED_NOW,
+    });
+    expect(externalResult.notified).toBe(true);
+    expect(sent[0]?.body).toContain('*Nuevo saldo:* $15.00 USD · €5.06 EUR');
+
+    const stellarStub = {
+      async getBalances() {
+        return [
+          {
+            asset: 'USDC',
+            decimals: 7,
+            rawAmount: '150000000',
+            displayAmountCents: 1500,
+          },
+        ];
+      },
+    } as unknown as Parameters<typeof createPasilloWalletPortfolioProvider>[0]['stellarAdapter'];
+
+    const arcUsdcHex = `0x${5_000_000n.toString(16).padStart(64, '0')}`;
+    const zeroHex = `0x${'0'.repeat(64)}`;
+    const portfolioProvider = createPasilloWalletPortfolioProvider({
+      store,
+      stellarAdapter: stellarStub,
+      liveRpc: true,
+      arcRpcUrl: 'https://rpc.testnet.arc.io',
+      fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          params?: Array<{ to?: string }>;
+        };
+        const target = body.params?.[0]?.to?.toLowerCase() ?? '';
+        const isUsdc = target === '0x3600000000000000000000000000000000000000';
+        return new Response(
+          JSON.stringify({ jsonrpc: '2.0', id: 1, result: isUsdc ? arcUsdcHex : zeroHex }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }) as typeof fetch,
+      now: FIXED_NOW,
+    });
+
+    const summary = await portfolioProvider({
+      workspaceId: wallet.workspaceId,
+      actorId: wallet.customerId,
+      customerId: wallet.customerId,
+    });
+    expect(summary?.totalDisplayUsdCents).toBe(2000);
+    expect(summary?.balances).toEqual([
+      { currency: 'USD', formattedAmount: '$15.00' },
+      { currency: 'EUR', formattedAmount: '€5.06' },
+    ]);
+  });
 });

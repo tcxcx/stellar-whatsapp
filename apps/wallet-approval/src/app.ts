@@ -1092,12 +1092,23 @@ function renderApprovalPageHtml(session: ParsedApprovalSession): string {
           const view = prepared.customerView;
           if (prepared.sessionKind === 'cctp_convert') {
             const sentLabel = formatFiatAmount(view.sendAmountCents, view.currency);
+            const receivedLabel =
+              typeof authData.convertedHoldingSummary === 'string' &&
+              authData.convertedHoldingSummary.trim()
+                ? authData.convertedHoldingSummary.trim()
+                : view.recipientName;
+            const balanceSuffix =
+              typeof authData.updatedBalancesSummary === 'string' &&
+              authData.updatedBalancesSummary.trim()
+                ? ' Saldo actualizado: ' + authData.updatedBalancesSummary.trim() + '.'
+                : ' Tu saldo actualizado ya está disponible en tu cuenta Pasillo.';
             receiptSummary.textContent =
               'Tu cambio de ' +
               sentLabel +
-              ' hacia ' +
-              view.recipientName +
-              ' fue confirmado. Tu saldo ya se está actualizando en tu cuenta Pasillo.';
+              ' a ' +
+              receivedLabel +
+              ' fue confirmado.' +
+              balanceSuffix;
           } else {
             const netFormatted = formatFiatAmount(view.receiveAmountCents, 'USD');
             receiptSummary.textContent =
@@ -2262,6 +2273,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     let stepSubmissions: SubmitSignedSorobanStepResult[] | undefined;
     let fxConversion: Record<string, unknown> | undefined;
     let convertedHoldingSummary: string | undefined;
+    let updatedBalancesSummary: string | undefined;
 
     if (isMultiStepCctp) {
       if (!isStellarWalletAdapter(stellarAdapter)) {
@@ -2471,6 +2483,49 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
                       ? '£'
                       : '$';
                 convertedHoldingSummary = `${symbolPrefix}${addedHolding.displayAmount} ${addedHolding.currencyCode}`;
+
+                const balanceLines: string[] = [];
+                if (latestWallet) {
+                  try {
+                    const stellarBalances = await stellarAdapter.getBalances({
+                      account: {
+                        accountId: `swa_${latestWallet.customerId}`,
+                        customerId: latestWallet.customerId,
+                        lane: 'customer_self_custody',
+                        family: 'stellar',
+                        network:
+                          latestWallet.stellarNetwork === 'stellar-mainnet'
+                            ? 'stellar-mainnet'
+                            : 'stellar-testnet',
+                        address: latestWallet.stellarAddress,
+                        contractVersion: 'oz-stellar-accounts@0.8.0',
+                        codeHashOrWasmHash: '',
+                        primaryPasskeyId: latestWallet.passkeyCredentialId,
+                        recoveryGuardianIds: [],
+                        deployed: latestWallet.stellarDeployed,
+                        createdAt: latestWallet.createdAt,
+                      },
+                    });
+                    const usdc = stellarBalances.find((entry) => entry.asset === 'USDC');
+                    if (usdc) {
+                      balanceLines.push(formatCents(Math.max(0, usdc.displayAmountCents), 'USD'));
+                    }
+                  } catch {}
+                }
+                for (const entry of holdings) {
+                  const code =
+                    typeof entry['currencyCode'] === 'string'
+                      ? entry['currencyCode'].trim().toUpperCase()
+                      : '';
+                  const display =
+                    typeof entry['displayAmount'] === 'string' ? entry['displayAmount'].trim() : '';
+                  if (!code || !display || entry['synthetic'] !== false) continue;
+                  const pref = code === 'EUR' ? '€' : code === 'GBP' ? '£' : '$';
+                  balanceLines.push(`${pref}${display} ${code}`);
+                }
+                if (balanceLines.length > 0) {
+                  updatedBalancesSummary = balanceLines.join(' · ');
+                }
               }
             }
           } else if (createRes.data) {
@@ -2582,7 +2637,9 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       let receiptBody: string;
       if (record.sessionKind === 'cctp_convert') {
         receiptBody = convertedHoldingSummary
-          ? `Tu cambio de ${sendLabel} a ${convertedHoldingSummary} fue confirmado con tu huella o Face ID. Tu saldo actualizado ya está disponible en tu cuenta Pasillo.`
+          ? updatedBalancesSummary
+            ? `Tu cambio de ${sendLabel} a ${convertedHoldingSummary} fue confirmado con tu huella o Face ID.\n*Saldo actualizado:* ${updatedBalancesSummary}`
+            : `Tu cambio de ${sendLabel} a ${convertedHoldingSummary} fue confirmado con tu huella o Face ID. Tu saldo actualizado ya está disponible en tu cuenta Pasillo.`
           : `Tu cambio de ${sendLabel} hacia ${record.recipientDisplayName} fue confirmado con tu huella o Face ID. Tu saldo se acreditará en breve.`;
       } else {
         const receiveCents = Math.max(
@@ -2613,6 +2670,8 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         submission: submitted,
         ...(complianceScreening ? { complianceScreening } : {}),
         ...(fxConversion ? { fxConversion } : {}),
+        ...(convertedHoldingSummary ? { convertedHoldingSummary } : {}),
+        ...(updatedBalancesSummary ? { updatedBalancesSummary } : {}),
         ...(stepSubmissions ? { stepSubmissions } : {}),
         ...(whatsappReceipt ? { whatsappReceipt } : {}),
       },

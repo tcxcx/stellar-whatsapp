@@ -6,6 +6,7 @@ import type {
   InboundDepositSource,
 } from '@stellar-whatsapp/db';
 import type { WalletPortfolioSummary } from '@stellar-whatsapp/intelligence';
+import { type ArcChainId, getCanonicalArcRegistry } from '@stellar-whatsapp/stablefx-client';
 import {
   type ArcNetwork,
   EVM_PINNED_CONTRACTS,
@@ -88,8 +89,9 @@ export interface ProcessInboundDepositNotificationInput {
 }
 
 export interface ProcessInboundDepositNotificationResult {
-  readonly deposit: InboundDepositRecord;
+  readonly deposit: InboundDepositRecord | null;
   readonly duplicate: boolean;
+  readonly ignored?: boolean;
   readonly notified: boolean;
   readonly reason?: string;
   readonly delivery?: SendWhatsAppCloudReplyResult;
@@ -153,24 +155,37 @@ const KNOWN_DEPOSIT_ASSETS: Readonly<
     decimals: network.startsWith('stellar-') ? 7 : 6,
     prefix: '$',
   }),
-  EURC: () => ({
-    asset: 'EURC',
-    currency: 'EUR',
-    decimals: 6,
-    prefix: '€',
-  }),
-  XLM: () => ({
-    asset: 'XLM',
-    currency: 'XLM',
-    decimals: 7,
-    prefix: '',
-  }),
+  EURC: () => ({ asset: 'EURC', currency: 'EUR', decimals: 6, prefix: '€' }),
+  EURAU: () => ({ asset: 'EURAU', currency: 'EUR', decimals: 6, prefix: '€' }),
+  MXNB: () => ({ asset: 'MXNB', currency: 'MXN', decimals: 6, prefix: '$' }),
+  BRLA: () => ({ asset: 'BRLA', currency: 'BRL', decimals: 6, prefix: 'R$' }),
+  GBPA: () => ({ asset: 'GBPA', currency: 'GBP', decimals: 6, prefix: '£' }),
+  JPYC: () => ({ asset: 'JPYC', currency: 'JPY', decimals: 6, prefix: '¥' }),
+  QCAD: () => ({ asset: 'QCAD', currency: 'CAD', decimals: 6, prefix: 'CA$' }),
+  AUDD: () => ({ asset: 'AUDD', currency: 'AUD', decimals: 6, prefix: 'A$' }),
+  AUDF: () => ({ asset: 'AUDF', currency: 'AUD', decimals: 6, prefix: 'A$' }),
+  CHFAU: () => ({ asset: 'CHFAU', currency: 'CHF', decimals: 6, prefix: 'CHF ' }),
+  SEKAU: () => ({ asset: 'SEKAU', currency: 'SEK', decimals: 6, prefix: 'kr ' }),
+  KRW1: () => ({ asset: 'KRW1', currency: 'KRW', decimals: 6, prefix: '₩' }),
+  ZARU: () => ({ asset: 'ZARU', currency: 'ZAR', decimals: 6, prefix: 'R' }),
+  PHPC: () => ({ asset: 'PHPC', currency: 'PHP', decimals: 6, prefix: '₱' }),
+  XLM: () => ({ asset: 'XLM', currency: 'XLM', decimals: 7, prefix: '' }),
 };
 
 const CURRENCY_PREFIX_TABLE: Readonly<Record<string, string>> = {
   USD: '$',
   EUR: '€',
   GBP: '£',
+  JPY: '¥',
+  MXN: '$',
+  BRL: 'R$',
+  CAD: 'CA$',
+  AUD: 'A$',
+  CHF: 'CHF ',
+  SEK: 'kr ',
+  KRW: '₩',
+  ZAR: 'R',
+  PHP: '₱',
   XLM: '',
 };
 
@@ -366,19 +381,39 @@ function parseOptionalInt(value: unknown): number | undefined {
   return undefined;
 }
 
+function formatBalanceEntry(entry: {
+  readonly currency: string;
+  readonly formattedAmount: string;
+}): string | null {
+  const code = entry.currency.trim().toUpperCase();
+  const formatted = entry.formattedAmount.trim();
+  if (!code || !formatted) {
+    return null;
+  }
+  return formatted.toUpperCase().endsWith(` ${code}`) ? formatted : `${formatted} ${code}`;
+}
+
 function extractPortfolioBalanceText(
   portfolio: WalletPortfolioSummary,
   currency: string
 ): string | null {
   const targetCurrency = currency.trim().toUpperCase();
-  const matched = portfolio.balances.find(
-    (entry) => entry.currency.trim().toUpperCase() === targetCurrency
-  );
-  if (matched && matched.formattedAmount.trim().length > 0) {
-    const formatted = matched.formattedAmount.trim();
-    return formatted.toUpperCase().endsWith(` ${targetCurrency}`)
-      ? formatted
-      : `${formatted} ${targetCurrency}`;
+  const primary: string[] = [];
+  const secondary: string[] = [];
+
+  for (const entry of portfolio.balances) {
+    const label = formatBalanceEntry(entry);
+    if (!label) continue;
+    if (entry.currency.trim().toUpperCase() === targetCurrency) {
+      primary.push(label);
+    } else {
+      secondary.push(label);
+    }
+  }
+
+  const ordered = [...primary, ...secondary];
+  if (ordered.length > 0) {
+    return ordered.join(' · ');
   }
   if (
     typeof portfolio.totalDisplayUsdCents === 'number' &&
@@ -648,10 +683,14 @@ function parsePreDecodedArcDeposit(
     senderNormalized && senderNormalized !== ZERO_EVM_ADDRESS ? senderNormalized : null;
 
   const netContracts = EVM_PINNED_CONTRACTS.networks[network];
-  const assetByContract = new Map<string, 'USDC' | 'EURC'>([
+  const assetByContract = new Map<string, string>([
     [netContracts.usdcAddress.toLowerCase(), 'USDC'],
     [netContracts.eurcAddress.toLowerCase(), 'EURC'],
   ]);
+  const arcChainId: ArcChainId = network === 'arc-mainnet' ? 5042 : 5042002;
+  for (const asset of getCanonicalArcRegistry(arcChainId).assetList) {
+    assetByContract.set(asset.address.toLowerCase(), asset.symbol);
+  }
 
   const contractAddressRaw = asNonEmptyString(
     entry['address'] ??
@@ -809,10 +848,88 @@ export function parseStellarPushWebhookPayload(
   );
 }
 
+const INTERNAL_BRIDGE_WINDOW_MS = 10 * 60 * 1000;
+
+async function isInternalFxBridgeTransfer(input: {
+  readonly store: HarnessStore;
+  readonly wallet: CustomerWalletRecord;
+  readonly network: InboundDepositNetwork;
+  readonly txHash: string;
+  readonly amountDisplayCents: number;
+  readonly senderAddress: string | null;
+  readonly nowMs: number;
+}): Promise<boolean> {
+  const normalizedTx = input.txHash.trim().toLowerCase();
+  const walletArcLower = input.wallet.arcAddress.trim().toLowerCase();
+  const conversions = await input.store.listFxConversions(50).catch(() => []);
+
+  for (const item of conversions) {
+    const payload = item.payload;
+    const mintTx = asNonEmptyString(payload['destinationMintTxHash'])?.toLowerCase();
+    const burnTx = asNonEmptyString(payload['sourceBurnTxHash'])?.toLowerCase();
+    const srcTx = asNonEmptyString(payload['sourceTxHash'])?.toLowerCase();
+    if (
+      (mintTx && mintTx === normalizedTx) ||
+      (burnTx && burnTx === normalizedTx) ||
+      (srcTx && srcTx === normalizedTx)
+    ) {
+      return true;
+    }
+
+    if (input.senderAddress === null && isArcNetwork(input.network)) {
+      const convArcAddr = asNonEmptyString(payload['arcWalletAddress'])?.toLowerCase();
+      const convStatus = asNonEmptyString(payload['status']);
+      const bridgeAmountStr =
+        asNonEmptyString(payload['bridgeAmountUsdc']) ?? asNonEmptyString(payload['fromAmount']);
+      const bridgeCents = bridgeAmountStr
+        ? Math.round(Number.parseFloat(bridgeAmountStr) * 100)
+        : 0;
+      const updatedMs = Date.parse(item.updatedAt);
+      if (
+        convArcAddr === walletArcLower &&
+        bridgeCents > 0 &&
+        bridgeCents === input.amountDisplayCents &&
+        Number.isFinite(updatedMs) &&
+        Math.abs(input.nowMs - updatedMs) <= INTERNAL_BRIDGE_WINDOW_MS &&
+        (convStatus === 'source_leg_submitted' ||
+          convStatus === 'bridge_attested' ||
+          convStatus === 'destination_minted' ||
+          convStatus === 'fx_settled' ||
+          convStatus === 'completed')
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export async function processInboundDepositNotification(
   input: ProcessInboundDepositNotificationInput
 ): Promise<ProcessInboundDepositNotificationResult> {
   const nowFn = input.now ?? (() => new Date());
+  const nowDate = nowFn();
+
+  const internalBridge = await isInternalFxBridgeTransfer({
+    store: input.store,
+    wallet: input.wallet,
+    network: input.network,
+    txHash: input.txHash,
+    amountDisplayCents: input.amountDisplayCents,
+    senderAddress: input.senderAddress ?? null,
+    nowMs: nowDate.getTime(),
+  });
+  if (internalBridge) {
+    return {
+      deposit: null,
+      duplicate: false,
+      ignored: true,
+      notified: false,
+      reason: 'internal_fx_bridge_mint',
+    };
+  }
+
   const { record, created } = await input.store.recordInboundDepositIfNew({
     customerId: input.wallet.customerId,
     workspaceId: input.wallet.workspaceId,
@@ -825,7 +942,7 @@ export async function processInboundDepositNotification(
     logIndex: input.logIndex ?? 0,
     senderAddress: input.senderAddress ?? null,
     source: input.source,
-    createdAt: nowFn().toISOString(),
+    createdAt: nowDate.toISOString(),
   });
 
   if (!created && record.notifiedAt !== null) {

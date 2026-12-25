@@ -731,13 +731,51 @@ export function createPasilloWalletPortfolioProvider(
         fetchImpl,
       }).catch(() => []);
 
+      const liveNonZeroSymbols = new Set<string>();
       for (const live of liveBalances) {
-        if (BigInt(live.rawAmount) <= 0n) continue;
+        if (BigInt(live.rawAmount) > 0n) {
+          liveNonZeroSymbols.add(live.symbol);
+        }
+      }
+
+      let offchainConvertedArcUsdCents = 0;
+      for (const holding of holdingsByKey.values()) {
+        if (
+          holding.network === arcNetwork &&
+          holding.currencyCode !== 'USD' &&
+          BigInt(holding.rawAmount) > 0n &&
+          !liveNonZeroSymbols.has(holding.tokenSymbol)
+        ) {
+          offchainConvertedArcUsdCents += holding.usdEquivalentCents;
+        }
+      }
+
+      for (const live of liveBalances) {
+        const rawBig = BigInt(live.rawAmount);
+        if (rawBig <= 0n) continue;
         const assetMeta = registry.assets[live.symbol];
         if (!assetMeta) continue;
+
+        let effectiveRaw = rawBig;
+        if (live.symbol === 'USDC' && offchainConvertedArcUsdCents > 0) {
+          const deductionScale = live.decimals >= 2 ? 10n ** BigInt(live.decimals - 2) : 1n;
+          const deductionRaw = BigInt(offchainConvertedArcUsdCents) * deductionScale;
+          effectiveRaw = rawBig > deductionRaw ? rawBig - deductionRaw : 0n;
+        }
+        if (effectiveRaw <= 0n) continue;
+
+        const divisor = 10n ** BigInt(live.decimals);
+        const wholePart = effectiveRaw / divisor;
+        const fracPart = (effectiveRaw % divisor)
+          .toString()
+          .padStart(live.decimals, '0')
+          .slice(0, 2);
+        const effectiveFormatted =
+          effectiveRaw === rawBig ? live.formattedAmount : `${wholePart.toString()}.${fracPart}`;
+
         const usdRate =
           assetMeta.referenceUsdPrice ?? CURRENCY_USD_REFERENCE_RATES[assetMeta.currency] ?? 1;
-        const numericAmount = Number.parseFloat(live.formattedAmount);
+        const numericAmount = Number.parseFloat(effectiveFormatted);
         const usdEquivalentCents = Number.isFinite(numericAmount)
           ? Math.max(0, Math.round(numericAmount * usdRate * 100))
           : 0;
@@ -746,8 +784,8 @@ export function createPasilloWalletPortfolioProvider(
           tokenSymbol: live.symbol,
           network: arcNetwork,
           decimals: live.decimals,
-          rawAmount: live.rawAmount,
-          displayAmount: live.formattedAmount,
+          rawAmount: effectiveRaw.toString(),
+          displayAmount: effectiveFormatted,
           usdEquivalentCents,
           synthetic: false,
         });

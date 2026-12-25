@@ -1227,7 +1227,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const results: ProcessInboundDepositNotificationResult[] = [];
 
     for (const outcome of outcomes) {
-      if (outcome.kind === 'ignored') {
+      if (outcome.kind === 'ignored' || outcome.result.ignored) {
         ignored += 1;
         continue;
       }
