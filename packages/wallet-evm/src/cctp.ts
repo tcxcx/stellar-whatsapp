@@ -357,7 +357,8 @@ export async function pollIrisCctpV2Attestation(
     throw new Error(`intervalMs must be a non-negative integer, got ${intervalMs}.`);
   }
 
-  const fetchImpl = input.fetchImpl ?? globalThis.fetch;
+  const fetchImpl: typeof fetch =
+    input.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
   const baseUrl = input.irisApiBaseUrl.replace(/\/+$/, '');
   const url = `${baseUrl}/v2/messages/${input.sourceDomain}?transactionHash=${encodeURIComponent(txHash)}`;
 

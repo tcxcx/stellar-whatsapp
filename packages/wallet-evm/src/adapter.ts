@@ -48,7 +48,8 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
   const engine: EvmWalletEngine = config.engine ?? 'circle-msca';
   const mode = config.mode ?? 'deterministic';
   const nowFn = config.now ?? (() => new Date());
-  const fetchImpl = config.fetchImpl ?? globalThis.fetch;
+  const fetchImpl: typeof fetch =
+    config.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
 
   assertSafeEvmConfiguration({ engine });
 

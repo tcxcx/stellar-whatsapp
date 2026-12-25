@@ -120,7 +120,8 @@ export async function readArcErc20Balance(input: ReadArcErc20BalanceInput): Prom
   }
   const tokenAddress = assertValidEvmAddress(input.tokenAddress, 'tokenAddress');
   const ownerAddress = assertValidEvmAddress(input.ownerAddress, 'ownerAddress');
-  const fetchImpl = input.fetchImpl ?? globalThis.fetch;
+  const fetchImpl: typeof fetch =
+    input.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
 
   const calldata = `${BALANCE_OF_SELECTOR}${ownerAddress.slice(2).toLowerCase().padStart(64, '0')}`;
   const response = await fetchImpl(rpcUrl, {
