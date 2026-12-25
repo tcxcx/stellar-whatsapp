@@ -4,6 +4,7 @@ import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
 import {
   ALLOWED_SAC_ASSETS,
   ALLOWED_TOKEN_CONTRACT_IDS,
+  BLEND_V2_REQUEST_TYPE,
   buildAddGuardianThresholdRuleHostFunction,
   buildAddSpendingLimitRuleHostFunction,
   buildUnsignedAddContextRuleAuthEntry,
@@ -102,6 +103,104 @@ function buildContractInstanceEntryXdr(contractAddress: string, wasmHashHex: str
   return entry.toXdr('base64');
 }
 
+function buildBlendRequestScVal(params: {
+  readonly asset: string;
+  readonly amount: bigint;
+  readonly requestType: number;
+}): xdr.ScVal {
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('address'),
+      val: xdr.ScVal.scvAddress(Address.fromString(params.asset).toScAddress()),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('amount'),
+      val: nativeToScVal(params.amount, { type: 'i128' }),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('request_type'),
+      val: xdr.ScVal.scvU32(params.requestType),
+    }),
+  ]);
+}
+
+function buildBlendReserveScVal(reserveIndex: number, bRate: bigint): xdr.ScVal {
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('config'),
+      val: xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol('index'),
+          val: xdr.ScVal.scvU32(reserveIndex),
+        }),
+      ]),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('data'),
+      val: xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol('b_rate'),
+          val: nativeToScVal(bRate, { type: 'i128' }),
+        }),
+      ]),
+    }),
+  ]);
+}
+
+function buildBlendPositionsScVal(
+  supplyEntries: ReadonlyArray<readonly [number, bigint]>
+): xdr.ScVal {
+  return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('collateral'),
+      val: xdr.ScVal.scvMap([]),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('liabilities'),
+      val: xdr.ScVal.scvMap([]),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('supply'),
+      val: xdr.ScVal.scvMap(
+        supplyEntries.map(
+          ([idx, amount]) =>
+            new xdr.ScMapEntry({
+              key: xdr.ScVal.scvU32(idx),
+              val: nativeToScVal(amount, { type: 'i128' }),
+            })
+        )
+      ),
+    }),
+  ]);
+}
+
+function extractSimulatedInvoke(bodyText: string): {
+  readonly contractId: string;
+  readonly functionName: string;
+  readonly firstArgAddress: string;
+} {
+  const parsed = JSON.parse(bodyText) as { params?: { transaction?: string } };
+  const env = xdr.TransactionEnvelope.fromXdr(parsed.params?.transaction ?? '', 'base64');
+  if (env.type !== 'envelopeTypeTx') {
+    throw new Error('Expected envelopeTypeTx');
+  }
+  const op = env.v1.tx.operations[0]?.body;
+  if (
+    op?.type !== 'invokeHostFunction' ||
+    op.invokeHostFunctionOp.hostFunction.type !== 'hostFunctionTypeInvokeContract'
+  ) {
+    throw new Error('Expected invokeContract op');
+  }
+  const invoke = op.invokeHostFunctionOp.hostFunction.invokeContract;
+  const firstArg = invoke.args[0];
+  return {
+    contractId: Address.fromScAddress(invoke.contractAddress).toString(),
+    functionName: invoke.functionName.toString(),
+    firstArgAddress:
+      firstArg?.type === 'scvAddress' ? Address.fromScAddress(firstArg.address).toString() : '',
+  };
+}
+
 describe('@stellar-whatsapp/wallet-stellar native features', () => {
   test('pins Raven-verified Soroban contracts, SAC assets, yield vaults, and anchor directory with valid StrKeys', () => {
     expect(ALLOWED_TOKEN_CONTRACT_IDS['stellar-testnet']).toEqual([
@@ -136,20 +235,46 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     ).toBe(true);
     expect(SOROBAN_DOMAINS_REGISTRIES['stellar-testnet'].registryContractId).toBeNull();
 
+    expect(BLEND_V2_REQUEST_TYPE).toEqual({
+      supply: 0,
+      withdraw: 1,
+      supplyCollateral: 2,
+      withdrawCollateral: 3,
+    });
+
     for (const net of ['stellar-testnet', 'stellar-mainnet'] as const) {
       for (const vault of STELLAR_YIELD_VAULTS[net]) {
         expect(StrKey.isValidContract(vault.contractId)).toBe(true);
-        expect(vault.allowedMethods).toEqual(['deposit', 'withdraw']);
+        expect(StrKey.isValidContract(vault.assetContractId)).toBe(true);
+        if (vault.protocol === 'blend') {
+          expect(vault.allowedMethods).toEqual(['submit']);
+          expect(vault.abiKind).toBe('blend_v2_pool');
+        } else {
+          expect(vault.allowedMethods).toEqual(['deposit', 'withdraw']);
+          expect(vault.abiKind).toBe('defindex_vault');
+        }
         expect(vault.verificationTag).toBe(
           net === 'stellar-mainnet' ? 'raven-verified-mainnet' : 'testnet'
         );
       }
     }
+    expect(getStellarYieldVault('stellar-testnet', 'defindex')?.assetContractId).toBe(
+      STELLAR_PINNED_CONTRACTS.testnet.usdcSac
+    );
+    expect(getStellarYieldVault('stellar-testnet', 'blend')?.assetContractId).toBe(
+      'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU'
+    );
     expect(getStellarYieldVault('stellar-mainnet', 'defindex')?.contractId).toBe(
       'CDKFHFJIET3A73A2YN4KV7NSV32S6YGQMUFH3DNJXLBWL4SKEGVRNFKI'
     );
+    expect(getStellarYieldVault('stellar-mainnet', 'defindex')?.assetContractId).toBe(
+      STELLAR_PINNED_CONTRACTS.mainnet.usdcSac
+    );
     expect(getStellarYieldVault('stellar-mainnet', 'blend')?.contractId).toBe(
       'CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS'
+    );
+    expect(getStellarYieldVault('stellar-mainnet', 'blend')?.assetContractId).toBe(
+      STELLAR_PINNED_CONTRACTS.mainnet.usdcSac
     );
 
     expect(STELLAR_PINNED_ANCHORS.testnet.domain).toBe('testanchor.stellar.org');
@@ -545,10 +670,11 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       })
     ).toThrow('SECURITY_BLOCK');
 
+    const blendMainnet = getStellarYieldVault('stellar-mainnet', 'blend')!;
     const blendAuthEntry = buildUnsignedYieldVaultAuthEntry({
       network: 'stellar-mainnet',
       smartAccountAddress: account.address,
-      vaultAddress: getStellarYieldVault('stellar-mainnet', 'blend')!.contractId,
+      vaultAddress: blendMainnet.contractId,
       action: 'deposit',
       fromAddress: account.address,
       amountStroops: 250_000_000n,
@@ -556,6 +682,416 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       signatureExpirationLedger: 7_500_000,
     });
     expect(blendAuthEntry.credentials.type).toBe('sorobanCredentialsAddress');
+    expect(blendAuthEntry.rootInvocation.subInvocations).toHaveLength(1);
+  });
+
+  test('encodes Blend v2 PoolContract.submit, auth sub-invocations, prepareYieldVaultStep, and fail-closed relayer validation across testnet and mainnet', async () => {
+    const relayedCalls: Array<{ func: string; auth: readonly string[] }> = [];
+    const relayerProxy = createOpenZeppelinChannelsRelayerProxy({
+      channelsClient: {
+        async submitSorobanTransaction(req) {
+          relayedCalls.push({ func: req.func, auth: req.auth });
+          return {
+            transactionId: `tx_blend_${relayedCalls.length}`,
+            hash: `${relayedCalls.length}`.repeat(64),
+            status: 'CONFIRMED',
+            latestLedger: 7_200_000 + relayedCalls.length,
+          };
+        },
+      },
+    });
+    const adapter = createStellarWalletAdapter({ mode: 'deterministic', relayerProxy });
+    const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
+
+    await Promise.all(
+      (['stellar-testnet', 'stellar-mainnet'] as const).map(async (network) => {
+        const passkey = {
+          credentialId: bytesToBase64Url(
+            new Uint8Array(24).fill(network === 'stellar-testnet' ? 0x51 : 0x52)
+          ),
+          publicKeySpkiBase64Url: spkiBase64Url,
+          rpId: 'approve.pasillo.app',
+          counter: 0,
+          createdAt: '2026-12-25T10:00:00.000Z',
+        };
+        const account = await adapter.createAccount({
+          customerId: `cust_blend_${network}`,
+          network,
+          passkey,
+        });
+        const blendVault = getStellarYieldVault(network, 'blend')!;
+        const depositAmount = 350_000_000n;
+
+        const depositStep = await adapter.prepareYieldVaultStep({
+          account,
+          vaultAddress: blendVault.contractId,
+          action: 'deposit',
+          amountStroops: depositAmount,
+          nonce: `blend_dep_${network}`,
+        });
+        expect(depositStep.kind).toBe('yield_deposit');
+        expect(depositStep.functionName).toBe('submit');
+        expect(depositStep.contractAddress).toBe(blendVault.contractId);
+        expect(depositStep.sacContract).toBe(blendVault.assetContractId);
+
+        const depositHostFn = xdr.HostFunction.fromXdr(depositStep.hostFunctionXdr, 'base64');
+        expect(depositHostFn.type).toBe('hostFunctionTypeInvokeContract');
+        if (depositHostFn.type !== 'hostFunctionTypeInvokeContract') {
+          throw new Error('Expected invokeContract for Blend v2 submit');
+        }
+        expect(Address.fromScAddress(depositHostFn.invokeContract.contractAddress).toString()).toBe(
+          blendVault.contractId
+        );
+        expect(depositHostFn.invokeContract.functionName.toString()).toBe('submit');
+        expect(depositHostFn.invokeContract.args).toHaveLength(4);
+        for (const idx of [0, 1, 2] as const) {
+          const party = depositHostFn.invokeContract.args[idx];
+          expect(party?.type).toBe('scvAddress');
+          if (party?.type === 'scvAddress') {
+            expect(Address.fromScAddress(party.address).toString()).toBe(account.address);
+          }
+        }
+        const reqVec = depositHostFn.invokeContract.args[3];
+        expect(reqVec?.type).toBe('scvVec');
+        if (reqVec?.type !== 'scvVec') {
+          throw new Error('Expected scvVec for requests');
+        }
+        expect(reqVec.vec).toHaveLength(1);
+        const reqStruct = reqVec.vec?.[0];
+        expect(reqStruct?.type).toBe('scvMap');
+        if (reqStruct?.type !== 'scvMap') {
+          throw new Error('Expected scvMap for Request');
+        }
+        const reqEntries = reqStruct.map ?? [];
+        expect(
+          reqEntries.map((e) => (e.key.type === 'scvSymbol' ? e.key.sym.toString() : ''))
+        ).toEqual(['address', 'amount', 'request_type']);
+        expect(
+          reqEntries[0]?.val.type === 'scvAddress'
+            ? Address.fromScAddress(reqEntries[0].val.address).toString()
+            : ''
+        ).toBe(blendVault.assetContractId);
+        expect(reqEntries[1] ? scValToNative(reqEntries[1].val) : 0n).toBe(depositAmount);
+        expect(reqEntries[2]?.val.type === 'scvU32' ? reqEntries[2].val.u32 : -1).toBe(
+          BLEND_V2_REQUEST_TYPE.supply
+        );
+
+        const depositAuth = xdr.SorobanAuthorizationEntry.fromXdr(
+          depositStep.authEntryXdr,
+          'base64'
+        );
+        expect(depositAuth.rootInvocation.subInvocations).toHaveLength(1);
+        const transferSub = depositAuth.rootInvocation.subInvocations[0]!;
+        expect(transferSub.function.type).toBe('sorobanAuthorizedFunctionTypeContractFn');
+        if (transferSub.function.type !== 'sorobanAuthorizedFunctionTypeContractFn') {
+          throw new Error('Expected contractFn subInvocation');
+        }
+        expect(
+          Address.fromScAddress(transferSub.function.contractFn.contractAddress).toString()
+        ).toBe(blendVault.assetContractId);
+        expect(transferSub.function.contractFn.functionName.toString()).toBe('transfer');
+        expect(transferSub.function.contractFn.args).toHaveLength(3);
+        expect(
+          transferSub.function.contractFn.args[0]?.type === 'scvAddress'
+            ? Address.fromScAddress(transferSub.function.contractFn.args[0].address).toString()
+            : ''
+        ).toBe(account.address);
+        expect(
+          transferSub.function.contractFn.args[1]?.type === 'scvAddress'
+            ? Address.fromScAddress(transferSub.function.contractFn.args[1].address).toString()
+            : ''
+        ).toBe(blendVault.contractId);
+        expect(
+          transferSub.function.contractFn.args[2]
+            ? scValToNative(transferSub.function.contractFn.args[2])
+            : 0n
+        ).toBe(depositAmount);
+        expect(transferSub.subInvocations).toHaveLength(0);
+
+        expect(
+          validateRelayerHostFunction({
+            network,
+            funcXdrBase64: depositStep.hostFunctionXdr,
+            estimatedResourceFeeStroops: 200_000n,
+            allowedSmartAccountAddress: account.address,
+          })
+        ).toEqual({
+          kind: 'invoke_contract',
+          contractAddress: blendVault.contractId,
+          functionName: 'submit',
+        });
+
+        const depAssertion = await signWebAuthnChallenge({
+          privateKey: keyPair.privateKey,
+          challengeBase64Url: depositStep.authDigestBase64Url,
+          rpId: 'approve.pasillo.app',
+          origin: 'https://approve.pasillo.app',
+          signCount: 1,
+        });
+        const depSubmitted = await adapter.submitSignedSorobanStep({
+          network,
+          accountAddress: account.address,
+          intentHash: depositStep.intentHash,
+          step: depositStep,
+          passkey,
+          proof: {
+            credentialId: passkey.credentialId,
+            clientDataJSONBase64Url: bytesToBase64Url(depAssertion.clientDataBytes),
+            authenticatorDataBase64Url: bytesToBase64Url(depAssertion.authData),
+            signatureBase64Url: bytesToBase64Url(depAssertion.sig),
+            expectedOrigin: 'https://approve.pasillo.app',
+            expectedRpId: 'approve.pasillo.app',
+          },
+        });
+        expect(depSubmitted.kind).toBe('yield_deposit');
+        const signedDepAuth = xdr.SorobanAuthorizationEntry.fromXdr(
+          depSubmitted.signedAuthEntryXdrBase64,
+          'base64'
+        );
+        expect(signedDepAuth.rootInvocation.subInvocations).toHaveLength(1);
+
+        const withdrawAmount = 125_000_000n;
+        const withdrawStep = await adapter.prepareYieldVaultStep({
+          account,
+          vaultAddress: blendVault.contractId,
+          action: 'withdraw',
+          amountStroops: withdrawAmount,
+          nonce: `blend_wd_${network}`,
+        });
+        expect(withdrawStep.kind).toBe('yield_withdraw');
+        expect(withdrawStep.functionName).toBe('submit');
+        expect(withdrawStep.sacContract).toBe(blendVault.assetContractId);
+
+        const withdrawHostFn = xdr.HostFunction.fromXdr(withdrawStep.hostFunctionXdr, 'base64');
+        if (withdrawHostFn.type !== 'hostFunctionTypeInvokeContract') {
+          throw new Error('Expected invokeContract for Blend v2 withdraw');
+        }
+        const wdReqVec = withdrawHostFn.invokeContract.args[3];
+        if (wdReqVec?.type !== 'scvVec' || wdReqVec.vec?.[0]?.type !== 'scvMap') {
+          throw new Error('Expected Blend v2 withdraw Request map');
+        }
+        const wdEntries = wdReqVec.vec[0].map ?? [];
+        expect(wdEntries[1] ? scValToNative(wdEntries[1].val) : 0n).toBe(withdrawAmount);
+        expect(wdEntries[2]?.val.type === 'scvU32' ? wdEntries[2].val.u32 : -1).toBe(
+          BLEND_V2_REQUEST_TYPE.withdraw
+        );
+
+        const withdrawAuth = xdr.SorobanAuthorizationEntry.fromXdr(
+          withdrawStep.authEntryXdr,
+          'base64'
+        );
+        expect(withdrawAuth.rootInvocation.subInvocations).toHaveLength(0);
+
+        expect(
+          validateRelayerHostFunction({
+            network,
+            funcXdrBase64: withdrawStep.hostFunctionXdr,
+            estimatedResourceFeeStroops: 200_000n,
+            allowedSmartAccountAddress: account.address,
+          })
+        ).toEqual({
+          kind: 'invoke_contract',
+          contractAddress: blendVault.contractId,
+          functionName: 'submit',
+        });
+      })
+    );
+
+    const blendMainnet = getStellarYieldVault('stellar-mainnet', 'blend')!;
+    const blendTestnet = getStellarYieldVault('stellar-testnet', 'blend')!;
+    const smartAccount = StrKey.encodeContract(new Uint8Array(32).fill(0x61));
+    const otherAccount = StrKey.encodeContract(new Uint8Array(32).fill(0x62));
+
+    function buildRawBlendSubmitXdr(params: {
+      readonly poolContractId: string;
+      readonly from?: string;
+      readonly spender?: string;
+      readonly to?: string;
+      readonly requests: readonly xdr.ScVal[];
+      readonly functionName?: string;
+    }): string {
+      const from = params.from ?? smartAccount;
+      const spender = params.spender ?? smartAccount;
+      const to = params.to ?? smartAccount;
+      return xdr.HostFunction.hostFunctionTypeInvokeContract(
+        new xdr.InvokeContractArgs({
+          contractAddress: Address.fromString(params.poolContractId).toScAddress(),
+          functionName: params.functionName ?? 'submit',
+          args: [
+            xdr.ScVal.scvAddress(Address.fromString(from).toScAddress()),
+            xdr.ScVal.scvAddress(Address.fromString(spender).toScAddress()),
+            xdr.ScVal.scvAddress(Address.fromString(to).toScAddress()),
+            xdr.ScVal.scvVec([...params.requests]),
+          ],
+        })
+      ).toXdr('base64');
+    }
+
+    const validMainnetReq = buildBlendRequestScVal({
+      asset: blendMainnet.assetContractId,
+      amount: 100_000_000n,
+      requestType: BLEND_V2_REQUEST_TYPE.supply,
+    });
+
+    const invalidCases: ReadonlyArray<{
+      readonly network: 'stellar-mainnet' | 'stellar-testnet';
+      readonly funcXdrBase64: string;
+      readonly allowedSmartAccountAddress?: string;
+    }> = [
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          requests: [
+            buildBlendRequestScVal({
+              asset: blendMainnet.assetContractId,
+              amount: 100_000_000n,
+              requestType: 4,
+            }),
+          ],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          requests: [
+            buildBlendRequestScVal({
+              asset: blendMainnet.assetContractId,
+              amount: 100_000_000n,
+              requestType: BLEND_V2_REQUEST_TYPE.supplyCollateral,
+            }),
+          ],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          requests: [
+            buildBlendRequestScVal({
+              asset: blendMainnet.assetContractId,
+              amount: 100_000_000n,
+              requestType: BLEND_V2_REQUEST_TYPE.withdrawCollateral,
+            }),
+          ],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          to: otherAccount,
+          requests: [validMainnetReq],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          spender: otherAccount,
+          requests: [validMainnetReq],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          requests: [validMainnetReq],
+        }),
+        allowedSmartAccountAddress: otherAccount,
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          requests: [
+            buildBlendRequestScVal({
+              asset: STELLAR_PINNED_CONTRACTS.mainnet.xlmSac,
+              amount: 100_000_000n,
+              requestType: BLEND_V2_REQUEST_TYPE.supply,
+            }),
+          ],
+        }),
+      },
+      {
+        network: 'stellar-testnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendTestnet.contractId,
+          requests: [
+            buildBlendRequestScVal({
+              asset: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+              amount: 100_000_000n,
+              requestType: BLEND_V2_REQUEST_TYPE.supply,
+            }),
+          ],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          requests: [validMainnetReq, validMainnetReq],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          requests: [],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          requests: [
+            buildBlendRequestScVal({
+              asset: blendMainnet.assetContractId,
+              amount: 0n,
+              requestType: BLEND_V2_REQUEST_TYPE.supply,
+            }),
+          ],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: buildRawBlendSubmitXdr({
+          poolContractId: blendMainnet.contractId,
+          requests: [
+            buildBlendRequestScVal({
+              asset: blendMainnet.assetContractId,
+              amount: -10n,
+              requestType: BLEND_V2_REQUEST_TYPE.withdraw,
+            }),
+          ],
+        }),
+      },
+      {
+        network: 'stellar-mainnet',
+        funcXdrBase64: xdr.HostFunction.hostFunctionTypeInvokeContract(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(blendMainnet.contractId).toScAddress(),
+            functionName: 'deposit',
+            args: [
+              nativeToScVal(100_000_000n, { type: 'i128' }),
+              xdr.ScVal.scvAddress(Address.fromString(smartAccount).toScAddress()),
+            ],
+          })
+        ).toXdr('base64'),
+      },
+    ];
+
+    for (const invalidCase of invalidCases) {
+      expect(() =>
+        validateRelayerHostFunction({
+          network: invalidCase.network,
+          funcXdrBase64: invalidCase.funcXdrBase64,
+          estimatedResourceFeeStroops: 150_000n,
+          allowedSmartAccountAddress: invalidCase.allowedSmartAccountAddress,
+        })
+      ).toThrow('SECURITY_BLOCK');
+    }
   });
 
   test('supports optional XLM balance read and inspectContractInstance checks approved vs vulnerable WASM hashes', async () => {
@@ -1254,5 +1790,132 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     expect(unpinnedBalance.ok).toBe(false);
     expect(unpinnedBalance.reason).toBe('unpinned_vault_contract');
     expect(unpinnedBalance.sharesRaw).toBe('0');
+
+    const blendMainnet = getStellarYieldVault('stellar-mainnet', 'blend')!;
+    const blendCalls: Array<{ contractId: string; functionName: string; firstArgAddress: string }> =
+      [];
+    const blendLiveBalance = await readStellarVaultBalance({
+      network: 'stellar-mainnet',
+      vaultAddress: blendMainnet.contractId,
+      ownerAddress: owner,
+      fetchImpl: asFetch(async (_url, init) => {
+        const call = extractSimulatedInvoke(String(init?.body ?? '{}'));
+        blendCalls.push(call);
+        const retval =
+          call.functionName === 'get_positions'
+            ? buildBlendPositionsScVal([
+                [0, 50_000_000n],
+                [1, 200_000_000n],
+              ])
+            : buildBlendReserveScVal(1, 1_052_500_000_000n);
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { results: [{ xdr: retval.toXdr('base64') }] },
+          }),
+          { status: 200 }
+        );
+      }),
+    });
+    expect(blendLiveBalance).toEqual({
+      ok: true,
+      deployed: true,
+      network: 'stellar-mainnet',
+      vaultAddress: blendMainnet.contractId,
+      ownerAddress: owner,
+      sharesRaw: '210500000',
+      decimals: 7,
+    });
+    expect(blendCalls).toHaveLength(2);
+    expect(blendCalls).toContainEqual({
+      contractId: blendMainnet.contractId,
+      functionName: 'get_positions',
+      firstArgAddress: owner,
+    });
+    expect(blendCalls).toContainEqual({
+      contractId: blendMainnet.contractId,
+      functionName: 'get_reserve',
+      firstArgAddress: blendMainnet.assetContractId,
+    });
+
+    const blendTestnet = getStellarYieldVault('stellar-testnet', 'blend')!;
+    const testnetCalls: Array<{
+      contractId: string;
+      functionName: string;
+      firstArgAddress: string;
+    }> = [];
+    const blendZeroBalance = await readStellarVaultBalance({
+      network: 'stellar-testnet',
+      vaultAddress: blendTestnet.contractId,
+      ownerAddress: owner,
+      fetchImpl: asFetch(async (_url, init) => {
+        const call = extractSimulatedInvoke(String(init?.body ?? '{}'));
+        testnetCalls.push(call);
+        const retval =
+          call.functionName === 'get_positions'
+            ? buildBlendPositionsScVal([[0, 999_000_000n]])
+            : buildBlendReserveScVal(2, 1_100_000_000_000n);
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { results: [{ xdr: retval.toXdr('base64') }] },
+          }),
+          { status: 200 }
+        );
+      }),
+    });
+    expect(blendZeroBalance).toEqual({
+      ok: true,
+      deployed: true,
+      network: 'stellar-testnet',
+      vaultAddress: blendTestnet.contractId,
+      ownerAddress: owner,
+      sharesRaw: '0',
+      decimals: 7,
+    });
+    expect(testnetCalls).toContainEqual({
+      contractId: blendTestnet.contractId,
+      functionName: 'get_reserve',
+      firstArgAddress: 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU',
+    });
+
+    const blendRevertBalance = await readStellarVaultBalance({
+      network: 'stellar-mainnet',
+      vaultAddress: blendMainnet.contractId,
+      ownerAddress: owner,
+      fetchImpl: asFetch(async (_url, init) => {
+        const call = extractSimulatedInvoke(String(init?.body ?? '{}'));
+        if (call.functionName === 'get_reserve') {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              result: { error: 'HostError: Error(Contract, #1200)' },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: { results: [{ xdr: buildBlendPositionsScVal([]).toXdr('base64') }] },
+          }),
+          { status: 200 }
+        );
+      }),
+    });
+    expect(blendRevertBalance).toEqual({
+      ok: false,
+      deployed: false,
+      network: 'stellar-mainnet',
+      vaultAddress: blendMainnet.contractId,
+      ownerAddress: owner,
+      sharesRaw: '0',
+      decimals: 7,
+      reason: 'vault_not_deployed_or_reverted',
+    });
   });
 });

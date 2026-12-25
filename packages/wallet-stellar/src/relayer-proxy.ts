@@ -9,6 +9,7 @@ import {
   Keypair,
   Operation,
   rpc,
+  scValToNative,
   TransactionBuilder,
   xdr,
 } from '@stellar/stellar-sdk';
@@ -16,11 +17,13 @@ import {
   ALLOWED_TOKEN_CONTRACT_IDS,
   assertApprovedAccountWasmHash,
   assertSafeSessionRuleRemoval,
+  BLEND_V2_REQUEST_TYPE,
   findPinnedStellarYieldVault,
   getStellarNetworkContracts,
   MAX_RESOURCE_FEE_STROOPS,
   STELLAR_PINNED_CONTRACTS,
   type StellarNetwork,
+  type StellarYieldVaultDescriptor,
 } from './constants';
 
 export interface StellarRelayerProxy {
@@ -158,6 +161,120 @@ function assertNoMuxedContractScVal(val: xdr.ScVal): void {
   }
 }
 
+function parseBlendV2PartyAddress(val: xdr.ScVal | undefined, field: string): string {
+  if (
+    !val ||
+    val.type !== 'scvAddress' ||
+    (val.address.type !== 'scAddressTypeContract' && val.address.type !== 'scAddressTypeAccount')
+  ) {
+    throw new Error(
+      `SECURITY_BLOCK: Blend v2 submit "${field}" must be a Soroban account or contract address.`
+    );
+  }
+  return Address.fromScAddress(val.address).toString();
+}
+
+function assertValidBlendV2SubmitArgs(
+  invoke: xdr.InvokeContractArgs,
+  pinnedVault: StellarYieldVaultDescriptor,
+  allowedSmartAccountAddress?: string
+): void {
+  if (invoke.args.length !== 4) {
+    throw new Error(
+      `SECURITY_BLOCK: Blend v2 submit expects 4 arguments (got ${invoke.args.length}).`
+    );
+  }
+
+  const [fromArg, spenderArg, toArg, requestsArg] = invoke.args;
+  const fromAddress = parseBlendV2PartyAddress(fromArg, 'from');
+  const spenderAddress = parseBlendV2PartyAddress(spenderArg, 'spender');
+  const toAddress = parseBlendV2PartyAddress(toArg, 'to');
+
+  if (fromAddress !== spenderAddress || fromAddress !== toAddress) {
+    throw new Error(
+      'SECURITY_BLOCK: Blend v2 submit requires identical from, spender, and to addresses.'
+    );
+  }
+  if (allowedSmartAccountAddress && fromAddress !== allowedSmartAccountAddress) {
+    throw new Error(
+      `SECURITY_BLOCK: Blend v2 submit address "${fromAddress}" does not match allowed smart account "${allowedSmartAccountAddress}".`
+    );
+  }
+
+  if (!requestsArg || requestsArg.type !== 'scvVec') {
+    throw new Error('SECURITY_BLOCK: Blend v2 submit requests argument must be a Vec<Request>.');
+  }
+  const requests = requestsArg.vec ?? [];
+  if (requests.length !== 1) {
+    throw new Error(
+      `SECURITY_BLOCK: Blend v2 submit requires exactly 1 request (got ${requests.length}).`
+    );
+  }
+
+  const request = requests[0];
+  if (!request || request.type !== 'scvMap') {
+    throw new Error('SECURITY_BLOCK: Blend v2 Request must be a Soroban map struct.');
+  }
+  const entries = request.map ?? [];
+  if (entries.length !== 3) {
+    throw new Error(
+      `SECURITY_BLOCK: Blend v2 Request must contain exactly 3 fields (got ${entries.length}).`
+    );
+  }
+
+  const fields = new Map<string, xdr.ScVal>();
+  for (const entry of entries) {
+    if (entry.key.type !== 'scvSymbol') {
+      throw new Error('SECURITY_BLOCK: Blend v2 Request keys must be Soroban symbols.');
+    }
+    const keyName = entry.key.sym.toString();
+    if (fields.has(keyName)) {
+      throw new Error(`SECURITY_BLOCK: Duplicate key "${keyName}" in Blend v2 Request.`);
+    }
+    fields.set(keyName, entry.val);
+  }
+
+  const addressVal = fields.get('address');
+  const amountVal = fields.get('amount');
+  const requestTypeVal = fields.get('request_type');
+  if (!addressVal || !amountVal || !requestTypeVal || fields.size !== 3) {
+    throw new Error(
+      'SECURITY_BLOCK: Blend v2 Request must contain exact keys address, amount, and request_type.'
+    );
+  }
+
+  if (addressVal.type !== 'scvAddress' || addressVal.address.type !== 'scAddressTypeContract') {
+    throw new Error('SECURITY_BLOCK: Blend v2 Request address must be a contract address.');
+  }
+  const assetAddress = Address.fromScAddress(addressVal.address).toString();
+  if (assetAddress !== pinnedVault.assetContractId) {
+    throw new Error(
+      `SECURITY_BLOCK: Blend v2 Request asset "${assetAddress}" is rejected; expected "${pinnedVault.assetContractId}".`
+    );
+  }
+
+  if (amountVal.type !== 'scvI128') {
+    throw new Error('SECURITY_BLOCK: Blend v2 Request amount must be an i128.');
+  }
+  const decodedAmount: unknown = scValToNative(amountVal);
+  if (typeof decodedAmount !== 'bigint' || decodedAmount <= 0n) {
+    throw new Error('SECURITY_BLOCK: Blend v2 Request amount must be strictly positive.');
+  }
+
+  if (requestTypeVal.type !== 'scvU32') {
+    throw new Error('SECURITY_BLOCK: Blend v2 Request request_type must be a u32.');
+  }
+  const requestType = requestTypeVal.u32;
+  if (
+    requestType !== BLEND_V2_REQUEST_TYPE.supply &&
+    requestType !== BLEND_V2_REQUEST_TYPE.withdraw
+  ) {
+    throw new Error(
+      `SECURITY_BLOCK: Blend v2 Request request_type ${requestType} is rejected; only Supply (0) and Withdraw (1) are allowed.`
+    );
+  }
+}
+
 export function validateRelayerHostFunction(
   input: ValidateRelayerHostFunctionInput
 ): ValidatedRelayerHostFunction {
@@ -239,6 +356,9 @@ export function validateRelayerHostFunction(
 
     const pinnedVault = findPinnedStellarYieldVault(input.network, contractAddress);
     if (pinnedVault && (pinnedVault.allowedMethods as readonly string[]).includes(functionName)) {
+      if (pinnedVault.abiKind === 'blend_v2_pool' && functionName === 'submit') {
+        assertValidBlendV2SubmitArgs(invoke, pinnedVault, input.allowedSmartAccountAddress);
+      }
       return { kind: 'invoke_contract', contractAddress, functionName };
     }
 

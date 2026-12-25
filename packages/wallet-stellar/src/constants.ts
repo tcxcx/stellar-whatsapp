@@ -155,9 +155,17 @@ export const SOROBAN_DOMAINS_REGISTRIES = {
   },
 } as const;
 
+export const BLEND_V2_REQUEST_TYPE = {
+  supply: 0,
+  withdraw: 1,
+  supplyCollateral: 2,
+  withdrawCollateral: 3,
+} as const;
+
 export type StellarYieldVaultProtocol = 'defindex' | 'blend';
-export type StellarYieldVaultMethod = 'deposit' | 'withdraw';
-export type StellarYieldVaultAbiKind = 'defindex_vault' | 'single_asset_strategy';
+export type StellarYieldVaultAction = 'deposit' | 'withdraw';
+export type StellarYieldVaultMethod = 'deposit' | 'withdraw' | 'submit';
+export type StellarYieldVaultAbiKind = 'defindex_vault' | 'blend_v2_pool';
 export type StellarContractVerificationTag = 'testnet' | 'raven-verified-mainnet';
 
 export interface StellarYieldVaultDescriptor {
@@ -167,9 +175,10 @@ export interface StellarYieldVaultDescriptor {
   readonly network: StellarNetwork;
   readonly contractId: string;
   readonly asset: 'USDC' | 'XLM';
+  readonly assetContractId: string;
   readonly decimals: 7;
   readonly apyBpsEstimate: number;
-  readonly allowedMethods: readonly ['deposit', 'withdraw'];
+  readonly allowedMethods: readonly StellarYieldVaultMethod[];
   readonly abiKind: StellarYieldVaultAbiKind;
   readonly verificationTag: StellarContractVerificationTag;
 }
@@ -185,6 +194,7 @@ export const STELLAR_YIELD_VAULTS: Readonly<
       network: 'stellar-testnet',
       contractId: 'CBMVK2JK6NTOT2O4HNQAIQFJY232BHKGLIMXDVQVHIIZKDACXDFZDWHN',
       asset: 'USDC',
+      assetContractId: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
       decimals: 7,
       apyBpsEstimate: 480,
       allowedMethods: ['deposit', 'withdraw'],
@@ -198,10 +208,11 @@ export const STELLAR_YIELD_VAULTS: Readonly<
       network: 'stellar-testnet',
       contractId: 'CCEBVDYM32YNYCVNRXQKDFFPISJJCV557CDZEIRBEE4NCV4KHPQ44HGF',
       asset: 'USDC',
+      assetContractId: 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU',
       decimals: 7,
       apyBpsEstimate: 520,
-      allowedMethods: ['deposit', 'withdraw'],
-      abiKind: 'single_asset_strategy',
+      allowedMethods: ['submit'],
+      abiKind: 'blend_v2_pool',
       verificationTag: 'testnet',
     },
   ],
@@ -213,6 +224,7 @@ export const STELLAR_YIELD_VAULTS: Readonly<
       network: 'stellar-mainnet',
       contractId: 'CDKFHFJIET3A73A2YN4KV7NSV32S6YGQMUFH3DNJXLBWL4SKEGVRNFKI',
       asset: 'USDC',
+      assetContractId: STELLAR_PINNED_CONTRACTS.mainnet.usdcSac,
       decimals: 7,
       apyBpsEstimate: 540,
       allowedMethods: ['deposit', 'withdraw'],
@@ -226,10 +238,11 @@ export const STELLAR_YIELD_VAULTS: Readonly<
       network: 'stellar-mainnet',
       contractId: 'CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS',
       asset: 'USDC',
+      assetContractId: STELLAR_PINNED_CONTRACTS.mainnet.usdcSac,
       decimals: 7,
       apyBpsEstimate: 495,
-      allowedMethods: ['deposit', 'withdraw'],
-      abiKind: 'single_asset_strategy',
+      allowedMethods: ['submit'],
+      abiKind: 'blend_v2_pool',
       verificationTag: 'raven-verified-mainnet',
     },
   ],

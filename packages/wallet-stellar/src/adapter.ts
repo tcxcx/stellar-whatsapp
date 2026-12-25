@@ -39,7 +39,7 @@ import {
   STELLAR_PINNED_CONTRACTS,
   STELLAR_USDC_DECIMALS,
   type StellarNetwork,
-  type StellarYieldVaultMethod,
+  type StellarYieldVaultAction,
 } from './constants';
 import type { StellarRelayerProxy } from './relayer-proxy';
 import {
@@ -131,7 +131,8 @@ export type PreparedSorobanStepFunctionName =
   | 'deposit_for_burn'
   | 'add_context_rule'
   | 'deposit'
-  | 'withdraw';
+  | 'withdraw'
+  | 'submit';
 
 export interface PreparedSorobanStep {
   readonly kind: PreparedSorobanStepKind;
@@ -189,7 +190,7 @@ export interface PrepareGuardianRuleInput {
 export interface PrepareYieldVaultStepInput {
   readonly account: WalletAccountRecord;
   readonly vaultAddress: string;
-  readonly action: StellarYieldVaultMethod;
+  readonly action: StellarYieldVaultAction;
   readonly amountStroops: bigint | string;
   readonly minAmountStroops?: bigint | string;
   readonly invest?: boolean;
@@ -1327,6 +1328,19 @@ export function createStellarWalletAdapter(
         expirationLedger,
         contextRuleIds,
       });
+      if (hostFn.type !== 'hostFunctionTypeInvokeContract') {
+        throw new Error('Expected invokeContract host function for yield vault step.');
+      }
+      const rawFunctionName = hostFn.invokeContract.functionName.toString();
+      if (
+        rawFunctionName !== 'submit' &&
+        rawFunctionName !== 'deposit' &&
+        rawFunctionName !== 'withdraw'
+      ) {
+        throw new Error(`Unexpected yield vault host function "${rawFunctionName}".`);
+      }
+      const functionName: PreparedSorobanStepFunctionName = rawFunctionName;
+
       const kind: PreparedSorobanStepKind =
         input.action === 'deposit' ? 'yield_deposit' : 'yield_withdraw';
       const intentHash = await computeStepIntentHash({
@@ -1347,8 +1361,8 @@ export function createStellarWalletAdapter(
         accountWasmHash: input.account.codeHashOrWasmHash,
         verifierContract: net.webAuthnVerifier,
         contractAddress: vault.contractId,
-        sacContract: vault.asset === 'XLM' ? net.xlmSac : net.usdcSac,
-        functionName: input.action,
+        sacContract: vault.assetContractId,
+        functionName,
         args: {
           vaultId: vault.id,
           protocol: vault.protocol,

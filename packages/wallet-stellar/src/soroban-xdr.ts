@@ -23,12 +23,13 @@ import {
   assertAdminRuleSurvival,
   assertApprovedAccountWasmHash,
   assertSafeSessionRuleRemoval,
+  BLEND_V2_REQUEST_TYPE,
   findPinnedStellarYieldVault,
   getStellarNetworkContracts,
   STELLAR_LEDGERS_PER_DAY,
   STELLAR_PINNED_CONTRACTS,
   type StellarNetwork,
-  type StellarYieldVaultMethod,
+  type StellarYieldVaultAction,
 } from './constants';
 
 const SECP256R1_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
@@ -229,7 +230,7 @@ export interface BuildUnsignedAddContextRuleAuthEntryInput {
 export interface BuildYieldVaultActionInput {
   readonly network: StellarNetwork;
   readonly vaultAddress: string;
-  readonly action: StellarYieldVaultMethod;
+  readonly action: StellarYieldVaultAction;
   readonly fromAddress: string;
   readonly amountStroops: bigint | string;
   readonly minAmountStroops?: bigint | string;
@@ -616,6 +617,7 @@ function buildUnsignedContractInvokeAuthEntry(input: {
   readonly invokeContractArgs: xdr.InvokeContractArgs;
   readonly nonce: bigint | string;
   readonly signatureExpirationLedger: number;
+  readonly subInvocations?: readonly xdr.SorobanAuthorizedInvocation[];
 }): xdr.SorobanAuthorizationEntry {
   assertContractAddress(input.smartAccountAddress, 'smartAccountAddress');
   const expiration = assertValidU32(input.signatureExpirationLedger, 'signatureExpirationLedger');
@@ -634,7 +636,7 @@ function buildUnsignedContractInvokeAuthEntry(input: {
     function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
       input.invokeContractArgs
     ),
-    subInvocations: [],
+    subInvocations: input.subInvocations ? [...input.subInvocations] : [],
   });
 
   return new xdr.SorobanAuthorizationEntry({
@@ -1260,6 +1262,9 @@ export function buildYieldVaultActionHostFunction(
 ): xdr.HostFunction {
   assertContractAddress(input.vaultAddress, 'vaultAddress');
   assertAccountOrContractAddress(input.fromAddress, 'fromAddress');
+  if (input.action !== 'deposit' && input.action !== 'withdraw') {
+    throw new Error(`SECURITY_BLOCK: Unsupported yield vault action "${String(input.action)}".`);
+  }
 
   const vault = findPinnedStellarYieldVault(input.network, input.vaultAddress);
   if (!vault) {
@@ -1267,48 +1272,78 @@ export function buildYieldVaultActionHostFunction(
       `SECURITY_BLOCK: Yield vault "${input.vaultAddress}" is not pinned in STELLAR_YIELD_VAULTS for ${input.network}.`
     );
   }
-  if (!(vault.allowedMethods as readonly string[]).includes(input.action)) {
-    throw new Error(
-      `SECURITY_BLOCK: Yield vault method "${input.action}" is not allowed for "${vault.id}".`
-    );
-  }
 
   const amount = parsePositiveAmountStroops(input.amountStroops, 'Yield vault amountStroops');
-  const minAmount =
-    input.minAmountStroops === undefined
-      ? 0n
-      : parseNonNegativeAmountStroops(input.minAmountStroops, 'Yield vault minAmountStroops');
   const fromScVal = xdr.ScVal.scvAddress(Address.fromString(input.fromAddress).toScAddress());
 
-  let args: xdr.ScVal[];
-  if (vault.abiKind === 'defindex_vault') {
-    if (input.action === 'deposit') {
-      args = [
-        xdr.ScVal.scvVec([nativeToScVal(amount, { type: 'i128' })]),
-        xdr.ScVal.scvVec([nativeToScVal(minAmount, { type: 'i128' })]),
-        fromScVal,
-        xdr.ScVal.scvBool(input.invest ?? true),
-      ];
-    } else {
-      args = [
-        nativeToScVal(amount, { type: 'i128' }),
-        xdr.ScVal.scvVec([nativeToScVal(minAmount, { type: 'i128' })]),
-        fromScVal,
-      ];
+  switch (vault.abiKind) {
+    case 'defindex_vault': {
+      if (!vault.allowedMethods.includes(input.action)) {
+        throw new Error(
+          `SECURITY_BLOCK: Yield vault method "${input.action}" is not allowed for "${vault.id}".`
+        );
+      }
+      const minAmount =
+        input.minAmountStroops === undefined
+          ? 0n
+          : parseNonNegativeAmountStroops(input.minAmountStroops, 'Yield vault minAmountStroops');
+      const args =
+        input.action === 'deposit'
+          ? [
+              xdr.ScVal.scvVec([nativeToScVal(amount, { type: 'i128' })]),
+              xdr.ScVal.scvVec([nativeToScVal(minAmount, { type: 'i128' })]),
+              fromScVal,
+              xdr.ScVal.scvBool(input.invest ?? true),
+            ]
+          : [
+              nativeToScVal(amount, { type: 'i128' }),
+              xdr.ScVal.scvVec([nativeToScVal(minAmount, { type: 'i128' })]),
+              fromScVal,
+            ];
+      return xdr.HostFunction.hostFunctionTypeInvokeContract(
+        new xdr.InvokeContractArgs({
+          contractAddress: Address.fromString(vault.contractId).toScAddress(),
+          functionName: input.action,
+          args,
+        })
+      );
     }
-  } else if (input.action === 'deposit') {
-    args = [nativeToScVal(amount, { type: 'i128' }), fromScVal];
-  } else {
-    args = [nativeToScVal(amount, { type: 'i128' }), fromScVal, fromScVal];
+    case 'blend_v2_pool': {
+      if (!vault.allowedMethods.includes('submit')) {
+        throw new Error(
+          `SECURITY_BLOCK: Yield vault method "submit" is not allowed for "${vault.id}".`
+        );
+      }
+      assertContractAddress(vault.assetContractId, 'assetContractId');
+      const requestType =
+        input.action === 'deposit' ? BLEND_V2_REQUEST_TYPE.supply : BLEND_V2_REQUEST_TYPE.withdraw;
+      const requestScVal = xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol('address'),
+          val: xdr.ScVal.scvAddress(Address.fromString(vault.assetContractId).toScAddress()),
+        }),
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol('amount'),
+          val: nativeToScVal(amount, { type: 'i128' }),
+        }),
+        new xdr.ScMapEntry({
+          key: xdr.ScVal.scvSymbol('request_type'),
+          val: xdr.ScVal.scvU32(requestType),
+        }),
+      ]);
+      return xdr.HostFunction.hostFunctionTypeInvokeContract(
+        new xdr.InvokeContractArgs({
+          contractAddress: Address.fromString(vault.contractId).toScAddress(),
+          functionName: 'submit',
+          args: [fromScVal, fromScVal, fromScVal, xdr.ScVal.scvVec([requestScVal])],
+        })
+      );
+    }
+    default: {
+      const exhaustive: never = vault.abiKind;
+      throw new Error(`Unsupported yield vault ABI kind "${String(exhaustive)}".`);
+    }
   }
-
-  return xdr.HostFunction.hostFunctionTypeInvokeContract(
-    new xdr.InvokeContractArgs({
-      contractAddress: Address.fromString(vault.contractId).toScAddress(),
-      functionName: input.action,
-      args,
-    })
-  );
 }
 
 export function buildUnsignedYieldVaultAuthEntry(
@@ -1322,10 +1357,39 @@ export function buildUnsignedYieldVaultAuthEntry(
   if (hostFn.type !== 'hostFunctionTypeInvokeContract') {
     throw new Error('Expected invokeContract host function for yield vault action.');
   }
+  const vault = findPinnedStellarYieldVault(input.network, input.vaultAddress);
+  if (!vault) {
+    throw new Error(
+      `SECURITY_BLOCK: Yield vault "${input.vaultAddress}" is not pinned in STELLAR_YIELD_VAULTS for ${input.network}.`
+    );
+  }
+
+  let subInvocations: xdr.SorobanAuthorizedInvocation[] = [];
+  if (vault.abiKind === 'blend_v2_pool' && input.action === 'deposit') {
+    const transferHostFn = buildUsdcSacTransferHostFunction({
+      tokenContract: vault.assetContractId,
+      fromAddress: input.fromAddress,
+      toAddress: vault.contractId,
+      amountStroops: input.amountStroops,
+    });
+    if (transferHostFn.type !== 'hostFunctionTypeInvokeContract') {
+      throw new Error('Expected invokeContract host function for Blend v2 supply transfer.');
+    }
+    subInvocations = [
+      new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          transferHostFn.invokeContract
+        ),
+        subInvocations: [],
+      }),
+    ];
+  }
+
   return buildUnsignedContractInvokeAuthEntry({
     smartAccountAddress: input.smartAccountAddress,
     invokeContractArgs: hostFn.invokeContract,
     nonce: input.nonce,
     signatureExpirationLedger: input.signatureExpirationLedger,
+    subInvocations,
   });
 }
