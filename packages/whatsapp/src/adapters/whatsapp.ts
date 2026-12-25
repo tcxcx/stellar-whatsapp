@@ -88,7 +88,8 @@ interface WhatsAppWebhookBody {
             list_reply?: { id?: string; title?: string; description?: string };
             nfm_reply?: { response_json?: string; body?: string; name?: string };
           };
-          audio?: { id?: string; mime_type?: string };
+          audio?: { id?: string; mime_type?: string; voice?: boolean };
+          voice?: { id?: string; mime_type?: string };
           image?: { id?: string; caption?: string; mime_type?: string };
           document?: { id?: string; caption?: string; filename?: string; mime_type?: string };
         }>;
@@ -209,7 +210,19 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
       text = msg.interactive.nfm_reply.response_json.slice(0, 16_384);
     }
     if (msg.audio) {
-      attachments.push({ kind: 'audio', mimeType: msg.audio.mime_type });
+      attachments.push({
+        kind: 'audio',
+        ...(msg.audio.id ? { mediaId: msg.audio.id } : {}),
+        ...(msg.audio.mime_type ? { mimeType: msg.audio.mime_type } : {}),
+        ...(msg.audio.voice !== undefined ? { isVoiceNote: msg.audio.voice } : {}),
+      });
+    } else if (msg.voice) {
+      attachments.push({
+        kind: 'audio',
+        ...(msg.voice.id ? { mediaId: msg.voice.id } : {}),
+        ...(msg.voice.mime_type ? { mimeType: msg.voice.mime_type } : {}),
+        isVoiceNote: true,
+      });
     }
     if (msg.image) {
       attachments.push({ kind: 'image', mimeType: msg.image.mime_type });
@@ -596,4 +609,160 @@ export async function sendWhatsAppTextReceipt(
     apiVersion: input.apiVersion,
     fetchImpl: input.fetchImpl,
   });
+}
+
+export type WhatsAppVoiceUploadMimeType = 'audio/ogg; codecs=opus' | 'audio/ogg' | 'audio/mpeg';
+
+export interface UploadWhatsAppMediaBufferInput {
+  readonly bytes: Uint8Array;
+  readonly mimeType: WhatsAppVoiceUploadMimeType;
+  readonly filename?: string;
+}
+
+export type UploadWhatsAppMediaBufferResult =
+  | {
+      readonly ok: true;
+      readonly status: number;
+      readonly mediaId: string;
+    }
+  | {
+      readonly ok: false;
+      readonly status: number;
+      readonly error: string;
+    };
+
+export async function uploadWhatsAppMediaBuffer(
+  input: UploadWhatsAppMediaBufferInput,
+  options: SendWhatsAppCloudReplyOptions
+): Promise<UploadWhatsAppMediaBufferResult> {
+  const accessToken = (options.accessToken ?? options.whatsappAccessToken)?.trim();
+  const phoneNumberId = (options.phoneNumberId ?? options.whatsappPhoneNumberId)?.trim();
+  if (!accessToken || !phoneNumberId) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID are required for media upload.',
+    };
+  }
+
+  if (input.bytes.byteLength === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Media buffer must not be empty.',
+    };
+  }
+
+  const copy = new Uint8Array(input.bytes.byteLength);
+  copy.set(input.bytes);
+  const filename = input.filename?.trim() || 'pasillo-reply.ogg';
+  const form = new FormData();
+  form.append('messaging_product', 'whatsapp');
+  form.append('type', input.mimeType);
+  form.append('file', new Blob([copy], { type: input.mimeType }), filename);
+
+  const apiVersion = options.apiVersion?.trim() || DEFAULT_WHATSAPP_GRAPH_API_VERSION;
+  const fetchImpl: typeof fetch =
+    options.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
+  const endpoint = `https://graph.facebook.com/${encodeURIComponent(apiVersion)}/${encodeURIComponent(phoneNumberId)}/media`;
+
+  const response = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${accessToken}`,
+    },
+    body: form,
+  });
+
+  const rawText = await response.text();
+  let parsed: unknown = null;
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = rawText;
+    }
+  }
+
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: response.status,
+      error: typeof parsed === 'string' ? parsed : JSON.stringify(parsed),
+    };
+  }
+
+  const mediaId =
+    typeof parsed === 'object' &&
+    parsed !== null &&
+    'id' in parsed &&
+    typeof parsed.id === 'string' &&
+    parsed.id.trim().length > 0
+      ? parsed.id.trim()
+      : null;
+
+  if (!mediaId) {
+    return {
+      ok: false,
+      status: response.status,
+      error: 'WhatsApp media upload did not return a media id.',
+    };
+  }
+
+  return {
+    ok: true,
+    status: response.status,
+    mediaId,
+  };
+}
+
+export interface SendWhatsAppVoiceNoteInput {
+  readonly to: string;
+  readonly bytes: Uint8Array;
+  readonly mimeType?: WhatsAppVoiceUploadMimeType;
+  readonly filename?: string;
+}
+
+export async function sendWhatsAppVoiceNote(
+  input: SendWhatsAppVoiceNoteInput,
+  options: SendWhatsAppCloudReplyOptions
+): Promise<SendWhatsAppCloudReplyResult> {
+  const to = input.to.trim();
+  if (!to) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Recipient "to" is required for WhatsApp voice note delivery.',
+    };
+  }
+
+  const upload = await uploadWhatsAppMediaBuffer(
+    {
+      bytes: input.bytes,
+      mimeType: input.mimeType ?? 'audio/ogg; codecs=opus',
+      filename: input.filename,
+    },
+    options
+  );
+  if (!upload.ok) {
+    return {
+      ok: false,
+      status: upload.status,
+      error: upload.error,
+    };
+  }
+
+  return postWhatsAppGraphJson(
+    {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to,
+      type: 'audio',
+      audio: {
+        id: upload.mediaId,
+        voice: true,
+      },
+    },
+    options
+  );
 }

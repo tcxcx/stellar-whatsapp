@@ -10,9 +10,17 @@ import {
   type SendWhatsAppCloudReplyOptions,
   sendWhatsAppReaction,
   sendWhatsAppTypingAndReadReceipt,
+  sendWhatsAppVoiceNote,
   whatsappAdapter,
   type WhatsAppInteractiveReplyPayload,
 } from './adapters/whatsapp';
+import {
+  AUDIO_PLACEHOLDER_TEXT_RE,
+  downloadWhatsAppMedia,
+  shouldReplyWithWhatsAppVoice,
+  synthesizeWhatsAppVoiceNote,
+  transcribeWhatsAppAudio,
+} from './audio';
 import { buildPasilloActionListMenu, PASILLO_ACTION_IDS, type PasilloLocale } from './catalog';
 import {
   ChannelOnboardingCore,
@@ -23,6 +31,7 @@ import { classifyInboundReaction, OUTCOME_EMOJI_MAP } from './reactions';
 import { createMemoryWebhookReplayStore, type WebhookReplayStore } from './replay';
 import type {
   ChannelAdapterConfig,
+  ChannelAttachment,
   ChannelCard,
   ChannelReactionOutcome,
   ChannelType,
@@ -30,6 +39,9 @@ import type {
   InboundChannelMessage,
   OutboundChannelReply,
   OutboundDeliveryResult,
+  OutboundVoiceNote,
+  WhatsAppAudioConfig,
+  WhatsAppVoiceLocale,
 } from './types';
 
 export interface ChannelAgentTurnResult {
@@ -41,7 +53,47 @@ export interface ChannelAgentTurnResult {
   readonly reactionOutcome?: TurnReactionOutcome | ChannelReactionOutcome;
   readonly injectionFlagged?: boolean;
   readonly traceId?: string;
+  readonly voiceReplyText?: string;
+  readonly personalProfile?: {
+    readonly language?: WhatsAppVoiceLocale;
+    readonly locale?: string;
+    readonly responseMode?: 'mirror' | 'text' | 'audio' | 'both';
+    readonly responseStyle?: 'concise' | 'detailed' | 'casual' | 'formal';
+    readonly displayCurrency?: string;
+  };
 }
+
+export type AgentTurnResult = ChannelAgentTurnResult;
+
+export interface InboundAudioTranscriptionInput {
+  readonly message: InboundChannelMessage;
+  readonly attachment: ChannelAttachment;
+  readonly adapterConfig: ChannelAdapterConfig;
+  readonly audioConfig?: WhatsAppAudioConfig;
+}
+
+export type InboundAudioTranscriptionOutcome =
+  | {
+      readonly ok: true;
+      readonly transcript: string;
+      readonly provider?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | 'missing_credentials'
+        | 'too_large'
+        | 'ssrf_blocked'
+        | 'download_failed'
+        | 'empty_audio'
+        | 'unconfigured'
+        | 'transcription_failed';
+      readonly error: string;
+    };
+
+export type InboundAudioTranscriber = (
+  input: InboundAudioTranscriptionInput
+) => Promise<InboundAudioTranscriptionOutcome>;
 
 export type AgentTurnRunner = (input: RunAgentTurnInput) => Promise<ChannelAgentTurnResult>;
 
@@ -76,6 +128,7 @@ export interface ChannelBotDeps {
   readonly store: HarnessStore;
   readonly appBaseUrl?: string;
   readonly adapterConfig?: ChannelAdapterConfig;
+  readonly audioConfig?: WhatsAppAudioConfig;
   readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
@@ -83,6 +136,9 @@ export interface ChannelBotDeps {
   readonly replayTtlSeconds?: number;
   readonly dispatchOutboundReply?: boolean;
   readonly sendReplyImpl?: typeof sendWhatsAppCloudReply;
+  readonly transcribeInboundAudioImpl?: InboundAudioTranscriber;
+  readonly synthesizeVoiceNoteImpl?: typeof synthesizeWhatsAppVoiceNote;
+  readonly sendVoiceNoteImpl?: typeof sendWhatsAppVoiceNote;
   readonly pasilloHooks?: PasilloChannelHooks;
 }
 
@@ -139,11 +195,62 @@ export interface ChannelBot {
 
 const MENU_COMMAND_RE = /^[¿¡\s]*(?:men[uú]|ayuda|help|acciones|opciones|start|inicio)[!?\s]*$/iu;
 const ENGLISH_MENU_RE = /\b(?:help|start|menu)\b/i;
+const PORTUGUESE_VOICE_RE =
+  /[ãõç]|\b(?:voc[eê]|obrigad[oa]|em\s+[aá]udio|um\s+[aá]udio|resumo|meu|minha|reais|preciso|fazer|n[aã]o)\b/iu;
+const SPANISH_VOICE_RE =
+  /[¿¡ñáéíóú]|\b(?:hola|ayuda|men[uú]|saldo|enviar|env[ií]a|cambia|cambiar|d[oó]lares|euros|dime|quiero|necesito|pesos|cuenta|en\s+audio|nota\s+de\s+voz|resumen|gracias|cu[aá]nto|mis|mi)\b/iu;
+const ENGLISH_VOICE_RE =
+  /\b(?:the|what|how|my|balance|send|convert|exchange|swap|dollars|euros|voice|audio|reply|please|help|start|menu|check|transfer|wallet|deposit|money|summary|briefing)\b/i;
 
 function detectSimpleLocale(text: string): PasilloLocale {
   return ENGLISH_MENU_RE.test(text) && !/[¿¡áéíóúñ]|ayuda|menú|saldo|enviar/iu.test(text)
     ? 'en'
     : 'es';
+}
+
+function detectVoiceLocale(text: string): WhatsAppVoiceLocale {
+  if (
+    PORTUGUESE_VOICE_RE.test(text) &&
+    !/[¿¡ñ]|\b(?:dime|cambia|d[oó]lares|en\s+audio|nota\s+de\s+voz)\b/iu.test(text)
+  ) {
+    return 'pt';
+  }
+  if (SPANISH_VOICE_RE.test(text)) {
+    return 'es';
+  }
+  if (ENGLISH_VOICE_RE.test(text)) {
+    return 'en';
+  }
+  return 'es';
+}
+
+async function defaultTranscribeInboundAudio(
+  input: InboundAudioTranscriptionInput
+): Promise<InboundAudioTranscriptionOutcome> {
+  const accessToken = input.adapterConfig.whatsappAccessToken?.trim();
+  const mediaId = input.attachment.mediaId?.trim();
+  if (!accessToken || !mediaId) {
+    return {
+      ok: false,
+      reason: 'missing_credentials',
+      error: 'Missing WhatsApp access token or audio mediaId.',
+    };
+  }
+
+  const downloaded = await downloadWhatsAppMedia({
+    mediaId,
+    accessToken,
+    fetchImpl: input.audioConfig?.fetchImpl,
+  });
+  if (!downloaded.ok) {
+    return downloaded;
+  }
+
+  return transcribeWhatsAppAudio({
+    bytes: downloaded.bytes,
+    mimeType: downloaded.mimeType || input.attachment.mimeType,
+    config: input.audioConfig,
+  });
 }
 
 function mapActionIdToTurnMessage(actionId: string | undefined, fallbackText: string): string {
@@ -173,6 +280,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
   const replayStore = deps.replayStore ?? createMemoryWebhookReplayStore();
   const replayTtlSeconds = deps.replayTtlSeconds ?? 86_400;
   const sendReply = deps.sendReplyImpl ?? sendWhatsAppCloudReply;
+  const transcribeInboundAudio = deps.transcribeInboundAudioImpl ?? defaultTranscribeInboundAudio;
+  const synthesizeVoiceNote = deps.synthesizeVoiceNoteImpl ?? synthesizeWhatsAppVoiceNote;
+  const sendVoiceNote = deps.sendVoiceNoteImpl ?? sendWhatsAppVoiceNote;
   const pasilloHooks = deps.pasilloHooks;
 
   async function handleMessage(message: InboundChannelMessage): Promise<{
@@ -234,8 +344,51 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       };
     }
 
-    if (MENU_COMMAND_RE.test(message.text) && !message.interactiveActionId) {
-      const locale = detectSimpleLocale(message.text);
+    const audioAttachment = message.attachments.find((att) => att.kind === 'audio');
+    const hasInboundAudio = Boolean(audioAttachment);
+    let inboundText = message.text;
+    const trimmedInboundText = inboundText.trim();
+
+    if (
+      audioAttachment &&
+      (!trimmedInboundText || AUDIO_PLACEHOLDER_TEXT_RE.test(trimmedInboundText))
+    ) {
+      const transcribed = await transcribeInboundAudio({
+        message,
+        attachment: audioAttachment,
+        adapterConfig,
+        audioConfig: deps.audioConfig,
+      });
+
+      if (!transcribed.ok || !transcribed.transcript.trim()) {
+        const locale = detectSimpleLocale(inboundText);
+        const errorText =
+          !transcribed.ok && transcribed.reason === 'too_large'
+            ? locale === 'en'
+              ? 'Your voice note exceeds the 4 MB limit. Send a shorter audio or type what you need.'
+              : 'Tu nota de voz supera el límite de 4 MB. Envía un audio más corto o escríbeme lo que necesitas.'
+            : locale === 'en'
+              ? 'I could not clearly hear your voice note. Please send it again or type what you need.'
+              : 'No pude escuchar bien tu nota de voz. Envíala de nuevo o escríbeme lo que necesitas.';
+        const errorReply: OutboundChannelReply = {
+          channel: message.channel,
+          threadId: message.threadId,
+          text: errorText,
+          receiveReactionEmoji: reactionPlan.receiveEmoji,
+          outcomeReaction: 'error',
+          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.error,
+        };
+        return {
+          reply: errorReply,
+          rendered: adapter.renderReply(errorReply),
+        };
+      }
+
+      inboundText = transcribed.transcript.trim();
+    }
+
+    if (MENU_COMMAND_RE.test(inboundText) && !message.interactiveActionId) {
+      const locale = detectSimpleLocale(inboundText);
       const listMenu = buildPasilloActionListMenu(locale);
       const reply: OutboundChannelReply = {
         channel: message.channel,
@@ -280,10 +433,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       return { reply, rendered: adapter.renderReply(reply) };
     }
 
-    const effectiveMessageText = mapActionIdToTurnMessage(
-      message.interactiveActionId,
-      message.text
-    );
+    const effectiveMessageText = mapActionIdToTurnMessage(message.interactiveActionId, inboundText);
 
     const turn = await runTurn({
       message: effectiveMessageText,
@@ -353,6 +503,22 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         'Recibí tu mensaje. Pregúntame por tu saldo, tus direcciones de depósito, un envío o un cambio de divisa.';
     }
 
+    const trimmedVoiceHint = turn.voiceReplyText?.trim();
+    const voiceNote: OutboundVoiceNote | undefined = shouldReplyWithWhatsAppVoice({
+      hasInboundAudio,
+      userText: effectiveMessageText,
+      hasVoiceHint: Boolean(trimmedVoiceHint),
+      preferredResponseMode: turn.personalProfile?.responseMode,
+    })
+      ? {
+          text: trimmedVoiceHint || replyText,
+          locale: turn.personalProfile?.language ?? detectVoiceLocale(effectiveMessageText),
+          ...(deps.audioConfig?.elevenLabsVoiceId
+            ? { voiceId: deps.audioConfig.elevenLabsVoiceId }
+            : {}),
+        }
+      : undefined;
+
     const reply: OutboundChannelReply = {
       channel: message.channel,
       threadId: message.threadId,
@@ -363,6 +529,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       ...(turn.followUpTexts && turn.followUpTexts.length > 0
         ? { followUpTexts: turn.followUpTexts }
         : {}),
+      ...(voiceNote ? { voiceNote } : {}),
       receiveReactionEmoji: reactionPlan.receiveEmoji,
       outcomeReaction: outcome,
       outcomeReactionEmoji: OUTCOME_EMOJI_MAP[outcome],
@@ -510,7 +677,38 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     }
 
     const { reply, rendered } = await handleMessage(parsed.message);
-    const delivery = await dispatchReplyIfConfigured(rendered, reply.followUpTexts);
+    const baseDelivery = await dispatchReplyIfConfigured(rendered, reply.followUpTexts);
+    let voiceDelivered = false;
+    const voiceDispatchOptions = resolveDispatchOptions();
+    if (voiceDispatchOptions && reply.voiceNote && baseDelivery?.delivered) {
+      try {
+        const synthesized = await synthesizeVoiceNote({
+          text: reply.voiceNote.text,
+          locale: reply.voiceNote.locale,
+          voiceId: reply.voiceNote.voiceId,
+          config: deps.audioConfig,
+        });
+        if (synthesized) {
+          const voiceResult = await sendVoiceNote(
+            {
+              to: reply.threadId,
+              bytes: synthesized.bytes,
+              mimeType: synthesized.mimeType,
+            },
+            {
+              ...voiceDispatchOptions,
+              ...(deps.audioConfig?.fetchImpl ? { fetchImpl: deps.audioConfig.fetchImpl } : {}),
+            }
+          );
+          voiceDelivered = voiceResult.ok;
+        }
+      } catch {
+        voiceDelivered = false;
+      }
+    }
+    const delivery: OutboundDeliveryResult | undefined =
+      baseDelivery && reply.voiceNote ? { ...baseDelivery, voiceDelivered } : baseDelivery;
+
     if (liveFeedbackOptions && parsed.message.externalMessageId && reply.outcomeReactionEmoji) {
       await sendWhatsAppReaction(
         {
@@ -535,6 +733,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         followUps: reply.followUpTexts?.length ?? 0,
         hasCard: Boolean(reply.card || (reply.cards && reply.cards.length > 0)),
         delivered: delivery?.delivered ?? null,
+        voiceDelivered,
         errorCode: delivery?.classification?.code ?? null,
       })
     );

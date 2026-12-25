@@ -17,6 +17,34 @@ export interface ChannelAttachment {
   readonly url?: string;
   readonly mimeType?: string;
   readonly filename?: string;
+  readonly mediaId?: string;
+  readonly isVoiceNote?: boolean;
+}
+
+export type WhatsAppVoiceLocale = 'es' | 'en' | 'ko' | 'pt';
+
+export interface OutboundVoiceNote {
+  readonly text: string;
+  readonly locale?: WhatsAppVoiceLocale;
+  readonly voiceId?: string;
+}
+
+export interface WorkersAiRunner {
+  run(
+    model: string,
+    inputs: Record<string, unknown>,
+    options?: { readonly returnRawResponse?: boolean }
+  ): Promise<unknown>;
+}
+
+export interface WhatsAppAudioConfig {
+  readonly googleApiKey?: string;
+  readonly googleSttModel?: string;
+  readonly openaiApiKey?: string;
+  readonly elevenLabsApiKey?: string;
+  readonly elevenLabsVoiceId?: string;
+  readonly workersAi?: WorkersAiRunner;
+  readonly fetchImpl?: typeof fetch;
 }
 
 export interface InboundChannelMessage {
@@ -74,6 +102,7 @@ export interface OutboundChannelReply {
   readonly outcomeReactionEmoji?: string;
   readonly traceId?: string;
   readonly approvalUrls?: readonly string[];
+  readonly voiceNote?: OutboundVoiceNote;
 }
 
 export type ChannelWebhookVerificationResult =
@@ -99,6 +128,7 @@ export interface OutboundDeliveryResult {
   readonly messageId?: string;
   readonly error?: string;
   readonly classification?: WhatsAppDeliveryErrorClassification;
+  readonly voiceDelivered?: boolean;
 }
 
 export interface ChannelUiAdapter<TPayload = unknown> {

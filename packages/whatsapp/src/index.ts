@@ -1,4 +1,5 @@
 export * from './types';
+export * from './audio';
 export * from './reactions';
 export * from './formatting';
 export * from './delivery-errors';
