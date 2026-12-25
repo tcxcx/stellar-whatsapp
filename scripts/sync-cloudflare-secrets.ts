@@ -37,12 +37,7 @@ export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
       'DIDIT_API_KEY',
       'DIDIT_WORKFLOW_ID',
     ],
-    optional: [
-      'STELLAR_SPONSOR_SECRET',
-      'WHATSAPP_ACCESS_TOKEN',
-      'WHATSAPP_PHONE_NUMBER_ID',
-      'STELLAR_RAVEN_OAUTH_TOKEN',
-    ],
+    optional: ['STELLAR_SPONSOR_SECRET', 'WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID'],
   },
   {
     workerName: 'stellar-whatsapp-api',
@@ -69,19 +64,13 @@ export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
       'DIDIT_AUTH_PUBLISHABLE_KEY',
       'DIDIT_AUTH_SECRET_KEY',
       'POSTHOG_PROJECT_TOKEN',
-      'STELLAR_RAVEN_OAUTH_TOKEN',
     ],
   },
   {
     workerName: 'stellar-whatsapp-mcp',
     configPath: 'apps/mcp/wrangler.jsonc',
     required: ['HARNESS_HMAC_SECRET'],
-    optional: [
-      'MEMORY_API_KEY',
-      'MEMORY_HMAC_SECRET',
-      'POSTHOG_PROJECT_TOKEN',
-      'STELLAR_RAVEN_OAUTH_TOKEN',
-    ],
+    optional: ['MEMORY_API_KEY', 'MEMORY_HMAC_SECRET', 'POSTHOG_PROJECT_TOKEN'],
   },
 ];
 
