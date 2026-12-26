@@ -625,7 +625,7 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     const store = createMemoryHarnessStore();
     await store.seedDemoWorkspace();
     const stellarAdapter = createStellarWalletAdapter({
-      mode: 'deterministic',
+      defaultSignatureExpirationLedger: 6_500_000,
       now: CARD_MINT_NOW,
     });
 
@@ -671,7 +671,6 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     const hooks = createPasilloChannelHooks({
       store,
       stellarAdapter,
-      liveRpc: false,
       approvalPublicUrl: 'https://pay.pasillo.example',
       now: CARD_MINT_NOW,
       approvalService: {

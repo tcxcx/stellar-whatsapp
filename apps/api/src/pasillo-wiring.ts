@@ -60,7 +60,6 @@ export interface CreatePasilloWiringInput {
   readonly approvalService: PasilloServiceFetcher;
   readonly approvalPublicUrl?: string;
   readonly stellarAdapter: StellarWalletAdapter;
-  readonly liveRpc: boolean;
   readonly arcRpcUrl?: string;
   readonly goldskyEdgeApiKey?: string;
   readonly defaultTreasuryAddress?: string;
@@ -71,8 +70,6 @@ export interface CreatePasilloWiringInput {
 export const DEFAULT_STELLAR_TREASURY_ADDRESS =
   'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN';
 
-const DEFAULT_DETERMINISTIC_USD_CENTS = 50_000;
-const DEFAULT_DETERMINISTIC_USD_MINOR = '5000000000';
 const STELLAR_STRKEY_RE = /^[GC][A-Z2-7]{55}$/;
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
 
@@ -1342,14 +1339,14 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
 export function createPasilloWalletPortfolioProvider(
   input: Pick<
     CreatePasilloWiringInput,
-    'store' | 'stellarAdapter' | 'liveRpc' | 'arcRpcUrl' | 'goldskyEdgeApiKey' | 'fetchImpl' | 'now'
+    'store' | 'stellarAdapter' | 'arcRpcUrl' | 'goldskyEdgeApiKey' | 'fetchImpl' | 'now'
   >
 ): (query: {
   readonly workspaceId: string;
   readonly actorId: string;
   readonly customerId?: string;
 }) => Promise<WalletPortfolioSummary | null> {
-  const { store, stellarAdapter, liveRpc, arcRpcUrl, goldskyEdgeApiKey, fetchImpl, now } = input;
+  const { store, stellarAdapter, arcRpcUrl, goldskyEdgeApiKey, fetchImpl, now } = input;
 
   return async ({ actorId, customerId }) => {
     const primaryKey = customerId ?? actorId;
@@ -1364,8 +1361,8 @@ export function createPasilloWalletPortfolioProvider(
     if (!wallet) return null;
 
     const stellarNetwork = resolveStellarNetwork(wallet.stellarNetwork);
-    let usdRawAmount = liveRpc ? '0' : DEFAULT_DETERMINISTIC_USD_MINOR;
-    let usdDisplayCents = liveRpc ? 0 : DEFAULT_DETERMINISTIC_USD_CENTS;
+    let usdRawAmount = '0';
+    let usdDisplayCents = 0;
 
     if (STELLAR_STRKEY_RE.test(wallet.stellarAddress)) {
       try {
@@ -1377,12 +1374,7 @@ export function createPasilloWalletPortfolioProvider(
           usdRawAmount = usdc.rawAmount;
           usdDisplayCents = Math.max(0, usdc.displayAmountCents);
         }
-      } catch {
-        if (!liveRpc) {
-          usdRawAmount = DEFAULT_DETERMINISTIC_USD_MINOR;
-          usdDisplayCents = DEFAULT_DETERMINISTIC_USD_CENTS;
-        }
-      }
+      } catch {}
     }
 
     const holdingsByKey = new Map<string, ForeignCurrencyHolding>();
@@ -1404,7 +1396,7 @@ export function createPasilloWalletPortfolioProvider(
       }
     }
 
-    if (liveRpc && (arcRpcUrl || goldskyEdgeApiKey) && EVM_ADDRESS_RE.test(wallet.arcAddress)) {
+    if ((arcRpcUrl || goldskyEdgeApiKey) && EVM_ADDRESS_RE.test(wallet.arcAddress)) {
       const arcNetwork = resolveArcNetwork(wallet.arcNetwork);
       const arcChainId: ArcChainId = arcNetwork === 'arc-mainnet' ? 5042 : 5042002;
       const registry = getCanonicalArcRegistry(arcChainId, now);

@@ -16,10 +16,72 @@ import {
   createStellarWalletAdapter,
   listStellarYieldVaults,
   STELLAR_PINNED_CONTRACTS,
+  type StellarRelayerProxy,
 } from '@stellar-whatsapp/wallet-stellar';
 import { createFxApp } from '../../fx/src/app';
 import { createRampApp } from '../../ramp/src/app';
-import { assertFiatCustomerCopy, createWalletApprovalApp } from './app';
+import {
+  assertFiatCustomerCopy,
+  createWalletApprovalApp as createRawWalletApprovalApp,
+  type CreateWalletApprovalAppOptions,
+} from './app';
+
+const TEST_CHAIN_RPC_FETCH: typeof fetch = (async (
+  _input: RequestInfo | URL,
+  init?: RequestInit
+) => {
+  const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+  if (body.method === 'eth_getCode') {
+    return Response.json({ jsonrpc: '2.0', id: 1, result: '0x' });
+  }
+  if (body.method === 'eth_chainId') {
+    return Response.json({ jsonrpc: '2.0', id: 1, result: '0x4cef52' });
+  }
+  if (body.method === 'getLatestLedger') {
+    return Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 6_500_000 } });
+  }
+  if (body.method === 'simulateTransaction') {
+    return Response.json({
+      jsonrpc: '2.0',
+      id: 1,
+      result: { latestLedger: 6_500_000, minResourceFee: '145000', results: [] },
+    });
+  }
+  return Response.json({ jsonrpc: '2.0', id: 1, result: { entries: [] } });
+}) as unknown as typeof fetch;
+
+function createTestStellarRelayer(): StellarRelayerProxy {
+  let seq = 0;
+  return {
+    async submitSorobanAuth(input) {
+      seq += 1;
+      const hash = `${input.intentHash.slice(0, 48)}${String(seq).padStart(16, '0')}`;
+      return { txHash: hash, ledger: 6_500_000 + seq };
+    },
+    async submitHostFunction() {
+      seq += 1;
+      return { txHash: `${String(seq).padStart(64, 'a')}`, ledger: 6_500_000 + seq };
+    },
+  };
+}
+
+function createTestStellarAdapter() {
+  return createStellarWalletAdapter({
+    defaultSignatureExpirationLedger: 6_500_000,
+    fetchImpl: TEST_CHAIN_RPC_FETCH,
+    relayerProxy: createTestStellarRelayer(),
+  });
+}
+
+function createWalletApprovalApp(options: CreateWalletApprovalAppOptions = {}) {
+  return createRawWalletApprovalApp({
+    fetchImpl: TEST_CHAIN_RPC_FETCH,
+    ...(options.stellarAdapter || options.fetchImpl
+      ? {}
+      : { stellarAdapter: createTestStellarAdapter() }),
+    ...options,
+  });
+}
 
 function stripTagsAndAssets(html: string): string {
   return html
@@ -145,7 +207,7 @@ async function signPasskeyAssertion(input: {
 
 describe('stellar-whatsapp-approval isolated passkey Worker', () => {
   test('enforces frame-ancestors none, requires WebAuthn P-256 passkey bound to intentHash, and blocks link replay', async () => {
-    const stellarAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const stellarAdapter = createTestStellarAdapter();
     const app = createWalletApprovalApp({
       stellarAdapter,
       origin: 'https://approve.pasillo.app',
@@ -380,7 +442,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
   });
 
   test('verifies browser ASN.1 DER P-256 signatures, exposes sorobanAuthDigestChallenge and unregistered state, and consumes rejected intents', async () => {
-    const stellarAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const stellarAdapter = createTestStellarAdapter();
     const app = createWalletApprovalApp({
       stellarAdapter,
       origin: 'https://approve.pasillo.app',
@@ -779,7 +841,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
 
   test('survives Worker restart across two createWalletApprovalApp instances sharing HarnessStore', async () => {
     const store = createMemoryHarnessStore();
-    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const prepAdapter = createTestStellarAdapter();
     const appBeforeRestart = createWalletApprovalApp({
       store,
       origin: 'https://approve.pasillo.app',
@@ -1054,7 +1116,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       sourceChannel: 'whatsapp',
     });
 
-    const prepStellar = createStellarWalletAdapter({ mode: 'deterministic' });
+    const prepStellar = createTestStellarAdapter();
     const intent: CanonicalTransferIntent = {
       intentId: 'wint_cctp_eur_200',
       customerId: 'cust_cctp_eur',
@@ -1292,7 +1354,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       countryCode: 'EC',
     });
 
-    const baseAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const baseAdapter = createTestStellarAdapter();
     let submitCalls = 0;
     const spyAdapter = {
       ...baseAdapter,
@@ -1488,7 +1550,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
 
   test('attaches complianceScreening and persists score when Didit transaction monitoring approves authorization', async () => {
     const store = createMemoryHarnessStore();
-    const stellarAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const stellarAdapter = createTestStellarAdapter();
     const baseDidit = createDiditKycClient({});
     const approvingDidit: DiditKycClient = {
       ...baseDidit,
@@ -1656,11 +1718,14 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
 
   test('activates hosted OpenZeppelin Testnet Channels relayer when CHANNELS_API_KEY is configured in env', async () => {
     const store = createMemoryHarnessStore();
-    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const prepAdapter = createTestStellarAdapter();
     const channelsCalls: Array<{ url: string; auth: string | null }> = [];
     const fetchMock = (async (input: string | URL | Request, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('soroban') || url.includes('rpc.testnet.arc')) {
+        return TEST_CHAIN_RPC_FETCH(input, init);
+      }
       channelsCalls.push({
         url,
         auth: new Headers(init?.headers).get('authorization'),
@@ -1843,7 +1908,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     const store = createMemoryHarnessStore();
     await store.seedDemoWorkspace();
     let deployAttempts = 0;
-    const baseAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const baseAdapter = createTestStellarAdapter();
     const flakyAdapter: typeof baseAdapter = {
       ...baseAdapter,
       async deployAccount(input) {
@@ -1978,7 +2043,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       wallet: { stellarAddress: string; arcAddress: string };
     };
 
-    const prepStellar = createStellarWalletAdapter({ mode: 'deterministic' });
+    const prepStellar = createTestStellarAdapter();
     const intent: CanonicalTransferIntent = {
       intentId: 'wint_cctp_didit_5',
       customerId: 'cust_cctp_didit',
@@ -2187,7 +2252,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
   test('localizes onboarding, approval, error, legal pages, and receipts across 32 locales with Arabic RTL and BiDi isolation', async () => {
     const store = createMemoryHarnessStore();
     const sentReceipts: Array<{ to: string; body: string }> = [];
-    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const prepAdapter = createTestStellarAdapter();
     const app = createWalletApprovalApp({
       store,
       origin: 'https://approve.pasillo.app',
@@ -2451,7 +2516,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
 
   test('renders pre-sign Stellar Raven and personal security risk warnings above the Face ID button with raw addresses masked', async () => {
     const store = createMemoryHarnessStore();
-    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const prepAdapter = createTestStellarAdapter();
     const ravenFetchMock = (async (_input: string | URL | Request, init?: RequestInit) => {
       const parsedBody = JSON.parse(String(init?.body ?? '{}')) as {
         id?: number;
@@ -2620,7 +2685,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
   test('executes Face ID ceremonies and persists policy_update, guardian_update, yield_deposit, and yield_withdraw', async () => {
     const store = createMemoryHarnessStore();
     const sentReceipts: Array<{ to: string; body: string }> = [];
-    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const prepAdapter = createTestStellarAdapter();
     const app = createWalletApprovalApp({
       store,
       origin: 'https://approve.pasillo.app',
@@ -3516,7 +3581,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
 
   test('persists durable remittance_settlements with PAS-... referenceCode, qualifies referrals, and serves live PNG/SVG receipts', async () => {
     const store = createMemoryHarnessStore();
-    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const prepAdapter = createTestStellarAdapter();
     const app = createWalletApprovalApp({
       store,
       origin: 'https://approve.pasillo.app',
@@ -3706,7 +3771,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
 
   test('renders Felix-grade staged choreography, monospace PAS-... reference, receipt download, and WhatsApp referral CTA on /approve and polishes /pay without crypto jargon', async () => {
     const store = createMemoryHarnessStore();
-    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const prepAdapter = createTestStellarAdapter();
     const app = createWalletApprovalApp({
       store,
       origin: 'https://approve.pasillo.app',

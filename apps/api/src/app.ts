@@ -1081,13 +1081,11 @@ export function createApiApp(deps?: CreateApiAppDeps) {
 
   function resolveStellarAdapter(env: ApiWorkerEnv | undefined): StellarWalletAdapter {
     if (deps?.stellarAdapter) return deps.stellarAdapter;
-    const liveRpc = readEnvValue(env, 'STELLAR_LIVE_RPC') === 'true';
     const testnetRpcUrl = readEnvValue(env, 'STELLAR_SOROBAN_RPC_URL') ?? '';
-    const cacheKey = `${liveRpc ? 'rpc' : 'deterministic'}:${testnetRpcUrl}`;
+    const cacheKey = testnetRpcUrl;
     const cached = stellarAdapterCache.get(cacheKey);
     if (cached) return cached;
     const adapter = createStellarWalletAdapter({
-      mode: liveRpc ? 'rpc' : 'deterministic',
       ...(testnetRpcUrl ? { testnetRpcUrl } : {}),
       ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       now: nowFn,
@@ -1119,14 +1117,12 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   }
 
   function resolveWalletPortfolioProvider(store: HarnessStore, env: ApiWorkerEnv | undefined) {
-    const liveRpc = readEnvValue(env, 'STELLAR_LIVE_RPC') === 'true';
     const stellarAdapter = resolveStellarAdapter(env);
     const arcRpcUrl = readEnvValue(env, 'ARC_RPC_URL');
     const goldskyEdgeApiKey = readEnvValue(env, 'GOLDSKY_EDGE_API_KEY');
     return createPasilloWalletPortfolioProvider({
       store,
       stellarAdapter,
-      liveRpc,
       arcRpcUrl,
       goldskyEdgeApiKey,
       fetchImpl: deps?.fetchImpl,
@@ -1137,7 +1133,6 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   function resolvePasilloRuntime(store: HarnessStore, env: ApiWorkerEnv | undefined) {
     const approvalService = resolveApprovalService(env);
     if (!approvalService) return null;
-    const liveRpc = readEnvValue(env, 'STELLAR_LIVE_RPC') === 'true';
     const stellarAdapter = resolveStellarAdapter(env);
     const arcRpcUrl = readEnvValue(env, 'ARC_RPC_URL');
     const goldskyEdgeApiKey = readEnvValue(env, 'GOLDSKY_EDGE_API_KEY');
@@ -1148,7 +1143,6 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           approvalService,
           approvalPublicUrl: resolveApprovalPublicUrl(env),
           stellarAdapter,
-          liveRpc,
           arcRpcUrl,
           goldskyEdgeApiKey,
           defaultTreasuryAddress: readEnvValue(env, 'STELLAR_DEFAULT_TREASURY_ADDRESS'),

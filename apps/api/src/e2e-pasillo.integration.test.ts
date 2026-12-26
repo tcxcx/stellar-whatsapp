@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { nativeToScVal } from '@stellar/stellar-sdk';
 import { DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
 import {
@@ -7,6 +8,7 @@ import {
   verifyMcpBearerToken,
 } from '@stellar-whatsapp/harness';
 import { bytesToBase64Url, type ForeignCurrencyHolding } from '@stellar-whatsapp/wallet-core';
+import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import {
   assertFiatCustomerCopy,
   signWhatsAppPayload,
@@ -225,17 +227,64 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
           txHash: `0x${'ef'.repeat(32)}`,
         });
       }
+      if (req.url.includes('soroban') || req.url.includes('rpc.testnet.arc')) {
+        const rpcBody = (await req.json()) as { method?: string };
+        if (rpcBody.method === 'eth_getCode') {
+          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x' });
+        }
+        if (rpcBody.method === 'eth_chainId') {
+          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x4cef52' });
+        }
+        if (rpcBody.method === 'getLatestLedger') {
+          return Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 6_500_000 } });
+        }
+        if (rpcBody.method === 'simulateTransaction') {
+          const usdcXdr = nativeToScVal(5_000_000_000n, { type: 'i128' }).toXdr('base64');
+          return Response.json({
+            jsonrpc: '2.0',
+            id: 1,
+            result: {
+              latestLedger: 6_500_000,
+              minResourceFee: '145000',
+              results: [{ xdr: usdcXdr, auth: [] }],
+            },
+          });
+        }
+        return Response.json({ jsonrpc: '2.0', id: 1, result: { entries: [] } });
+      }
       throw new Error(`Unexpected external network request in offline E2E test: ${req.url}`);
     }) as unknown as typeof fetch;
+
+    let relayerSeq = 0;
+    const e2eStellarAdapter = createStellarWalletAdapter({
+      defaultSignatureExpirationLedger: 6_500_000,
+      fetchImpl: mockMetaFetch,
+      relayerProxy: {
+        async submitSorobanAuth(input) {
+          relayerSeq += 1;
+          return {
+            txHash: `${input.intentHash.slice(0, 48)}${String(relayerSeq).padStart(16, '0')}`,
+            ledger: 6_500_000 + relayerSeq,
+          };
+        },
+        async submitHostFunction() {
+          relayerSeq += 1;
+          return {
+            txHash: `${String(relayerSeq).padStart(64, 'b')}`,
+            ledger: 6_500_000 + relayerSeq,
+          };
+        },
+      },
+    });
 
     const gateway = createUnifiedPasilloGateway({
       store,
       publicUrl: PUBLIC_URL,
       rpId: RP_ID,
+      stellarAdapter: e2eStellarAdapter,
       env: {
         ENVIRONMENT: 'test',
         AI_PROVIDER: 'mock',
-        STELLAR_LIVE_RPC: 'false',
         ARC_DEX_API_URL: 'https://dex.arc.test',
         IRIS_API_BASE_URL: 'https://iris.test',
         STABLEFX_HMAC_SECRET: 'e2e-stablefx-hmac-secret-32-bytes!',

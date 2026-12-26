@@ -122,6 +122,36 @@ async function signWebAuthnChallenge(input: {
   };
 }
 
+const DEFAULT_TEST_SOROBAN_FETCH: typeof fetch = (async (
+  _input: RequestInfo | URL,
+  init?: RequestInit
+) => {
+  const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+  if (body.method === 'getLatestLedger') {
+    return new Response(
+      JSON.stringify({ jsonrpc: '2.0', id: 1, result: { sequence: 6_500_000 } }),
+      {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }
+    );
+  }
+  if (body.method === 'simulateTransaction') {
+    return new Response(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { latestLedger: 6_500_000, minResourceFee: '145000', results: [] },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }
+  return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { entries: [] } }), {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}) as typeof fetch;
+
 describe('@stellar-whatsapp/wallet-stellar', () => {
   test('pins audited OZ v0.8.0 WASM hash, rejects vulnerable hashes, prevents last-admin lockout, and blocks remove_policy', () => {
     expect(() =>
@@ -378,7 +408,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
   });
 
   test('prepareSessionRuleRemoval calls remove_context_rule, enforces admin survival, and relayer blocks remove_policy', async () => {
-    const adapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const adapter = createStellarWalletAdapter({ defaultSignatureExpirationLedger: 6_500_000 });
     const { spkiBase64Url } = await generatePasskeyFixture();
     const account = await adapter.createAccount({
       customerId: 'cust_ana',
@@ -704,7 +734,8 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     });
 
     const adapter = createStellarWalletAdapter({
-      mode: 'deterministic',
+      defaultSignatureExpirationLedger: 6_500_000,
+      fetchImpl: DEFAULT_TEST_SOROBAN_FETCH,
       relayerProxy,
     });
     const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
@@ -821,7 +852,6 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     expect(status.status).toBe('confirmed');
 
     const rpcBalanceAdapter = createStellarWalletAdapter({
-      mode: 'rpc',
       fetchImpl: (async (_url, init) => {
         const req = JSON.parse(String(init?.body)) as { method: string };
         expect(req.method).toBe('simulateTransaction');
@@ -1304,13 +1334,16 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
       createdAt: '2026-12-24T20:00:00.000Z',
     };
 
-    const deterministicAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
-    const account = await deterministicAdapter.createAccount({
+    const unconfiguredAdapter = createStellarWalletAdapter({
+      defaultSignatureExpirationLedger: 6_500_000,
+    });
+    const account = await unconfiguredAdapter.createAccount({
       customerId: 'cust_restart',
       network: 'stellar-testnet',
       passkey,
     });
-    expect(await deterministicAdapter.deployAccount({ account, passkey })).toEqual({
+    expect(account.deployed).toBe(false);
+    expect(await unconfiguredAdapter.deployAccount({ account, passkey })).toEqual({
       deployed: false,
     });
 
@@ -1354,7 +1387,6 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     });
 
     const restartedAdapter = createStellarWalletAdapter({
-      mode: 'rpc',
       relayerProxy,
       fetchImpl: mockFetch,
     });
@@ -1477,7 +1509,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     });
 
     const adapter = createStellarWalletAdapter({
-      mode: 'deterministic',
+      defaultSignatureExpirationLedger: 6_500_000,
       relayerProxy,
     });
     const account = await adapter.createAccount({
@@ -1597,7 +1629,9 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     expect(relayedCalls[0]?.auth).toHaveLength(1);
     expect(relayedCalls[1]?.auth).toHaveLength(1);
 
-    const stubAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const unconfiguredRelayerAdapter = createStellarWalletAdapter({
+      defaultSignatureExpirationLedger: 6_500_000,
+    });
     const stubAssertion = await signWebAuthnChallenge({
       privateKey: keyPair.privateKey,
       challengeBase64Url: burnStep.authDigestBase64Url,
@@ -1606,22 +1640,23 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
       signCount: 3,
       asDer: true,
     });
-    const stubRes1 = await stubAdapter.submitSignedSorobanStep({
-      network: 'stellar-testnet',
-      accountAddress: account.address,
-      intentHash: bundle.intentHash,
-      step: burnStep,
-      passkey,
-      proof: {
-        credentialId: passkey.credentialId,
-        clientDataJSONBase64Url: bytesToBase64Url(stubAssertion.clientDataBytes),
-        authenticatorDataBase64Url: bytesToBase64Url(stubAssertion.authData),
-        signatureBase64Url: bytesToBase64Url(stubAssertion.sig),
-        expectedOrigin: 'https://approve.pasillo.app',
-        expectedRpId: 'approve.pasillo.app',
-      },
-    });
-    expect(stubRes1.txHash).toMatch(/^[0-9a-f]{64}$/);
+    await expect(
+      unconfiguredRelayerAdapter.submitSignedSorobanStep({
+        network: 'stellar-testnet',
+        accountAddress: account.address,
+        intentHash: bundle.intentHash,
+        step: burnStep,
+        passkey,
+        proof: {
+          credentialId: passkey.credentialId,
+          clientDataJSONBase64Url: bytesToBase64Url(stubAssertion.clientDataBytes),
+          authenticatorDataBase64Url: bytesToBase64Url(stubAssertion.authData),
+          signatureBase64Url: bytesToBase64Url(stubAssertion.sig),
+          expectedOrigin: 'https://approve.pasillo.app',
+          expectedRpId: 'approve.pasillo.app',
+        },
+      })
+    ).rejects.toThrow('STELLAR_RELAYER_NOT_CONFIGURED');
   });
 
   test('createStellarRelayerFromEnv selects OZ Channels first, then Soroban RPC, and defaults allowCctpContracts to true', async () => {
@@ -1808,7 +1843,6 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     }) as typeof fetch;
 
     const adapter = createStellarWalletAdapter({
-      mode: 'rpc',
       deployerSecret: deployer.secret(),
       fetchImpl: mockFetch,
       relayerProxy: {

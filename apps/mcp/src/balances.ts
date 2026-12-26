@@ -164,7 +164,6 @@ export async function resolveLiveCustomerBalances(
 
   if (STELLAR_STRKEY_RE.test(wallet.stellarAddress)) {
     const stellarAdapter = createStellarWalletAdapter({
-      mode: 'rpc',
       ...(stellarNetwork === 'stellar-testnet' && options.sorobanRpcUrl
         ? { testnetRpcUrl: options.sorobanRpcUrl }
         : {}),

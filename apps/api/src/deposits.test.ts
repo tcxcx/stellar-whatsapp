@@ -37,8 +37,13 @@ const FIXED_NOW = () => new Date('2026-12-25T20:00:00.000Z');
 const FIXED_NOW_SECONDS = Math.floor(FIXED_NOW().getTime() / 1000);
 const DETERMINISTIC_ENV: ApiWorkerEnv = { STELLAR_LIVE_RPC: 'false' };
 
-function createDeterministicStellarAdapter() {
-  return createStellarWalletAdapter({ mode: 'deterministic', now: FIXED_NOW });
+function createTestStellarAdapter() {
+  return createStellarWalletAdapter({
+    defaultSignatureExpirationLedger: 6_500_000,
+    fetchImpl: (async () =>
+      Response.json({ jsonrpc: '2.0', id: 1, result: { results: [] } })) as unknown as typeof fetch,
+    now: FIXED_NOW,
+  });
 }
 
 function symXdr(symbol: string): string {
@@ -233,7 +238,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     const app = createApiApp({
       store,
       hmacSecret: TEST_HMAC_SECRET,
-      stellarAdapter: createDeterministicStellarAdapter(),
+      stellarAdapter: createTestStellarAdapter(),
       now: FIXED_NOW,
       fetchImpl: (async () => {
         throw new Error('Zero RPC calls allowed on Soroban push webhook');
@@ -398,7 +403,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     const app = createApiApp({
       store,
       hmacSecret: TEST_HMAC_SECRET,
-      stellarAdapter: createDeterministicStellarAdapter(),
+      stellarAdapter: createTestStellarAdapter(),
       now: FIXED_NOW,
       fetchImpl: (async () => {
         throw new Error('Zero RPC calls allowed on Goldsky push webhook');
@@ -695,8 +700,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
 
     const provider = createPasilloWalletPortfolioProvider({
       store,
-      stellarAdapter: createDeterministicStellarAdapter(),
-      liveRpc: true,
+      stellarAdapter: createTestStellarAdapter(),
       arcRpcUrl: 'https://rpc.mainnet.arc.io',
       goldskyEdgeApiKey: 'portfolio-goldsky-edge-key',
       now: FIXED_NOW,
@@ -753,7 +757,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     const app = createApiApp({
       store,
       hmacSecret: TEST_HMAC_SECRET,
-      stellarAdapter: createDeterministicStellarAdapter(),
+      stellarAdapter: createTestStellarAdapter(),
       now: FIXED_NOW,
       sendWhatsAppReceiptImpl: async (input) => {
         sentMessages.push(input);
@@ -993,7 +997,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     const app = createApiApp({
       store,
       hmacSecret: TEST_HMAC_SECRET,
-      stellarAdapter: createDeterministicStellarAdapter(),
+      stellarAdapter: createTestStellarAdapter(),
       now: FIXED_NOW,
       sendWhatsAppReceiptImpl: async (input) => {
         sentMessages.push(input);
@@ -1151,7 +1155,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     const app = createApiApp({
       store,
       hmacSecret: TEST_HMAC_SECRET,
-      stellarAdapter: createDeterministicStellarAdapter(),
+      stellarAdapter: createTestStellarAdapter(),
       now: FIXED_NOW,
       sendWhatsAppReceiptImpl: async (input) => {
         sentMessages.push(input);
@@ -1213,7 +1217,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     const app = createApiApp({
       store,
       hmacSecret: TEST_HMAC_SECRET,
-      stellarAdapter: createDeterministicStellarAdapter(),
+      stellarAdapter: createTestStellarAdapter(),
       now: FIXED_NOW,
       sendWhatsAppReceiptImpl: async () => ({
         ok: true,
@@ -1412,7 +1416,6 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     const portfolioProvider = createPasilloWalletPortfolioProvider({
       store,
       stellarAdapter: stellarStub,
-      liveRpc: true,
       arcRpcUrl: 'https://rpc.testnet.arc.io',
       fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body ?? '{}')) as {
@@ -1496,7 +1499,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
     const app = createApiApp({
       store,
       hmacSecret: TEST_HMAC_SECRET,
-      stellarAdapter: createDeterministicStellarAdapter(),
+      stellarAdapter: createTestStellarAdapter(),
       now: FIXED_NOW,
       sendWhatsAppReceiptImpl: async (input) => {
         sent.push(input);
@@ -1596,8 +1599,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
 
     const provider = createPasilloWalletPortfolioProvider({
       store,
-      stellarAdapter: createDeterministicStellarAdapter(),
-      liveRpc: false,
+      stellarAdapter: createTestStellarAdapter(),
       now: FIXED_NOW,
     });
     const withSavings = await provider({
@@ -1605,7 +1607,7 @@ describe('event-driven deposit webhook and reconcile endpoints', () => {
       actorId: wallet.customerId,
       customerId: wallet.customerId,
     });
-    expect(withSavings?.totalDisplayUsdCents).toBe(60_000);
+    expect(withSavings?.totalDisplayUsdCents).toBe(10_000);
     expect(withSavings?.balances).toContainEqual({
       currency: 'USD (Savings)',
       formattedAmount: '$100.00',

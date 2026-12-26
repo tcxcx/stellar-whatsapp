@@ -338,13 +338,11 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
     : rpcRelayerProxy;
 
   const stellarAdapter = createStellarWalletAdapter({
-    mode: 'rpc',
     deployerPublicKey: deployerKeypair.publicKey(),
     relayerProxy: activeRelayerProxy,
   });
   const evmAdapter = createEvmWalletAdapter({
     engine: 'circle-msca',
-    mode: 'rpc',
   });
 
   const approvalApp = createWalletApprovalApp({

@@ -70,7 +70,6 @@ import {
 export type { StellarRelayerProxy } from './relayer-proxy';
 
 export interface StellarWalletAdapterConfig {
-  readonly mode?: 'rpc' | 'deterministic';
   readonly testnetRpcUrl?: string;
   readonly testnetHorizonUrl?: string;
   readonly mainnetRpcUrl?: string;
@@ -399,7 +398,6 @@ function parsePreparedEnvelope(unsignedPayload: string): PreparedSorobanEnvelope
 export function createStellarWalletAdapter(
   config: StellarWalletAdapterConfig = {}
 ): StellarWalletAdapter {
-  const mode = config.mode ?? 'deterministic';
   const fetchImpl: typeof fetch =
     config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
   const nowFn = config.now ?? (() => new Date());
@@ -426,12 +424,11 @@ export function createStellarWalletAdapter(
   const passkeysByAccount = new Map<string, PasskeyPublicCredential>();
   const uncompressedPubKeysByAccount = new Map<string, Uint8Array>();
   const deploymentArtifactsByAccount = new Map<string, CreateSmartAccountArtifact>();
-  const mockBalancesByAccount = new Map<string, AssetBalance[]>();
   const submittedStatuses = new Map<string, TransactionStatusResult>();
 
   async function resolveExpirationLedger(network: StellarNetwork): Promise<number> {
-    if (mode !== 'rpc') {
-      return fallbackExpirationLedger;
+    if (config.defaultSignatureExpirationLedger !== undefined) {
+      return config.defaultSignatureExpirationLedger;
     }
     try {
       const rpcUrl = resolveRpcUrl(network, config);
@@ -611,7 +608,7 @@ export function createStellarWalletAdapter(
       }
       deploymentArtifactsByAccount.set(artifact.contractAddress, artifact);
 
-      if (mode !== 'rpc' || !config.relayerProxy) {
+      if (!config.relayerProxy) {
         return { deployed: false };
       }
 
@@ -715,15 +712,6 @@ export function createStellarWalletAdapter(
       passkeysByAccount.set(address, input.passkey);
       uncompressedPubKeysByAccount.set(address, publicKeyUncompressed65);
       deploymentArtifactsByAccount.set(address, artifact);
-      mockBalancesByAccount.set(address, [
-        {
-          asset: 'USDC',
-          decimals: STELLAR_USDC_DECIMALS,
-          rawAmount: '5000000000',
-          displayCurrency: 'USD',
-          displayAmountCents: 50_000,
-        },
-      ]);
 
       return {
         accountId: `swa_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
@@ -736,13 +724,13 @@ export function createStellarWalletAdapter(
         codeHashOrWasmHash: STELLAR_PINNED_CONTRACTS.accountWasmHashV080,
         primaryPasskeyId: input.passkey.credentialId,
         recoveryGuardianIds: input.recoveryGuardianIds ?? [],
-        deployed: mode === 'deterministic',
+        deployed: false,
         createdAt: nowFn().toISOString(),
       };
     },
 
     async getBalances(input) {
-      if (mode === 'rpc' && input.account.address.startsWith('C')) {
+      if (input.account.address.startsWith('C')) {
         if (
           input.account.network !== 'stellar-testnet' &&
           input.account.network !== 'stellar-mainnet'
@@ -787,7 +775,7 @@ export function createStellarWalletAdapter(
         return balances;
       }
 
-      if (mode === 'rpc' && input.account.address.startsWith('G')) {
+      if (input.account.address.startsWith('G')) {
         const net = getNetworkConfig(input.account.network);
         const horizon =
           input.account.network === 'stellar-testnet'
@@ -842,7 +830,7 @@ export function createStellarWalletAdapter(
           }
         }
       }
-      return mockBalancesByAccount.get(input.account.address) ?? [];
+      return [];
     },
 
     async prepareTransaction(input) {
@@ -1542,46 +1530,38 @@ export function createStellarWalletAdapter(
       }
 
       const net = getNetworkConfig(input.network);
+      if (!config.relayerProxy) {
+        throw new Error(
+          'STELLAR_RELAYER_NOT_CONFIGURED: Configure an OpenZeppelin Channels or Soroban RPC relayer proxy to broadcast Stellar transactions.'
+        );
+      }
+
       let txHash: string;
       let ledger: number | undefined;
-
-      if (config.relayerProxy) {
-        if (config.relayerProxy.submitHostFunction) {
-          const relayed = await config.relayerProxy.submitHostFunction({
-            network: input.network,
-            funcXdr: input.step.hostFunctionXdr,
-            authXdrs: [signed.signedAuthEntryXdrBase64],
-            estimatedResourceFeeStroops: estimatedFee,
-            allowedSmartAccountAddress: input.accountAddress,
-            allowCctpContracts: true,
-          });
-          txHash = relayed.txHash;
-          ledger = relayed.ledger;
-        } else {
-          const relayed = await config.relayerProxy.submitSorobanAuth({
-            network: input.network,
-            contractAddress: input.accountAddress,
-            intentHash: input.intentHash,
-            unsignedPayload: JSON.stringify(input.step),
-            authMethod: 'passkey_webauthn',
-            funcXdr: input.step.hostFunctionXdr,
-            authXdrs: [signed.signedAuthEntryXdrBase64],
-            estimatedResourceFeeStroops: estimatedFee,
-          });
-          txHash = relayed.txHash;
-          ledger = relayed.ledger;
-        }
+      if (config.relayerProxy.submitHostFunction) {
+        const relayed = await config.relayerProxy.submitHostFunction({
+          network: input.network,
+          funcXdr: input.step.hostFunctionXdr,
+          authXdrs: [signed.signedAuthEntryXdrBase64],
+          estimatedResourceFeeStroops: estimatedFee,
+          allowedSmartAccountAddress: input.accountAddress,
+          allowCctpContracts: true,
+        });
+        txHash = relayed.txHash;
+        ledger = relayed.ledger;
       } else {
-        const digestBytes = new Uint8Array(
-          await crypto.subtle.digest(
-            'SHA-256',
-            new TextEncoder().encode(
-              `pasillo:soroban-step:${input.network}:${input.intentHash}:${input.step.kind}:${input.step.authDigestHex}`
-            )
-          )
-        );
-        txHash = bytesToHex(digestBytes);
-        ledger = 1_240_512;
+        const relayed = await config.relayerProxy.submitSorobanAuth({
+          network: input.network,
+          contractAddress: input.accountAddress,
+          intentHash: input.intentHash,
+          unsignedPayload: JSON.stringify(input.step),
+          authMethod: 'passkey_webauthn',
+          funcXdr: input.step.hostFunctionXdr,
+          authXdrs: [signed.signedAuthEntryXdrBase64],
+          estimatedResourceFeeStroops: estimatedFee,
+        });
+        txHash = relayed.txHash;
+        ledger = relayed.ledger;
       }
 
       const nowIso = nowFn().toISOString();
@@ -1698,49 +1678,47 @@ export function createStellarWalletAdapter(
       let estimatedStroops = 145_000n;
       const warnings: string[] = [];
 
-      if (mode === 'rpc') {
-        const net = getNetworkConfig(input.prepared.intent.network);
-        const rpcUrl = resolveRpcUrl(input.prepared.intent.network, config);
+      const net = getNetworkConfig(input.prepared.intent.network);
+      const rpcUrl = resolveRpcUrl(input.prepared.intent.network, config);
 
-        if (envelope) {
-          const func = xdr.HostFunction.fromXdr(envelope.hostFunctionXdr, 'base64');
-          const simTx = new TransactionBuilder(createReadOnlyDummyAccount(), {
-            fee: BASE_FEE,
-            networkPassphrase: net.networkPassphrase,
-          })
-            .addOperation(Operation.invokeHostFunction({ func, auth: [] }))
-            .setTimeout(30)
-            .build();
+      if (envelope) {
+        const func = xdr.HostFunction.fromXdr(envelope.hostFunctionXdr, 'base64');
+        const simTx = new TransactionBuilder(createReadOnlyDummyAccount(), {
+          fee: BASE_FEE,
+          networkPassphrase: net.networkPassphrase,
+        })
+          .addOperation(Operation.invokeHostFunction({ func, auth: [] }))
+          .setTimeout(30)
+          .build();
 
-          const sim = await callSorobanJsonRpc<SorobanSimulateRpcResult>(
-            fetchImpl,
-            rpcUrl,
-            'simulateTransaction',
-            { transaction: simTx.toXdr() }
+        const sim = await callSorobanJsonRpc<SorobanSimulateRpcResult>(
+          fetchImpl,
+          rpcUrl,
+          'simulateTransaction',
+          { transaction: simTx.toXdr() }
+        );
+        if (sim.error) {
+          return {
+            ok: false,
+            intentHash: input.prepared.intentHash,
+            estimatedFeeStroopsOrWei: '0',
+            sponsorAbsorbsGas: true,
+            expectedBalanceDeltaMinor: '0',
+            warnings,
+            error: `Soroban simulation failed: ${sim.error}`,
+            simulatedAt: nowFn().toISOString(),
+          };
+        }
+        if (sim.minResourceFee) {
+          estimatedStroops = BigInt(sim.minResourceFee);
+        }
+      } else {
+        try {
+          await callSorobanJsonRpc<Record<string, unknown>>(fetchImpl, rpcUrl, 'getHealth');
+        } catch (err) {
+          warnings.push(
+            err instanceof Error ? err.message : 'Soroban RPC health probe unavailable'
           );
-          if (sim.error) {
-            return {
-              ok: false,
-              intentHash: input.prepared.intentHash,
-              estimatedFeeStroopsOrWei: '0',
-              sponsorAbsorbsGas: true,
-              expectedBalanceDeltaMinor: '0',
-              warnings,
-              error: `Soroban simulation failed: ${sim.error}`,
-              simulatedAt: nowFn().toISOString(),
-            };
-          }
-          if (sim.minResourceFee) {
-            estimatedStroops = BigInt(sim.minResourceFee);
-          }
-        } else {
-          try {
-            await callSorobanJsonRpc<Record<string, unknown>>(fetchImpl, rpcUrl, 'getHealth');
-          } catch (err) {
-            warnings.push(
-              err instanceof Error ? err.message : 'Soroban RPC health probe unavailable'
-            );
-          }
         }
       }
 
@@ -1830,30 +1808,25 @@ export function createStellarWalletAdapter(
       }
 
       const net = getNetworkConfig(input.prepared.intent.network);
-      let txHash: string;
-      let ledger: number | undefined;
-
-      if (config.relayerProxy) {
-        const estimatedFee = BigInt(input.simulation.estimatedFeeStroopsOrWei);
-        const relayed = await config.relayerProxy.submitSorobanAuth({
-          network: input.prepared.intent.network as StellarNetwork,
-          contractAddress: input.prepared.intent.walletAddress,
-          intentHash: input.prepared.intentHash,
-          unsignedPayload: input.prepared.unsignedPayload,
-          authMethod: input.authorization.method,
-          funcXdr: envelope?.hostFunctionXdr,
-          authXdrs: signedAuthXdrs,
-          estimatedResourceFeeStroops: estimatedFee,
-        });
-        txHash = relayed.txHash;
-        ledger = relayed.ledger;
-      } else {
-        txHash = `${input.prepared.intentHash.slice(0, 48)}${crypto
-          .randomUUID()
-          .replace(/-/g, '')
-          .slice(0, 16)}`;
-        ledger = 1_240_512;
+      if (!config.relayerProxy) {
+        throw new Error(
+          'STELLAR_RELAYER_NOT_CONFIGURED: Configure an OpenZeppelin Channels or Soroban RPC relayer proxy to broadcast Stellar transactions.'
+        );
       }
+
+      const estimatedFee = BigInt(input.simulation.estimatedFeeStroopsOrWei);
+      const relayed = await config.relayerProxy.submitSorobanAuth({
+        network: input.prepared.intent.network as StellarNetwork,
+        contractAddress: input.prepared.intent.walletAddress,
+        intentHash: input.prepared.intentHash,
+        unsignedPayload: input.prepared.unsignedPayload,
+        authMethod: input.authorization.method,
+        funcXdr: envelope?.hostFunctionXdr,
+        authXdrs: signedAuthXdrs,
+        estimatedResourceFeeStroops: estimatedFee,
+      });
+      const txHash = relayed.txHash;
+      const ledger = relayed.ledger;
 
       const nowIso = nowFn().toISOString();
       submittedStatuses.set(txHash, {
@@ -1905,29 +1878,27 @@ export function createStellarWalletAdapter(
     async getTransactionStatus(input) {
       const local = submittedStatuses.get(input.txHash);
       if (local) return local;
-      if (mode === 'rpc') {
-        const net = getNetworkConfig(input.network);
-        const horizon =
-          input.network === 'stellar-testnet'
-            ? (config.testnetHorizonUrl ?? net.horizonUrl)
-            : (config.mainnetHorizonUrl ?? net.horizonUrl);
-        const res = await fetchImpl(`${horizon}/transactions/${input.txHash}`, {
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (res.ok) {
-          const tx = (await res.json()) as {
-            successful?: boolean;
-            ledger?: number;
-            created_at?: string;
-          };
-          return {
-            txHash: input.txHash,
-            network: input.network,
-            status: tx.successful ? 'confirmed' : 'failed',
-            ledgerOrBlock: tx.ledger,
-            confirmedAt: tx.created_at,
-          };
-        }
+      const net = getNetworkConfig(input.network);
+      const horizon =
+        input.network === 'stellar-testnet'
+          ? (config.testnetHorizonUrl ?? net.horizonUrl)
+          : (config.mainnetHorizonUrl ?? net.horizonUrl);
+      const res = await fetchImpl(`${horizon}/transactions/${input.txHash}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) {
+        const tx = (await res.json()) as {
+          successful?: boolean;
+          ledger?: number;
+          created_at?: string;
+        };
+        return {
+          txHash: input.txHash,
+          network: input.network,
+          status: tx.successful ? 'confirmed' : 'failed',
+          ledgerOrBlock: tx.ledger,
+          confirmedAt: tx.created_at,
+        };
       }
       return {
         txHash: input.txHash,

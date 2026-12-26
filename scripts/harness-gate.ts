@@ -27,6 +27,7 @@ import {
 } from '@stellar-whatsapp/intelligence';
 import { isProviderNotConfiguredError, quoteEcuadorOfframp } from '@stellar-whatsapp/ramp-core';
 import { createEvmWalletAdapter } from '@stellar-whatsapp/wallet-evm';
+import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import { createMcpApp } from '../apps/mcp/src/app';
 import { createRampApp } from '../apps/ramp/src/app';
 
@@ -919,10 +920,17 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           `Expected PROVIDER_NOT_CONFIGURED from /v1/kyc/didit/session, got ${JSON.stringify(diditJson)}`
         );
 
-        const zeroRpcFetch = (async () =>
-          Response.json({ jsonrpc: '2.0', id: 1, result: '0x0' })) as unknown as typeof fetch;
+        const zeroRpcFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+          if (body.method === 'eth_getCode') {
+            return Response.json({ jsonrpc: '2.0', id: 1, result: '0x' });
+          }
+          if (body.method === 'eth_chainId') {
+            return Response.json({ jsonrpc: '2.0', id: 1, result: '0x4cef52' });
+          }
+          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x0' });
+        }) as unknown as typeof fetch;
         const evmAdapter = createEvmWalletAdapter({
-          mode: 'deterministic',
           fetchImpl: zeroRpcFetch,
         });
         const evmAccount = await evmAdapter.createAccount({
@@ -964,7 +972,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           },
         });
         const simulation = await evmAdapter.simulateTransaction({ prepared });
-        assert(simulation.ok, 'Expected deterministic EVM simulation to succeed');
+        assert(simulation.ok, 'Expected EVM RPC simulation to succeed');
         const evmSubmitErr = await expectReject(
           () =>
             evmAdapter.submitTransaction({
@@ -982,6 +990,96 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           evmSubmitErr instanceof Error &&
             evmSubmitErr.message.includes('EVM_SUBMITTER_NOT_CONFIGURED'),
           `Expected EVM_SUBMITTER_NOT_CONFIGURED, got ${String(evmSubmitErr)}`
+        );
+
+        const stellarZeroFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+          if (body.method === 'getLatestLedger') {
+            return Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 6_500_000 } });
+          }
+          if (body.method === 'simulateTransaction') {
+            return Response.json({
+              jsonrpc: '2.0',
+              id: 1,
+              result: { minResourceFee: '100000', results: [] },
+            });
+          }
+          return Response.json({ jsonrpc: '2.0', id: 1, result: {} });
+        }) as unknown as typeof fetch;
+        const stellarAdapter = createStellarWalletAdapter({ fetchImpl: stellarZeroFetch });
+        const gateKeyPair = await crypto.subtle.generateKey(
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          true,
+          ['sign', 'verify']
+        );
+        const gateSpki = Buffer.from(await crypto.subtle.exportKey('spki', gateKeyPair.publicKey))
+          .toString('base64')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/g, '');
+        const stellarAccount = await stellarAdapter.createAccount({
+          customerId: 'cust_gate_12_xlm',
+          network: 'stellar-testnet',
+          passkey: {
+            credentialId: 'cred_gate_12_xlm',
+            publicKeySpkiBase64Url: gateSpki,
+            rpId: 'approve.pasillo.app',
+            counter: 0,
+            createdAt: '2026-12-25T23:00:00.000Z',
+          },
+        });
+        assert(
+          stellarAccount.deployed === false,
+          'Stellar createAccount must report deployed=false'
+        );
+        const stellarBalances = await stellarAdapter.getBalances({ account: stellarAccount });
+        assert(
+          stellarBalances[0]?.rawAmount === '0',
+          'Stellar adapter must never seed synthetic balances'
+        );
+        const stellarPrepared = await stellarAdapter.prepareTransaction({
+          account: stellarAccount,
+          intent: {
+            intentId: 'int_gate_12_xlm',
+            customerId: 'cust_gate_12_xlm',
+            lane: 'customer_self_custody',
+            actionKind: 'p2p_fiat_transfer',
+            family: 'stellar',
+            network: 'stellar-testnet',
+            walletAddress: stellarAccount.address,
+            asset: 'USDC',
+            assetDecimals: 7,
+            recipientAddress: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+            beneficiaryId: 'ben_gate_12_xlm',
+            amountMinor: '10000000',
+            feeMinor: '0',
+            displayCurrency: 'USD',
+            displayAmountCents: 100,
+            displayFeeCents: 0,
+            nonce: '1',
+            expiresAt: '2026-12-26T00:00:00.000Z',
+            createdAt: '2026-12-25T23:00:00.000Z',
+          },
+        });
+        const stellarSim = await stellarAdapter.simulateTransaction({ prepared: stellarPrepared });
+        assert(stellarSim.ok, 'Expected Stellar RPC simulation to succeed');
+        const stellarSubmitErr = await expectReject(
+          () =>
+            stellarAdapter.submitTransaction({
+              prepared: stellarPrepared,
+              simulation: stellarSim,
+              authorization: {
+                method: 'scoped_session_key',
+                sessionId: 'sess_gate_12_xlm',
+                signatureHex: `0x${'11'.repeat(64)}`,
+              },
+            }),
+          'createStellarWalletAdapter without relayerProxy'
+        );
+        assert(
+          stellarSubmitErr instanceof Error &&
+            stellarSubmitErr.message.includes('STELLAR_RELAYER_NOT_CONFIGURED'),
+          `Expected STELLAR_RELAYER_NOT_CONFIGURED, got ${String(stellarSubmitErr)}`
         );
 
         const png = renderRemittanceReceiptPng({

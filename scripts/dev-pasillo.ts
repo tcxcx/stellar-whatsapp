@@ -296,8 +296,6 @@ function summarizeStellarStatus(
   env: Readonly<Record<string, string | undefined>>,
   autoFundedPublicKey?: string
 ): string {
-  const liveRpc = readEnv(env, 'STELLAR_LIVE_RPC') === 'true';
-  if (!liveRpc) return 'simulated (deterministic)';
   if (readEnv(env, 'OZ_CHANNELS_API_KEY')) return 'live (Soroban RPC + OZ Channels)';
   if (autoFundedPublicKey) {
     return `live (Soroban RPC + Friendbot sponsor ${autoFundedPublicKey.slice(0, 8)}...)`;
@@ -307,12 +305,9 @@ function summarizeStellarStatus(
 }
 
 function summarizeArcStatus(env: Readonly<Record<string, string | undefined>>): string {
-  const liveCctp = readEnv(env, 'CCTP_LIVE') === 'true';
   const hasArcSponsor = Boolean(readEnv(env, 'ARC_SPONSOR_PRIVATE_KEY'));
   const hasDex = Boolean(readEnv(env, 'ARC_DEX_API_URL'));
-  if (!liveCctp && !hasDex) return 'simulated (Iris + RFQ)';
-  const parts: string[] = [];
-  if (liveCctp) parts.push(hasArcSponsor ? 'live Iris + Arc sponsor' : 'live Iris');
+  const parts: string[] = [hasArcSponsor ? 'live Iris + Arc sponsor' : 'live Iris'];
   if (hasDex) parts.push('live Arc DEX');
   return parts.join(', ');
 }

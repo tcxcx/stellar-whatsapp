@@ -305,7 +305,10 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
         },
       },
     });
-    const adapter = createStellarWalletAdapter({ mode: 'deterministic', relayerProxy });
+    const adapter = createStellarWalletAdapter({
+      defaultSignatureExpirationLedger: 6_500_000,
+      relayerProxy,
+    });
     const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
     const passkey = {
       credentialId: bytesToBase64Url(new Uint8Array(24).fill(0x31)),
@@ -493,7 +496,22 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
   });
 
   test('relayer allowlists XLM SAC transfers and pinned yield vaults while rejecting unpinned vaults and rogue methods', async () => {
-    const adapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const relayerProxy = createOpenZeppelinChannelsRelayerProxy({
+      channelsClient: {
+        async submitSorobanTransaction() {
+          return {
+            transactionId: 'tx_vault_test_1',
+            hash: 'd'.repeat(64),
+            status: 'CONFIRMED',
+            latestLedger: 7_150_001,
+          };
+        },
+      },
+    });
+    const adapter = createStellarWalletAdapter({
+      defaultSignatureExpirationLedger: 6_500_000,
+      relayerProxy,
+    });
     const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
     const passkey = {
       credentialId: bytesToBase64Url(new Uint8Array(24).fill(0x44)),
@@ -700,7 +718,10 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
         },
       },
     });
-    const adapter = createStellarWalletAdapter({ mode: 'deterministic', relayerProxy });
+    const adapter = createStellarWalletAdapter({
+      defaultSignatureExpirationLedger: 6_500_000,
+      relayerProxy,
+    });
     const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
 
     await Promise.all(
@@ -1096,7 +1117,9 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
 
   test('supports optional XLM balance read and inspectContractInstance checks approved vs vulnerable WASM hashes', async () => {
     const { spkiBase64Url } = await generatePasskeyFixture();
-    const setupAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const setupAdapter = createStellarWalletAdapter({
+      defaultSignatureExpirationLedger: 6_500_000,
+    });
     const account = await setupAdapter.createAccount({
       customerId: 'cust_inspect',
       network: 'stellar-testnet',
@@ -1111,7 +1134,6 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
 
     let rpcCallIndex = 0;
     const rpcAdapter = createStellarWalletAdapter({
-      mode: 'rpc',
       fetchImpl: (async (_url, init) => {
         const req = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
         if (req.method === 'simulateTransaction') {
@@ -1140,7 +1162,6 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
 
     let returnedWasmHash: string | null = STELLAR_PINNED_CONTRACTS.accountWasmHashV080;
     const inspectAdapter = createStellarWalletAdapter({
-      mode: 'rpc',
       fetchImpl: asFetch(async () => {
         const entries = returnedWasmHash
           ? [{ xdr: buildContractInstanceEntryXdr(account.address, returnedWasmHash) }]

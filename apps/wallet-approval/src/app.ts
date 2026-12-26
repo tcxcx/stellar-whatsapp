@@ -757,12 +757,10 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
   function resolveEvmAdapter(env: WalletApprovalEnv | undefined): WalletAdapter {
     if (options.evmAdapter) return options.evmAdapter;
     const rpcUrl = env?.ARC_RPC_URL?.trim() ?? '';
-    const mode: 'rpc' | 'deterministic' = rpcUrl ? 'rpc' : 'deterministic';
-    const cacheKey = `${mode}:${rpcUrl}`;
+    const cacheKey = rpcUrl;
     const cached = evmAdapterCache.get(cacheKey);
     if (cached) return cached;
     const adapter = createEvmWalletAdapter({
-      mode,
       ...(rpcUrl ? { rpcUrl } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       now: nowFn,
@@ -812,10 +810,8 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       env ?? {},
       options.fetchImpl ? { fetchImpl: options.fetchImpl } : undefined
     );
-    const liveRpc = env?.STELLAR_LIVE_RPC === 'true' || relayerProxy !== undefined;
     const rpcUrl = env?.STELLAR_SOROBAN_RPC_URL?.trim() ?? '';
     const cacheKey = JSON.stringify({
-      liveRpc,
       rpcUrl,
       ozBaseUrl: env?.OZ_CHANNELS_BASE_URL?.trim() ?? '',
       ozPluginId: env?.OZ_CHANNELS_PLUGIN_ID?.trim() ?? '',
@@ -827,7 +823,6 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
 
     const deployerSecret = env?.STELLAR_SPONSOR_SECRET?.trim();
     const adapter = createStellarWalletAdapter({
-      mode: liveRpc ? 'rpc' : 'deterministic',
       ...(relayerProxy ? { relayerProxy } : {}),
       ...(deployerSecret ? { deployerSecret } : {}),
       ...(rpcUrl ? { testnetRpcUrl: rpcUrl } : {}),

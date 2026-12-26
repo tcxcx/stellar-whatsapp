@@ -307,6 +307,22 @@ describe('@stellar-whatsapp/wallet-evm', () => {
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       const body = JSON.parse(String(init?.body ?? '{}')) as { readonly method?: string };
       zeroBalanceRpcCalls.push({ url, method: body.method });
+      if (body.method === 'eth_getCode') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (body.method === 'eth_chainId') {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: `0x${EVM_PINNED_CONTRACTS.networks['arc-testnet'].chainId.toString(16)}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
       return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x0' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
@@ -315,7 +331,6 @@ describe('@stellar-whatsapp/wallet-evm', () => {
 
     const adapter = createEvmWalletAdapter({
       engine: 'circle-msca',
-      mode: 'deterministic',
       fetchImpl: zeroBalanceFetch,
     });
 
@@ -333,8 +348,11 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     expect(account.address).toMatch(/^0x[0-9a-f]{40}$/);
     expect(account.codeHashOrWasmHash).toBe(EVM_PINNED_CONTRACTS.circleMsca.proxyRuntimeCodeHash);
     expect(account.deployed).toBe(false);
-    expect(zeroBalanceRpcCalls).toHaveLength(0);
+    expect(zeroBalanceRpcCalls).toEqual([
+      { url: EVM_PINNED_CONTRACTS.networks['arc-testnet'].rpcUrl, method: 'eth_getCode' },
+    ]);
 
+    zeroBalanceRpcCalls.length = 0;
     const balances = await adapter.getBalances({ account });
     expect(balances).toEqual([]);
     expect(zeroBalanceRpcCalls).toEqual([
@@ -370,7 +388,6 @@ describe('@stellar-whatsapp/wallet-evm', () => {
 
     const rpcAdapter = createEvmWalletAdapter({
       engine: 'circle-msca',
-      mode: 'rpc',
       rpcUrl: customRpcUrl,
       fetchImpl: codeCheckFetch,
     });
@@ -425,6 +442,12 @@ describe('@stellar-whatsapp/wallet-evm', () => {
         readonly method?: string;
         readonly params?: Array<{ readonly to: string; readonly data: string } | string>;
       };
+      if (body.method === 'eth_getCode') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
       expect(body.method).toBe('eth_call');
       const callObj = body.params?.[0] as { readonly to: string; readonly data: string };
       observedCalls.push({ url, to: callObj.to, data: callObj.data });
@@ -535,7 +558,24 @@ describe('@stellar-whatsapp/wallet-evm', () => {
 
   test('submitTransaction fails closed with EVM_SUBMITTER_NOT_CONFIGURED when no submitter is configured', async () => {
     const { keyPair, spki } = await generateTestPasskey();
-    const adapter = createEvmWalletAdapter();
+    const arcRpcFetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { readonly method?: string };
+      if (body.method === 'eth_getCode') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: `0x${EVM_PINNED_CONTRACTS.networks['arc-testnet'].chainId.toString(16)}`,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }) as typeof fetch;
+    const adapter = createEvmWalletAdapter({ fetchImpl: arcRpcFetch });
     const account = await adapter.createAccount({
       customerId: 'cust_ana',
       network: 'arc-testnet',
@@ -600,6 +640,23 @@ describe('@stellar-whatsapp/wallet-evm', () => {
 
     const adapter = createEvmWalletAdapter({
       rpcUrl: customRpcUrl,
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { readonly method?: string };
+        if (body.method === 'eth_getCode') {
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            result: `0x${EVM_PINNED_CONTRACTS.networks['arc-testnet'].chainId.toString(16)}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }) as typeof fetch,
       now: () => new Date('2026-12-25T10:00:00.000Z'),
       submitter: async (input) => {
         submittedCalls.push(input);
@@ -831,7 +888,7 @@ describe('@stellar-whatsapp/wallet-evm', () => {
       });
     }) as typeof fetch;
 
-    const adapter = createEvmWalletAdapter({ mode: 'rpc', fetchImpl: rpcFetch });
+    const adapter = createEvmWalletAdapter({ fetchImpl: rpcFetch });
     const account = await adapter.createAccount({
       customerId: 'cust_sim',
       network: 'arc-testnet',

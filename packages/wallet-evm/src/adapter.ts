@@ -44,7 +44,6 @@ export type EvmTransactionSubmitter = (
 
 export interface EvmWalletAdapterConfig {
   readonly engine?: EvmWalletEngine;
-  readonly mode?: 'rpc' | 'deterministic';
   readonly rpcUrl?: string;
   readonly fetchImpl?: typeof fetch;
   readonly submitter?: EvmTransactionSubmitter;
@@ -289,7 +288,6 @@ async function deriveDeterministicEvmAddress(seed: string): Promise<`0x${string}
 
 export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): WalletAdapter {
   const engine: EvmWalletEngine = config.engine ?? 'circle-msca';
-  const mode = config.mode ?? 'deterministic';
   const nowFn = config.now ?? (() => new Date());
   const fetchImpl: typeof fetch =
     config.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
@@ -312,14 +310,11 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
       );
       passkeysByAccount.set(address.toLowerCase(), input.passkey);
 
-      const deployed =
-        mode === 'rpc'
-          ? await checkContractDeployedOnChain({
-              fetchImpl,
-              rpcUrl: resolveRpcUrl(input.network, config),
-              address,
-            })
-          : false;
+      const deployed = await checkContractDeployedOnChain({
+        fetchImpl,
+        rpcUrl: resolveRpcUrl(input.network, config),
+        address,
+      });
 
       return {
         accountId: `ewa_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
@@ -448,25 +443,12 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
         };
       }
 
-      if (mode === 'rpc') {
-        const net = EVM_PINNED_CONTRACTS.networks[input.prepared.intent.network];
-        const rpcUrl = resolveRpcUrl(input.prepared.intent.network, config);
-        try {
-          const chainIdRaw = await callEvmJsonRpc(fetchImpl, rpcUrl, 'eth_chainId', []);
-          const chainId = parseHexSafeNonNegativeInt(chainIdRaw);
-          if (chainId !== net.chainId) {
-            return {
-              ok: false,
-              intentHash: input.prepared.intentHash,
-              estimatedFeeStroopsOrWei: '0',
-              sponsorAbsorbsGas: true,
-              expectedBalanceDeltaMinor: '0',
-              warnings: [],
-              error: `CHAIN_ID_MISMATCH: expected ${net.chainId}, got ${String(chainIdRaw)}`,
-              simulatedAt: nowFn().toISOString(),
-            };
-          }
-        } catch (err) {
+      const net = EVM_PINNED_CONTRACTS.networks[input.prepared.intent.network];
+      const rpcUrl = resolveRpcUrl(input.prepared.intent.network, config);
+      try {
+        const chainIdRaw = await callEvmJsonRpc(fetchImpl, rpcUrl, 'eth_chainId', []);
+        const chainId = parseHexSafeNonNegativeInt(chainIdRaw);
+        if (chainId !== net.chainId) {
           return {
             ok: false,
             intentHash: input.prepared.intentHash,
@@ -474,10 +456,21 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
             sponsorAbsorbsGas: true,
             expectedBalanceDeltaMinor: '0',
             warnings: [],
-            error: err instanceof Error ? err.message : 'EVM RPC unavailable',
+            error: `CHAIN_ID_MISMATCH: expected ${net.chainId}, got ${String(chainIdRaw)}`,
             simulatedAt: nowFn().toISOString(),
           };
         }
+      } catch (err) {
+        return {
+          ok: false,
+          intentHash: input.prepared.intentHash,
+          estimatedFeeStroopsOrWei: '0',
+          sponsorAbsorbsGas: true,
+          expectedBalanceDeltaMinor: '0',
+          warnings: [],
+          error: err instanceof Error ? err.message : 'EVM RPC unavailable',
+          simulatedAt: nowFn().toISOString(),
+        };
       }
 
       return {
