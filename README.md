@@ -6,6 +6,14 @@
 
 Pasillo is a WhatsApp-native global money account. Hold digital dollars, euros, yen, and other supported currencies. Exchange them with natural language or voice notes and send money internationally, protected by Face ID and Touch ID.
 
+<p align="center">
+  <img
+    src="./docs/assets/demo-tx.webp"
+    alt="Pasillo transfer approval demo showing a 125.00 USDC payment sliding to approve and generating a WhatsApp payment link"
+    width="340"
+  />
+</p>
+
 Each customer uses one WhatsApp identity and one passkey to control two non-custodial smart accounts:
 
 - **Primary Stellar smart account.** An OpenZeppelin `stellar-accounts@0.8.0` contract account (`C...`, deployed through `smart-account-kit@0.11.1`) handles trustline-free USDC receipts, XLM, WhatsApp transfers, on-chain spending limits, recovery guardians, and savings vault deposits.
