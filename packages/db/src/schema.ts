@@ -15,14 +15,11 @@ export type WalletApprovalSessionKind =
   | 'yield_deposit'
   | 'yield_withdraw'
   | 'anchor_cashout'
-  | 'topup'
-  | 'bill_pay'
   | 'session_delegation'
   | 'payment_request';
 export type BeneficiaryDeliveryRail = 'bank_deposit' | 'mobile_wallet' | 'cash_pickup';
-export type ServiceOrderKind = 'topup' | 'bill_pay';
 export type ReferralStatus = 'issued' | 'claimed' | 'qualified' | 'rewarded';
-export type SessionDelegationScopeKind = 'topup' | 'remittance' | 'fx_convert' | 'all_bounded';
+export type SessionDelegationScopeKind = 'remittance' | 'fx_convert' | 'all_bounded';
 export type SessionDelegationStatus = 'staged' | 'active' | 'revoked' | 'expired';
 export type WhatsAppTurnRole = 'user' | 'assistant';
 export type FxRateAlertStatus = 'active' | 'triggered' | 'paused' | 'cancelled';
@@ -479,42 +476,6 @@ export const remittanceSettlements = sqliteTable(
   ]
 );
 
-export const serviceOrders = sqliteTable(
-  'service_orders',
-  {
-    id: text('id').primaryKey(),
-    workspaceId: text('workspace_id').notNull(),
-    customerId: text('customer_id').notNull(),
-    kind: text('kind').$type<ServiceOrderKind>().notNull(),
-    countryCode: text('country_code').notNull(),
-    providerName: text('provider_name').notNull(),
-    operatorOrBillerId: text('operator_or_biller_id').notNull(),
-    operatorOrBillerName: text('operator_or_biller_name').notNull(),
-    targetReference: text('target_reference').notNull(),
-    amountCents: integer('amount_cents').notNull(),
-    currency: text('currency').notNull().default('USD'),
-    feeCents: integer('fee_cents').notNull().default(0),
-    idempotencyKey: text('idempotency_key').notNull(),
-    approvalId: text('approval_id'),
-    walletTxHash: text('wallet_tx_hash'),
-    externalOrderId: text('external_order_id'),
-    status: text('status').notNull().default('staged'),
-    receiptCode: text('receipt_code').notNull(),
-    metadataJson: text('metadata_json').notNull().default('{}'),
-    createdAt: text('created_at').notNull(),
-    updatedAt: text('updated_at').notNull(),
-  },
-  (table) => [
-    uniqueIndex('idx_service_orders_idempotency_key').on(table.idempotencyKey),
-    uniqueIndex('idx_service_orders_receipt_code').on(table.receiptCode),
-    index('idx_service_orders_customer_kind_created').on(
-      table.customerId,
-      table.kind,
-      table.createdAt
-    ),
-  ]
-);
-
 export const referrals = sqliteTable(
   'referrals',
   {
@@ -937,30 +898,6 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   );`,
   `CREATE INDEX IF NOT EXISTS idx_remittance_settlements_customer_created ON remittance_settlements (customer_id, created_at DESC);`,
   `CREATE INDEX IF NOT EXISTS idx_remittance_settlements_status ON remittance_settlements (status);`,
-  `CREATE TABLE IF NOT EXISTS service_orders (
-    id TEXT PRIMARY KEY,
-    workspace_id TEXT NOT NULL,
-    customer_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    country_code TEXT NOT NULL,
-    provider_name TEXT NOT NULL,
-    operator_or_biller_id TEXT NOT NULL,
-    operator_or_biller_name TEXT NOT NULL,
-    target_reference TEXT NOT NULL,
-    amount_cents INTEGER NOT NULL,
-    currency TEXT NOT NULL DEFAULT 'USD',
-    fee_cents INTEGER NOT NULL DEFAULT 0,
-    idempotency_key TEXT NOT NULL UNIQUE,
-    approval_id TEXT,
-    wallet_tx_hash TEXT,
-    external_order_id TEXT,
-    status TEXT NOT NULL DEFAULT 'staged',
-    receipt_code TEXT NOT NULL UNIQUE,
-    metadata_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );`,
-  `CREATE INDEX IF NOT EXISTS idx_service_orders_customer_kind_created ON service_orders (customer_id, kind, created_at DESC);`,
   `CREATE TABLE IF NOT EXISTS referrals (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,

@@ -45,10 +45,13 @@ describe('prompt-caching 3-part prefix contract', () => {
     expect(a.staticPrefix).toContain('saved beneficiaries');
     expect(a.staticPrefix).toContain('Didit KYC');
     expect(a.staticPrefix).toContain('Solicita tu envío');
-    expect(a.staticPrefix).toContain('mobile top-ups');
-    expect(a.staticPrefix).toContain('bill pay');
+    expect(a.staticPrefix).toContain('SEP-24 anchors');
     expect(a.staticPrefix).toContain('receipts');
     expect(a.staticPrefix).toContain('session delegations');
+    expect(a.staticPrefix).not.toContain('mobile top-ups');
+    expect(a.staticPrefix).not.toContain('bill pay');
+    expect(a.staticPrefix).not.toContain('card on-ramp');
+    expect(a.staticPrefix).not.toContain('top-ups');
     expect(a.staticPrefix).not.toContain('ws_alpha');
     expect(b.staticPrefix).not.toContain('ws_beta');
     expect(b.staticPrefix).not.toContain('SECURITY NOTICE');

@@ -354,7 +354,7 @@ export function buildInitializeInstructions(caller: McpCallerScope): string {
   return [
     `Stellar WhatsApp / Pasillo Code Mode MCP server (read-write session; active toolsets: ${setList}).`,
     'Use search (multilingual BM25F across EN/ES/PT) to discover whatsapp.*, wallet.*, approvals.*, memory.*, and session.* operations, describe to inspect schemas and signatures (e.g. whatsapp.list_threads), execute_read for safe auto-approved reads, and execute for drafts or HITL approval staging.',
-    'All transfers (whatsapp.stage_transfer, wallet.prepare_remittance), top-ups, bill payments, session delegations, and outbound WhatsApp messages stage pending human approvals and return URL-mode elicitation links (WebAuthn passkey, Didit KYC, or card onramp) rather than moving funds autonomously.',
+    'All transfers (whatsapp.stage_transfer, wallet.prepare_remittance), SEP-24 anchor cashouts, session delegations, and outbound WhatsApp messages stage pending human approvals and return URL-mode elicitation links (WebAuthn passkey or Didit KYC) rather than moving funds autonomously.',
     'Outputs larger than 32 KB are automatically stashed in D1 and readable in chunks via resources/read on pasillo://stash/{stashId}; rich MCP App HTML previews live under ui://pasillo/*.',
   ].join(' ');
 }

@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
+import {
+  HARNESS_SIGNATURE_HEADER,
+  signHmacPayload,
+  verifyMcpBearerToken,
+} from '@stellar-whatsapp/harness';
 import { bytesToBase64Url, type ForeignCurrencyHolding } from '@stellar-whatsapp/wallet-core';
 import {
   assertFiatCustomerCopy,
@@ -515,7 +520,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
         messageId: 'wamid.in.5',
         from: CUSTOMER_WA_ID,
         displayName: 'Ana',
-        text: 'Envía $50 a mamá en Produbanco',
+        text: 'Envía $50 a mamá en Deuna',
       });
       expect(sendWebhookRes.status).toBe(200);
       expect(outboundMessages).toHaveLength(7);
@@ -533,7 +538,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       );
       expect(sendCardOutbound.interactive.body.text).toContain('Mamá');
       expect(sendCardOutbound.interactive.body.text).toContain('$50.00 USD');
-      expect(sendCardOutbound.interactive.body.text).toContain('Produbanco');
+      expect(sendCardOutbound.interactive.body.text).toContain('Deuna');
       assertNoCryptoJargon(
         `${sendCardOutbound.interactive.header?.text ?? ''} ${sendCardOutbound.interactive.body.text} ${sendCardOutbound.interactive.action.parameters.display_text}`
       );
@@ -551,7 +556,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       const txHtml = await txPageRes.text();
       expect(txHtml).toContain('Liquidación confirmada');
       expect(txHtml).toContain('Mamá');
-      expect(txHtml).toContain('Produbanco');
+      expect(txHtml).toContain('Deuna');
       assertNoCryptoJargon(stripHtmlTags(txHtml));
 
       const txPrepareRes = await gateway.fetch(
@@ -645,7 +650,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(txReceiptOutbound.type).toBe('text');
       expect(txReceiptOutbound.text?.body).toContain('$49.20 USD');
       expect(txReceiptOutbound.text?.body).toContain('Mamá');
-      expect(txReceiptOutbound.text?.body).toContain('Produbanco');
+      expect(txReceiptOutbound.text?.body).toContain('Deuna');
       expect(txReceiptOutbound.text?.body).toContain('confirmado');
       assertNoCryptoJargon(txReceiptOutbound.text?.body ?? '');
     } finally {
@@ -664,9 +669,9 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
     expect(resolveGatewayTarget('/v1/recovery/initiate')).toBe('approval');
     expect(resolveGatewayTarget('/v1/fx/pairs')).toBe('fx');
     expect(resolveGatewayTarget('/v1/ramp/quote')).toBe('ramp');
-    expect(resolveGatewayTarget('/v1/customers/bank-accounts')).toBe('ramp');
+    expect(resolveGatewayTarget('/v1/ramp/anchors')).toBe('ramp');
     expect(resolveGatewayTarget('/v1/kyc/didit/session')).toBe('ramp');
-    expect(resolveGatewayTarget('/v1/settle/offramp')).toBe('ramp');
+    expect(resolveGatewayTarget('/v1/settle/stl_1')).toBe('ramp');
     expect(resolveGatewayTarget('/health')).toBe('api');
     expect(resolveGatewayTarget('/v1/approvals')).toBe('api');
     expect(resolveGatewayTarget('/v1/approvals/apr_1/decide')).toBe('api');
@@ -769,6 +774,180 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
           'https://pay.pasillo.example/onboard/onb_'
         );
       }
+    } finally {
+      store.close();
+    }
+  });
+
+  test('persists SQLite beneficiaries, remittances, MCP bearer tokens, PNG/SVG receipts, and proactive settlement notification end-to-end', async () => {
+    const store = createSqliteHarnessStore(':memory:');
+    const hmacSecret = 'e2e-sqlite-hmac-secret-0123456789';
+    const authSecret = 'e2e-sqlite-mcp-auth-secret-0123456789';
+    const metaRequests: Array<{ url: string; contentType: string | null }> = [];
+
+    try {
+      await store.seedDemoWorkspace();
+      await store.upsertCustomerWallet({
+        customerId: CUSTOMER_ID,
+        workspaceId: DEMO_WORKSPACE_ID,
+        whatsappUserId: CUSTOMER_WA_ID,
+        displayName: 'Ana',
+        stellarNetwork: 'stellar-testnet',
+        stellarAddress: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
+        stellarDeployed: true,
+        arcNetwork: 'arc-testnet',
+        arcAddress: '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01',
+        arcDeployed: true,
+        passkeyCredentialId: 'cred_ana_sqlite',
+        passkeyPublicKeySpki: 'spki_ana_sqlite',
+        passkeyRpId: RP_ID,
+        passkeyCounter: 1,
+        holdings: [
+          {
+            currencyCode: 'USD',
+            tokenSymbol: 'USDC',
+            network: 'stellar-testnet',
+            decimals: 7,
+            rawAmount: '2500000000',
+            displayAmount: '250.00',
+            usdEquivalentCents: 25_000,
+            synthetic: false,
+          },
+        ],
+        locale: 'es-EC',
+      });
+
+      const app = createApiApp({
+        store,
+        hmacSecret,
+        authSessionSecret: authSecret,
+        appBaseUrl: PUBLIC_URL,
+        adapterConfig: {
+          whatsappAppSecret: WA_APP_SECRET,
+          whatsappAccessToken: WA_ACCESS_TOKEN,
+          whatsappPhoneNumberId: WA_PHONE_NUMBER_ID,
+        },
+        fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const req = input instanceof Request ? input : new Request(input, init);
+          metaRequests.push({ url: req.url, contentType: req.headers.get('content-type') });
+          if (req.url.endsWith('/media')) {
+            return Response.json({ id: 'media_png_uploaded_1' }, { status: 200 });
+          }
+          if (req.url.endsWith('/messages')) {
+            const payload = (await req.json()) as {
+              type: string;
+              image?: { id?: string; caption?: string };
+            };
+            expect(payload.type).toBe('image');
+            expect(payload.image?.id).toBe('media_png_uploaded_1');
+            expect(payload.image?.caption).toContain('PASILLO-SQL001');
+            assertNoCryptoJargon(payload.image?.caption ?? '');
+            return Response.json({ messages: [{ id: 'wamid.e2e.png.1' }] }, { status: 200 });
+          }
+          throw new Error(`Unexpected fetch URL in SQLite E2E: ${req.url}`);
+        }) as unknown as typeof fetch,
+      });
+
+      const tokenPayload = JSON.stringify({
+        sub: CUSTOMER_ID,
+        workspaceId: DEMO_WORKSPACE_ID,
+        scope: 'personal',
+        readOnly: false,
+        toolsets: ['whatsapp', 'wallet'],
+      });
+      const tokenSig = await signHmacPayload(tokenPayload, hmacSecret);
+      const tokenRes = await app.request('/v1/mcp/token', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [HARNESS_SIGNATURE_HEADER]: tokenSig.header,
+        },
+        body: tokenPayload,
+      });
+      expect(tokenRes.status).toBe(200);
+      const tokenBody = (await tokenRes.json()) as { ok: boolean; token: string };
+      expect(tokenBody.ok).toBe(true);
+      const verified = await verifyMcpBearerToken(`Bearer ${tokenBody.token}`, authSecret);
+      expect(verified.ok).toBe(true);
+
+      const savePayload = JSON.stringify({
+        tool: 'wallet.save_beneficiary',
+        args: {
+          fullName: 'Maria Torres',
+          alias: 'Mama',
+          countryCode: 'EC',
+          payoutMethod: 'cash_pickup',
+          bankName: 'MoneyGram Access',
+          accountNumber: '2001122334',
+          documentId: '1710034065',
+          city: 'Quito',
+        },
+        readOnly: false,
+      });
+      const saveSig = await signHmacPayload(savePayload, hmacSecret);
+      const saveRes = await app.request('/internal/codemode/execute', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [HARNESS_SIGNATURE_HEADER]: saveSig.header,
+          'x-workspace-id': DEMO_WORKSPACE_ID,
+          'x-actor-id': CUSTOMER_ID,
+        },
+        body: savePayload,
+      });
+      expect(saveRes.status).toBe(200);
+      const savedBenId = ((await saveRes.json()) as { data: { beneficiary: { id: string } } }).data
+        .beneficiary.id;
+
+      const settlement = await store.saveRemittanceSettlement({
+        settlementId: 'stl_sqlite_1',
+        workspaceId: DEMO_WORKSPACE_ID,
+        customerId: CUSTOMER_ID,
+        quoteId: 'q_sqlite_1',
+        beneficiaryId: savedBenId,
+        corridor: 'US-EC',
+        deliveryRail: 'cash_pickup',
+        sendCurrency: 'USD',
+        receiveCurrency: 'USD',
+        sendAmountCents: 10_000,
+        feeCents: 40,
+        receiveAmountCents: 9_960,
+        fxRate: '1.000000',
+        sourceChain: 'XLM',
+        walletTxHash: 'b'.repeat(64),
+        idempotencyKey: 'idem_sqlite_1',
+        status: 'paid',
+        referenceCode: 'PASILLO-SQL001',
+        providerName: 'MoneyGram Access',
+      });
+
+      const pngRes = await app.request('/v1/receipts/PASILLO-SQL001.png');
+      expect(pngRes.status).toBe(200);
+      const pngMagic = Array.from(new Uint8Array(await pngRes.arrayBuffer()).slice(0, 4));
+      expect(pngMagic).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+      const notifBody = JSON.stringify({ settlementId: settlement.settlementId });
+      const notifSig = await signHmacPayload(notifBody, hmacSecret);
+      const notifRes = await app.request('/v1/internal/notifications/settlement', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [HARNESS_SIGNATURE_HEADER]: notifSig.header,
+        },
+        body: notifBody,
+      });
+      expect(notifRes.status).toBe(200);
+      const notifJson = (await notifRes.json()) as {
+        ok: boolean;
+        delivered: boolean;
+        method: string;
+        messageId: string;
+      };
+      expect(notifJson.ok).toBe(true);
+      expect(notifJson.delivered).toBe(true);
+      expect(notifJson.method).toBe('image');
+      expect(notifJson.messageId).toBe('wamid.e2e.png.1');
+      expect(metaRequests).toHaveLength(2);
     } finally {
       store.close();
     }

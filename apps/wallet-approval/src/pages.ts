@@ -21,6 +21,8 @@ export const APPROVAL_SESSION_KINDS = [
   'yield_deposit',
   'yield_withdraw',
   'anchor_cashout',
+  'session_delegation',
+  'payment_request',
 ] as const;
 
 export type ApprovalSessionKind = (typeof APPROVAL_SESSION_KINDS)[number];
@@ -57,6 +59,8 @@ interface SessionKindDisplaySpec {
     | 'guardianHeading'
     | 'yieldHeading'
     | 'anchorHeading';
+  readonly headingEs?: string;
+  readonly headingEn?: string;
   readonly auditAction: string;
   readonly receiptTemplateKey:
     | 'receiptConfirmedTransfer'
@@ -103,6 +107,20 @@ export const SESSION_KIND_CONFIG: Readonly<Record<ApprovalSessionKind, SessionKi
   anchor_cashout: {
     headingKey: 'anchorHeading',
     auditAction: 'approval.anchor_cashout.approved',
+    receiptTemplateKey: 'receiptConfirmedAction',
+  },
+  session_delegation: {
+    headingKey: 'policyHeading',
+    headingEs: 'Confirmar permiso delegado',
+    headingEn: 'Confirm delegated permission',
+    auditAction: 'approval.session_delegation.approved',
+    receiptTemplateKey: 'receiptConfirmedAction',
+  },
+  payment_request: {
+    headingKey: 'claimLinkHeading',
+    headingEs: 'Confirmar solicitud de envío',
+    headingEn: 'Confirm payment request',
+    auditAction: 'approval.payment_request.approved',
     receiptTemplateKey: 'receiptConfirmedAction',
   },
 };
@@ -215,6 +233,22 @@ const BASE_SHEET_CSS = `
     .risk-box li { margin:4px 0; }
     .risk-warn { color:#92400E; background:#FFFBEB; border:1px solid #FDE68A; }
     .risk-high { color:#9B1C1C; background:#FEF2F2; border:1px solid #FECACA; }
+    .kicker { font-size:12px; font-weight:600; color:#475569; margin:10px 0 4px; text-transform:uppercase; letter-spacing:0.05em; }
+    .amount-hero { margin:14px 0 18px; padding:16px; border-radius:14px; background:#F8FAF9; border:1px solid #DCEEE4; text-align:center; font-size:28px; font-weight:700; color:#0B5D3B; }
+    .stage-tracker { list-style:none; margin:14px 0 0; padding:12px 14px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:12px; display:flex; flex-direction:column; gap:8px; }
+    .stage-item { display:flex; align-items:center; gap:10px; font-size:13px; color:#64748B; transition:color 160ms ease; }
+    .stage-dot { width:10px; height:10px; border-radius:999px; background:#CBD5E1; flex:0 0 10px; }
+    .stage-item[data-state="active"] { color:#0F172A; font-weight:600; }
+    .stage-item[data-state="active"] .stage-dot { background:#0B5D3B; box-shadow:0 0 0 4px #D1FAE5; }
+    .stage-item[data-state="done"] { color:#0B5D3B; font-weight:600; }
+    .stage-item[data-state="done"] .stage-dot { background:#10B981; }
+    .receipt-done { font-size:15px; font-weight:700; color:#065F46; margin:4px 0 10px; }
+    .ref-box { margin:12px 0; padding:12px 14px; background:#FFFFFF; border:1px solid #B7E4CC; border-radius:12px; text-align:center; }
+    .ref-label { display:block; font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:0.06em; color:#475569; margin-bottom:6px; }
+    .ref-code { display:block; font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size:24px; font-weight:700; letter-spacing:0.08em; color:#0F172A; }
+    .receipt-actions { margin-top:12px; display:flex; flex-direction:column; gap:8px; }
+    .download-cta { display:block; text-align:center; text-decoration:none; box-sizing:border-box; }
+    .wa-cta { display:block; width:100%; box-sizing:border-box; padding:12px; border:1px solid #16A34A; border-radius:12px; background:#FFFFFF; color:#15803D; font-size:15px; font-weight:600; text-align:center; text-decoration:none; }
     [dir="rtl"] * { letter-spacing: 0 !important; text-transform: none !important; }
 `;
 
@@ -543,6 +577,38 @@ function buildApprovalRowsHtml(input: {
       ].join('\n    ');
     }
 
+    case 'session_delegation': {
+      const delegateLabel =
+        readMetaString(actionMetadata, 'delegateLabel') ?? record.recipientDisplayName;
+      const currency =
+        readMetaString(actionMetadata, 'currency') ?? session.prepared.intent.displayCurrency;
+      const maxPerTxCents = readMetaNumber(actionMetadata, 'maxPerTxCents');
+      const maxDailyCents =
+        readMetaNumber(actionMetadata, 'maxDailyCents') ??
+        session.prepared.intent.displayAmountCents;
+      const rows = [
+        `<div class="row"><span>${escapeHtml(msgs.rowDestination)}</span><strong>${escapeHtml(sanitizeCustomerWarningText(delegateLabel))}</strong></div>`,
+      ];
+      if (maxPerTxCents !== undefined && maxPerTxCents > 0) {
+        rows.push(
+          `<div class="row"><span>${escapeHtml(msgs.rowYouSend)}</span><strong>${ltrSpan(formatCents(Math.round(maxPerTxCents), currency))}</strong></div>`
+        );
+      }
+      rows.push(
+        `<div class="row"><span>${escapeHtml(msgs.rowDetails)}</span><strong>${ltrSpan(formatCents(Math.max(0, Math.round(maxDailyCents)), currency))}</strong></div>`
+      );
+      return rows.join('\n    ');
+    }
+
+    case 'payment_request': {
+      const payerName = readMetaString(actionMetadata, 'payerName') ?? record.recipientDisplayName;
+      return [
+        `<div class="row"><span>${escapeHtml(msgs.rowYouSend)}</span><strong>${ltrSpan(sendFormatted)}</strong></div>`,
+        `<div class="row"><span>${escapeHtml(msgs.rowDestination)}</span><strong>${escapeHtml(sanitizeCustomerWarningText(payerName))}</strong></div>`,
+        `<div class="row"><span>${escapeHtml(msgs.rowDetails)}</span><strong>${escapeHtml(destinationLabel)}</strong></div>`,
+      ].join('\n    ');
+    }
+
     case 'transfer':
     default:
       return [
@@ -552,6 +618,52 @@ function buildApprovalRowsHtml(input: {
         `<div class="row"><span>${escapeHtml(msgs.rowDestination)}</span><strong>${escapeHtml(destinationLabel)}</strong></div>`,
       ].join('\n    ');
   }
+}
+
+interface CeremonyChoreographyCopy {
+  readonly stageVerify: string;
+  readonly stageSend: string;
+  readonly stageDone: string;
+  readonly referenceLabel: string;
+  readonly downloadReceiptCta: string;
+  readonly recommendWhatsAppCta: string;
+  readonly referralShareMessage: string;
+  readonly errorProviderUnavailable: string;
+}
+
+function resolveChoreographyCopy(bundle: LocaleBundle): CeremonyChoreographyCopy {
+  if (bundle.language === 'es') {
+    return {
+      stageVerify: 'Verificando identidad con passkey...',
+      stageSend: 'Enviando en red segura...',
+      stageDone: '¡Listo! Tu envío se completó',
+      referenceLabel: 'Número de referencia',
+      downloadReceiptCta: 'Descargar comprobante',
+      recommendWhatsAppCta: 'Recomendar por WhatsApp',
+      referralShareMessage:
+        '¡Envía dinero rápido y sin comisiones ocultas por WhatsApp con Pasillo! Usa mi código {code} y ahorra en tu primer envío.',
+      errorProviderUnavailable:
+        'Este servicio no está disponible temporalmente. Intenta más tarde desde WhatsApp.',
+    };
+  }
+  return {
+    stageVerify: 'Verifying identity with passkey...',
+    stageSend: 'Sending over secure network...',
+    stageDone: 'Done! Your transfer is complete',
+    referenceLabel: bundle.messages.approval.receiptRefLabel,
+    downloadReceiptCta: 'Download receipt',
+    recommendWhatsAppCta: 'Share on WhatsApp',
+    referralShareMessage:
+      'Send money fast over WhatsApp with Pasillo! Use my code {code} to save on your first transfer.',
+    errorProviderUnavailable:
+      'This service is temporarily unavailable. Please try again later from WhatsApp.',
+  };
+}
+
+function resolveSessionHeading(kindSpec: SessionKindDisplaySpec, bundle: LocaleBundle): string {
+  if (bundle.language === 'es' && kindSpec.headingEs) return kindSpec.headingEs;
+  if (bundle.language === 'en' && kindSpec.headingEn) return kindSpec.headingEn;
+  return bundle.messages.approval[kindSpec.headingKey];
 }
 
 export function renderApprovalPageHtml(
@@ -576,7 +688,8 @@ export function renderApprovalPageHtml(
     ? `${record.bankDisplayName} · ${record.destinationCity}`
     : record.bankDisplayName;
 
-  const heading = msgs[kindSpec.headingKey];
+  const heading = resolveSessionHeading(kindSpec, bundle);
+  const choreography = resolveChoreographyCopy(bundle);
   const rowsHtml = buildApprovalRowsHtml({
     session,
     bundle,
@@ -622,10 +735,15 @@ export function renderApprovalPageHtml(
     receiptConfirmedTransfer: msgs.receiptConfirmedTransfer,
     receiptConfirmedAction: msgs.receiptConfirmedAction,
     receiptUpdatedBalanceLabel: msgs.receiptUpdatedBalanceLabel.replace(/\*/g, ''),
+    stageVerify: choreography.stageVerify,
+    stageSend: choreography.stageSend,
+    stageDone: choreography.stageDone,
+    referralShareMessage: choreography.referralShareMessage,
     errorCancelledByUser: msgs.errorCancelledByUser,
     errorSessionExpired: msgs.errorSessionExpired,
     errorBlockedByPolicy: msgs.errorBlockedByPolicy,
     errorBlockedByCompliance: msgs.errorBlockedByCompliance,
+    errorProviderUnavailable: choreography.errorProviderUnavailable,
     errorNotFoundBody: msgs.errorNotFoundBody,
     errorInvalidBody: msgs.errorInvalidBody,
     errorGeneric: msgs.errorGeneric,
@@ -652,11 +770,25 @@ export function renderApprovalPageHtml(
       <button id="approve-btn" class="cta" type="button">${escapeHtml(msgs.btnConfirmFaceId)}</button>
       <button id="cancel-btn" class="secondary" type="button">${escapeHtml(msgs.btnCancel)}</button>
     </div>
+    <ol id="stage-tracker" class="stage-tracker" hidden aria-live="polite">
+      <li id="stage-step-1" class="stage-item" data-state="pending"><span class="stage-dot" aria-hidden="true"></span><span>${escapeHtml(choreography.stageVerify)}</span></li>
+      <li id="stage-step-2" class="stage-item" data-state="pending"><span class="stage-dot" aria-hidden="true"></span><span>${escapeHtml(choreography.stageSend)}</span></li>
+      <li id="stage-step-3" class="stage-item" data-state="pending"><span class="stage-dot" aria-hidden="true"></span><span>${escapeHtml(choreography.stageDone)}</span></li>
+    </ol>
     <p id="status-box" class="status" hidden aria-live="polite"></p>
     <p id="error-box" class="error" hidden role="alert"></p>
     <section id="receipt-box" class="receipt" hidden aria-live="polite">
       <h2>${escapeHtml(msgs.receiptTitle)}</h2>
+      <p id="receipt-done-headline" class="receipt-done" hidden>${escapeHtml(choreography.stageDone)}</p>
       <p id="receipt-summary">${escapeHtml(initialReceiptSummary)}</p>
+      <div id="receipt-ref-wrap" class="ref-box" hidden>
+        <span class="ref-label">${escapeHtml(choreography.referenceLabel)}</span>
+        <code id="receipt-ref-code" class="ref-code" dir="ltr"></code>
+      </div>
+      <div id="receipt-actions" class="receipt-actions" hidden>
+        <a id="receipt-download-link" class="cta download-cta" href="#" download hidden>${escapeHtml(choreography.downloadReceiptCta)}</a>
+        <a id="referral-share-link" class="wa-cta" href="#" target="_blank" rel="noopener noreferrer" hidden>${escapeHtml(choreography.recommendWhatsAppCta)}</a>
+      </div>
     </section>
     <section id="cancelled-box" class="cancelled" hidden aria-live="polite">
       <h2>${escapeHtml(msgs.statusCancelled)}</h2>
@@ -669,15 +801,47 @@ export function renderApprovalPageHtml(
       const ui = ${uiJson};
       const approveBtn = document.getElementById('approve-btn');
       const cancelBtn = document.getElementById('cancel-btn');
+      const stageTracker = document.getElementById('stage-tracker');
+      const stageStep1 = document.getElementById('stage-step-1');
+      const stageStep2 = document.getElementById('stage-step-2');
+      const stageStep3 = document.getElementById('stage-step-3');
       const statusBox = document.getElementById('status-box');
       const errorBox = document.getElementById('error-box');
       const receiptBox = document.getElementById('receipt-box');
+      const receiptDoneHeadline = document.getElementById('receipt-done-headline');
       const receiptSummary = document.getElementById('receipt-summary');
+      const receiptRefWrap = document.getElementById('receipt-ref-wrap');
+      const receiptRefCode = document.getElementById('receipt-ref-code');
+      const receiptActions = document.getElementById('receipt-actions');
+      const receiptDownloadLink = document.getElementById('receipt-download-link');
+      const referralShareLink = document.getElementById('referral-share-link');
       const cancelledBox = document.getElementById('cancelled-box');
       const defaultApproveLabel = approveBtn.textContent || ui.btnConfirmFaceId;
       let cachedPrepared = null;
       let cachedAllowCredentials = null;
       let cachedStepProofs = [];
+
+      function setNodeState(el, state) {
+        if (!el) return;
+        if (typeof el.setAttribute === 'function') {
+          el.setAttribute('data-state', state);
+        }
+      }
+
+      function setStage(stageIndex) {
+        if (!stageTracker) return;
+        if (!stageIndex || stageIndex < 1) {
+          stageTracker.hidden = true;
+          setNodeState(stageStep1, 'pending');
+          setNodeState(stageStep2, 'pending');
+          setNodeState(stageStep3, 'pending');
+          return;
+        }
+        stageTracker.hidden = false;
+        setNodeState(stageStep1, stageIndex === 1 ? 'active' : 'done');
+        setNodeState(stageStep2, stageIndex < 2 ? 'pending' : stageIndex === 2 ? 'active' : 'done');
+        setNodeState(stageStep3, stageIndex < 3 ? 'pending' : 'done');
+      }
 
       function fmt(tpl, vars) {
         return String(tpl || '').replace(/\\{([a-zA-Z0-9_]+)\\}/g, function (m, k) {
@@ -736,6 +900,9 @@ export function renderApprovalPageHtml(
         }
         if (code === 'DIDIT_SCREENING_UNAVAILABLE') {
           return ui.errorBlockedByCompliance;
+        }
+        if (code === 'PROVIDER_NOT_CONFIGURED') {
+          return ui.errorProviderUnavailable;
         }
         if (status === 409) {
           return ui.errorSessionExpired;
@@ -801,6 +968,7 @@ export function renderApprovalPageHtml(
           return;
         }
         setBusy(true);
+        setStage(1);
         try {
           let prepared = cachedPrepared;
           let allowCredentials = cachedAllowCredentials;
@@ -920,10 +1088,11 @@ export function renderApprovalPageHtml(
             );
           }
 
+          setStage(2);
           setStatus(
             prepared.sessionKind === 'cctp_convert'
               ? ui.statusExecutingFx
-              : ui.statusExecutingTx
+              : ui.stageSend || ui.statusExecutingTx
           );
 
           const payload = {
@@ -956,7 +1125,11 @@ export function renderApprovalPageHtml(
           }
 
           cachedStepProofs = [];
+          setStage(3);
           setStatus('');
+          if (receiptDoneHeadline) {
+            receiptDoneHeadline.hidden = false;
+          }
           const view = prepared.customerView;
           if (prepared.sessionKind === 'cctp_convert') {
             const sentLabel = formatFiatAmount(view.sendAmountCents, view.currency);
@@ -992,9 +1165,53 @@ export function renderApprovalPageHtml(
               summary: view.recipientName,
             });
           }
+
+          let hasReceiptAction = false;
+          const refCode =
+            typeof authData.referenceCode === 'string' && authData.referenceCode.trim()
+              ? authData.referenceCode.trim()
+              : '';
+          if (refCode && receiptRefWrap && receiptRefCode) {
+            receiptRefCode.textContent = refCode;
+            receiptRefWrap.hidden = false;
+          }
+          if (refCode && receiptDownloadLink) {
+            const receiptPngUrl =
+              typeof authData.receiptPngUrl === 'string' && authData.receiptPngUrl.trim()
+                ? authData.receiptPngUrl.trim()
+                : '/v1/receipts/' + encodeURIComponent(refCode) + '.png';
+            if (typeof receiptDownloadLink.setAttribute === 'function') {
+              receiptDownloadLink.setAttribute('href', receiptPngUrl);
+              receiptDownloadLink.setAttribute('download', refCode + '.png');
+            } else {
+              receiptDownloadLink.href = receiptPngUrl;
+            }
+            receiptDownloadLink.hidden = false;
+            hasReceiptAction = true;
+          }
+          const referralCode =
+            typeof authData.referralCode === 'string' && authData.referralCode.trim()
+              ? authData.referralCode.trim()
+              : '';
+          if (referralCode && referralShareLink) {
+            const shareText = fmt(ui.referralShareMessage, { code: referralCode });
+            const waUrl = 'https://wa.me/?text=' + encodeURIComponent(shareText);
+            if (typeof referralShareLink.setAttribute === 'function') {
+              referralShareLink.setAttribute('href', waUrl);
+            } else {
+              referralShareLink.href = waUrl;
+            }
+            referralShareLink.hidden = false;
+            hasReceiptAction = true;
+          }
+          if (receiptActions && hasReceiptAction) {
+            receiptActions.hidden = false;
+          }
+
           receiptBox.hidden = false;
           setBusy(true);
         } catch (err) {
+          setStage(0);
           setStatus('');
           showError(err instanceof Error && err.message ? err.message : ui.errorGeneric);
           setBusy(false);
@@ -1306,13 +1523,31 @@ export function renderClaimPageHtml(input: {
   return html;
 }
 
+function formatPaymentRequestRailLabel(escrowMode: string, language: string): string {
+  const normalized = escrowMode.trim().toLowerCase();
+  const isEs = language === 'es';
+  if (normalized === 'bank_deposit') {
+    return isEs ? 'Depósito bancario' : 'Bank deposit';
+  }
+  if (normalized === 'mobile_wallet') {
+    return isEs ? 'Billetera móvil' : 'Mobile wallet';
+  }
+  if (normalized === 'cash_pickup') {
+    return isEs ? 'Retiro en efectivo' : 'Cash pickup';
+  }
+  return isEs ? 'Cuenta Pasillo (entrega inmediata)' : 'Pasillo instant transfer';
+}
+
 export function renderPayPageHtml(input: {
   readonly requestLink: ClaimablePaymentLinkRecord;
   readonly requesterName: string;
   readonly bundle: LocaleBundle;
+  readonly rpId?: string;
+  readonly challengeBase64Url?: string;
 }): string {
   const { requestLink, requesterName, bundle } = input;
   const msgs = bundle.messages.approval;
+  const choreography = resolveChoreographyCopy(bundle);
   const amountFormatted = formatCents(requestLink.amountCents, requestLink.currency);
   const safeRequester =
     sanitizeCustomerWarningText(requesterName) || bundle.messages.whatsapp.defaultCustomerName;
@@ -1325,9 +1560,27 @@ export function renderPayPageHtml(input: {
     })
     .join('');
 
+  const isEs = bundle.language === 'es';
+  const kickerText = isEs ? 'Solicita tu envío' : 'Payment request';
+  const requesterLabel = isEs ? 'Solicitante' : msgs.rowDestination;
+  const railLabel = isEs ? 'Medio de entrega' : 'Delivery rail';
+  const destinationRailValue = formatPaymentRequestRailLabel(
+    requestLink.escrowMode,
+    bundle.language
+  );
   const noteRow = requestLink.recipientHint
     ? `<div class="row"><span>${escapeHtml(msgs.rowDetails)}</span><strong>${escapeHtml(sanitizeCustomerWarningText(requestLink.recipientHint))}</strong></div>`
     : '';
+
+  const refSummaryJson = safeJsonForInlineScript(`${requestLink.id} · ${amountFormatted}`);
+  const rpIdJson = safeJsonForInlineScript(input.rpId ?? 'approve.pasillo.app');
+  const challengeJson = safeJsonForInlineScript(input.challengeBase64Url ?? '');
+  const payUiJson = safeJsonForInlineScript({
+    doneText: msgs.receiptTitle,
+    stageVerify: choreography.stageVerify,
+    stageDone: choreography.stageDone,
+    errorCancelledByUser: msgs.errorCancelledByUser,
+  });
 
   const html = `<!doctype html>
 <html lang="${bundle.language}" dir="${bundle.dir}">
@@ -1340,30 +1593,78 @@ export function renderPayPageHtml(input: {
 <body>
   <main class="card">
     <span class="badge">${escapeHtml(msgs.badge)}</span>
+    <p class="kicker">${escapeHtml(kickerText)}</p>
     <h1>${headingHtml}</h1>
+    <div class="amount-hero">${ltrSpan(amountFormatted)}</div>
+    <div class="row"><span>${escapeHtml(requesterLabel)}</span><strong>${escapeHtml(safeRequester)}</strong></div>
     <div class="row"><span>${escapeHtml(msgs.rowYouSend)}</span><strong>${ltrSpan(amountFormatted)}</strong></div>
-    <div class="row"><span>${escapeHtml(msgs.rowDestination)}</span><strong>${escapeHtml(safeRequester)}</strong></div>
+    <div class="row"><span>${escapeHtml(railLabel)}</span><strong>${escapeHtml(destinationRailValue)}</strong></div>
     ${noteRow}
     <div class="row"><span>${escapeHtml(msgs.receiptRefLabel)}</span><strong>${ltrSpan(sanitizeCustomerWarningText(requestLink.id))}</strong></div>
     <div class="actions">
       <button id="pay-btn" class="cta" type="button">${escapeHtml(msgs.payCta)}</button>
     </div>
-    <p id="pay-status" class="sub" hidden aria-live="polite"></p>
+    <p id="pay-status" class="status" hidden aria-live="polite"></p>
+    <p id="pay-error" class="error" hidden role="alert"></p>
     <p class="sub">${escapeHtml(bundle.messages.whatsapp.ctaFooter)}</p>
   </main>
   <script>
     (function () {
       const payBtn = document.getElementById('pay-btn');
       const payStatus = document.getElementById('pay-status');
-      const refText = ${JSON.stringify(`${requestLink.id} · ${amountFormatted}`)};
-      const doneText = ${JSON.stringify(msgs.receiptTitle)};
+      const payError = document.getElementById('pay-error');
+      const refText = ${refSummaryJson};
+      const rpId = ${rpIdJson};
+      const challengeBase64Url = ${challengeJson};
+      const ui = ${payUiJson};
       if (!payBtn || !payStatus) return;
-      payBtn.addEventListener('click', async function () {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          try { await navigator.clipboard.writeText(refText); } catch {}
+
+      function base64UrlToUint8Array(value) {
+        const normalized = value.replace(/-/g, '+').replace(/_/g, '/');
+        const padLen = (4 - (normalized.length % 4)) % 4;
+        const binary = atob(normalized + '='.repeat(padLen));
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+          bytes[i] = binary.charCodeAt(i);
         }
-        payStatus.textContent = doneText + ' · ' + refText;
+        return bytes;
+      }
+
+      payBtn.addEventListener('click', async function () {
+        if (payError) {
+          payError.textContent = '';
+          payError.hidden = true;
+        }
+        payBtn.disabled = true;
+        payStatus.textContent = ui.stageVerify;
         payStatus.hidden = false;
+        try {
+          if (window.PublicKeyCredential && navigator.credentials && challengeBase64Url) {
+            await navigator.credentials.get({
+              publicKey: {
+                challenge: base64UrlToUint8Array(challengeBase64Url),
+                rpId: rpId,
+                userVerification: 'required',
+                timeout: 60000,
+              },
+            });
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            try { await navigator.clipboard.writeText(refText); } catch {}
+          }
+          payStatus.textContent = ui.doneText + ' · ' + refText;
+          payStatus.hidden = false;
+        } catch (err) {
+          payStatus.hidden = true;
+          if (payError) {
+            payError.textContent =
+              err && err.name === 'NotAllowedError'
+                ? ui.errorCancelledByUser
+                : ui.doneText + ' · ' + refText;
+            payError.hidden = false;
+          }
+          payBtn.disabled = false;
+        }
       });
     })();
   </script>

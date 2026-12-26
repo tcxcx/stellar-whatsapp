@@ -322,6 +322,14 @@ function mapCurrencyToArcAsset(currency: string): string {
   return CURRENCY_TO_ARC_ASSET[normalized] ?? 'EURC';
 }
 
+const REFERRAL_CODE_RE = /\b((?:FLX|PAS|REF)-[A-Z0-9]{4,16})\b/i;
+
+export function extractReferralCodeFromMessage(text: string | undefined): string | null {
+  if (!text) return null;
+  const match = REFERRAL_CODE_RE.exec(text);
+  return match?.[1] ? match[1].toUpperCase() : null;
+}
+
 function classifyApprovalKind(approval: PendingApprovalRecord): PasilloApprovalKind {
   const payloadKind = readNonEmptyString(approval.payload['kind']);
   if (
@@ -334,12 +342,16 @@ function classifyApprovalKind(approval: PendingApprovalRecord): PasilloApprovalK
     approval.actionType === 'whatsapp.execute_transfer' ||
     approval.actionType === 'whatsapp_stellar_transfer' ||
     approval.actionType === 'remittance_send_usd' ||
+    approval.actionType === 'wallet.passkey_remittance' ||
     payloadKind === 'remittance_send_usd' ||
     payloadKind === 'whatsapp_stellar_transfer'
   ) {
     return 'transfer';
   }
-  if (approval.actionType === 'wallet.claimable_payment_link') {
+  if (
+    approval.actionType === 'wallet.claimable_payment_link' ||
+    approval.actionType === 'wallet.payment_request'
+  ) {
     return 'claimable_link';
   }
   if (approval.actionType === 'wallet.update_spending_policy') {
@@ -493,6 +505,27 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
       );
       const waMsgs = getMessages(resolvedLocale, 'es').whatsapp;
       const customerId = `wa_${externalUserId.replace(/[^a-zA-Z0-9]/g, '')}`;
+      const referralCode = extractReferralCodeFromMessage(messageText);
+      if (referralCode) {
+        const claimed = await store.claimReferral(referralCode, customerId).catch(() => null);
+        if (claimed) {
+          await store
+            .recordAuditEvent({
+              workspaceId: DEMO_WORKSPACE_ID,
+              actorUserId: customerId,
+              category: 'referral',
+              action: 'referral.claimed',
+              targetType: 'referral',
+              targetId: claimed.id,
+              metadata: {
+                referralCode: claimed.referralCode,
+                referrerCustomerId: claimed.referrerCustomerId,
+                channel: 'whatsapp',
+              },
+            })
+            .catch(() => undefined);
+        }
+      }
       const safeName = toSafeCustomerLabel(displayName, waMsgs.defaultCustomerName);
       const res = await postApprovalJson(approvalService, '/v1/onboarding/sessions', {
         customerId,
@@ -765,13 +798,15 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
       if (kind === 'transfer') {
         const rawRecipientName =
           readNonEmptyString(approval.payload['recipientDisplayName']) ??
+          readNonEmptyString(approval.payload['recipientName']) ??
           readNonEmptyString(approval.payload['counterparty']);
         const recipientDisplayName = toSafeCustomerLabel(
           rawRecipientName,
           cardMsgs.fallbackRecipient
         );
         const bankDisplayName = toSafeCustomerLabel(
-          readNonEmptyString(approval.payload['bankDisplayName']),
+          readNonEmptyString(approval.payload['bankDisplayName']) ??
+            readNonEmptyString(approval.payload['bankName']),
           cardMsgs.fallbackBank
         );
         const destinationCity = toSafeCustomerLabel(
@@ -1142,11 +1177,16 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
             : 'USD';
         const recipientDisplayName = toSafeCustomerLabel(
           readNonEmptyString(approval.payload['recipientName']) ??
-            readNonEmptyString(approval.payload['recipientHint']),
+            readNonEmptyString(approval.payload['recipientHint']) ??
+            readNonEmptyString(approval.payload['payerName']) ??
+            readNonEmptyString(approval.payload['payerWaId']),
           cardMsgs.fallbackRecipient
         );
-        const paymentLinkId = readNonEmptyString(approval.payload['paymentLinkId']);
+        const paymentLinkId =
+          readNonEmptyString(approval.payload['paymentLinkId']) ??
+          readNonEmptyString(approval.payload['requestId']);
         const linkKind =
+          approval.actionType === 'wallet.payment_request' ||
           readNonEmptyString(approval.payload['kind']) === 'payment_request'
             ? 'payment_request'
             : 'claimable_link';

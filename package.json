@@ -39,7 +39,7 @@
     "cf:d1:migrate:local": "bunx wrangler d1 migrations apply stellar-whatsapp-db --local --config apps/api/wrangler.jsonc",
     "cf:d1:migrate:remote": "bunx wrangler d1 migrations apply stellar-whatsapp-db --remote --config apps/api/wrangler.jsonc",
     "test": "bun run test:ts",
-    "test:ts": "bun test packages/ apps/api/ apps/mcp/ apps/fx/ apps/ramp/ apps/wallet-approval/ apps/memory/test/ scripts/",
+    "test:ts": "bun test packages/ apps/api/ apps/mcp/ apps/fx/ apps/ramp/ apps/wallet-approval/ apps/web/ apps/memory/test/ scripts/",
     "test:rust": "cargo test --manifest-path crates/worker-wasm-kit/Cargo.toml && cargo test --manifest-path apps/memory/crates/memory-core/Cargo.toml",
     "typecheck": "turbo run typecheck",
     "lint": "bunx oxlint -c .oxlintrc.lint.json packages apps scripts",

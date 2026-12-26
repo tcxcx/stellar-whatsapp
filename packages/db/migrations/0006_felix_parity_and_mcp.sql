@@ -55,32 +55,6 @@ CREATE TABLE IF NOT EXISTS remittance_settlements (
 CREATE INDEX IF NOT EXISTS idx_remittance_settlements_customer_created ON remittance_settlements (customer_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_remittance_settlements_status ON remittance_settlements (status);
 
-CREATE TABLE IF NOT EXISTS service_orders (
-  id TEXT PRIMARY KEY,
-  workspace_id TEXT NOT NULL,
-  customer_id TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  country_code TEXT NOT NULL,
-  provider_name TEXT NOT NULL,
-  operator_or_biller_id TEXT NOT NULL,
-  operator_or_biller_name TEXT NOT NULL,
-  target_reference TEXT NOT NULL,
-  amount_cents INTEGER NOT NULL,
-  currency TEXT NOT NULL DEFAULT 'USD',
-  fee_cents INTEGER NOT NULL DEFAULT 0,
-  idempotency_key TEXT NOT NULL UNIQUE,
-  approval_id TEXT,
-  wallet_tx_hash TEXT,
-  external_order_id TEXT,
-  status TEXT NOT NULL DEFAULT 'staged',
-  receipt_code TEXT NOT NULL UNIQUE,
-  metadata_json TEXT NOT NULL DEFAULT '{}',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_service_orders_customer_kind_created ON service_orders (customer_id, kind, created_at DESC);
-
 CREATE TABLE IF NOT EXISTS referrals (
   id TEXT PRIMARY KEY,
   workspace_id TEXT NOT NULL,

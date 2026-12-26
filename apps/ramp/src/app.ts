@@ -7,33 +7,16 @@ import {
   ensureD1Schema,
   type HarnessStore,
 } from '@stellar-whatsapp/db';
-import {
-  createDiditKycClient,
-  type DiditKycClient,
-  type DiditTransactionScreeningResult,
-} from '@stellar-whatsapp/didit';
+import { createDiditKycClient, type DiditKycClient } from '@stellar-whatsapp/didit';
 import { renderRemittanceReceiptPng, renderRemittanceReceiptSvg } from '@stellar-whatsapp/harness';
 import {
-  type CardOnrampClient,
-  type CircleMintProvider,
-  createCardOnrampClient,
-  createCircleMintProvider,
-  createEcuadorBankAdapter,
-  createReloadlyBillPayClient,
-  createReloadlyTopupClient,
-  type EcuadorBankAccount,
-  type EcuadorBankAdapter,
-  type EcuadorBankId,
   getCorridorSpec,
   isProviderNotConfiguredError,
   isRemittanceCountryCode,
   listCorridors,
-  type OfframpSettlementState,
   ProviderNotConfiguredError,
   quoteEcuadorOfframp,
   quoteRemittanceCorridor,
-  type ReloadlyBillPayClient,
-  type ReloadlyTopupClient,
   validateEcuadorCedulaOrRuc,
   validateMexicanClabe,
 } from '@stellar-whatsapp/ramp-core';
@@ -52,28 +35,17 @@ import type { z } from 'zod';
 import {
   AnchorNetworkQuerySchema,
   AnchorRegionQuerySchema,
-  beneficiaryToEcuadorBankAccount,
   buildReceiptImageInput,
-  CardOnrampSessionSchema,
   ClaimReferralSchema,
-  DetectOperatorSchema,
   DiscoverAnchorSchema,
-  ExecuteTopupSchema,
   extractCustomerId,
   extractLiveFxRate,
-  extractStoredQuote,
-  extractStoredSettlementRecord,
-  normalizeServiceOrderStatus,
-  normalizeSettlementChain,
+  extractStoredSettlementState,
   parseDecimalToCents,
-  PayBillSchema,
   QualifyReferralSchema,
   quoteIdempotencyKey,
   QuoteSchema,
-  RegisterBankSchema,
   Sep24SessionSchema,
-  type SettlementRecord,
-  SettleOfframpSchema,
   StartKycSchema,
   UpsertBeneficiarySchema,
 } from './domain';
@@ -83,53 +55,24 @@ export type { SettlementRecord } from './domain';
 export interface RampWorkerEnv {
   readonly DB?: D1DatabaseLike;
   readonly ENVIRONMENT?: string;
-  readonly CIRCLE_MINT_API_URL?: string;
-  readonly CIRCLE_MINT_API_KEY?: string;
-  readonly CIRCLE_MINT_WALLET_ID?: string;
-  readonly CIRCLE_MINT_MOCK?: string;
-  readonly BANK_MOCK?: string;
-  readonly PRODUBANCO_API_URL?: string;
-  readonly PRODUBANCO_API_KEY?: string;
-  readonly PICHINCHA_API_URL?: string;
-  readonly PICHINCHA_API_KEY?: string;
   readonly DIDIT_API_KEY?: string;
   readonly DIDIT_WORKFLOW_ID?: string;
   readonly DIDIT_WEBHOOK_SECRET?: string;
   readonly DIDIT_MOCK?: string;
-  readonly DIDIT_TX_MONITORING?: string;
   readonly STABLEFX_MOCK?: string;
   readonly FX?: StableFxServiceBinding;
-  readonly RELOADLY_CLIENT_ID?: string;
-  readonly RELOADLY_CLIENT_SECRET?: string;
-  readonly RELOADLY_SANDBOX?: string;
-  readonly STRIPE_SECRET_KEY?: string;
-  readonly COINBASE_ONRAMP_APP_ID?: string;
-  readonly COINBASE_API_KEY?: string;
-  readonly COINBASE_ONRAMP_API_KEY?: string;
 }
-
-export type EcuadorBankAdapterFactory = (bankId: EcuadorBankId) => EcuadorBankAdapter;
 
 export interface CreateRampAppOptions {
   readonly store?: HarnessStore;
   readonly diditClient?: DiditKycClient;
-  readonly circleMintProvider?: CircleMintProvider;
-  readonly bankAdapterFactory?: EcuadorBankAdapterFactory;
-  readonly reloadlyTopupClient?: ReloadlyTopupClient;
-  readonly reloadlyBillPayClient?: ReloadlyBillPayClient;
-  readonly cardOnrampClient?: CardOnrampClient;
   readonly stableFxClient?: StableFxClient;
-  readonly enableTransactionMonitoring?: boolean;
   readonly diditWebhookSecret?: string;
   readonly now?: () => Date;
   readonly fetchImpl?: typeof fetch;
 }
 
 const ANCHOR_SESSION_TTL_MS = 30 * 60 * 1000;
-
-function isReloadlySandbox(env: RampWorkerEnv | undefined): boolean {
-  return env?.RELOADLY_SANDBOX?.trim().toLowerCase() === 'true';
-}
 
 export function createRampApp(options: CreateRampAppOptions = {}) {
   const app = new Hono<{ Bindings: RampWorkerEnv }>();
@@ -179,29 +122,6 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
     return defaultMemoryStore;
   }
 
-  function resolveCircleMintProvider(env: RampWorkerEnv | undefined): CircleMintProvider {
-    if (options.circleMintProvider) return options.circleMintProvider;
-    return createCircleMintProvider({
-      apiUrl: env?.CIRCLE_MINT_API_URL ?? 'https://api-sandbox.circle.com',
-      apiKey: env?.CIRCLE_MINT_API_KEY,
-      walletId: env?.CIRCLE_MINT_WALLET_ID,
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    });
-  }
-
-  function resolveBankAdapter(
-    bankId: EcuadorBankId,
-    env: RampWorkerEnv | undefined
-  ): EcuadorBankAdapter {
-    if (options.bankAdapterFactory) return options.bankAdapterFactory(bankId);
-    return createEcuadorBankAdapter({
-      bankId,
-      apiUrl: bankId === 'produbanco' ? env?.PRODUBANCO_API_URL : env?.PICHINCHA_API_URL,
-      apiKey: bankId === 'produbanco' ? env?.PRODUBANCO_API_KEY : env?.PICHINCHA_API_KEY,
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    });
-  }
-
   function resolveDiditClient(env: RampWorkerEnv | undefined): DiditKycClient {
     if (options.diditClient) return options.diditClient;
     return createDiditKycClient({
@@ -225,36 +145,6 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
     });
   }
 
-  function resolveReloadlyTopupClient(env: RampWorkerEnv | undefined): ReloadlyTopupClient {
-    if (options.reloadlyTopupClient) return options.reloadlyTopupClient;
-    return createReloadlyTopupClient({
-      clientId: env?.RELOADLY_CLIENT_ID,
-      clientSecret: env?.RELOADLY_CLIENT_SECRET,
-      sandbox: isReloadlySandbox(env),
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    });
-  }
-
-  function resolveReloadlyBillPayClient(env: RampWorkerEnv | undefined): ReloadlyBillPayClient {
-    if (options.reloadlyBillPayClient) return options.reloadlyBillPayClient;
-    return createReloadlyBillPayClient({
-      clientId: env?.RELOADLY_CLIENT_ID,
-      clientSecret: env?.RELOADLY_CLIENT_SECRET,
-      sandbox: isReloadlySandbox(env),
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    });
-  }
-
-  function resolveCardOnrampClient(env: RampWorkerEnv | undefined): CardOnrampClient {
-    if (options.cardOnrampClient) return options.cardOnrampClient;
-    return createCardOnrampClient({
-      stripeSecretKey: env?.STRIPE_SECRET_KEY,
-      coinbaseAppId: env?.COINBASE_ONRAMP_APP_ID,
-      coinbaseApiKey: env?.COINBASE_API_KEY ?? env?.COINBASE_ONRAMP_API_KEY,
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    });
-  }
-
   function assertDiditSessionConfigured(env: RampWorkerEnv | undefined): void {
     if (options.diditClient) return;
     const missing: string[] = [];
@@ -265,65 +155,7 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
     }
   }
 
-  function assertDiditScreeningConfigured(env: RampWorkerEnv | undefined): void {
-    if (options.diditClient) return;
-    if (!env?.DIDIT_API_KEY?.trim()) {
-      throw new ProviderNotConfiguredError('DIDIT_KYC', ['DIDIT_API_KEY']);
-    }
-  }
-
-  function assertSettlementProvidersConfigured(
-    env: RampWorkerEnv | undefined,
-    bankId: EcuadorBankId,
-    requiresStableFx: boolean
-  ): void {
-    if (requiresStableFx && !options.stableFxClient && !env?.FX) {
-      throw new ProviderNotConfiguredError('FX_SERVICE', ['FX']);
-    }
-    if (!options.circleMintProvider && !env?.CIRCLE_MINT_API_KEY?.trim()) {
-      throw new ProviderNotConfiguredError('CIRCLE_MINT', ['CIRCLE_MINT_API_KEY']);
-    }
-    if (!options.bankAdapterFactory) {
-      const url = bankId === 'produbanco' ? env?.PRODUBANCO_API_URL : env?.PICHINCHA_API_URL;
-      const key = bankId === 'produbanco' ? env?.PRODUBANCO_API_KEY : env?.PICHINCHA_API_KEY;
-      const prefix = bankId.toUpperCase();
-      const missing: string[] = [];
-      if (!url?.trim()) missing.push(`${prefix}_API_URL`);
-      if (!key?.trim()) missing.push(`${prefix}_API_KEY`);
-      if (missing.length > 0) {
-        throw new ProviderNotConfiguredError(prefix, missing);
-      }
-    }
-  }
-
-  function isTransactionMonitoringEnabled(env: RampWorkerEnv | undefined): boolean {
-    if (options.enableTransactionMonitoring !== undefined) {
-      return options.enableTransactionMonitoring;
-    }
-    if (options.diditClient !== undefined) {
-      return true;
-    }
-    if (env?.DIDIT_TX_MONITORING?.trim().toLowerCase() === 'true') {
-      return true;
-    }
-    return Boolean(env?.DIDIT_API_KEY?.trim());
-  }
-
-  app.get('/health', async (c) => {
-    const circle = resolveCircleMintProvider(c.env);
-    const circleMintReady = await circle.healthCheck();
-    const produbancoReady = Boolean(
-      c.env?.PRODUBANCO_API_URL?.trim() && c.env?.PRODUBANCO_API_KEY?.trim()
-    );
-    const pichinchaReady = Boolean(
-      c.env?.PICHINCHA_API_URL?.trim() && c.env?.PICHINCHA_API_KEY?.trim()
-    );
-    const bankAdaptersReady =
-      Boolean(options.bankAdapterFactory) || produbancoReady || pichinchaReady;
-    const reloadlyReady =
-      Boolean(options.reloadlyTopupClient || options.reloadlyBillPayClient) ||
-      Boolean(c.env?.RELOADLY_CLIENT_ID?.trim() && c.env?.RELOADLY_CLIENT_SECRET?.trim());
-    const cardOnrampReady = resolveCardOnrampClient(c.env).availableProviders.length > 0;
+  app.get('/health', (c) => {
     const diditReady =
       Boolean(options.diditClient) ||
       Boolean(c.env?.DIDIT_API_KEY?.trim() && c.env?.DIDIT_WORKFLOW_ID?.trim());
@@ -334,11 +166,6 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
         service: 'stellar-whatsapp-ramp',
         corridors: ['US-EC', 'EU-EC', 'EC-EC'],
         supportedCountries: listCorridors().map((entry) => entry.countryCode),
-        banks: ['produbanco', 'pichincha'],
-        circleMintReady,
-        bankAdaptersReady,
-        reloadlyReady,
-        cardOnrampReady,
         diditReady,
         sep24AnchorsEnabled: true,
       },
@@ -650,67 +477,6 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
     return c.json({ ok: true, quote }, 200);
   });
 
-  app.post('/v1/customers/bank-accounts', async (c) => {
-    const raw = await c.req.json().catch(() => null);
-    const parsed = RegisterBankSchema.safeParse(raw);
-    if (!parsed.success) {
-      return c.json({ ok: false, error: parsed.error.message }, 400);
-    }
-
-    const docValidation = validateEcuadorCedulaOrRuc(parsed.data.cedulaOrRuc);
-    if (!docValidation.ok) {
-      return c.json(
-        {
-          ok: false,
-          code: 'INVALID_ECUADOR_DOCUMENT',
-          error: docValidation.reason,
-        },
-        400
-      );
-    }
-
-    const store = await resolveStore(c.env);
-    const nowIso = nowFn().toISOString();
-    const id = `ba_ec_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
-    const bankName: EcuadorBankAccount['bankName'] =
-      parsed.data.bankId === 'produbanco' ? 'Produbanco' : 'Banco Pichincha';
-
-    const beneficiary = await store.upsertBeneficiary({
-      id,
-      workspaceId: parsed.data.workspaceId ?? DEMO_WORKSPACE_ID,
-      customerId: parsed.data.customerId,
-      fullName: parsed.data.holderName,
-      countryCode: 'EC',
-      city: parsed.data.city ?? null,
-      deliveryRail: 'bank_deposit',
-      bankCode: parsed.data.bankId,
-      bankName,
-      accountType: parsed.data.accountType,
-      accountNumber: parsed.data.accountNumber,
-      documentId: docValidation.normalized,
-      metadata: {
-        documentKind: docValidation.kind,
-        provinceCode: docValidation.provinceCode,
-      },
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
-
-    const bankAccount: EcuadorBankAccount = {
-      id: beneficiary.id,
-      customerId: beneficiary.customerId,
-      bankId: parsed.data.bankId,
-      bankName,
-      accountType: parsed.data.accountType,
-      accountNumber: parsed.data.accountNumber,
-      holderName: parsed.data.holderName,
-      cedulaOrRuc: docValidation.normalized,
-      ...(parsed.data.city ? { city: parsed.data.city } : {}),
-    };
-
-    return c.json({ ok: true, bankAccount, beneficiary }, 201);
-  });
-
   app.get('/v1/beneficiaries', async (c) => {
     const customerId = c.req.query('customerId')?.trim();
     if (!customerId) {
@@ -976,250 +742,19 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
     );
   });
 
-  app.post('/v1/settle/offramp', async (c) => {
-    const raw = await c.req.json().catch(() => null);
-    const parsed = SettleOfframpSchema.safeParse(raw);
-    if (!parsed.success) {
-      return c.json({ ok: false, error: parsed.error.message }, 400);
-    }
-
-    const store = await resolveStore(c.env);
-    const existingSettlement = await store.getRemittanceSettlementByIdempotencyKey(
-      parsed.data.idempotencyKey
-    );
-    if (existingSettlement && existingSettlement.status !== 'quoted') {
-      const reconstructed = extractStoredSettlementRecord(existingSettlement);
-      return c.json(
-        {
-          ok: true,
-          idempotentReplay: true,
-          settlement: reconstructed ?? existingSettlement,
-          remittanceSettlement: existingSettlement,
-          referenceCode: existingSettlement.referenceCode,
-          receiptPngUrl: `/v1/receipts/${existingSettlement.referenceCode}.png`,
-          receiptSvgUrl: `/v1/receipts/${existingSettlement.referenceCode}.svg`,
-          chain: normalizeSettlementChain(existingSettlement.sourceChain),
-          walletTxHash: existingSettlement.walletTxHash ?? parsed.data.walletTxHash,
-        },
-        200
-      );
-    }
-
-    const quoteRow = await store.getRemittanceSettlementByIdempotencyKey(
-      quoteIdempotencyKey(parsed.data.quoteId)
-    );
-    const quote = quoteRow ? extractStoredQuote(quoteRow) : null;
-    if (!quote) {
-      return c.json({ ok: false, error: 'Quote not found or expired' }, 404);
-    }
-    if (quote.expiresAt < nowFn().toISOString()) {
-      return c.json({ ok: false, error: 'Quote expired' }, 409);
-    }
-
-    const beneficiary = await store.getBeneficiary(parsed.data.bankAccountId);
-    const bankAccount = beneficiary ? beneficiaryToEcuadorBankAccount(beneficiary) : null;
-    if (!beneficiary || !bankAccount || bankAccount.customerId !== parsed.data.customerId) {
-      return c.json({ ok: false, error: 'Ecuador bank account not found for customer' }, 404);
-    }
-
-    const compliance = await store.getCustomerCompliance(parsed.data.customerId);
-    if (!compliance || compliance.kycStatus !== 'approved') {
-      return c.json(
-        {
-          ok: false,
-          error: 'Didit KYC approval is required before bank settlement',
-          kycStatus: compliance?.kycStatus ?? 'not_started',
-        },
-        403
-      );
-    }
-
-    let complianceScreening: DiditTransactionScreeningResult | undefined;
-    if (isTransactionMonitoringEnabled(c.env)) {
-      assertDiditScreeningConfigured(c.env);
-      const didit = resolveDiditClient(c.env);
-      let screening: DiditTransactionScreeningResult;
-      try {
-        screening = await didit.screenTransaction({
-          transactionId: parsed.data.idempotencyKey,
-          customerId: parsed.data.customerId,
-          direction: 'outbound',
-          amount: Number((quote.sendAmountCents / 100).toFixed(2)),
-          currency: quote.sendCurrency,
-          category: 'finance',
-          ...(compliance.fullName ? { subjectFullName: compliance.fullName } : {}),
-          counterpartyName: bankAccount.holderName,
-          chain: parsed.data.chain,
-          txHash: parsed.data.walletTxHash,
-        });
-      } catch (err) {
-        if (isProviderNotConfiguredError(err)) throw err;
-        return c.json(
-          {
-            ok: false,
-            code: 'DIDIT_SCREENING_UNAVAILABLE',
-            error: 'Compliance monitoring service is unavailable.',
-          },
-          503
-        );
-      }
-      complianceScreening = screening;
-      await store.upsertCustomerCompliance({
-        customerId: parsed.data.customerId,
-        lastTransactionId: screening.transactionId,
-        lastTransactionStatus: screening.status,
-        lastTransactionScore: screening.score,
-        lastTransactionRules: screening.ruleRuns,
-        updatedAt: screening.screenedAt,
-      });
-      if (screening.status === 'DECLINED') {
-        return c.json(
-          {
-            ok: false,
-            code: 'DIDIT_TRANSACTION_DECLINED',
-            error: 'Settlement declined by compliance monitoring.',
-            screening,
-          },
-          403
-        );
-      }
-    }
-
-    assertSettlementProvidersConfigured(c.env, bankAccount.bankId, quote.requiresStableFx);
-
-    if (quote.requiresStableFx) {
-      const fx = resolveStableFxClient(c.env);
-      await fx.execute({
-        quoteId: quote.quoteId,
-        idempotencyKey: `${parsed.data.idempotencyKey}:fx`,
-      });
-    }
-
-    const circle = resolveCircleMintProvider(c.env);
-    const redemption = await circle.redeemToUsdWire({
-      amountCents: quote.receiveAmountCents,
-      currency: 'USD',
-      idempotencyKey: `${parsed.data.idempotencyKey}:redeem`,
-    });
-
-    const bank = resolveBankAdapter(bankAccount.bankId, c.env);
-    const settlementId = `stl_ec_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
-    const referenceCode = `PASILLO-${settlementId.slice(-8).toUpperCase()}`;
-    const release = await bank.releaseUsd({
-      releaseId: settlementId,
-      bankId: bankAccount.bankId,
-      amountCents: quote.receiveAmountCents,
-      recipientName: bankAccount.holderName,
-      recipientCedulaOrRuc: bankAccount.cedulaOrRuc,
-      recipientAccountNumber: bankAccount.accountNumber,
-      reference: referenceCode,
-    });
-
-    const nowIso = nowFn().toISOString();
-    const state: OfframpSettlementState =
-      release.status === 'completed'
-        ? {
-            status: 'paid',
-            quoteId: quote.quoteId,
-            bankId: bankAccount.bankId,
-            bankReference: release.bankReference,
-            settledAt: nowIso,
-          }
-        : release.status === 'failed'
-          ? {
-              status: 'failed',
-              quoteId: quote.quoteId,
-              reason: 'bank_release_rejected',
-              refundable: true,
-            }
-          : {
-              status: 'bank_payout_pending',
-              quoteId: quote.quoteId,
-              bankId: bankAccount.bankId,
-              bankReference: release.bankReference,
-            };
-
-    const receiptPngUrl = `/v1/receipts/${referenceCode}.png`;
-    const receiptSvgUrl = `/v1/receipts/${referenceCode}.svg`;
-
-    const persisted = await store.saveRemittanceSettlement({
-      settlementId,
-      workspaceId: parsed.data.workspaceId ?? beneficiary.workspaceId ?? DEMO_WORKSPACE_ID,
-      customerId: parsed.data.customerId,
-      quoteId: quote.quoteId,
-      beneficiaryId: beneficiary.id,
-      corridor: quote.corridor,
-      deliveryRail: beneficiary.deliveryRail,
-      sendCurrency: quote.sendCurrency,
-      receiveCurrency: quote.receiveCurrency,
-      sendAmountCents: quote.sendAmountCents,
-      feeCents: quote.feeCents,
-      receiveAmountCents: quote.receiveAmountCents,
-      fxRate: quote.fxRate,
-      sourceChain: parsed.data.chain,
-      walletTxHash: parsed.data.walletTxHash,
-      idempotencyKey: parsed.data.idempotencyKey,
-      status: state.status,
-      referenceCode,
-      providerName: bankAccount.bankName,
-      providerReference: release.bankReference,
-      receiptUrl: receiptPngUrl,
-      errorCode: state.status === 'failed' ? 'BANK_RELEASE_REJECTED' : null,
-      errorMessage: state.status === 'failed' ? state.reason : null,
-      metadata: {
-        quote,
-        bankAccount,
-        state,
-        circlePayoutId: redemption.payoutId,
-        ...(complianceScreening ? { complianceScreening } : {}),
-      },
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
-
-    await store.touchBeneficiaryUsed(beneficiary.id, nowIso);
-
-    const record: SettlementRecord = {
-      settlementId: persisted.settlementId,
-      customerId: persisted.customerId,
-      referenceCode: persisted.referenceCode,
-      receiptUrl: receiptPngUrl,
-      quote,
-      bankAccount,
-      state,
-      updatedAt: persisted.updatedAt,
-    };
-
-    return c.json(
-      {
-        ok: true,
-        idempotentReplay: false,
-        settlement: record,
-        remittanceSettlement: persisted,
-        referenceCode: persisted.referenceCode,
-        receiptPngUrl,
-        receiptSvgUrl,
-        chain: parsed.data.chain,
-        walletTxHash: parsed.data.walletTxHash,
-        circlePayoutId: redemption.payoutId,
-        ...(complianceScreening ? { complianceScreening } : {}),
-      },
-      201
-    );
-  });
-
   app.get('/v1/settle/:id', async (c) => {
     const store = await resolveStore(c.env);
     const row = await store.getRemittanceSettlement(c.req.param('id').trim());
     if (!row || row.status === 'quoted') {
       return c.json({ ok: false, error: 'Settlement not found' }, 404);
     }
-    const record = extractStoredSettlementRecord(row);
+    const state = extractStoredSettlementState(row);
     return c.json(
       {
         ok: true,
-        settlement: record ?? row,
+        settlement: row,
         remittanceSettlement: row,
+        ...(state ? { state } : {}),
       },
       200
     );
@@ -1263,255 +798,6 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
       return c.json({ ok: false, error: 'Settlement not found' }, 404);
     }
     return c.json({ ok: true, settlement }, 200);
-  });
-
-  app.post('/v1/topups/detect-operator', async (c) => {
-    const raw = await c.req.json().catch(() => null);
-    const parsed = DetectOperatorSchema.safeParse(raw);
-    if (!parsed.success) {
-      return c.json({ ok: false, error: parsed.error.message }, 400);
-    }
-
-    const client = resolveReloadlyTopupClient(c.env);
-    try {
-      const operator = await client.detectOperator({
-        phone: parsed.data.phone,
-        countryCode: parsed.data.countryCode.toUpperCase(),
-      });
-      return c.json({ ok: true, operator }, 200);
-    } catch (err) {
-      if (isProviderNotConfiguredError(err)) throw err;
-      return c.json(
-        {
-          ok: false,
-          code: 'RELOADLY_UPSTREAM_ERROR',
-          error: err instanceof Error ? err.message : String(err),
-        },
-        502
-      );
-    }
-  });
-
-  app.post('/v1/topups/execute', async (c) => {
-    const raw = await c.req.json().catch(() => null);
-    const parsed = ExecuteTopupSchema.safeParse(raw);
-    if (!parsed.success) {
-      return c.json({ ok: false, error: parsed.error.message }, 400);
-    }
-
-    const store = await resolveStore(c.env);
-    const existing = await store.getServiceOrderByIdempotencyKey(parsed.data.idempotencyKey);
-    if (existing) {
-      return c.json({ ok: true, idempotentReplay: true, order: existing }, 200);
-    }
-
-    const amountCents = parsed.data.amountCents ?? Math.round((parsed.data.amountMajor ?? 0) * 100);
-    const amountMajor = parsed.data.amountMajor ?? Number((amountCents / 100).toFixed(2));
-    const countryCode = parsed.data.countryCode.toUpperCase();
-
-    const client = resolveReloadlyTopupClient(c.env);
-    let topupResult;
-    try {
-      topupResult = await client.executeTopup({
-        operatorId: parsed.data.operatorId,
-        amountMajor,
-        recipientPhone: parsed.data.recipientPhone,
-        countryCode,
-        customIdentifier: parsed.data.idempotencyKey,
-      });
-    } catch (err) {
-      if (isProviderNotConfiguredError(err)) throw err;
-      return c.json(
-        {
-          ok: false,
-          code: 'RELOADLY_UPSTREAM_ERROR',
-          error: err instanceof Error ? err.message : String(err),
-        },
-        502
-      );
-    }
-
-    const nowIso = nowFn().toISOString();
-    const order = await store.saveServiceOrder({
-      workspaceId: parsed.data.workspaceId ?? DEMO_WORKSPACE_ID,
-      customerId: parsed.data.customerId,
-      kind: 'topup',
-      countryCode,
-      providerName: 'reloadly_topups',
-      operatorOrBillerId: String(parsed.data.operatorId),
-      operatorOrBillerName:
-        topupResult.operatorName ??
-        parsed.data.operatorName ??
-        `Operator ${parsed.data.operatorId}`,
-      targetReference: parsed.data.recipientPhone,
-      amountCents,
-      currency: parsed.data.currency.toUpperCase(),
-      feeCents: 0,
-      idempotencyKey: parsed.data.idempotencyKey,
-      approvalId: parsed.data.approvalId ?? null,
-      walletTxHash: parsed.data.walletTxHash ?? null,
-      externalOrderId: topupResult.transactionId,
-      status: normalizeServiceOrderStatus(topupResult.status),
-      metadata: { reloadly: topupResult },
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
-
-    return c.json({ ok: true, idempotentReplay: false, order, topup: topupResult }, 201);
-  });
-
-  app.get('/v1/billers', async (c) => {
-    const rawCountry = c.req.query('countryCode')?.trim();
-    if (!rawCountry || !/^[A-Za-z]{2}$/.test(rawCountry)) {
-      return c.json(
-        { ok: false, error: 'countryCode query parameter must be a 2-letter ISO code.' },
-        400
-      );
-    }
-
-    const countryCode = rawCountry.toUpperCase();
-    const client = resolveReloadlyBillPayClient(c.env);
-    try {
-      const billers = await client.listBillers({ countryCode });
-      return c.json({ ok: true, countryCode, count: billers.length, billers }, 200);
-    } catch (err) {
-      if (isProviderNotConfiguredError(err)) throw err;
-      return c.json(
-        {
-          ok: false,
-          code: 'RELOADLY_UPSTREAM_ERROR',
-          error: err instanceof Error ? err.message : String(err),
-        },
-        502
-      );
-    }
-  });
-
-  app.post('/v1/bills/pay', async (c) => {
-    const raw = await c.req.json().catch(() => null);
-    const parsed = PayBillSchema.safeParse(raw);
-    if (!parsed.success) {
-      return c.json({ ok: false, error: parsed.error.message }, 400);
-    }
-
-    const store = await resolveStore(c.env);
-    const existing = await store.getServiceOrderByIdempotencyKey(parsed.data.idempotencyKey);
-    if (existing) {
-      return c.json({ ok: true, idempotentReplay: true, order: existing }, 200);
-    }
-
-    const amountCents = parsed.data.amountCents ?? Math.round((parsed.data.amountMajor ?? 0) * 100);
-    const amountMajor = parsed.data.amountMajor ?? Number((amountCents / 100).toFixed(2));
-    const countryCode = parsed.data.countryCode.toUpperCase();
-
-    const client = resolveReloadlyBillPayClient(c.env);
-    let billPayResult;
-    try {
-      billPayResult = await client.payBill({
-        billerId: parsed.data.billerId,
-        subscriberAccountNumber: parsed.data.subscriberAccountNumber,
-        amountMajor,
-        referenceId: parsed.data.idempotencyKey,
-      });
-    } catch (err) {
-      if (isProviderNotConfiguredError(err)) throw err;
-      return c.json(
-        {
-          ok: false,
-          code: 'RELOADLY_UPSTREAM_ERROR',
-          error: err instanceof Error ? err.message : String(err),
-        },
-        502
-      );
-    }
-
-    const nowIso = nowFn().toISOString();
-    const order = await store.saveServiceOrder({
-      workspaceId: parsed.data.workspaceId ?? DEMO_WORKSPACE_ID,
-      customerId: parsed.data.customerId,
-      kind: 'bill_pay',
-      countryCode,
-      providerName: 'reloadly_utilities',
-      operatorOrBillerId: String(parsed.data.billerId),
-      operatorOrBillerName: parsed.data.billerName ?? `Biller ${parsed.data.billerId}`,
-      targetReference: parsed.data.subscriberAccountNumber,
-      amountCents,
-      currency: parsed.data.currency.toUpperCase(),
-      feeCents: 0,
-      idempotencyKey: parsed.data.idempotencyKey,
-      approvalId: parsed.data.approvalId ?? null,
-      walletTxHash: parsed.data.walletTxHash ?? null,
-      externalOrderId: billPayResult.transactionId,
-      status: normalizeServiceOrderStatus(billPayResult.status),
-      metadata: { reloadly: billPayResult },
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
-
-    return c.json({ ok: true, idempotentReplay: false, order, billPay: billPayResult }, 201);
-  });
-
-  app.post('/v1/onramp/card-session', async (c) => {
-    const raw = await c.req.json().catch(() => null);
-    const parsed = CardOnrampSessionSchema.safeParse(raw);
-    if (!parsed.success) {
-      return c.json({ ok: false, error: parsed.error.message }, 400);
-    }
-
-    let destinationAddress = parsed.data.destinationAddress?.trim() ?? '';
-    if (!destinationAddress && parsed.data.customerId) {
-      const store = await resolveStore(c.env);
-      const wallet = await store.getCustomerWallet(parsed.data.customerId);
-      if (wallet) {
-        destinationAddress =
-          parsed.data.destinationNetwork.toLowerCase() === 'arc'
-            ? wallet.arcAddress
-            : wallet.stellarAddress;
-      }
-    }
-    if (!destinationAddress) {
-      return c.json(
-        {
-          ok: false,
-          error: 'destinationAddress is required (or pass customerId with a registered wallet).',
-        },
-        400
-      );
-    }
-
-    const fiatAmountMajor =
-      parsed.data.fiatAmountMajor ??
-      (parsed.data.fiatAmountCents !== undefined
-        ? Number((parsed.data.fiatAmountCents / 100).toFixed(2))
-        : undefined);
-
-    const client = resolveCardOnrampClient(c.env);
-    try {
-      const session = await client.createSession({
-        destinationAddress,
-        destinationNetwork: parsed.data.destinationNetwork,
-        destinationAsset: parsed.data.destinationAsset,
-        fiatCurrency: parsed.data.fiatCurrency,
-        ...(fiatAmountMajor !== undefined ? { fiatAmountMajor } : {}),
-        ...(parsed.data.customerIpAddress
-          ? { customerIpAddress: parsed.data.customerIpAddress }
-          : {}),
-        ...(parsed.data.preferredProvider
-          ? { preferredProvider: parsed.data.preferredProvider }
-          : {}),
-      });
-      return c.json({ ok: true, session }, 201);
-    } catch (err) {
-      if (isProviderNotConfiguredError(err)) throw err;
-      return c.json(
-        {
-          ok: false,
-          code: 'CARD_ONRAMP_UPSTREAM_ERROR',
-          error: err instanceof Error ? err.message : String(err),
-        },
-        502
-      );
-    }
   });
 
   app.get('/v1/referrals/:customerId', async (c) => {

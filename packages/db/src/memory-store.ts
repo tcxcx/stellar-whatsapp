@@ -30,7 +30,6 @@ import {
   type PendingApprovalRecord,
   type ReferralRecord,
   type RemittanceSettlementRecord,
-  type ServiceOrderRecord,
   type SessionDelegationRecord,
   type UserRecord,
   type WalletApprovalSessionRecord,
@@ -104,13 +103,6 @@ function cloneBeneficiary(record: BeneficiaryRecord): BeneficiaryRecord {
 }
 
 function cloneRemittanceSettlement(record: RemittanceSettlementRecord): RemittanceSettlementRecord {
-  return {
-    ...record,
-    metadata: cloneRecord(record.metadata),
-  };
-}
-
-function cloneServiceOrder(record: ServiceOrderRecord): ServiceOrderRecord {
   return {
     ...record,
     metadata: cloneRecord(record.metadata),
@@ -219,9 +211,6 @@ export function createMemoryHarnessStore(): HarnessStore {
   const remittanceSettlements = new Map<string, RemittanceSettlementRecord>();
   const remittanceSettlementIdByIdempotencyKey = new Map<string, string>();
   const remittanceSettlementIdByReference = new Map<string, string>();
-  const serviceOrders = new Map<string, ServiceOrderRecord>();
-  const serviceOrderIdByIdempotencyKey = new Map<string, string>();
-  const serviceOrderIdByReceiptCode = new Map<string, string>();
   const referrals = new Map<string, ReferralRecord>();
   const referralIdByCode = new Map<string, string>();
   const mcpStashes = new Map<string, McpStashRecord>();
@@ -1475,97 +1464,6 @@ export function createMemoryHarnessStore(): HarnessStore {
       };
       remittanceSettlements.set(settlementId, updated);
       return cloneRemittanceSettlement(updated);
-    },
-
-    async saveServiceOrder(input) {
-      const existingByIdempotency = serviceOrderIdByIdempotencyKey.get(input.idempotencyKey);
-      if (existingByIdempotency) {
-        const existing = serviceOrders.get(existingByIdempotency);
-        if (existing) return cloneServiceOrder(existing);
-      }
-      const id = input.id ?? `ord_${crypto.randomUUID().slice(0, 12)}`;
-      const receiptCode =
-        input.receiptCode?.trim() ||
-        `RCP-${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
-      if (serviceOrders.has(id)) {
-        throw new Error(`UNIQUE constraint failed: service_orders.id (${id})`);
-      }
-      if (serviceOrderIdByReceiptCode.has(receiptCode)) {
-        throw new Error(`UNIQUE constraint failed: service_orders.receipt_code (${receiptCode})`);
-      }
-      const now = new Date().toISOString();
-      const record: ServiceOrderRecord = {
-        id,
-        workspaceId: input.workspaceId,
-        customerId: input.customerId,
-        kind: input.kind,
-        countryCode: input.countryCode.trim().toUpperCase(),
-        providerName: input.providerName,
-        operatorOrBillerId: input.operatorOrBillerId,
-        operatorOrBillerName: input.operatorOrBillerName,
-        targetReference: input.targetReference,
-        amountCents: input.amountCents,
-        currency: (input.currency ?? 'USD').trim().toUpperCase(),
-        feeCents: input.feeCents ?? 0,
-        idempotencyKey: input.idempotencyKey,
-        approvalId: input.approvalId ?? null,
-        walletTxHash: input.walletTxHash ?? null,
-        externalOrderId: input.externalOrderId ?? null,
-        status: input.status ?? 'staged',
-        receiptCode,
-        metadata: cloneRecord(input.metadata ?? {}),
-        createdAt: input.createdAt ?? now,
-        updatedAt: input.updatedAt ?? now,
-      };
-      serviceOrders.set(id, record);
-      serviceOrderIdByIdempotencyKey.set(record.idempotencyKey, id);
-      serviceOrderIdByReceiptCode.set(record.receiptCode, id);
-      return cloneServiceOrder(record);
-    },
-
-    async getServiceOrder(id) {
-      const existing = serviceOrders.get(id);
-      return existing ? cloneServiceOrder(existing) : null;
-    },
-
-    async getServiceOrderByIdempotencyKey(idempotencyKey) {
-      const id = serviceOrderIdByIdempotencyKey.get(idempotencyKey);
-      if (!id) return null;
-      const existing = serviceOrders.get(id);
-      return existing ? cloneServiceOrder(existing) : null;
-    },
-
-    async listServiceOrders(customerId, kind, limit = 50) {
-      const safeLimit = Math.max(0, Math.trunc(limit));
-      if (safeLimit === 0) return [];
-      const matching = [...serviceOrders.values()].filter((item) => {
-        if (item.customerId !== customerId) return false;
-        if (kind !== undefined && item.kind !== kind) return false;
-        return true;
-      });
-      return sortItems(
-        matching,
-        (a, b) => compareAscii(b.createdAt, a.createdAt) || compareAscii(b.id, a.id)
-      )
-        .slice(0, safeLimit)
-        .map(cloneServiceOrder);
-    },
-
-    async updateServiceOrder(id, patch) {
-      const existing = serviceOrders.get(id);
-      if (!existing) return null;
-      const updated: ServiceOrderRecord = {
-        ...existing,
-        approvalId: patch.approvalId !== undefined ? patch.approvalId : existing.approvalId,
-        walletTxHash: patch.walletTxHash !== undefined ? patch.walletTxHash : existing.walletTxHash,
-        externalOrderId:
-          patch.externalOrderId !== undefined ? patch.externalOrderId : existing.externalOrderId,
-        status: patch.status !== undefined ? patch.status : existing.status,
-        metadata: patch.metadata !== undefined ? cloneRecord(patch.metadata) : existing.metadata,
-        updatedAt: patch.updatedAt ?? new Date().toISOString(),
-      };
-      serviceOrders.set(id, updated);
-      return cloneServiceOrder(updated);
     },
 
     async getOrCreateReferralCode(workspaceId, referrerCustomerId) {

@@ -1,3 +1,4 @@
+import { resolveLanguageModel } from '@stellar-whatsapp/intelligence';
 import { cookies, headers } from 'next/headers';
 import { WorkspaceShell } from '@/components/workspace-shell';
 import { PASILLO_LOCALE_COOKIE, resolveServerWebLocale } from '@/lib/locale';
@@ -31,9 +32,10 @@ export default async function HomePage({ searchParams }: HomePageProps) {
 
   const initialMcpUrl = process.env.NEXT_PUBLIC_MCP_URL?.trim() || 'http://localhost:8788/mcp';
   const initialAppUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || 'http://localhost:3000';
-  const provider = process.env.AI_PROVIDER?.trim() || 'mock';
-  const model = process.env.AI_DEFAULT_MODEL?.trim() || 'deterministic-mock';
-  const aiProviderLabel = provider === 'mock' ? 'zero-key mock' : `${provider} · ${model}`;
+  const resolvedModel = resolveLanguageModel();
+  const aiProviderLabel = resolvedModel.isMock
+    ? 'unconfigured AI key'
+    : `${resolvedModel.provider} · ${resolvedModel.modelId}`;
 
   return (
     <WorkspaceShell

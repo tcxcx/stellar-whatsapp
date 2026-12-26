@@ -47,9 +47,6 @@ import {
 } from '@stellar-whatsapp/intelligence';
 import {
   CORRIDOR_CATALOG,
-  createCardOnrampClient,
-  createReloadlyBillPayClient,
-  createReloadlyTopupClient,
   type DeliveryRail,
   isRemittanceCountryCode,
   listCorridors,
@@ -126,12 +123,6 @@ export interface CatalogProviderConfig {
   readonly diditApiKey?: string;
   readonly diditWorkflowId?: string;
   readonly diditCallbackUrl?: string;
-  readonly reloadlyClientId?: string;
-  readonly reloadlyClientSecret?: string;
-  readonly reloadlySandbox?: boolean;
-  readonly stripeSecretKey?: string;
-  readonly coinbaseOnrampAppId?: string;
-  readonly coinbaseOnrampApiKey?: string;
   readonly approvalPublicUrl?: string;
   readonly publicAppUrl?: string;
   readonly arcRpcUrl?: string;
@@ -195,23 +186,6 @@ const DEFAULT_WALLET_POLICY: WalletPolicyConfig = {
   allowedNetworks: ['stellar-testnet', 'stellar-mainnet', 'arc-testnet', 'arc-mainnet'],
 };
 
-const PHONE_PREFIX_COUNTRY_MAP: ReadonlyArray<readonly [string, string]> = [
-  ['593', 'EC'],
-  ['502', 'GT'],
-  ['503', 'SV'],
-  ['504', 'HN'],
-  ['505', 'NI'],
-  ['506', 'CR'],
-  ['1809', 'DO'],
-  ['1829', 'DO'],
-  ['1849', 'DO'],
-  ['52', 'MX'],
-  ['57', 'CO'],
-  ['55', 'BR'],
-  ['51', 'PE'],
-  ['1', 'US'],
-];
-
 function asOptionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
@@ -261,22 +235,6 @@ function formatMoneyAmount(cents: number, currency: string): string {
   const code = currency.trim().toUpperCase();
   const prefix = code === 'EUR' ? '€' : code === 'GBP' ? '£' : '$';
   return `${prefix}${(cents / 100).toFixed(2)} ${code}`;
-}
-
-function inferCountryCodeFromPhone(phoneNumber: string, explicit?: string): string {
-  const trimmedExplicit = explicit?.trim().toUpperCase();
-  if (trimmedExplicit && /^[A-Z]{2}$/.test(trimmedExplicit)) {
-    return trimmedExplicit;
-  }
-  const digits = phoneNumber.replace(/[^\d]/g, '');
-  for (const [prefix, country] of PHONE_PREFIX_COUNTRY_MAP) {
-    if (digits.startsWith(prefix)) {
-      return country;
-    }
-  }
-  throw new Error(
-    'VALIDATION_ERROR: Could not infer ISO-3166 alpha-2 countryCode from phoneNumber; pass countryCode explicitly.'
-  );
 }
 
 function resolveDestinationCountry(
@@ -380,9 +338,14 @@ async function quoteRemittanceForCountry(
   readonly expiresAt: string;
 }> {
   if (input.destinationCountry === 'EC') {
+    const eurToUsdRate =
+      input.sendCurrency === 'EUR'
+        ? await fetchLiveFxRateIfAvailable(ctx, 'EUR', 'USD')
+        : undefined;
     const quote = quoteEcuadorOfframp({
       sendAmountCents: input.sendAmountCents,
       sendCurrency: input.sendCurrency,
+      ...(eurToUsdRate !== undefined ? { eurToUsdRate } : {}),
     });
     return {
       quoteId: quote.quoteId,
@@ -448,6 +411,64 @@ interface ElicitationSessionResult {
   readonly ceremony: 'webauthn_passkey';
 }
 
+async function tryCreateRemoteApprovalSession(
+  ctx: CatalogExecutionContext,
+  baseUrl: string,
+  input: {
+    readonly approval: PendingApprovalRecord;
+    readonly sessionKind: WalletApprovalSessionKind;
+    readonly recipientDisplayName: string;
+    readonly bankDisplayName: string;
+    readonly destinationCity: string;
+    readonly prepared: Record<string, unknown>;
+    readonly simulation?: Record<string, unknown>;
+    readonly locale?: string;
+  }
+): Promise<ElicitationSessionResult | null> {
+  if (!ctx.approvalService) return null;
+  try {
+    const res = await ctx.approvalService.fetch('https://approval.internal/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: ctx.actorId,
+        approvalId: input.approval.id,
+        workspaceId: ctx.workspaceId,
+        sessionKind: input.sessionKind,
+        recipientDisplayName: input.recipientDisplayName,
+        bankDisplayName: input.bankDisplayName,
+        destinationCity: input.destinationCity,
+        prepared: input.prepared,
+        simulation: input.simulation ?? { ok: true },
+        locale: input.locale ?? 'es',
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      intentId?: string;
+      approvalUrl?: string;
+      expiresAt?: string;
+    };
+    if (!data.intentId || !data.approvalUrl) return null;
+    let finalUrl = data.approvalUrl;
+    try {
+      const parsed = new URL(data.approvalUrl);
+      finalUrl = `${baseUrl}${parsed.pathname}${parsed.search}`;
+    } catch {
+      finalUrl = data.approvalUrl;
+    }
+    return {
+      mode: 'url',
+      url: finalUrl,
+      ceremony: 'webauthn_passkey',
+      expiresAt: data.expiresAt ?? input.approval.expiresAt,
+      intentId: data.intentId,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function createPasskeyApprovalElicitation(
   ctx: CatalogExecutionContext,
   input: {
@@ -462,56 +483,11 @@ async function createPasskeyApprovalElicitation(
   }
 ): Promise<ElicitationSessionResult> {
   const baseUrl = resolveApprovalBaseUrl(ctx);
-  const expiresAt = input.approval.expiresAt;
-
-  if (ctx.approvalService) {
-    try {
-      const res = await ctx.approvalService.fetch(
-        'https://approval.internal/v1/approvals/intents',
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            customerId: ctx.actorId,
-            approvalId: input.approval.id,
-            workspaceId: ctx.workspaceId,
-            sessionKind: input.sessionKind,
-            recipientDisplayName: input.recipientDisplayName,
-            bankDisplayName: input.bankDisplayName,
-            destinationCity: input.destinationCity,
-            prepared: input.prepared,
-            simulation: input.simulation ?? { ok: true },
-            locale: input.locale ?? 'es',
-          }),
-        }
-      );
-      if (res.ok) {
-        const data = (await res.json()) as {
-          intentId?: string;
-          approvalUrl?: string;
-          expiresAt?: string;
-        };
-        if (data.intentId && data.approvalUrl) {
-          let finalUrl = data.approvalUrl;
-          try {
-            const parsed = new URL(data.approvalUrl);
-            finalUrl = `${baseUrl}${parsed.pathname}${parsed.search}`;
-          } catch {
-            finalUrl = data.approvalUrl;
-          }
-          return {
-            mode: 'url',
-            url: finalUrl,
-            ceremony: 'webauthn_passkey',
-            expiresAt: data.expiresAt ?? expiresAt,
-            intentId: data.intentId,
-          };
-        }
-      }
-    } catch {
-      // Fall back to direct D1 approval session persistence.
-    }
+  const remoteSession = await tryCreateRemoteApprovalSession(ctx, baseUrl, input);
+  if (remoteSession) {
+    return remoteSession;
   }
+  const expiresAt = input.approval.expiresAt;
 
   const intentId = `int_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const rawToken = crypto.randomUUID().replace(/-/g, '');
@@ -565,13 +541,13 @@ function buildSettlementTimelineSteps(
   const hasOnchain =
     Boolean(settlement.walletTxHash) ||
     isPaid ||
+    status === 'anchor_pending' ||
     status === 'bank_payout_pending' ||
-    status === 'circle_mint_redeemed' ||
     status === 'fx_converted' ||
     status === 'wallet_submitted';
   const isProcessingPayout =
+    status === 'anchor_pending' ||
     status === 'bank_payout_pending' ||
-    status === 'circle_mint_redeemed' ||
     status === 'fx_converted' ||
     status === 'processing';
 
@@ -621,7 +597,7 @@ function mapSettlementStatusToReceiptStatus(status: string): ReceiptCardStatus {
     lower === 'processing' ||
     lower === 'wallet_submitted' ||
     lower === 'fx_converted' ||
-    lower === 'circle_mint_redeemed' ||
+    lower === 'anchor_pending' ||
     lower === 'bank_payout_pending'
   ) {
     return 'processing';
@@ -697,7 +673,6 @@ function maskAccountLast4(accountNumber: string | null | undefined): string | un
 function resolveScopeKind(allowedActions: readonly string[]): SessionDelegationScopeKind {
   if (allowedActions.length === 0) return 'all_bounded';
   const joined = allowedActions.join(',').toLowerCase();
-  if (allowedActions.length === 1 && joined.includes('topup')) return 'topup';
   if (allowedActions.length === 1 && joined.includes('remit')) return 'remittance';
   if (allowedActions.length === 1 && (joined.includes('fx') || joined.includes('convert'))) {
     return 'fx_convert';
@@ -2154,377 +2129,6 @@ const TOOL_HANDLERS: Readonly<Record<string, CatalogToolHandler>> = {
     };
   },
 
-  async 'wallet.detect_topup_operator'(ctx, args) {
-    const phoneNumber = asRequiredString(args['phoneNumber'], 'phoneNumber');
-    const countryCode = inferCountryCodeFromPhone(
-      phoneNumber,
-      asOptionalString(args['countryCode'])
-    );
-    const client = createReloadlyTopupClient({
-      clientId: ctx.providers?.reloadlyClientId,
-      clientSecret: ctx.providers?.reloadlyClientSecret,
-      sandbox: ctx.providers?.reloadlySandbox,
-      fetchImpl: ctx.fetchImpl,
-    });
-    const op = await client.detectOperator({ phone: phoneNumber, countryCode });
-    const currency = op.senderCurrencyCode ?? op.destinationCurrencyCode ?? 'USD';
-    const minAmountCents =
-      typeof op.minAmount === 'number' ? Math.max(100, Math.round(op.minAmount * 100)) : 100;
-    const maxAmountCents =
-      typeof op.maxAmount === 'number'
-        ? Math.max(minAmountCents, Math.round(op.maxAmount * 100))
-        : 10_000;
-    const suggestedAmountsCents =
-      op.fixedAmounts && op.fixedAmounts.length > 0
-        ? op.fixedAmounts.map((v) => Math.round(v * 100))
-        : [500, 1000, 2000].filter((v) => v >= minAmountCents && v <= maxAmountCents);
-
-    return {
-      phoneNumber,
-      countryCode: op.countryCode,
-      operatorId: String(op.operatorId),
-      operatorName: op.name,
-      currency,
-      suggestedAmountsCents,
-      minAmountCents,
-      maxAmountCents,
-    };
-  },
-
-  async 'wallet.stage_topup'(ctx, args) {
-    const phoneNumber = asRequiredString(args['phoneNumber'], 'phoneNumber');
-    const amountCents = asOptionalInteger(args['amountCents'], 0, 100);
-    if (amountCents < 100) {
-      throw new Error('amountCents must be at least 100 ($1.00).');
-    }
-    const currency = sanitizeFiatCurrency(asOptionalString(args['currency']), 'USD');
-    const countryCode = inferCountryCodeFromPhone(
-      phoneNumber,
-      asOptionalString(args['countryCode'])
-    );
-    const recipientName = asOptionalString(args['recipientName']);
-
-    const clientId = ctx.providers?.reloadlyClientId?.trim();
-    const clientSecret = ctx.providers?.reloadlyClientSecret?.trim();
-    if (!clientId || !clientSecret) {
-      const missing: string[] = [];
-      if (!clientId) missing.push('RELOADLY_CLIENT_ID');
-      if (!clientSecret) missing.push('RELOADLY_CLIENT_SECRET');
-      throw new ProviderNotConfiguredError('RELOADLY_TOPUPS', missing);
-    }
-
-    let operatorId = asOptionalString(args['operatorId']);
-    let operatorName = operatorId ? `Operator #${operatorId}` : 'Mobile Carrier';
-    if (!operatorId) {
-      const client = createReloadlyTopupClient({
-        clientId,
-        clientSecret,
-        sandbox: ctx.providers?.reloadlySandbox,
-        fetchImpl: ctx.fetchImpl,
-      });
-      const detected = await client.detectOperator({ phone: phoneNumber, countryCode });
-      operatorId = String(detected.operatorId);
-      operatorName = detected.name;
-    }
-
-    const summary = `Mobile top-up ${formatMoneyAmount(amountCents, currency)} (${operatorName}) to ${phoneNumber}`;
-    const approval = await ctx.store.stageApproval({
-      workspaceId: ctx.workspaceId,
-      createdByUserId: ctx.actorId,
-      actionType: 'wallet.mobile_topup',
-      summary,
-      amountCents,
-      currency,
-      payload: {
-        kind: 'topup',
-        phoneNumber,
-        countryCode,
-        operatorId,
-        operatorName,
-        amountCents,
-        currency,
-        ...(recipientName ? { recipientName } : {}),
-      },
-      sourceChannel: ctx.channel,
-    });
-
-    const serviceOrder = await ctx.store.saveServiceOrder({
-      workspaceId: ctx.workspaceId,
-      customerId: ctx.actorId,
-      kind: 'topup',
-      countryCode,
-      providerName: 'reloadly',
-      operatorOrBillerId: operatorId,
-      operatorOrBillerName: operatorName,
-      targetReference: phoneNumber,
-      amountCents,
-      currency,
-      feeCents: 0,
-      idempotencyKey: `topup_${approval.id}`,
-      approvalId: approval.id,
-      status: 'staged',
-      metadata: recipientName ? { recipientName } : {},
-    });
-
-    const elicitation = await createPasskeyApprovalElicitation(ctx, {
-      approval,
-      sessionKind: 'topup',
-      recipientDisplayName: recipientName ?? phoneNumber,
-      bankDisplayName: operatorName,
-      destinationCity: countryCode,
-      prepared: {
-        serviceOrderId: serviceOrder.id,
-        operatorId,
-        operatorName,
-        phoneNumber,
-        amountCents,
-        currency,
-      },
-    });
-
-    await ctx.store.recordAuditEvent({
-      workspaceId: ctx.workspaceId,
-      actorUserId: ctx.actorId,
-      category: 'approval',
-      action: 'wallet.stage_topup',
-      targetType: 'service_order',
-      targetId: serviceOrder.id,
-      metadata: { approvalId: approval.id, operatorId, countryCode, amountCents },
-    });
-
-    return {
-      approval,
-      serviceOrder,
-      operatorName,
-      elicitation,
-    };
-  },
-
-  async 'wallet.list_billers'(ctx, args) {
-    const countryCode = (asOptionalString(args['countryCode']) ?? 'EC').toUpperCase();
-    const categoryFilter = asOptionalString(args['category'])?.toLowerCase();
-    const queryFilter = asOptionalString(args['query'])?.toLowerCase();
-    const limit = asOptionalInteger(args['limit'], 20, 1, 50);
-
-    const client = createReloadlyBillPayClient({
-      clientId: ctx.providers?.reloadlyClientId,
-      clientSecret: ctx.providers?.reloadlyClientSecret,
-      sandbox: ctx.providers?.reloadlySandbox,
-      fetchImpl: ctx.fetchImpl,
-    });
-
-    const rawBillers = await client.listBillers({ countryCode });
-    const filtered = rawBillers
-      .filter((b) => {
-        if (categoryFilter) {
-          const typeText = `${b.type ?? ''} ${b.serviceType ?? ''}`.toLowerCase();
-          if (!typeText.includes(categoryFilter)) return false;
-        }
-        if (queryFilter && !b.name.toLowerCase().includes(queryFilter)) {
-          return false;
-        }
-        return true;
-      })
-      .slice(0, limit)
-      .map((b) => ({
-        id: String(b.billerId),
-        name: b.name,
-        countryCode: b.countryCode,
-        category: b.type?.toLowerCase() ?? b.serviceType?.toLowerCase() ?? 'other',
-        currency: b.internationalCurrencyCode ?? b.localCurrencyCode ?? 'USD',
-        accountReferenceLabel: 'Subscriber Account Number',
-      }));
-
-    return { billers: filtered, count: filtered.length };
-  },
-
-  async 'wallet.stage_bill_payment'(ctx, args) {
-    const billerId = asRequiredString(args['billerId'], 'billerId');
-    const accountReference = asRequiredString(args['accountReference'], 'accountReference');
-    const amountCents = asOptionalInteger(args['amountCents'], 0, 100);
-    if (amountCents < 100) {
-      throw new Error('amountCents must be at least 100 ($1.00).');
-    }
-    const currency = sanitizeFiatCurrency(asOptionalString(args['currency']), 'USD');
-    const countryCode = (asOptionalString(args['countryCode']) ?? 'EC').toUpperCase();
-    const billerName = asOptionalString(args['billerName']) ?? `Biller #${billerId}`;
-
-    const clientId = ctx.providers?.reloadlyClientId?.trim();
-    const clientSecret = ctx.providers?.reloadlyClientSecret?.trim();
-    if (!clientId || !clientSecret) {
-      const missing: string[] = [];
-      if (!clientId) missing.push('RELOADLY_CLIENT_ID');
-      if (!clientSecret) missing.push('RELOADLY_CLIENT_SECRET');
-      throw new ProviderNotConfiguredError('RELOADLY_UTILITIES', missing);
-    }
-
-    const summary = `Pay bill ${formatMoneyAmount(amountCents, currency)} to ${billerName} (ref ${accountReference})`;
-    const approval = await ctx.store.stageApproval({
-      workspaceId: ctx.workspaceId,
-      createdByUserId: ctx.actorId,
-      actionType: 'wallet.bill_payment',
-      summary,
-      amountCents,
-      currency,
-      payload: {
-        kind: 'bill_pay',
-        billerId,
-        billerName,
-        accountReference,
-        countryCode,
-        amountCents,
-        currency,
-      },
-      sourceChannel: ctx.channel,
-    });
-
-    const serviceOrder = await ctx.store.saveServiceOrder({
-      workspaceId: ctx.workspaceId,
-      customerId: ctx.actorId,
-      kind: 'bill_pay',
-      countryCode,
-      providerName: 'reloadly',
-      operatorOrBillerId: billerId,
-      operatorOrBillerName: billerName,
-      targetReference: accountReference,
-      amountCents,
-      currency,
-      feeCents: 0,
-      idempotencyKey: `bill_${approval.id}`,
-      approvalId: approval.id,
-      status: 'staged',
-    });
-
-    const elicitation = await createPasskeyApprovalElicitation(ctx, {
-      approval,
-      sessionKind: 'bill_pay',
-      recipientDisplayName: billerName,
-      bankDisplayName: `Utility Bill · ${countryCode}`,
-      destinationCity: countryCode,
-      prepared: {
-        serviceOrderId: serviceOrder.id,
-        billerId,
-        billerName,
-        accountReference,
-        amountCents,
-        currency,
-      },
-    });
-
-    await ctx.store.recordAuditEvent({
-      workspaceId: ctx.workspaceId,
-      actorUserId: ctx.actorId,
-      category: 'approval',
-      action: 'wallet.stage_bill_payment',
-      targetType: 'service_order',
-      targetId: serviceOrder.id,
-      metadata: { approvalId: approval.id, billerId, countryCode, amountCents },
-    });
-
-    return {
-      approval,
-      serviceOrder,
-      billerId,
-      elicitation,
-    };
-  },
-
-  async 'wallet.stage_card_onramp'(ctx, args) {
-    const amountCents = asOptionalInteger(args['amountCents'], 0, 500);
-    if (amountCents < 500) {
-      throw new Error('amountCents must be at least 500 ($5.00).');
-    }
-    const currency = args['currency'] === 'EUR' ? 'EUR' : 'USD';
-    const paymentMethod = asOptionalString(args['paymentMethod']) ?? 'debit_card';
-    const countryCode = asOptionalString(args['countryCode'])?.toUpperCase();
-
-    const client = createCardOnrampClient({
-      stripeSecretKey: ctx.providers?.stripeSecretKey,
-      coinbaseAppId: ctx.providers?.coinbaseOnrampAppId,
-      coinbaseApiKey: ctx.providers?.coinbaseOnrampApiKey,
-      fetchImpl: ctx.fetchImpl,
-    });
-
-    if (client.availableProviders.length === 0) {
-      throw new ProviderNotConfiguredError('CARD_ONRAMP', [
-        'STRIPE_SECRET_KEY',
-        'COINBASE_ONRAMP_APP_ID',
-      ]);
-    }
-
-    const live = await resolveLiveCustomerBalances({
-      store: ctx.store,
-      workspaceId: ctx.workspaceId,
-      actorId: ctx.actorId,
-      scope: ctx.scope,
-      stellarNetwork: ctx.stellarNetwork,
-      sorobanRpcUrl: ctx.sorobanRpcUrl,
-      horizonUrl: ctx.horizonUrl,
-      fetchImpl: ctx.fetchImpl,
-    });
-    if (!live.wallet?.stellarAddress) {
-      throw new Error(
-        'WALLET_NOT_LINKED: Customer must complete wallet onboarding before starting a card on-ramp.'
-      );
-    }
-
-    const session = await client.createSession({
-      destinationAddress: live.wallet.stellarAddress,
-      destinationNetwork: 'stellar',
-      destinationAsset: currency === 'EUR' ? 'EURC' : 'USDC',
-      fiatCurrency: currency,
-      fiatAmountMajor: amountCents / 100,
-    });
-
-    const checkoutSessionId =
-      session.provider === 'stripe' ? session.sessionId : session.sessionToken;
-    const hostedUrl =
-      session.hostedUrl ??
-      `${resolvePublicAppUrl(ctx)}/onramp/${encodeURIComponent(checkoutSessionId)}`;
-
-    const approval = await ctx.store.stageApproval({
-      workspaceId: ctx.workspaceId,
-      createdByUserId: ctx.actorId,
-      actionType: 'wallet.card_onramp',
-      summary: `Fund wallet ${formatMoneyAmount(amountCents, currency)} via ${paymentMethod} (${session.provider})`,
-      amountCents,
-      currency,
-      payload: {
-        provider: session.provider,
-        checkoutSessionId,
-        hostedUrl,
-        paymentMethod,
-        ...(countryCode ? { countryCode } : {}),
-        amountCents,
-        currency,
-      },
-      sourceChannel: ctx.channel,
-    });
-
-    await ctx.store.recordAuditEvent({
-      workspaceId: ctx.workspaceId,
-      actorUserId: ctx.actorId,
-      category: 'wallet',
-      action: 'wallet.stage_card_onramp',
-      targetType: 'pending_approval',
-      targetId: approval.id,
-      metadata: { provider: session.provider, checkoutSessionId, amountCents, currency },
-    });
-
-    return {
-      approval,
-      checkoutSessionId,
-      provider: session.provider,
-      hostedUrl,
-      elicitation: {
-        mode: 'url',
-        url: hostedUrl,
-        ceremony: 'card_onramp',
-        sessionId: checkoutSessionId,
-      },
-    };
-  },
-
   async 'wallet.get_receipt'(ctx, args) {
     const receiptId = asOptionalString(args['receiptId']);
     const transferId = asOptionalString(args['transferId']);
@@ -3492,6 +3096,17 @@ const TOOL_HANDLERS: Readonly<Record<string, CatalogToolHandler>> = {
     return { alert, summary };
   },
 };
+
+const CANONICAL_TOOL_NAME_SET = new Set(
+  CANONICAL_TOOL_CATALOG.map((descriptor) => descriptor.name)
+);
+for (const handlerName of Object.keys(TOOL_HANDLERS)) {
+  if (!CANONICAL_TOOL_NAME_SET.has(handlerName)) {
+    throw new Error(
+      `Unexpected MCP catalog handler "${handlerName}" missing from CANONICAL_TOOL_CATALOG.`
+    );
+  }
+}
 
 export const CATALOG_TOOLS: readonly CatalogToolDefinition[] = CANONICAL_TOOL_CATALOG.map(
   (descriptor) => {

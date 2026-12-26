@@ -1,9 +1,4 @@
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
-import { createApiApp } from '../apps/api/src/app';
-import { createFxApp } from '../apps/fx/src/app';
-import { createMcpApp } from '../apps/mcp/src/app';
-import { createRampApp } from '../apps/ramp/src/app';
-import { createWalletApprovalApp } from '../apps/wallet-approval/src/app';
 
 type ServiceId = 'api' | 'mcp' | 'fx' | 'ramp' | 'approval';
 
@@ -30,6 +25,7 @@ const SERVICES: Record<ServiceId, ServiceDescriptor> = {
       'Hono v5 Stellar WhatsApp approvals, chat, and webhook API (@stellar-whatsapp/api)',
     async createApp() {
       process.env.AI_PROVIDER = 'mock';
+      const { createApiApp } = await import('../apps/api/src/app');
       const store = createMemoryHarnessStore();
       await store.seedDemoWorkspace();
       return createApiApp({ store });
@@ -39,6 +35,7 @@ const SERVICES: Record<ServiceId, ServiceDescriptor> = {
     id: 'mcp',
     description: 'Hono v5 WhatsApp-only 4-tool Code Mode MCP gateway (@stellar-whatsapp/mcp)',
     async createApp() {
+      const { createMcpApp } = await import('../apps/mcp/src/app');
       const store = createMemoryHarnessStore();
       await store.seedDemoWorkspace();
       return createMcpApp({ store });
@@ -48,14 +45,16 @@ const SERVICES: Record<ServiceId, ServiceDescriptor> = {
     id: 'fx',
     description: 'Hono v5 Circle StableFX Arc sandbox/mainnet worker (@stellar-whatsapp/fx)',
     async createApp() {
+      const { createFxApp } = await import('../apps/fx/src/app');
       return createFxApp({ mock: true, chainId: 5042002 });
     },
   },
   ramp: {
     id: 'ramp',
     description:
-      'Hono v5 Pasillo Ecuador off-ramp (Circle Mint + Produbanco/Pichincha + Didit KYC)',
+      'Hono v5 Pasillo Stellar SEP-24 anchors, remittance corridors, and Didit KYC (@stellar-whatsapp/ramp)',
     async createApp() {
+      const { createRampApp } = await import('../apps/ramp/src/app');
       return createRampApp();
     },
   },
@@ -64,6 +63,7 @@ const SERVICES: Record<ServiceId, ServiceDescriptor> = {
     description:
       'Hono v5 isolated non-framed WebAuthn passkey approval worker (@stellar-whatsapp/wallet-approval)',
     async createApp() {
+      const { createWalletApprovalApp } = await import('../apps/wallet-approval/src/app');
       return createWalletApprovalApp();
     },
   },
@@ -360,13 +360,30 @@ const FX_SMOKE_PROBES: readonly SmokeProbe[] = [
 
 const RAMP_SMOKE_PROBES: readonly SmokeProbe[] = [
   {
-    name: 'GET /health returns Ecuador bank corridors (Produbanco, Pichincha)',
+    name: 'GET /health returns live Stellar corridors, SEP-24 anchors, and Didit status',
     async run(fetchFn) {
       const res = await fetchFn(new Request('http://localhost/health'));
-      const body = (await res.json()) as { ok?: boolean; banks?: string[] };
+      const body = (await res.json()) as {
+        ok?: boolean;
+        corridors?: string[];
+        supportedCountries?: string[];
+        sep24AnchorsEnabled?: boolean;
+        diditReady?: boolean;
+      };
+      const expectedCorridors = ['US-EC', 'EU-EC', 'EC-EC'];
+      const hasCorridors =
+        Array.isArray(body.corridors) &&
+        expectedCorridors.every((corridor) => body.corridors?.includes(corridor));
+      const ok =
+        res.status === 200 &&
+        body.ok === true &&
+        hasCorridors &&
+        (body.supportedCountries?.length ?? 0) > 0 &&
+        body.sep24AnchorsEnabled === true &&
+        typeof body.diditReady === 'boolean';
       return {
-        ok: res.status === 200 && body.ok === true && (body.banks?.length ?? 0) === 2,
-        detail: `status=${res.status} banks=${(body.banks ?? []).join(',')}`,
+        ok,
+        detail: `status=${res.status} corridors=${(body.corridors ?? []).join(',')} sep24=${String(body.sep24AnchorsEnabled)} diditReady=${String(body.diditReady)}`,
       };
     },
   },

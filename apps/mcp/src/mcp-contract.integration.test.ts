@@ -10,6 +10,7 @@ import {
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
 import { MCP_APP_HTML_MIME_TYPE } from '@stellar-whatsapp/ui/mcp-app-html';
+import { EVM_PINNED_CONTRACTS } from '@stellar-whatsapp/wallet-evm';
 import { createMcpApp } from './app';
 import { CATALOG_TOOLS, KNOWN_TOOLSETS } from './catalog';
 import workerEntry, { createServiceBindingHttpBackend } from './index';
@@ -169,7 +170,7 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
       tools: Array<{ name: string; toolset: string }>;
     };
     expect(CATALOG_TOOLS.length).toBe(CANONICAL_TOOL_CATALOG.length);
-    expect(CATALOG_TOOLS.length).toBe(62);
+    expect(CATALOG_TOOLS.length).toBe(57);
     expect(waPayload.tools.length).toBe(12);
     expect(waPayload.tools.every((t) => t.toolset === 'whatsapp')).toBe(true);
     expect(waPayload.tools.map((t) => t.name)).toEqual([
@@ -1063,15 +1064,15 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
     ).tools.map((t) => t.name);
     expect(esRemitNames.slice(0, 3)).toContain('wallet.prepare_remittance');
 
-    const esTopup = await rpc(app, '/mcp', 'tools/call', {
+    const esAnchor = await rpc(app, '/mcp', 'tools/call', {
       name: 'search',
-      arguments: { query: 'recarga claro', limit: 5 },
+      arguments: { query: 'retiro efectivo sep24', limit: 5 },
     });
-    const esTopupNames = (
-      JSON.parse(getFirstContentText(esTopup.body)) as { tools: Array<{ name: string }> }
+    const esAnchorNames = (
+      JSON.parse(getFirstContentText(esAnchor.body)) as { tools: Array<{ name: string }> }
     ).tools.map((t) => t.name);
-    expect(new Set(esTopupNames.slice(0, 2))).toEqual(
-      new Set(['wallet.stage_topup', 'wallet.detect_topup_operator'])
+    expect(new Set(esAnchorNames.slice(0, 2))).toEqual(
+      new Set(['wallet.discover_anchors', 'wallet.stage_anchor_cashout'])
     );
 
     const kycSearch = await rpc(app, '/mcp', 'tools/call', {
@@ -1144,21 +1145,55 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
     expect(promptNames).toEqual([
       'send_remittance',
       'convert_fx',
-      'send_topup',
-      'pay_bill',
       'complete_kyc',
       'delegate_session_key',
     ]);
 
-    const promptGet = await rpc(app, '/mcp', 'prompts/get', {
-      name: 'send_remittance',
-      arguments: { recipientName: 'Mamá', amount: '120.00', countryCode: 'EC' },
-    });
-    const promptMsgs = (promptGet.body.result?.['messages'] ?? []) as Array<{
-      content: { text: string };
-    }>;
-    expect(promptMsgs[0]?.content.text).toContain('Mamá');
-    expect(promptMsgs[0]?.content.text).toContain('wallet.prepare_remittance');
+    const removedPromptChecks = await Promise.all([
+      rpc(app, '/mcp', 'prompts/get', { name: 'pay_bill', arguments: { countryCode: 'EC' } }),
+      rpc(app, '/mcp', 'prompts/get', {
+        name: 'send_topup',
+        arguments: { phoneNumber: '+593980668984', amount: '10.00' },
+      }),
+    ]);
+    for (const removedPrompt of removedPromptChecks) {
+      expect(removedPrompt.body.error?.code).toBe(-32602);
+      expect(removedPrompt.body.error?.message).toContain('PROMPT_NOT_FOUND');
+    }
+
+    const catalogToolNames = new Set(CATALOG_TOOLS.map((tool) => tool.name));
+    const samplePromptInvocations: ReadonlyArray<{
+      readonly name: string;
+      readonly arguments: Record<string, string>;
+    }> = [
+      {
+        name: 'send_remittance',
+        arguments: { recipientName: 'Mamá', amount: '120.00', countryCode: 'EC' },
+      },
+      { name: 'convert_fx', arguments: { amount: '50.00', toCurrency: 'EUR' } },
+      { name: 'complete_kyc', arguments: { countryCode: 'EC' } },
+      {
+        name: 'delegate_session_key',
+        arguments: { delegateLabel: 'Family Cap', maxPerTxUsd: '25', maxDailyUsd: '100' },
+      },
+    ];
+    for (const sample of samplePromptInvocations) {
+      const promptRes = await rpc(app, '/mcp', 'prompts/get', sample);
+      const messages = (promptRes.body.result?.['messages'] ?? []) as Array<{
+        content: { text: string };
+      }>;
+      const bodyText = messages.map((m) => m.content.text).join('\n');
+      const referencedTools =
+        bodyText.match(/\b(?:wallet|whatsapp|approvals|memory|session)\.[a-z0-9_]+\b/g) ?? [];
+      expect(referencedTools.length).toBeGreaterThan(0);
+      for (const toolName of referencedTools) {
+        expect(catalogToolNames.has(toolName)).toBe(true);
+      }
+      if (sample.name === 'send_remittance') {
+        expect(bodyText).toContain('Mamá');
+        expect(bodyText).toContain('wallet.prepare_remittance');
+      }
+    }
 
     await store.saveRemittanceSettlement({
       workspaceId: DEMO_WORKSPACE_ID,
@@ -1171,7 +1206,7 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
       feeCents: 40,
       receiveAmountCents: 9_960,
       idempotencyKey: 'idem_sse_1',
-      status: 'bank_payout_pending',
+      status: 'anchor_pending',
       referenceCode: 'PAS-SSE001',
     });
     await store.recordInboundDepositIfNew({
@@ -1242,8 +1277,10 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
             params?: Array<{ to?: string }>;
           };
           const to = parsedBody.params?.[0]?.to?.toLowerCase() ?? '';
-          // EURC = 21.25 (21_250_000 in 6 decimals = 0x1444190), USDC on Arc = 0
-          const hexVal = to === '0x89b50855aa3be2f677cd6303cec089b5f319d72a' ? '0x1444190' : '0x0';
+          const arcTestnetEurcAddress =
+            EVM_PINNED_CONTRACTS.networks['arc-testnet'].eurcAddress.toLowerCase();
+          const eurcBalanceMinor6Hex = `0x${(21_250_000).toString(16)}`;
+          const hexVal = to === arcTestnetEurcAddress ? eurcBalanceMinor6Hex : '0x0';
           return Response.json({ jsonrpc: '2.0', id: 1, result: hexVal });
         }
         return new Response('{}', { status: 404 });
@@ -1308,35 +1345,31 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
       totalDisplayUsdCents: 7_350,
     });
 
+    const removedToolCalls = [
+      { mcpTool: 'execute_read', tool: 'wallet.detect_topup_operator' },
+      { mcpTool: 'execute', tool: 'wallet.stage_topup' },
+      { mcpTool: 'execute_read', tool: 'wallet.list_billers' },
+      { mcpTool: 'execute', tool: 'wallet.stage_bill_payment' },
+      { mcpTool: 'execute', tool: 'wallet.stage_card_onramp' },
+    ];
+    const removedResponses = await Promise.all(
+      removedToolCalls.map((call) =>
+        rpc(app, '/mcp', 'tools/call', {
+          name: call.mcpTool,
+          arguments: { tool: call.tool, argsJson: '{}' },
+        })
+      )
+    );
+    for (const removedRes of removedResponses) {
+      expect(removedRes.body.result?.['isError']).toBe(true);
+      expect(getFirstContentText(removedRes.body)).toContain('Unknown catalog tool');
+    }
+
     const unconfiguredChecks = [
       {
         mcpTool: 'execute_read',
-        tool: 'wallet.detect_topup_operator',
-        args: { phoneNumber: '+593980668984', countryCode: 'EC' },
-        expectedCode: 'PROVIDER_NOT_CONFIGURED',
-      },
-      {
-        mcpTool: 'execute',
-        tool: 'wallet.stage_topup',
-        args: { phoneNumber: '+593980668984', amountCents: 500, countryCode: 'EC' },
-        expectedCode: 'PROVIDER_NOT_CONFIGURED',
-      },
-      {
-        mcpTool: 'execute_read',
-        tool: 'wallet.list_billers',
-        args: { countryCode: 'EC' },
-        expectedCode: 'PROVIDER_NOT_CONFIGURED',
-      },
-      {
-        mcpTool: 'execute',
-        tool: 'wallet.stage_bill_payment',
-        args: { billerId: '101', accountReference: 'CNEL-9988', amountCents: 2500 },
-        expectedCode: 'PROVIDER_NOT_CONFIGURED',
-      },
-      {
-        mcpTool: 'execute',
-        tool: 'wallet.stage_card_onramp',
-        args: { amountCents: 2000, currency: 'USD' },
+        tool: 'wallet.quote_remittance',
+        args: { sendAmountCents: 5_000, sendCurrency: 'USD', receiveCountry: 'MX' },
         expectedCode: 'PROVIDER_NOT_CONFIGURED',
       },
       {
@@ -1368,6 +1401,53 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
       expect(getFirstContentText(res.body)).toContain(expectedCode);
     }
 
+    const corridorsRes = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'wallet.list_corridors',
+        argsJson: JSON.stringify({ destinationCountry: 'EC' }),
+      },
+    });
+    expect(corridorsRes.body.result?.['isError']).toBe(false);
+    const corridorsData = JSON.parse(getFirstContentText(corridorsRes.body)) as {
+      corridors: Array<{ code: string; settlementMode: string; supportedBanksOrWallets: string[] }>;
+      count: number;
+    };
+    expect(corridorsData.count).toBe(1);
+    expect(corridorsData.corridors[0]).toMatchObject({
+      code: 'US-EC',
+      settlementMode: 'stellar_usdc_1to1',
+    });
+    expect(corridorsData.corridors[0]?.supportedBanksOrWallets).toContain('MoneyGram Access');
+
+    const anchorsRes = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute_read',
+      arguments: {
+        tool: 'wallet.discover_anchors',
+        argsJson: JSON.stringify({ network: 'stellar-testnet' }),
+      },
+    });
+    expect(anchorsRes.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(anchorsRes.body)).count).toBeGreaterThan(0);
+
+    const anchorCashoutRes = await rpc(app, '/mcp', 'tools/call', {
+      name: 'execute',
+      arguments: {
+        tool: 'wallet.stage_anchor_cashout',
+        argsJson: JSON.stringify({
+          anchorDomain: 'stellar.moneygram.com',
+          amountCents: 2_500,
+          currency: 'USD',
+          destinationCity: 'Quito',
+        }),
+      },
+    });
+    expect(anchorCashoutRes.body.result?.['isError']).toBe(false);
+    expect(JSON.parse(getFirstContentText(anchorCashoutRes.body))).toMatchObject({
+      approval: { actionType: 'wallet.anchor_cashout', status: 'pending' },
+      anchorSession: { anchorDomain: 'stellar.moneygram.com', status: 'staged' },
+    });
+
     const badCedula = await rpc(app, '/mcp', 'tools/call', {
       name: 'execute',
       arguments: {
@@ -1376,7 +1456,7 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
           fullName: 'Invalid Cedula',
           countryCode: 'EC',
           payoutMethod: 'bank_deposit',
-          bankName: 'Produbanco',
+          bankName: 'MoneyGram Access',
           documentId: '1710034069',
         }),
       },
@@ -1408,8 +1488,8 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
           fullName: 'Carmen Cordero',
           alias: 'Mamá',
           countryCode: 'EC',
-          payoutMethod: 'bank_deposit',
-          bankName: 'Produbanco',
+          payoutMethod: 'cash_pickup',
+          bankName: 'MoneyGram Access',
           documentId: '1710034065',
           accountNumber: '2001998877',
           city: 'Quito',
@@ -1473,7 +1553,7 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
         tool: 'wallet.prepare_remittance',
         argsJson: JSON.stringify({
           recipientName: 'Carmen Cordero',
-          bankName: 'Produbanco',
+          bankName: 'MoneyGram Access',
           sendAmountCents: 5_000,
           beneficiaryId: savedEcData.beneficiary.id,
         }),
@@ -1563,16 +1643,20 @@ describe('@stellar-whatsapp/mcp Code Mode contract integration', () => {
       arguments: {
         tool: 'wallet.stage_session_delegation',
         argsJson: JSON.stringify({
-          delegateLabel: 'Weekly Topups',
+          delegateLabel: 'Weekly Family Remittances',
           maxPerTxCents: 1_000,
           maxDailyCents: 3_000,
-          allowedActions: ['topup'],
+          allowedActions: ['remittance'],
         }),
       },
     });
     expect(delStage.body.result?.['isError']).toBe(false);
-    const delId = (JSON.parse(getFirstContentText(delStage.body)) as { delegationId: string })
-      .delegationId;
+    const delStageData = JSON.parse(getFirstContentText(delStage.body)) as {
+      delegationId: string;
+      delegation: { scopeKind: string };
+    };
+    expect(delStageData.delegation.scopeKind).toBe('remittance');
+    const delId = delStageData.delegationId;
 
     const delList = await rpc(app, '/mcp', 'tools/call', {
       name: 'execute_read',

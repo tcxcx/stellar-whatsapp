@@ -8,6 +8,7 @@ This repository is a Cloudflare Workers monorepo for Stellar WhatsApp. WhatsApp 
 2. Keep one intelligence runtime. Desk Chat, CLI commands, external MCP clients, and WhatsApp webhooks run through `@stellar-whatsapp/intelligence` and `@stellar-whatsapp/harness`.
 3. Keep one generative UI catalog. Render structured reads, metric summaries, tables, alerts, and approval previews through `@stellar-whatsapp/ui` (`UiSpecRenderer`). Reserve custom React pages for trust ceremonies such as `/approve/:intentId`.
 4. Do not add Slack, Telegram, Discord, or SMS channel adapters unless the security model explicitly approves them. SMS is excluded by default because carrier SIM swaps, plaintext transit, and toll fraud are unsafe for Stellar transfers and bearer approval links.
+5. Exclude unconfigured fiat providers (card on-ramps, Reloadly top-ups and bill pay, Circle Mint, and direct bank payout APIs) in favor of live Stellar, Arc, CCTP, LI.FI, SEP-24 anchor, Didit, and WhatsApp integrations.
 
 ## Toolchain
 
@@ -29,7 +30,7 @@ Use `bun run hono:agent` instead of starting `wrangler dev` for route inspection
 ## WhatsApp-only MCP 4-tool Code Mode contract
 
 - Default `tools/list` exposes at most 4 tools (`search`, `describe`, `execute_read`, `execute`) and stays under `6,000` tokens.
-- Keep one canonical 62-tool registry (`CANONICAL_TOOL_CATALOG`) in `@stellar-whatsapp/harness` across 5 active toolsets (`whatsapp`, `wallet`, `approvals`, `memory`, `session`).
+- Keep one canonical 57-tool registry (`CANONICAL_TOOL_CATALOG`) in `@stellar-whatsapp/harness` across 5 active toolsets (`whatsapp`, `wallet`, `approvals`, `memory`, `session`).
 - Never mix reads and writes in a tool marked `readOnlyHint: true`.
 - Honor `?read_only=true` and `?toolsets=<csv>` across `tools/list`, `search`, `describe`, dispatch, and `initialize.instructions`. Hide `execute` completely for read-only callers and reject unknown toolsets with HTTP `400`.
 - Validate decoded arguments before touching any backend (`64 KB` per decoded string, `128 KB` total decoded args, unknown-key rejection with suggestions).

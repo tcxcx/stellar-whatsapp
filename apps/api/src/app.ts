@@ -5,10 +5,14 @@ import {
   createMemoryWebhookReplayStore,
   createWhatsAppBot,
   type OtpDeliveryPayload,
+  type PasilloFlowIdsConfig,
   sendWhatsAppCloudReply,
+  type sendWhatsAppImageMessage,
+  type sendWhatsAppTemplateMessage,
   sendWhatsAppTextReceipt,
   type WebhookReplayStore,
   type WhatsAppAudioConfig,
+  type WhatsAppVisionConfig,
   type WorkersAiRunner,
 } from '@stellar-whatsapp/whatsapp';
 import {
@@ -27,6 +31,9 @@ import {
   HARNESS_SIGNATURE_HEADER,
   type HarnessChannel,
   type HarnessScope,
+  issueMcpBearerToken,
+  isKnownToolset,
+  KNOWN_TOOLSETS,
   type TraceContext,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
@@ -46,6 +53,7 @@ import {
   type PersonalWalletMemoryStore,
   runAgentTurn,
   type RustMemoryClient,
+  type TurnMemoryBackend,
 } from '@stellar-whatsapp/intelligence';
 import { CURRENCY_USD_REFERENCE_RATES } from '@stellar-whatsapp/stablefx-client';
 import {
@@ -65,7 +73,9 @@ import { createFactory } from 'hono/factory';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import {
+  type CodeModeDispatchContext,
   CodeModeDispatchError,
+  type CodeModeProviderConfig,
   dispatchCodeModeTool,
   searchCodeModeCatalog,
 } from './codemode-dispatch';
@@ -86,6 +96,11 @@ import {
   createPasilloWalletPortfolioProvider,
   createUrlServiceFetcher,
 } from './pasillo-wiring';
+import {
+  buildSettlementReceiptImageInput,
+  deliverSettlementReceiptNotification,
+  renderReceiptImageArtifact,
+} from './receipts';
 
 export const DEV_DEFAULT_HMAC_SECRET = 'dev-local-hmac-secret-change-in-production';
 export const DEFAULT_APPROVAL_INTENT_TTL_SECONDS = 300;
@@ -106,13 +121,19 @@ export interface ApiWorkerEnv {
   readonly APPROVAL_BASE_URL?: string;
   readonly APPROVAL_PUBLIC_URL?: string;
   readonly FX?: ServiceBindingFetcher;
+  readonly FX_BASE_URL?: string;
   readonly RAMP?: ServiceBindingFetcher;
+  readonly RAMP_BASE_URL?: string;
+  readonly AUTH_SESSION_SECRET?: string;
   readonly HARNESS_HMAC_SECRET?: string;
   readonly NEXT_PUBLIC_APP_URL?: string;
   readonly WHATSAPP_APP_SECRET?: string;
   readonly WHATSAPP_VERIFY_TOKEN?: string;
   readonly WHATSAPP_ACCESS_TOKEN?: string;
   readonly WHATSAPP_PHONE_NUMBER_ID?: string;
+  readonly WHATSAPP_FLOW_SEND_ID?: string;
+  readonly WHATSAPP_FLOW_FX_ID?: string;
+  readonly WHATSAPP_FLOW_MODE?: string;
   readonly STELLAR_LIVE_RPC?: string;
   readonly STELLAR_NETWORK?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
@@ -127,20 +148,29 @@ export interface ApiWorkerEnv {
   readonly AI_PROVIDER?: string;
   readonly AI_DEFAULT_MODEL?: string;
   readonly GOOGLE_GENERATIVE_AI_API_KEY?: string;
+  readonly GOOGLE_VISION_MODEL?: string;
   readonly OPENAI_API_KEY?: string;
+  readonly OPENAI_VISION_MODEL?: string;
   readonly ANTHROPIC_API_KEY?: string;
   readonly ELEVENLABS_API_KEY?: string;
   readonly ELEVEN_LABS_KEY?: string;
   readonly ELEVENLABS_VOICE_ID?: string;
+  readonly DIDIT_API_KEY?: string;
+  readonly DIDIT_WORKFLOW_ID?: string;
+  readonly DIDIT_CALLBACK_URL?: string;
 }
 
 export interface CreateApiAppDeps {
   readonly store?: HarnessStore;
   readonly hmacSecret?: string;
+  readonly authSessionSecret?: string;
   readonly appBaseUrl?: string;
   readonly adapterConfig?: ChannelAdapterConfig;
   readonly audioConfig?: WhatsAppAudioConfig;
+  readonly visionConfig?: WhatsAppVisionConfig;
+  readonly flowIds?: PasilloFlowIdsConfig;
   readonly rustMemoryClient?: RustMemoryClient;
+  readonly memoryBackend?: TurnMemoryBackend;
   readonly personalWalletStore?: PersonalWalletMemoryStore;
   readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
   readonly now?: () => Date;
@@ -149,11 +179,15 @@ export interface CreateApiAppDeps {
   readonly approvalService?: ServiceBindingFetcher;
   readonly approvalPublicUrl?: string;
   readonly fxService?: ServiceBindingFetcher;
+  readonly rampService?: ServiceBindingFetcher;
+  readonly providers?: CodeModeProviderConfig;
   readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
   readonly stellarAdapter?: StellarWalletAdapter;
   readonly dispatchOutboundWhatsApp?: boolean;
   readonly sendWhatsAppReplyImpl?: typeof sendWhatsAppCloudReply;
   readonly sendWhatsAppReceiptImpl?: typeof sendWhatsAppTextReceipt;
+  readonly sendWhatsAppImageImpl?: typeof sendWhatsAppImageMessage;
+  readonly sendWhatsAppTemplateImpl?: typeof sendWhatsAppTemplateMessage;
   readonly scanStellarDepositsImpl?: typeof scanStellarInboundDeposits;
   readonly scanArcDepositsImpl?: typeof scanArcInboundDeposits;
   readonly fetchImpl?: typeof fetch;
@@ -277,9 +311,39 @@ const ChatBodySchema = z
 const CodeModeSearchBodySchema = z.object({
   query: z.string().max(500).default(''),
   toolsets: z.array(z.string().min(1).max(40)).max(10).optional(),
-  limit: z.number().int().min(1).max(25).optional(),
+  limit: z.number().int().min(1).max(100).optional(),
   readOnly: z.boolean().optional(),
 });
+
+const IssueMcpTokenBodySchema = z
+  .object({
+    sub: z.string().trim().min(1).max(160).optional(),
+    actorId: z.string().trim().min(1).max(160).optional(),
+    userId: z.string().trim().min(1).max(160).optional(),
+    workspaceId: z.string().trim().min(1).max(160).optional(),
+    scope: HarnessScopeEnum.default('workspace'),
+    readOnly: z.boolean().default(false),
+    toolsets: z.array(z.enum(KNOWN_TOOLSETS)).min(1).max(KNOWN_TOOLSETS.length).optional(),
+    ttlSeconds: z.number().int().min(60).max(86_400).optional(),
+    jti: z.string().trim().min(1).max(120).optional(),
+  })
+  .strict();
+
+const SettlementNotificationBodySchema = z
+  .object({
+    settlementId: z.string().trim().min(1).max(160).optional(),
+    referenceCode: z.string().trim().min(1).max(160).optional(),
+    recipientWaId: z.string().trim().min(1).max(64).optional(),
+    recipientName: z.string().trim().min(1).max(160).optional(),
+    bankName: z.string().trim().min(1).max(160).optional(),
+    locale: z.string().trim().min(2).max(16).optional(),
+    etaMinutes: z.number().int().min(1).max(1440).optional(),
+    status: z.string().trim().min(1).max(40).optional(),
+    rewardCents: z.number().int().min(0).max(50_000).optional(),
+  })
+  .refine((data) => Boolean(data.settlementId || data.referenceCode), {
+    message: 'Either settlementId or referenceCode is required.',
+  });
 
 const CodeModeExecuteBodySchema = z.object({
   tool: z.string().min(1).max(120),
@@ -371,12 +435,18 @@ const ListDepositsQuerySchema = z.object({
 type StringEnvKey =
   | 'APPROVAL_BASE_URL'
   | 'APPROVAL_PUBLIC_URL'
+  | 'FX_BASE_URL'
+  | 'RAMP_BASE_URL'
+  | 'AUTH_SESSION_SECRET'
   | 'HARNESS_HMAC_SECRET'
   | 'NEXT_PUBLIC_APP_URL'
   | 'WHATSAPP_APP_SECRET'
   | 'WHATSAPP_VERIFY_TOKEN'
   | 'WHATSAPP_ACCESS_TOKEN'
   | 'WHATSAPP_PHONE_NUMBER_ID'
+  | 'WHATSAPP_FLOW_SEND_ID'
+  | 'WHATSAPP_FLOW_FX_ID'
+  | 'WHATSAPP_FLOW_MODE'
   | 'STELLAR_LIVE_RPC'
   | 'STELLAR_NETWORK'
   | 'STELLAR_SOROBAN_RPC_URL'
@@ -392,10 +462,15 @@ type StringEnvKey =
   | 'MEMORY_HMAC_SECRET'
   | 'MEMORY_BRAIN_URL'
   | 'GOOGLE_GENERATIVE_AI_API_KEY'
+  | 'GOOGLE_VISION_MODEL'
   | 'OPENAI_API_KEY'
+  | 'OPENAI_VISION_MODEL'
   | 'ELEVENLABS_API_KEY'
   | 'ELEVEN_LABS_KEY'
-  | 'ELEVENLABS_VOICE_ID';
+  | 'ELEVENLABS_VOICE_ID'
+  | 'DIDIT_API_KEY'
+  | 'DIDIT_WORKFLOW_ID'
+  | 'DIDIT_CALLBACK_URL';
 
 function generateRandomTokenHex(byteLength = 24): string {
   const bytes = new Uint8Array(byteLength);
@@ -406,14 +481,35 @@ function generateRandomTokenHex(byteLength = 24): string {
 }
 
 function readEnvValue(env: ApiWorkerEnv | undefined, key: StringEnvKey): string | undefined {
-  const fromBinding = env?.[key];
-  if (typeof fromBinding === 'string' && fromBinding.trim().length > 0) {
-    return fromBinding.trim();
+  const rawBinding = env?.[key];
+  if (typeof rawBinding === 'string' && rawBinding.trim().length > 0) {
+    return rawBinding.trim();
   }
   const fromProcess = typeof process !== 'undefined' && process.env ? process.env[key] : undefined;
   return typeof fromProcess === 'string' && fromProcess.trim().length > 0
     ? fromProcess.trim()
     : undefined;
+}
+
+function resolveModelConfigFromEnv(env: ApiWorkerEnv | undefined): ModelConfig | undefined {
+  if (!env) return undefined;
+  const hasAny = Boolean(
+    env.AI_PROVIDER ||
+    env.AI_DEFAULT_MODEL ||
+    env.GOOGLE_GENERATIVE_AI_API_KEY ||
+    env.OPENAI_API_KEY ||
+    env.ANTHROPIC_API_KEY
+  );
+  if (!hasAny) return undefined;
+  return {
+    env: {
+      AI_PROVIDER: env.AI_PROVIDER,
+      AI_DEFAULT_MODEL: env.AI_DEFAULT_MODEL,
+      GOOGLE_GENERATIVE_AI_API_KEY: env.GOOGLE_GENERATIVE_AI_API_KEY,
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
+    },
+  };
 }
 
 function readDepositHarnessSignature(getHeader: (name: string) => string | undefined) {
@@ -752,6 +848,15 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     return deps?.hmacSecret ?? readEnvValue(env, 'HARNESS_HMAC_SECRET') ?? DEV_DEFAULT_HMAC_SECRET;
   }
 
+  function resolveMcpTokenSecret(env: ApiWorkerEnv | undefined): string | undefined {
+    return (
+      deps?.authSessionSecret ??
+      readEnvValue(env, 'AUTH_SESSION_SECRET') ??
+      deps?.hmacSecret ??
+      readEnvValue(env, 'HARNESS_HMAC_SECRET')
+    );
+  }
+
   function resolveAppBaseUrl(env: ApiWorkerEnv | undefined): string {
     const raw =
       deps?.appBaseUrl ?? readEnvValue(env, 'NEXT_PUBLIC_APP_URL') ?? 'http://localhost:3000';
@@ -785,6 +890,133 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       ...(elevenLabsApiKey ? { elevenLabsApiKey } : {}),
       ...(elevenLabsVoiceId ? { elevenLabsVoiceId } : {}),
       ...(workersAi ? { workersAi } : {}),
+      ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    };
+  }
+
+  function resolveVisionConfig(env: ApiWorkerEnv | undefined): WhatsAppVisionConfig | undefined {
+    if (deps?.visionConfig) return deps.visionConfig;
+    const googleApiKey = readEnvValue(env, 'GOOGLE_GENERATIVE_AI_API_KEY');
+    const openaiApiKey = readEnvValue(env, 'OPENAI_API_KEY');
+    if (!googleApiKey && !openaiApiKey) {
+      return undefined;
+    }
+    const googleVisionModel = readEnvValue(env, 'GOOGLE_VISION_MODEL');
+    const openaiVisionModel = readEnvValue(env, 'OPENAI_VISION_MODEL');
+    return {
+      ...(googleApiKey ? { googleApiKey } : {}),
+      ...(googleVisionModel ? { googleVisionModel } : {}),
+      ...(openaiApiKey ? { openaiApiKey } : {}),
+      ...(openaiVisionModel ? { openaiVisionModel } : {}),
+      ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    };
+  }
+
+  function resolveFlowIds(env: ApiWorkerEnv | undefined): PasilloFlowIdsConfig | undefined {
+    if (deps?.flowIds) return deps.flowIds;
+    const sendMoney = readEnvValue(env, 'WHATSAPP_FLOW_SEND_ID');
+    const fxConvert = readEnvValue(env, 'WHATSAPP_FLOW_FX_ID');
+    if (!sendMoney && !fxConvert) {
+      return undefined;
+    }
+    const rawMode = readEnvValue(env, 'WHATSAPP_FLOW_MODE')?.toLowerCase();
+    const mode: 'draft' | 'published' | undefined =
+      rawMode === 'draft' ? 'draft' : rawMode === 'published' ? 'published' : undefined;
+    return {
+      ...(sendMoney ? { sendMoney } : {}),
+      ...(fxConvert ? { fxConvert } : {}),
+      ...(mode ? { mode } : {}),
+    };
+  }
+
+  function resolveRampService(env: ApiWorkerEnv | undefined): ServiceBindingFetcher | undefined {
+    if (deps?.rampService) return deps.rampService;
+    if (env?.RAMP) return env.RAMP;
+    const baseUrl = readEnvValue(env, 'RAMP_BASE_URL');
+    if (baseUrl) {
+      return createUrlServiceFetcher(baseUrl, deps?.fetchImpl);
+    }
+    return undefined;
+  }
+
+  function resolveFxService(env: ApiWorkerEnv | undefined): ServiceBindingFetcher | undefined {
+    if (deps?.fxService) return deps.fxService;
+    if (env?.FX) return env.FX;
+    const baseUrl = readEnvValue(env, 'FX_BASE_URL');
+    if (baseUrl) {
+      return createUrlServiceFetcher(baseUrl, deps?.fetchImpl);
+    }
+    return undefined;
+  }
+
+  function resolveCodeModeProviders(env: ApiWorkerEnv | undefined): CodeModeProviderConfig {
+    if (deps?.providers) return deps.providers;
+    return {
+      diditApiKey: readEnvValue(env, 'DIDIT_API_KEY'),
+      diditWorkflowId: readEnvValue(env, 'DIDIT_WORKFLOW_ID'),
+      diditCallbackUrl: readEnvValue(env, 'DIDIT_CALLBACK_URL'),
+    };
+  }
+
+  function buildCodeModeDispatchContext(params: {
+    readonly env: ApiWorkerEnv | undefined;
+    readonly store: HarnessStore;
+    readonly workspaceId: string;
+    readonly actorId: string;
+    readonly scope: HarnessScope;
+    readonly readOnly: boolean;
+  }): CodeModeDispatchContext {
+    const { env, store, workspaceId, actorId, scope, readOnly } = params;
+    const audioConfig = resolveAudioConfig(env);
+    const visionConfig = resolveVisionConfig(env);
+    const personalWalletStore = resolvePersonalWalletStoreForActor(env, actorId, workspaceId);
+    const rustMemoryClient = resolveRustMemoryClient(env);
+    const memoryBackend =
+      deps?.memoryBackend ??
+      (rustMemoryClient
+        ? createRustTurnMemoryBackend(rustMemoryClient, {
+            workspaceId,
+            actorId,
+            scope,
+            nowSecs: () => Math.floor(nowFn().getTime() / 1000),
+          })
+        : undefined);
+    const raven = resolveRavenRuntime(env);
+    const rampService = resolveRampService(env);
+    const fxService = resolveFxService(env);
+    const approvalService = resolveApprovalService(env);
+    const approvalPublicUrl = resolveApprovalPublicUrl(env);
+    const arcRpcUrl = readEnvValue(env, 'ARC_RPC_URL');
+    const goldskyEdgeApiKey = readEnvValue(env, 'GOLDSKY_EDGE_API_KEY');
+    const rawLiveRpc = readEnvValue(env, 'STELLAR_LIVE_RPC');
+    const liveRpc = rawLiveRpc === 'true' ? true : rawLiveRpc === 'false' ? false : undefined;
+
+    return {
+      store,
+      workspaceId,
+      actorId,
+      scope,
+      channel: 'mcp',
+      readOnly,
+      adapterConfig: resolveAdapterConfig(env),
+      ...(audioConfig ? { audioConfig } : {}),
+      ...(visionConfig ? { visionConfig } : {}),
+      ...(memoryBackend ? { memoryBackend } : {}),
+      ...(personalWalletStore ? { personalWalletStore } : {}),
+      stellarNetwork: raven.stellarNetwork,
+      ...(raven.sorobanRpcUrl ? { sorobanRpcUrl: raven.sorobanRpcUrl } : {}),
+      ...(raven.horizonUrl ? { horizonUrl: raven.horizonUrl } : {}),
+      ...(arcRpcUrl ? { arcRpcUrl } : {}),
+      ...(goldskyEdgeApiKey ? { goldskyEdgeApiKey } : {}),
+      ...(liveRpc !== undefined ? { liveRpc } : {}),
+      ...(raven.ravenProvider !== undefined ? { ravenProvider: raven.ravenProvider } : {}),
+      ...(raven.ravenToken ? { ravenToken: raven.ravenToken } : {}),
+      ...(rampService ? { rampService } : {}),
+      ...(fxService ? { fxService } : {}),
+      ...(approvalService ? { approvalService } : {}),
+      ...(approvalPublicUrl ? { approvalPublicUrl } : {}),
+      publicAppUrl: resolveAppBaseUrl(env),
+      providers: resolveCodeModeProviders(env),
       ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     };
   }
@@ -1341,27 +1573,6 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     })
   );
 
-  function resolveModelConfigFromEnv(env: ApiWorkerEnv | undefined): ModelConfig | undefined {
-    if (!env) return undefined;
-    const hasAny = Boolean(
-      env.AI_PROVIDER ||
-      env.AI_DEFAULT_MODEL ||
-      env.GOOGLE_GENERATIVE_AI_API_KEY ||
-      env.OPENAI_API_KEY ||
-      env.ANTHROPIC_API_KEY
-    );
-    if (!hasAny) return undefined;
-    return {
-      env: {
-        AI_PROVIDER: env.AI_PROVIDER,
-        AI_DEFAULT_MODEL: env.AI_DEFAULT_MODEL,
-        GOOGLE_GENERATIVE_AI_API_KEY: env.GOOGLE_GENERATIVE_AI_API_KEY,
-        OPENAI_API_KEY: env.OPENAI_API_KEY,
-        ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
-      },
-    };
-  }
-
   const handleChannelWebhook = defineApiHandler({ param: ChannelParamSchema })(async (
     c,
     { param }
@@ -1370,6 +1581,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const pasillo = resolvePasilloRuntime(store, c.env);
     const modelConfig = resolveModelConfigFromEnv(c.env);
     const audioConfig = resolveAudioConfig(c.env);
+    const visionConfig = resolveVisionConfig(c.env);
+    const flowIds = resolveFlowIds(c.env);
     const rustMemoryClient = resolveRustMemoryClient(c.env);
     const raven = resolveRavenRuntime(c.env);
     const baseRunner = deps?.runTurn ?? runAgentTurn;
@@ -1395,8 +1608,70 @@ export function createApiApp(deps?: CreateApiAppDeps) {
               nowSecs: () => Math.floor(nowFn().getTime() / 1000),
             })
           : undefined);
+      const codemodeBackend =
+        turnInput.codemodeBackend ??
+        (() => {
+          const dispatchCtx = buildCodeModeDispatchContext({
+            env: c.env,
+            store,
+            workspaceId: turnInput.workspaceId,
+            actorId: profileUserId,
+            scope: turnInput.scope ?? 'workspace',
+            readOnly: turnInput.readOnly === true,
+          });
+          const API_DELEGATED_TOOLS = new Set([
+            'whatsapp.transcribe_audio',
+            'whatsapp.parse_media_document',
+            'wallet.quote_remittance',
+            'wallet.prepare_remittance',
+            'wallet.simulate_remittance',
+            'wallet.get_transfer_status',
+            'wallet.list_corridors',
+            'wallet.list_beneficiaries',
+            'wallet.save_beneficiary',
+            'wallet.delete_beneficiary',
+            'wallet.get_kyc_status',
+            'wallet.start_kyc',
+            'wallet.stage_payment_request',
+            'wallet.get_receipt',
+            'wallet.get_referral_summary',
+            'wallet.stage_session_delegation',
+            'wallet.list_session_delegations',
+            'wallet.revoke_session_delegation',
+          ]);
+          return {
+            async search(input: {
+              readonly query: string;
+              readonly toolsets?: readonly string[];
+              readonly limit?: number;
+            }) {
+              const validToolsets = input.toolsets?.filter(isKnownToolset);
+              return searchCodeModeCatalog({
+                query: input.query,
+                readOnly: turnInput.readOnly === true,
+                ...(validToolsets && validToolsets.length > 0 ? { toolsets: validToolsets } : {}),
+                ...(input.limit !== undefined ? { limit: input.limit } : {}),
+              });
+            },
+            async execute(input: {
+              readonly tool: string;
+              readonly args: Record<string, unknown>;
+              readonly readOnly: boolean;
+            }) {
+              if (!API_DELEGATED_TOOLS.has(input.tool.trim().toLowerCase())) {
+                return undefined;
+              }
+              const ctxForCall =
+                input.readOnly === dispatchCtx.readOnly
+                  ? dispatchCtx
+                  : { ...dispatchCtx, readOnly: input.readOnly };
+              return dispatchCodeModeTool(ctxForCall, input.tool, input.args);
+            },
+          };
+        })();
       const result = await baseRunner({
         ...turnInput,
+        codemodeBackend,
         ...(pasillo
           ? {
               walletPortfolioProvider:
@@ -1437,6 +1712,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       appBaseUrl: resolveAppBaseUrl(c.env),
       adapterConfig: resolveAdapterConfig(c.env),
       ...(audioConfig ? { audioConfig } : {}),
+      ...(visionConfig ? { visionConfig } : {}),
+      ...(flowIds ? { flowIds } : {}),
       deliverOtp: deps?.deliverOtp,
       now: nowFn,
       runTurn: turnRunner,
@@ -1530,6 +1807,204 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       );
     })
   );
+
+  app.post('/v1/mcp/token', async (c) => {
+    const secret = resolveMcpTokenSecret(c.env);
+    if (!secret) {
+      return c.json(
+        {
+          ok: false,
+          code: 'PROVIDER_NOT_CONFIGURED',
+          error: 'AUTH_SESSION_SECRET or HARNESS_HMAC_SECRET is required to issue MCP tokens.',
+          missingEnvVars: ['AUTH_SESSION_SECRET', 'HARNESS_HMAC_SECRET'],
+        },
+        503
+      );
+    }
+
+    const rawBody = await c.req.text();
+    const verification = await verifyInternalHmacRequest(
+      rawBody,
+      c.req.header(HARNESS_SIGNATURE_HEADER),
+      c.env
+    );
+    if (!verification.ok) {
+      return c.json({ ok: false, error: verification.reason }, 401);
+    }
+
+    let rawJson: unknown = {};
+    if (rawBody.trim().length > 0) {
+      try {
+        rawJson = JSON.parse(rawBody);
+      } catch {
+        return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
+      }
+    }
+
+    const parsedBody = IssueMcpTokenBodySchema.safeParse(rawJson);
+    if (!parsedBody.success) {
+      return c.json({ ok: false, error: parsedBody.error.message }, 400);
+    }
+    const json = parsedBody.data;
+
+    const store = await resolveStore(c.env);
+    const workspaceId = json.workspaceId ?? c.req.header('x-workspace-id') ?? DEMO_WORKSPACE_ID;
+    const workspace = await store.getWorkspace(workspaceId);
+    if (!workspace) {
+      return c.json({ ok: false, error: 'Workspace not found' }, 404);
+    }
+
+    const sub =
+      json.sub ?? json.actorId ?? json.userId ?? c.req.header('x-actor-id') ?? DEMO_USER_ID;
+    const toolsets = json.toolsets ? [...new Set(json.toolsets)] : undefined;
+    const jti = json.jti ?? `mcp_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+
+    const issued = await issueMcpBearerToken(
+      {
+        sub,
+        workspaceId,
+        scope: json.scope,
+        readOnly: json.readOnly,
+        ...(toolsets ? { toolsets } : {}),
+        ...(json.ttlSeconds !== undefined ? { ttlSeconds: json.ttlSeconds } : {}),
+        jti,
+      },
+      secret,
+      Math.floor(nowFn().getTime() / 1000)
+    );
+
+    await store.recordAuditEvent({
+      workspaceId,
+      actorUserId: sub,
+      category: 'mcp',
+      action: 'mcp.token_issued',
+      targetType: 'mcp_bearer_token',
+      targetId: jti,
+      metadata: {
+        scope: issued.claims.scope,
+        readOnly: issued.claims.readOnly,
+        ...(issued.claims.toolsets ? { toolsets: issued.claims.toolsets } : {}),
+        expiresAt: issued.expiresAt,
+      },
+    });
+
+    c.header('cache-control', 'no-store');
+    return c.json(
+      {
+        ok: true,
+        token: issued.token,
+        expiresAt: issued.expiresAt,
+        claims: issued.claims,
+      },
+      200
+    );
+  });
+
+  app.get('/v1/receipts/:receiptFile', async (c) => {
+    const receiptFile = c.req.param('receiptFile').trim();
+    const isPng = receiptFile.endsWith('.png');
+    const isSvg = receiptFile.endsWith('.svg');
+    if (!isPng && !isSvg) {
+      return c.json(
+        { ok: false, error: 'Unsupported receipt format. Expected .png or .svg.' },
+        404
+      );
+    }
+
+    const referenceCode = receiptFile.slice(0, -4).trim();
+    if (!referenceCode) {
+      return c.json({ ok: false, error: 'Receipt reference code is required.' }, 404);
+    }
+
+    const store = await resolveStore(c.env);
+    const settlement = await store.getRemittanceSettlementByReference(referenceCode);
+    if (!settlement || settlement.status === 'quoted') {
+      return c.json({ ok: false, error: 'Receipt not found.' }, 404);
+    }
+
+    const [beneficiary, referral] = await Promise.all([
+      settlement.beneficiaryId
+        ? store.getBeneficiary(settlement.beneficiaryId)
+        : Promise.resolve(null),
+      store.getOrCreateReferralCode(settlement.workspaceId, settlement.customerId),
+    ]);
+
+    const receiptInput = buildSettlementReceiptImageInput({
+      settlement,
+      beneficiary,
+      referralCode: referral.referralCode,
+    });
+    return renderReceiptImageArtifact(receiptInput, isPng ? 'png' : 'svg');
+  });
+
+  app.post('/v1/internal/notifications/settlement', async (c) => {
+    const rawBody = await c.req.text();
+    const verification = await verifyInternalHmacRequest(
+      rawBody,
+      readDepositHarnessSignature((name) => c.req.header(name)),
+      c.env
+    );
+    if (!verification.ok) {
+      return c.json({ ok: false, error: verification.reason }, 401);
+    }
+
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(rawBody);
+    } catch {
+      return c.json({ ok: false, error: 'Invalid JSON body' }, 400);
+    }
+
+    const parsed = SettlementNotificationBodySchema.safeParse(rawJson);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.message }, 400);
+    }
+
+    const store = await resolveStore(c.env);
+    let settlement =
+      (parsed.data.settlementId
+        ? await store.getRemittanceSettlement(parsed.data.settlementId)
+        : null) ??
+      (parsed.data.referenceCode
+        ? await store.getRemittanceSettlementByReference(parsed.data.referenceCode)
+        : null);
+
+    if (!settlement || settlement.status === 'quoted') {
+      return c.json({ ok: false, error: 'Settlement not found' }, 404);
+    }
+
+    if (parsed.data.status && parsed.data.status !== settlement.status) {
+      const updated = await store.updateRemittanceSettlement(settlement.settlementId, {
+        status: parsed.data.status,
+        updatedAt: nowFn().toISOString(),
+      });
+      if (updated) {
+        settlement = updated;
+      }
+    }
+
+    const result = await deliverSettlementReceiptNotification({
+      store,
+      settlement,
+      adapterConfig: resolveAdapterConfig(c.env),
+      ...(parsed.data.recipientWaId ? { recipientWaId: parsed.data.recipientWaId } : {}),
+      ...(parsed.data.recipientName ? { recipientName: parsed.data.recipientName } : {}),
+      ...(parsed.data.bankName ? { bankName: parsed.data.bankName } : {}),
+      ...(parsed.data.locale ? { locale: parsed.data.locale } : {}),
+      ...(parsed.data.etaMinutes !== undefined ? { etaMinutes: parsed.data.etaMinutes } : {}),
+      receiptPublicBaseUrl: resolveAppBaseUrl(c.env),
+      ...(parsed.data.rewardCents !== undefined
+        ? { qualifyReferralRewardCents: parsed.data.rewardCents }
+        : {}),
+      ...(deps?.sendWhatsAppImageImpl ? { sendWhatsAppImageImpl: deps.sendWhatsAppImageImpl } : {}),
+      ...(deps?.sendWhatsAppTemplateImpl
+        ? { sendWhatsAppTemplateImpl: deps.sendWhatsAppTemplateImpl }
+        : {}),
+      ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    });
+
+    return c.json({ ...result }, 200);
+  });
 
   app.get(
     '/v1/audit',
@@ -1910,37 +2385,30 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const scope: HarnessScope = rawScope === 'personal' ? 'personal' : 'workspace';
     const trace = c.get('trace');
 
-    const audioConfig = resolveAudioConfig(c.env);
-    const personalWalletStore = resolvePersonalWalletStoreForActor(c.env, actorId, workspaceId);
-    const raven = resolveRavenRuntime(c.env);
+    const dispatchCtx = buildCodeModeDispatchContext({
+      env: c.env,
+      store,
+      workspaceId,
+      actorId,
+      scope,
+      readOnly: parsed.data.readOnly,
+    });
 
     try {
-      const data = await dispatchCodeModeTool(
-        {
-          store,
-          workspaceId,
-          actorId,
-          scope,
-          channel: 'mcp',
-          readOnly: parsed.data.readOnly,
-          adapterConfig: resolveAdapterConfig(c.env),
-          ...(audioConfig ? { audioConfig } : {}),
-          ...(personalWalletStore ? { personalWalletStore } : {}),
-          stellarNetwork: raven.stellarNetwork,
-          ...(raven.sorobanRpcUrl ? { sorobanRpcUrl: raven.sorobanRpcUrl } : {}),
-          ...(raven.horizonUrl ? { horizonUrl: raven.horizonUrl } : {}),
-          ...(raven.ravenProvider !== undefined ? { ravenProvider: raven.ravenProvider } : {}),
-          ...(raven.ravenToken ? { ravenToken: raven.ravenToken } : {}),
-          ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-        },
-        parsed.data.tool,
-        parsed.data.args
-      );
+      const data = await dispatchCodeModeTool(dispatchCtx, parsed.data.tool, parsed.data.args);
       return c.json({ success: true, ok: true, data, traceId: trace.traceId }, 200);
     } catch (err) {
       if (err instanceof CodeModeDispatchError) {
         return c.json(
-          { success: false, ok: false, error: { code: err.code, message: err.message } },
+          {
+            success: false,
+            ok: false,
+            error: {
+              code: err.code,
+              message: err.message,
+              ...err.details,
+            },
+          },
           err.status
         );
       }
@@ -1978,40 +2446,29 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     const scope: HarnessScope = rawScope === 'personal' ? 'personal' : 'workspace';
     const trace = c.get('trace');
 
-    const audioConfig = resolveAudioConfig(c.env);
-    const personalWalletStore = resolvePersonalWalletStoreForActor(c.env, actorId, workspaceId);
-    const adapterConfig = resolveAdapterConfig(c.env);
-    const raven = resolveRavenRuntime(c.env);
+    const dispatchCtx = buildCodeModeDispatchContext({
+      env: c.env,
+      store,
+      workspaceId,
+      actorId,
+      scope,
+      readOnly: parsed.data.readOnly,
+    });
 
     const results = await Promise.all(
       parsed.data.calls.map(async (call) => {
         try {
-          const data = await dispatchCodeModeTool(
-            {
-              store,
-              workspaceId,
-              actorId,
-              scope,
-              channel: 'mcp',
-              readOnly: parsed.data.readOnly,
-              adapterConfig,
-              ...(audioConfig ? { audioConfig } : {}),
-              ...(personalWalletStore ? { personalWalletStore } : {}),
-              stellarNetwork: raven.stellarNetwork,
-              ...(raven.sorobanRpcUrl ? { sorobanRpcUrl: raven.sorobanRpcUrl } : {}),
-              ...(raven.horizonUrl ? { horizonUrl: raven.horizonUrl } : {}),
-              ...(raven.ravenProvider !== undefined ? { ravenProvider: raven.ravenProvider } : {}),
-              ...(raven.ravenToken ? { ravenToken: raven.ravenToken } : {}),
-              ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-            },
-            call.tool,
-            call.args
-          );
+          const data = await dispatchCodeModeTool(dispatchCtx, call.tool, call.args);
           return { tool: call.tool, ok: true, data };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           const code = err instanceof CodeModeDispatchError ? err.code : 'TOOL_ERROR';
-          return { tool: call.tool, ok: false, error: { code, message } };
+          const details = err instanceof CodeModeDispatchError ? err.details : undefined;
+          return {
+            tool: call.tool,
+            ok: false,
+            error: { code, message, ...details },
+          };
         }
       })
     );

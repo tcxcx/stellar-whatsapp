@@ -299,7 +299,7 @@ export interface ReconciliationRecord {
   readonly onChainNetwork: SupportedWalletNetwork;
   readonly onChainTxHash: string;
   readonly onChainStatus: 'pending' | 'confirmed' | 'failed';
-  readonly fiatPayoutProvider: 'produbanco' | 'pichincha' | 'sandbox';
+  readonly fiatPayoutProvider: 'stellar_sep24_anchor' | 'stellar_direct' | 'arc_fx_bridge';
   readonly fiatPayoutReference?: string;
   readonly fiatPayoutStatus: 'pending' | 'submitted' | 'paid' | 'failed';
   readonly sendAmountCents: number;

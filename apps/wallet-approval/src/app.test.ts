@@ -18,6 +18,7 @@ import {
   STELLAR_PINNED_CONTRACTS,
 } from '@stellar-whatsapp/wallet-stellar';
 import { createFxApp } from '../../fx/src/app';
+import { createRampApp } from '../../ramp/src/app';
 import { assertFiatCustomerCopy, createWalletApprovalApp } from './app';
 
 function stripTagsAndAssets(html: string): string {
@@ -37,6 +38,11 @@ interface FakeDomElement {
   addEventListener: (ev: string, fn: () => Promise<void>) => void;
 }
 
+interface RichFakeDomElement extends FakeDomElement {
+  attrs: Record<string, string>;
+  setAttribute: (k: string, v: string) => void;
+}
+
 function makeFakeDomElement(textContent = '', hidden = false): FakeDomElement {
   return {
     textContent,
@@ -45,6 +51,16 @@ function makeFakeDomElement(textContent = '', hidden = false): FakeDomElement {
     handlers: {},
     addEventListener(ev, fn) {
       this.handlers[ev] = fn;
+    },
+  };
+}
+
+function makeRichFakeDomElement(textContent = '', hidden = false): RichFakeDomElement {
+  return {
+    ...makeFakeDomElement(textContent, hidden),
+    attrs: {},
+    setAttribute(k, v) {
+      this.attrs[k] = v;
     },
   };
 }
@@ -215,7 +231,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: JSON.stringify({
         customerId: 'cust_ana',
         recipientDisplayName: 'tu mamá',
-        bankDisplayName: 'Produbanco',
+        bankDisplayName: 'MoneyGram Access',
         destinationCity: 'Quito, Ecuador',
         prepared,
         simulation,
@@ -265,7 +281,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     ]);
     expect(preparedPayload.customerView).toEqual({
       recipientName: 'tu mamá',
-      bankName: 'Produbanco',
+      bankName: 'MoneyGram Access',
       destinationCity: 'Quito, Ecuador',
       sendAmountCents: 20_000,
       feeAmountCents: 80,
@@ -286,7 +302,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(html).toContain('$0.80 USD');
     expect(html).toContain('tu mamá recibe');
     expect(html).toContain('$199.20 USD');
-    expect(html).toContain('Produbanco · Quito, Ecuador');
+    expect(html).toContain('MoneyGram Access · Quito, Ecuador');
     expect(html).toContain('Liquidación confirmada');
     expect(html).toContain('navigator.credentials.create');
     expect(html).toContain('navigator.credentials.get');
@@ -422,7 +438,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: JSON.stringify({
         customerId: 'cust_unregistered',
         recipientDisplayName: 'Carlos',
-        bankDisplayName: 'Banco Pichincha',
+        bankDisplayName: 'Deuna',
         destinationCity: 'Guayaquil, Ecuador',
         prepared: unregisteredPrepared,
         simulation: unregisteredSim,
@@ -537,7 +553,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: JSON.stringify({
         customerId: 'cust_der',
         recipientDisplayName: 'USDC Vault',
-        bankDisplayName: 'Produbanco',
+        bankDisplayName: 'MoneyGram Access',
         destinationCity: 'Quito, Ecuador',
         prepared: derPrepared,
         simulation: derSim,
@@ -551,7 +567,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: JSON.stringify({
         customerId: 'cust_der',
         recipientDisplayName: 'María',
-        bankDisplayName: 'Produbanco',
+        bankDisplayName: 'MoneyGram Access',
         destinationCity: 'Quito, Ecuador',
         prepared: derPrepared,
         simulation: derSim,
@@ -844,7 +860,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: JSON.stringify({
         customerId: 'cust_restart_1',
         recipientDisplayName: 'Lucía',
-        bankDisplayName: 'Produbanco',
+        bankDisplayName: 'MoneyGram Access',
         destinationCity: 'Quito, Ecuador',
         prepared,
         simulation,
@@ -1363,7 +1379,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
         customerId: 'cust_compliance_decline',
         workspaceId: DEMO_WORKSPACE_ID,
         recipientDisplayName: 'Entidad Bloqueada',
-        bankDisplayName: 'Produbanco',
+        bankDisplayName: 'MoneyGram Access',
         destinationCity: 'Quito, Ecuador',
         prepared,
         simulation,
@@ -1546,7 +1562,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
         customerId: 'cust_compliance_approve',
         workspaceId: DEMO_WORKSPACE_ID,
         recipientDisplayName: 'Rosa Delgado',
-        bankDisplayName: 'Produbanco',
+        bankDisplayName: 'MoneyGram Access',
         destinationCity: 'Quito, Ecuador',
         prepared,
         simulation,
@@ -1705,7 +1721,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: JSON.stringify({
         customerId: 'cust_channels_env',
         recipientDisplayName: 'Luis',
-        bankDisplayName: 'Banco Pichincha',
+        bankDisplayName: 'Deuna',
         destinationCity: 'Guayaquil, Ecuador',
         prepared,
         simulation,
@@ -2266,7 +2282,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: JSON.stringify({
         customerId: 'cust_i18n_ko',
         recipientDisplayName: 'Maria',
-        bankDisplayName: 'Produbanco',
+        bankDisplayName: 'MoneyGram Access',
         destinationCity: 'Quito',
         prepared,
         simulation,
@@ -2359,7 +2375,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
         customerId: 'cust_i18n_ko',
         locale: 'pt-BR',
         recipientDisplayName: 'Maria',
-        bankDisplayName: 'Produbanco',
+        bankDisplayName: 'MoneyGram Access',
         destinationCity: 'Quito',
         prepared: sessionLocalePrepared,
         simulation: sessionLocaleSim,
@@ -2516,7 +2532,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: JSON.stringify({
         customerId: 'cust_risk_1',
         recipientDisplayName: 'Nuevo Proveedor',
-        bankDisplayName: 'Produbanco',
+        bankDisplayName: 'Stellar SEP-24 Anchor',
         destinationCity: 'Quito',
         locale: 'en',
         riskLevel: 'high',
@@ -3463,5 +3479,672 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(persistedAnchors).toHaveLength(1);
     expect(persistedAnchors[0]?.id).toBe('anc_sep24_1');
     expect(persistedAnchors[0]?.stellarTxHash).toBeTruthy();
+  });
+
+  test('persists durable remittance_settlements with PAS-... referenceCode, qualifies referrals, and serves live PNG/SVG receipts', async () => {
+    const store = createMemoryHarnessStore();
+    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const app = createWalletApprovalApp({
+      store,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const referrer = await store.getOrCreateReferralCode(DEMO_WORKSPACE_ID, 'cust_referrer_1');
+    const claimed = await store.claimReferral(referrer.referralCode, 'cust_referred_sender');
+    expect(claimed?.status).toBe('claimed');
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+    const credId = bytesToBase64Url(new TextEncoder().encode('cred_referred_sender'));
+    const regRes = await app.request('/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_referred_sender',
+        workspaceId: DEMO_WORKSPACE_ID,
+        displayName: 'Andrés',
+        passkey: {
+          credentialId: credId,
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+        },
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const { account } = (await regRes.json()) as {
+      account: { address: string; codeHashOrWasmHash: string };
+    };
+
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_settlement_ref_1',
+      customerId: 'cust_referred_sender',
+      lane: 'customer_self_custody',
+      actionKind: 'fiat_remittance_payout',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: account.address,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      beneficiaryId: 'ben_abuela_ec',
+      amountMinor: '2000000000',
+      feeMinor: '8000000',
+      displayCurrency: 'USD',
+      displayAmountCents: 20_000,
+      displayFeeCents: 80,
+      nonce: 'settlement_ref_nonce_1',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+    const prepared = await prepAdapter.prepareTransaction({
+      account: {
+        accountId: 'swa_ref_sender',
+        customerId: 'cust_referred_sender',
+        lane: 'customer_self_custody',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        address: account.address,
+        contractVersion: 'oz-stellar-accounts@0.8.0',
+        codeHashOrWasmHash: account.codeHashOrWasmHash,
+        primaryPasskeyId: credId,
+        recoveryGuardianIds: [],
+        deployed: true,
+        createdAt: new Date().toISOString(),
+      },
+      intent,
+    });
+    const simulation = await prepAdapter.simulateTransaction({ prepared });
+
+    const stageRes = await app.request('/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_referred_sender',
+        workspaceId: DEMO_WORKSPACE_ID,
+        recipientDisplayName: 'Abuela Rosa',
+        bankDisplayName: 'MoneyGram Access',
+        destinationCity: 'Quito, Ecuador',
+        prepared,
+        simulation,
+      }),
+    });
+    expect(stageRes.status).toBe(201);
+    const staged = (await stageRes.json()) as { intentId: string; token: string };
+
+    const prepRes = await app.request(
+      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
+    );
+    const prepJson = (await prepRes.json()) as { webAuthnChallenge: string };
+    const signed = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: prepJson.webAuthnChallenge,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+      format: 'der',
+    });
+
+    const authRes = await app.request(`/v1/approvals/${staged.intentId}/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: staged.token,
+        customerId: 'cust_referred_sender',
+        decision: 'approved',
+        passkeyProof: { credentialId: credId, ...signed },
+      }),
+    });
+    expect(authRes.status).toBe(200);
+    const authJson = (await authRes.json()) as {
+      ok: boolean;
+      referenceCode: string;
+      receiptPngUrl: string;
+      receiptSvgUrl: string;
+      referralCode: string;
+      submission: { txHash: string };
+      settlement: {
+        settlementId: string;
+        referenceCode: string;
+        walletTxHash: string;
+        status: string;
+      };
+      qualifiedReferral: {
+        status: string;
+        rewardCents: number;
+        qualifyingSettlementId: string;
+      };
+    };
+    expect(authJson.ok).toBe(true);
+    expect(authJson.referenceCode).toMatch(/^PAS-[0-9A-F]{8}$/);
+    expect(authJson.receiptPngUrl).toBe(`/v1/receipts/${authJson.referenceCode}.png`);
+    expect(authJson.receiptSvgUrl).toBe(`/v1/receipts/${authJson.referenceCode}.svg`);
+    expect(authJson.referralCode).toMatch(/^FLX-[0-9A-F]{8}$/);
+    expect(authJson.settlement.status).toBe('paid');
+    expect(authJson.settlement.walletTxHash).toBe(authJson.submission.txHash);
+    expect(authJson.qualifiedReferral.status).toBe('qualified');
+    expect(authJson.qualifiedReferral.rewardCents).toBe(1000);
+    expect(authJson.qualifiedReferral.qualifyingSettlementId).toBe(
+      authJson.settlement.settlementId
+    );
+
+    const persistedSettlement = await store.getRemittanceSettlementByReference(
+      authJson.referenceCode
+    );
+    expect(persistedSettlement).not.toBeNull();
+    expect(persistedSettlement?.status).toBe('paid');
+    expect(persistedSettlement?.walletTxHash).toBe(authJson.submission.txHash);
+    expect(persistedSettlement?.receiveAmountCents).toBe(19_920);
+
+    const referrerList = await store.listReferralsByReferrer('cust_referrer_1');
+    expect(
+      referrerList.some((item) => item.status === 'qualified' && item.rewardCents === 1000)
+    ).toBe(true);
+
+    const pngRes = await app.request(authJson.receiptPngUrl);
+    expect(pngRes.status).toBe(200);
+    expect(pngRes.headers.get('content-type')).toBe('image/png');
+    expect(pngRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(pngRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const pngBytes = new Uint8Array(await pngRes.arrayBuffer());
+    expect(Array.from(pngBytes.subarray(0, 8))).toEqual([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+
+    const svgRes = await app.request(authJson.receiptSvgUrl);
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get('content-type')).toContain('image/svg+xml');
+    const svgText = await svgRes.text();
+    expect(svgText).toContain('<svg');
+    expect(svgText).toContain(authJson.referenceCode);
+    expect(svgText).toContain('Abuela Rosa');
+    expect(svgText).toContain(authJson.referralCode);
+
+    const missingReceiptRes = await app.request('/v1/receipts/PAS-UNKNOWN99.png');
+    expect(missingReceiptRes.status).toBe(404);
+    const badExtRes = await app.request(`/v1/receipts/${authJson.referenceCode}.jpg`);
+    expect(badExtRes.status).toBe(404);
+  });
+
+  test('renders Felix-grade staged choreography, monospace PAS-... reference, receipt download, and WhatsApp referral CTA on /approve and polishes /pay without crypto jargon', async () => {
+    const store = createMemoryHarnessStore();
+    const prepAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
+    const app = createWalletApprovalApp({
+      store,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+    const credId = bytesToBase64Url(new TextEncoder().encode('cred_felix_ui'));
+    const regRes = await app.request('/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_felix_ui',
+        workspaceId: DEMO_WORKSPACE_ID,
+        displayName: 'Lucía',
+        locale: 'es',
+        passkey: {
+          credentialId: credId,
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+        },
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const { account } = (await regRes.json()) as {
+      account: { address: string; codeHashOrWasmHash: string };
+    };
+
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_felix_choreo_1',
+      customerId: 'cust_felix_ui',
+      lane: 'customer_self_custody',
+      actionKind: 'fiat_remittance_payout',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: account.address,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      beneficiaryId: 'ben_mama_felix',
+      amountMinor: '1000000000',
+      feeMinor: '8000000',
+      displayCurrency: 'USD',
+      displayAmountCents: 10_000,
+      displayFeeCents: 80,
+      nonce: 'felix_choreo_nonce_1',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+    const prepared = await prepAdapter.prepareTransaction({
+      account: {
+        accountId: 'swa_felix_ui',
+        customerId: 'cust_felix_ui',
+        lane: 'customer_self_custody',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        address: account.address,
+        contractVersion: 'oz-stellar-accounts@0.8.0',
+        codeHashOrWasmHash: account.codeHashOrWasmHash,
+        primaryPasskeyId: credId,
+        recoveryGuardianIds: [],
+        deployed: true,
+        createdAt: new Date().toISOString(),
+      },
+      intent,
+    });
+    const simulation = await prepAdapter.simulateTransaction({ prepared });
+    const stageRes = await app.request('/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_felix_ui',
+        workspaceId: DEMO_WORKSPACE_ID,
+        recipientDisplayName: 'Mamá Elena',
+        bankDisplayName: 'MoneyGram Access',
+        destinationCity: 'Quito, Ecuador',
+        prepared,
+        simulation,
+      }),
+    });
+    const staged = (await stageRes.json()) as { intentId: string; token: string };
+
+    const htmlRes = await app.request(
+      `/approve/${staged.intentId}?token=${encodeURIComponent(staged.token)}`
+    );
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(htmlRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const html = await htmlRes.text();
+    expect(html).toContain('Verificando identidad con passkey...');
+    expect(html).toContain('Enviando en red segura...');
+    expect(html).toContain('¡Listo! Tu envío se completó');
+    expect(html).toContain('Número de referencia');
+    expect(html).toContain('Descargar comprobante');
+    expect(html).toContain('Recomendar por WhatsApp');
+    expect(html).toContain('https://wa.me/?text=');
+    expect(html).not.toContain('USDC');
+    expect(() => assertFiatCustomerCopy(stripTagsAndAssets(html))).not.toThrow();
+
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch?.[1]).toBeDefined();
+
+    const els: Record<string, RichFakeDomElement> = {
+      'approve-btn': makeRichFakeDomElement('Confirmar con huella o Face ID'),
+      'cancel-btn': makeRichFakeDomElement('Cancelar envío'),
+      'stage-tracker': makeRichFakeDomElement('', true),
+      'stage-step-1': makeRichFakeDomElement('Verificando identidad con passkey...'),
+      'stage-step-2': makeRichFakeDomElement('Enviando en red segura...'),
+      'stage-step-3': makeRichFakeDomElement('¡Listo! Tu envío se completó'),
+      'status-box': makeRichFakeDomElement('', true),
+      'error-box': makeRichFakeDomElement('', true),
+      'receipt-box': makeRichFakeDomElement('', true),
+      'receipt-done-headline': makeRichFakeDomElement('¡Listo! Tu envío se completó', true),
+      'receipt-summary': makeRichFakeDomElement(''),
+      'receipt-ref-wrap': makeRichFakeDomElement('', true),
+      'receipt-ref-code': makeRichFakeDomElement(''),
+      'receipt-actions': makeRichFakeDomElement('', true),
+      'receipt-download-link': makeRichFakeDomElement('Descargar comprobante', true),
+      'referral-share-link': makeRichFakeDomElement('Recomendar por WhatsApp', true),
+      'cancelled-box': makeRichFakeDomElement('', true),
+    };
+
+    const prepRes = await app.request(
+      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
+    );
+    const prepJson = (await prepRes.json()) as { webAuthnChallenge: string };
+    const signed = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: prepJson.webAuthnChallenge,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+      format: 'der',
+    });
+
+    const runner = new Function('window', 'document', 'navigator', 'fetch', scriptMatch?.[1] ?? '');
+    runner(
+      {
+        PublicKeyCredential: FakePublicKeyCredential,
+        location: { search: `?token=${encodeURIComponent(staged.token)}` },
+      },
+      { getElementById: (id: string) => els[id] },
+      {
+        credentials: {
+          async get() {
+            return {
+              rawId: decodeBase64UrlToBuffer(credId),
+              response: {
+                clientDataJSON: decodeBase64UrlToBuffer(signed.clientDataJSONBase64Url),
+                authenticatorData: decodeBase64UrlToBuffer(signed.authenticatorDataBase64Url),
+                signature: decodeBase64UrlToBuffer(signed.signatureBase64Url),
+              },
+            };
+          },
+        },
+      },
+      (input: string, init?: RequestInit) => app.request(input, init)
+    );
+
+    await els['approve-btn']!.handlers['click']!();
+    expect(els['error-box']!.hidden).toBe(true);
+    expect(els['stage-tracker']!.hidden).toBe(false);
+    expect(els['stage-step-1']!.attrs['data-state']).toBe('done');
+    expect(els['stage-step-2']!.attrs['data-state']).toBe('done');
+    expect(els['stage-step-3']!.attrs['data-state']).toBe('done');
+    expect(els['receipt-box']!.hidden).toBe(false);
+    expect(els['receipt-done-headline']!.hidden).toBe(false);
+    expect(els['receipt-ref-wrap']!.hidden).toBe(false);
+    expect(els['receipt-ref-code']!.textContent).toMatch(/^PAS-[0-9A-F]{8}$/);
+    const renderedRef = els['receipt-ref-code']!.textContent;
+    expect(els['receipt-download-link']!.hidden).toBe(false);
+    expect(els['receipt-download-link']!.attrs['href']).toBe(`/v1/receipts/${renderedRef}.png`);
+    expect(els['referral-share-link']!.hidden).toBe(false);
+    expect(els['referral-share-link']!.attrs['href']).toStartWith('https://wa.me/?text=');
+    expect(decodeURIComponent(els['referral-share-link']!.attrs['href'] ?? '')).toMatch(
+      /FLX-[0-9A-F]{8}/
+    );
+
+    const payReq = await store.saveClaimablePaymentLink({
+      id: 'preq_felix_es_1',
+      workspaceId: DEMO_WORKSPACE_ID,
+      senderCustomerId: 'cust_felix_ui',
+      kind: 'payment_request',
+      claimCodeHash: 'pay_req_felix_hash_1',
+      recipientHint: 'Alquiler enero',
+      escrowMode: 'bank_deposit',
+      amountCents: 12_500,
+      currency: 'USD',
+      status: 'open',
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+    const esPayRes = await app.request(`/pay/${payReq.id}`);
+    expect(esPayRes.status).toBe(200);
+    expect(esPayRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(esPayRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const esPayHtml = await esPayRes.text();
+    expect(esPayHtml).toContain('Solicita tu envío');
+    expect(esPayHtml).toContain('Lucía');
+    expect(esPayHtml).toContain('$125.00 USD');
+    expect(esPayHtml).toContain('Medio de entrega');
+    expect(esPayHtml).toContain('Depósito bancario');
+    expect(esPayHtml).toContain('Pagar con Face ID');
+    expect(() => assertFiatCustomerCopy(stripTagsAndAssets(esPayHtml))).not.toThrow();
+    const payScript = esPayHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    expect(payScript).toBeDefined();
+    expect(() => new Function(payScript ?? '')).not.toThrow();
+  });
+
+  test('activates linked session_delegations row to active with contextRuleId on valid WebAuthn passkey authorization', async () => {
+    const store = createMemoryHarnessStore();
+    const app = createWalletApprovalApp({
+      store,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+    });
+
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+    const regRes = await app.request('/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_delegator',
+        workspaceId: DEMO_WORKSPACE_ID,
+        displayName: 'Mateo',
+        passkey: {
+          credentialId: 'cred_delegator_1',
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+        },
+      }),
+    });
+    expect(regRes.status).toBe(201);
+    const { account } = (await regRes.json()) as { account: { address: string } };
+
+    const delegation = await store.saveSessionDelegation({
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId: 'cust_delegator',
+      delegateLabel: 'Envíos semanales',
+      delegatePublicKey: 'ed25519:staged_del_key_001',
+      scopeKind: 'remittance',
+      maxPerTxCents: 2_500,
+      maxDailyCents: 10_000,
+      allowedCorridors: ['US-EC'],
+      status: 'staged',
+      expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+    });
+    expect(delegation.status).toBe('staged');
+
+    const delIntent: CanonicalTransferIntent = {
+      intentId: 'wint_session_del_1',
+      customerId: 'cust_delegator',
+      lane: 'customer_self_custody',
+      actionKind: 'delegate_session_key',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: account.address,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: account.address,
+      beneficiaryId: delegation.id,
+      amountMinor: '1000000000',
+      feeMinor: '0',
+      displayCurrency: 'USD',
+      displayAmountCents: 10_000,
+      displayFeeCents: 0,
+      nonce: 'session_del_nonce_1',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+    const delHash = await computeIntentHash(delIntent);
+
+    const stageRes = await app.request('/v1/approvals/intents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_delegator',
+        workspaceId: DEMO_WORKSPACE_ID,
+        sessionKind: 'session_delegation',
+        recipientDisplayName: 'Envíos semanales',
+        bankDisplayName: 'Cuenta Pasillo',
+        destinationCity: 'Seguridad',
+        prepared: {
+          intent: delIntent,
+          intentHash: delHash,
+          unsignedPayload: JSON.stringify({
+            kind: 'session_delegation',
+            delegationId: delegation.id,
+          }),
+          payloadEncoding: 'soroban-auth-xdr',
+          sponsorMode: 'oz-channels',
+        },
+        simulation: {
+          ok: true,
+          intentHash: delHash,
+          estimatedFeeStroopsOrWei: '100000',
+          sponsorAbsorbsGas: true,
+          expectedBalanceDeltaMinor: '0',
+          warnings: [],
+          simulatedAt: new Date().toISOString(),
+        },
+        actionMetadata: {
+          delegationId: delegation.id,
+          delegateLabel: 'Envíos semanales',
+          maxPerTxCents: 2_500,
+          maxDailyCents: 10_000,
+          currency: 'USD',
+          contextRuleId: 7,
+        },
+      }),
+    });
+    expect(stageRes.status).toBe(201);
+    const staged = (await stageRes.json()) as { intentId: string; token: string };
+
+    const pageRes = await app.request(
+      `/approve/${staged.intentId}?token=${encodeURIComponent(staged.token)}`
+    );
+    expect(pageRes.status).toBe(200);
+    expect(pageRes.headers.get('x-frame-options')).toBe('DENY');
+    expect(pageRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    const pageHtml = await pageRes.text();
+    expect(pageHtml).toContain('Confirmar permiso delegado');
+    expect(pageHtml).toContain('Envíos semanales');
+    expect(pageHtml).toContain('$25.00 USD');
+    expect(pageHtml).toContain('$100.00 USD');
+    expect(() => assertFiatCustomerCopy(stripTagsAndAssets(pageHtml))).not.toThrow();
+
+    const noPasskeyRes = await app.request(`/v1/approvals/${staged.intentId}/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: staged.token,
+        customerId: 'cust_delegator',
+        decision: 'approved',
+      }),
+    });
+    expect(noPasskeyRes.status).toBe(401);
+    expect((await store.getSessionDelegation(delegation.id))?.status).toBe('staged');
+
+    const prepRes = await app.request(
+      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
+    );
+    const prepJson = (await prepRes.json()) as { webAuthnChallenge: string };
+    const signed = await signPasskeyAssertion({
+      privateKey: kp.privateKey,
+      challenge: prepJson.webAuthnChallenge,
+      origin: 'https://approve.pasillo.app',
+      rpId: 'approve.pasillo.app',
+      signCount: 1,
+      format: 'der',
+    });
+
+    const authRes = await app.request(`/v1/approvals/${staged.intentId}/authorize`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token: staged.token,
+        customerId: 'cust_delegator',
+        decision: 'approved',
+        passkeyProof: { credentialId: 'cred_delegator_1', ...signed },
+      }),
+    });
+    expect(authRes.status).toBe(200);
+    const authJson = (await authRes.json()) as {
+      ok: boolean;
+      sessionDelegation: { id: string; status: string; contextRuleId: number | null };
+    };
+    expect(authJson.ok).toBe(true);
+    expect(authJson.sessionDelegation.id).toBe(delegation.id);
+    expect(authJson.sessionDelegation.status).toBe('active');
+    expect(authJson.sessionDelegation.contextRuleId).toBe(7);
+
+    const updatedDel = await store.getSessionDelegation(delegation.id);
+    expect(updatedDel?.status).toBe('active');
+    expect(updatedDel?.contextRuleId).toBe(7);
+  });
+
+  test('forwards /v1/kyc/start to RAMP with fail-closed 503 PROVIDER_NOT_CONFIGURED and uses ARC_RPC_URL for EVM mode', async () => {
+    const store = createMemoryHarnessStore();
+    const appNoRamp = createWalletApprovalApp({ store });
+
+    const kycNoRampRes = await appNoRamp.request('/v1/kyc/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ customerId: 'cust_kyc_1' }),
+    });
+    expect(kycNoRampRes.status).toBe(503);
+    expect(await kycNoRampRes.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+    });
+
+    const rampWithoutCreds = createRampApp({ store });
+    const appWithRampNoCreds = createWalletApprovalApp({
+      store,
+      rampService: {
+        fetch: (input, init) => {
+          const req = input instanceof Request ? input : new Request(input, init);
+          return Promise.resolve(rampWithoutCreds.fetch(req));
+        },
+      },
+    });
+
+    const kycRampNoCreds = await appWithRampNoCreds.request('/v1/kyc/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ customerId: 'cust_kyc_1' }),
+    });
+    expect(kycRampNoCreds.status).toBe(503);
+    expect(await kycRampNoCreds.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'DIDIT_KYC',
+    });
+
+    const rpcCalls: Array<{ url: string; method: string }> = [];
+    const appWithRpcSpy = createWalletApprovalApp({
+      store,
+      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+        rpcCalls.push({ url, method: parsed.method ?? '' });
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x60016000' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }) as typeof fetch,
+    });
+    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const spki = bytesToBase64Url(
+      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    );
+    const evmRegReq = new Request('http://localhost/v1/accounts/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        customerId: 'cust_arc_rpc_check',
+        family: 'evm',
+        network: 'arc-testnet',
+        passkey: {
+          credentialId: 'cred_arc_rpc_1',
+          publicKeySpkiBase64Url: spki,
+          rpId: 'approve.pasillo.app',
+        },
+      }),
+    });
+    const evmRegRes = await appWithRpcSpy.fetch(evmRegReq, {
+      ARC_RPC_URL: 'https://rpc.testnet.arc.network',
+    });
+    expect(evmRegRes.status).toBe(201);
+    const evmRegJson = (await evmRegRes.json()) as {
+      ok: boolean;
+      account: { deployed: boolean; address: string };
+    };
+    expect(evmRegJson.ok).toBe(true);
+    expect(evmRegJson.account.deployed).toBe(true);
+    expect(rpcCalls).toEqual([{ url: 'https://rpc.testnet.arc.network', method: 'eth_getCode' }]);
   });
 });

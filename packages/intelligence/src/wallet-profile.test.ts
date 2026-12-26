@@ -152,7 +152,7 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       alias: 'Mamá',
       displayName: 'María Cordero',
       trust: 'trusted',
-      bankDisplayName: 'Produbanco',
+      bankDisplayName: 'Deuna',
       destinationCity: 'Quito, Ecuador',
       stellarAddress: trustedAddr,
     });
@@ -160,11 +160,11 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
 
     const updated = await saveWalletContactAlias(walletStore, {
       alias: 'Mamá',
-      bankDisplayName: 'Banco Pichincha',
+      bankDisplayName: 'MoneyGram Access',
     });
     expect(updated.supersededId).toBe(first.contact.memoryId);
     expect(updated.contact.displayName).toBe('María Cordero');
-    expect(updated.contact.bankDisplayName).toBe('Banco Pichincha');
+    expect(updated.contact.bankDisplayName).toBe('MoneyGram Access');
     expect(updated.contact.stellarAddress).toBe(trustedAddr);
 
     await saveWalletContactAlias(walletStore, {
@@ -186,7 +186,7 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
     expect(hood.neighborhood?.edges.some((e) => e.relation === 'adversary_blocked')).toBe(true);
 
     const profile = await loadPersonalWalletProfile(walletStore);
-    expect(resolveContactFromProfile(profile, 'mama')?.bankDisplayName).toBe('Banco Pichincha');
+    expect(resolveContactFromProfile(profile, 'mama')?.bankDisplayName).toBe('MoneyGram Access');
 
     const trustedEval = evaluateTransferAgainstPersonalSecurity(profile, {
       recipientName: 'Mamá',
@@ -230,7 +230,7 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       alias: 'Mamá',
       displayName: 'María Cordero',
       trust: 'trusted',
-      bankDisplayName: 'Banco Pichincha',
+      bankDisplayName: 'MoneyGram Access',
       destinationCity: 'Quito, Ecuador',
     });
 
@@ -288,7 +288,7 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       'María Cordero'
     );
     expect(enrichedRemittance.stagedApprovals[0]?.payload['bankDisplayName']).toBe(
-      'Banco Pichincha'
+      'MoneyGram Access'
     );
     expect(enrichedRemittance.stagedApprovals[0]?.payload['destinationCity']).toBe(
       'Quito, Ecuador'

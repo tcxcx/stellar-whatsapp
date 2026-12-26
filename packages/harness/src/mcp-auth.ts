@@ -9,7 +9,6 @@ export const MCP_BEARER_TOKEN_PREFIX = 'pas_mcp_v1';
 export const DEFAULT_MCP_BEARER_TTL_SECONDS = 3_600;
 
 const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
-// 32-byte HMAC-SHA256 digest encodes to exactly 43 unpadded base64url chars.
 const HMAC_SHA256_B64URL_LENGTH = 43;
 
 export interface McpBearerTokenClaims {

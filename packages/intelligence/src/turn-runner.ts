@@ -378,12 +378,9 @@ const KNOWN_BANKS: ReadonlyArray<{
   readonly name: string;
   readonly defaultCountry?: string;
 }> = [
-  { pattern: /\b(?:banco\s+)?produbanco\b/iu, name: 'Produbanco', defaultCountry: 'Ecuador' },
-  {
-    pattern: /\b(?:banco\s+(?:del\s+)?)?pichincha\b/iu,
-    name: 'Banco Pichincha',
-    defaultCountry: 'Ecuador',
-  },
+  { pattern: /\bmoneygram(?:\s+access)?\b/iu, name: 'MoneyGram Access' },
+  { pattern: /\bdeuna\b/iu, name: 'Deuna', defaultCountry: 'Ecuador' },
+  { pattern: /\bmykobo(?:\s+sep-?24)?\b/iu, name: 'MYKOBO SEP-24' },
   {
     pattern: /\bbanco\s+(?:de\s+)?guayaquil\b/iu,
     name: 'Banco Guayaquil',
@@ -550,12 +547,14 @@ function extractBankAndDestination(text: string): {
 
   if (!bankDisplayName) {
     const genericBank =
-      /\b(?:banco|bank)\s+([\p{L}][\p{L}\p{N} .'-]{1,28}?)(?=\s+(?:en|in|de|para|for|por|con|with)\b|[.,!?()]|$)/iu.exec(
+      /\b(banco|bank)\s+([\p{L}][\p{L}\p{N} .'-]{1,28}?)(?=\s+(?:en|in|de|para|for|por|con|with|account|cuenta|clabe)\b|[.,!?()]|$)/iu.exec(
         text
       );
-    if (genericBank?.[1]) {
+    if (genericBank?.[2]) {
       bankMatchText = genericBank[0];
-      bankDisplayName = titleCaseIfLowercase(genericBank[0].trim());
+      const rawLabel =
+        genericBank[1]?.toLowerCase() === 'banco' ? genericBank[0].trim() : genericBank[2].trim();
+      bankDisplayName = titleCaseIfLowercase(rawLabel);
     }
   }
 
@@ -1096,28 +1095,30 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           args,
           readOnly: enforceReadOnly,
         });
-        if (delegated && typeof delegated === 'object') {
-          const rec = delegated as Record<string, unknown>;
-          if (isPendingApprovalRecord(rec['approval'])) {
-            trackStagedApproval(rec['approval']);
-          }
-          if (lowerTool === 'whatsapp.get_wallet') {
-            calledWalletTool = true;
-            const candidate = rec['wallet'] as WalletAccountSummary | null | undefined;
-            if (candidate?.stellarAddress) {
-              lastObservedWallet = candidate;
+        if (delegated !== undefined) {
+          if (delegated && typeof delegated === 'object') {
+            const rec = delegated as Record<string, unknown>;
+            if (isPendingApprovalRecord(rec['approval'])) {
+              trackStagedApproval(rec['approval']);
             }
-          } else if (lowerTool === 'whatsapp.get_balance') {
-            const portfolio = rec['portfolio'] as
-              | { wallet?: WalletAccountSummary | null }
-              | null
-              | undefined;
-            if (portfolio?.wallet?.stellarAddress) {
-              lastObservedWallet = portfolio.wallet;
+            if (lowerTool === 'whatsapp.get_wallet') {
+              calledWalletTool = true;
+              const candidate = rec['wallet'] as WalletAccountSummary | null | undefined;
+              if (candidate?.stellarAddress) {
+                lastObservedWallet = candidate;
+              }
+            } else if (lowerTool === 'whatsapp.get_balance') {
+              const portfolio = rec['portfolio'] as
+                | { wallet?: WalletAccountSummary | null }
+                | null
+                | undefined;
+              if (portfolio?.wallet?.stellarAddress) {
+                lastObservedWallet = portfolio.wallet;
+              }
             }
           }
+          return delegated;
         }
-        return delegated;
       }
 
       switch (descriptor?.name ?? normalizedTool) {
@@ -2883,6 +2884,25 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               text = formatProfileSummaryReply(res.profile, res.profile.language ?? preferredLang);
             }
           } else if (
+            /\b(?:search\s+tools?|find\s+tools?|discover\s+tools?|buscar\s+herramientas?)\s+(?:for\s+)?(.+)/i.test(
+              input.message
+            )
+          ) {
+            const searchMatch =
+              /\b(?:search\s+tools?|find\s+tools?|discover\s+tools?|buscar\s+herramientas?)\s+(?:for\s+)?(.+)/i.exec(
+                input.message
+              );
+            const searchQuery = searchMatch?.[1]?.trim() || '*';
+            const res = (await runMockTool(
+              'codemode_search',
+              { query: searchQuery, limit: 5 },
+              () => backend.search({ query: searchQuery, limit: 5 })
+            )) as ReadonlyArray<{ name: string; description: string }>;
+            text =
+              res.length === 0
+                ? `No catalog tools matched "${searchQuery}".`
+                : res.map((entry) => `- ${entry.name}: ${entry.description}`).join('\n');
+          } else if (
             /\b(?:screen\s+(?:counterparty|address|handle|recipient)|check\s+risk|risk\s+screen|verify\s+counterparty)\b/i.test(
               lower
             )
@@ -3134,25 +3154,6 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               ? `${res.quote.sourceAmount} ${res.quote.sourceAsset} -> ${res.quote.destinationAmount} ${res.quote.destinationAsset}`
               : `Quote unavailable (${res.quote.reason ?? 'no_path_liquidity'}).`;
           } else if (
-            /\b(?:search\s+tools?|find\s+tools?|discover\s+tools?|buscar\s+herramientas?)\s+(?:for\s+)?(.+)/i.test(
-              input.message
-            )
-          ) {
-            const searchMatch =
-              /\b(?:search\s+tools?|find\s+tools?|discover\s+tools?|buscar\s+herramientas?)\s+(?:for\s+)?(.+)/i.exec(
-                input.message
-              );
-            const searchQuery = searchMatch?.[1]?.trim() || '*';
-            const res = (await runMockTool(
-              'codemode_search',
-              { query: searchQuery, limit: 5 },
-              () => backend.search({ query: searchQuery, limit: 5 })
-            )) as ReadonlyArray<{ name: string; description: string }>;
-            text =
-              res.length === 0
-                ? `No catalog tools matched "${searchQuery}".`
-                : res.map((entry) => `- ${entry.name}: ${entry.description}`).join('\n');
-          } else if (
             /(?:^|\s)(?:list|show|my|ver|mis)\s+(?:saved\s+)?(?:beneficiaries|beneficiarios|destinatarios)\b/i.test(
               input.message
             )
@@ -3225,7 +3226,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               text = 'This session is read-only, so I cannot save a beneficiary.';
             } else {
               const nameMatch =
-                /beneficiar(?:y|io)\s+([\p{L}][\p{L}\p{N}.'\- ]{1,48}?)(?=\s+(?:in|en|at|country|pa[ií]s|bank|banco|produbanco|pichincha|bbva|bancolombia|account|cuenta|cash|wallet|via)\b|[.,!?()]|$)/iu.exec(
+                /beneficiar(?:y|io)\s+([\p{L}][\p{L}\p{N}.'\- ]{1,48}?)(?=\s+(?:in|en|at|country|pa[ií]s|bank|banco|deuna|moneygram|bbva|bancolombia|account|cuenta|cash|wallet|via)\b|[.,!?()]|$)/iu.exec(
                   input.message
                 );
               const fullName = nameMatch?.[1]?.trim() || 'Saved Beneficiary';
@@ -3313,152 +3314,6 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
                 : `Didit verification ready (${res.status}): ${res.verificationUrl}`;
             }
           } else if (
-            /(?:^|\s)(?:detect|check|lookup|identificar)\s+(?:top[\s-]?up\s+)?(?:operator|carrier|operadora)\b/i.test(
-              input.message
-            )
-          ) {
-            const phoneNumber = parsePhoneNumberFromText(input.message) ?? '+593991234567';
-            const countryCode = parseCountryCodeFromText(input.message, 'EC');
-            const opArgs = { phoneNumber, countryCode };
-            const res = (await runMockTool(
-              'codemode_execute',
-              { tool: 'wallet.detect_topup_operator', args: opArgs },
-              () =>
-                backend.execute({
-                  tool: 'wallet.detect_topup_operator',
-                  args: opArgs,
-                  readOnly: true,
-                })
-            )) as { operatorName: string; countryCode: string; phoneNumber: string };
-            text = `${res.operatorName} (${res.countryCode}) for ${res.phoneNumber}.`;
-          } else if (
-            /(?:^|\s)(?:top[\s-]?up|recharge|recarga(?:r)?(?:\s+de)?(?:\s+(?:saldo|celular|tiempo\s+aire))?|airtime)\b/i.test(
-              input.message
-            )
-          ) {
-            if (effectiveReadOnly) {
-              text = 'This session is read-only, so I cannot stage a mobile top-up.';
-            } else {
-              const phoneNumber = parsePhoneNumberFromText(input.message) ?? '+593991234567';
-              const { amountCents, currency: parsedCurrency } = parseAmountAndCurrencyFromText(
-                input.message
-              );
-              const countryCode = parseCountryCodeFromText(input.message, 'EC');
-              const operatorMatch = /\b(claro|movistar|telcel|tigo|tuenti|cnt)\b/i.exec(
-                input.message
-              );
-              const topupArgs = {
-                phoneNumber,
-                amountCents: Math.max(100, amountCents),
-                currency: parsedCurrency ?? currency,
-                countryCode,
-                ...(operatorMatch?.[1] ? { operatorId: operatorMatch[1].toLowerCase() } : {}),
-              };
-              const res = (await runMockTool(
-                'codemode_execute',
-                { tool: 'wallet.stage_topup', args: topupArgs },
-                () =>
-                  backend.execute({
-                    tool: 'wallet.stage_topup',
-                    args: topupArgs,
-                    readOnly: false,
-                  })
-              )) as { approval: PendingApprovalRecord };
-              turnCtx.markHitlRequired(res.approval.id);
-              reactionOutcome = 'approval_staged';
-              uiSpecs.push({
-                type: 'approval_card',
-                title: 'Staged Mobile Top-Up Approval',
-                props: {
-                  approvalId: res.approval.id,
-                  actionType: res.approval.actionType,
-                  summary: res.approval.summary,
-                  amountCents: res.approval.amountCents,
-                  currency: res.approval.currency,
-                  status: res.approval.status,
-                  sourceChannel: res.approval.sourceChannel,
-                },
-              });
-              text = `${res.approval.summary}. ${activeMsgs.whatsapp.approvalCards.fallbackCardBody}`;
-            }
-          } else if (
-            /(?:^|\s)(?:list|show|search|buscar|ver)\s+(?:utility\s+)?(?:billers?|servicios|facturadores)\b/i.test(
-              input.message
-            )
-          ) {
-            const countryCode = parseCountryCodeFromText(input.message, 'EC');
-            const billerArgs = { countryCode };
-            const res = (await runMockTool(
-              'codemode_execute',
-              { tool: 'wallet.list_billers', args: billerArgs },
-              () =>
-                backend.execute({
-                  tool: 'wallet.list_billers',
-                  args: billerArgs,
-                  readOnly: true,
-                })
-            )) as { billers: ReadonlyArray<{ id: string; name: string; category: string }> };
-            text = res.billers.map((b) => `- ${b.name} (${b.category}) [${b.id}]`).join('\n');
-          } else if (
-            /(?:^|\s)(?:pay\s+(?:my\s+)?(?:utility\s+)?(?:electricity|water|internet|gas|telecom|cfe|cnel|light|power)?\s*bill|stage\s+bill\s+payment|pagar\s+(?:la\s+|el\s+)?(?:luz|agua|recibo|factura|servicio|cfe|cnel))\b/i.test(
-              input.message
-            ) &&
-            !/\bdraft\b/i.test(lower)
-          ) {
-            if (effectiveReadOnly) {
-              text = 'This session is read-only, so I cannot stage a bill payment.';
-            } else {
-              const { amountCents, currency: parsedCurrency } = parseAmountAndCurrencyFromText(
-                input.message
-              );
-              const billerMatch =
-                /\b(cfe|cnel|eeq|interagua|etapa|telmex|izzi|claro\s+hogar|movistar\s+hogar)\b/i.exec(
-                  input.message
-                ) ?? /\bbiller\s+([a-zA-Z0-9_-]+)\b/i.exec(input.message);
-              const billerName = billerMatch?.[1]?.trim().toUpperCase() || 'CNEL';
-              const billerId = billerName.toLowerCase().replace(/\s+/g, '_');
-              const refMatch =
-                /\b(?:account|acct|ref|reference|cuenta|contrato|medidor|servicio)\s*#?:?\s*([a-zA-Z0-9-]{4,32})\b/i.exec(
-                  input.message
-                );
-              const accountReference = refMatch?.[1] ?? 'ACCT-0001';
-              const countryCode = parseCountryCodeFromText(input.message, 'EC');
-              const billArgs = {
-                billerId,
-                billerName,
-                accountReference,
-                amountCents: Math.max(100, amountCents),
-                currency: parsedCurrency ?? currency,
-                countryCode,
-              };
-              const res = (await runMockTool(
-                'codemode_execute',
-                { tool: 'wallet.stage_bill_payment', args: billArgs },
-                () =>
-                  backend.execute({
-                    tool: 'wallet.stage_bill_payment',
-                    args: billArgs,
-                    readOnly: false,
-                  })
-              )) as { approval: PendingApprovalRecord };
-              turnCtx.markHitlRequired(res.approval.id);
-              reactionOutcome = 'approval_staged';
-              uiSpecs.push({
-                type: 'approval_card',
-                title: 'Staged Bill Payment Approval',
-                props: {
-                  approvalId: res.approval.id,
-                  actionType: res.approval.actionType,
-                  summary: res.approval.summary,
-                  amountCents: res.approval.amountCents,
-                  currency: res.approval.currency,
-                  status: res.approval.status,
-                  sourceChannel: res.approval.sourceChannel,
-                },
-              });
-              text = `${res.approval.summary}. ${activeMsgs.whatsapp.approvalCards.fallbackCardBody}`;
-            }
-          } else if (
             /(?:solicita(?:r)?\s+(?:tu\s+)?env[ií]o|\brequest\s+(?:money|payment)\b|\bpedir\s+(?:dinero|plata)\b|\bcobrar\b|\b(?:stage|create)\s+payment\s+request\b)/i.test(
               input.message
             ) &&
@@ -3514,7 +3369,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             ) &&
             !/\b(?:draft|outbound|stage|explain)\b/i.test(lower)
           ) {
-            const refMatch = /\b((?:apr|stl|ord)_[a-zA-Z0-9_-]+|(?:FX|RCP)-[A-Z0-9-]+)\b/.exec(
+            const refMatch = /\b((?:apr|stl)_[a-zA-Z0-9_-]+|(?:FX|RCP)-[A-Z0-9-]+)\b/.exec(
               input.message
             );
             const matchedId = refMatch?.[1];
@@ -3638,11 +3493,19 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
                   input.message
                 );
               const delegateLabel = labelMatch?.[1]?.trim() || 'Bounded Autopay';
+              const inferredActions: string[] = [];
+              if (/\b(?:remittances?|remesas?|transfers?|env[ií]os?)\b/i.test(input.message)) {
+                inferredActions.push('remittance');
+              }
+              if (/\b(?:fx|convert|conversions?|cambios?)\b/i.test(input.message)) {
+                inferredActions.push('fx_convert');
+              }
               const delArgs = {
                 delegateLabel,
                 maxPerTxCents: Math.max(100, maxPerTxCents),
                 maxDailyCents: Math.max(100, maxDailyCents),
                 currency: parsedCurrency ?? currency,
+                ...(inferredActions.length > 0 ? { allowedActions: inferredActions } : {}),
               };
               const res = (await runMockTool(
                 'codemode_execute',
@@ -3742,54 +3605,6 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               kycRequired: boolean;
             };
             text = `Simulated ${res.corridor}: send ${formatCurrency(res.sendAmountCents, simArgs.sendCurrency)}, fee ${formatCurrency(res.feeCents, simArgs.sendCurrency)}, receives ${formatCurrency(res.receiveAmountCents, res.receiveCurrency)} (policy=${res.policyAllowed}, kycRequired=${res.kycRequired}).`;
-          } else if (
-            /(?:^|\s)(?:(?:stage|fund\s+with|add\s+money\s+with|fondear\s+con)\s+(?:debit\s+)?(?:card|tarjeta|apple\s+pay|google\s+pay)|card\s+on-?ramp)\b/i.test(
-              input.message
-            )
-          ) {
-            if (effectiveReadOnly) {
-              text = 'This session is read-only, so I cannot stage a card funding session.';
-            } else {
-              const { amountCents, currency: parsedCurrency } = parseAmountAndCurrencyFromText(
-                input.message
-              );
-              const paymentMethod = /apple\s+pay/i.test(lower)
-                ? 'apple_pay'
-                : /google\s+pay/i.test(lower)
-                  ? 'google_pay'
-                  : 'debit_card';
-              const onrampArgs = {
-                amountCents: Math.max(500, amountCents),
-                currency: parsedCurrency === 'EUR' ? 'EUR' : 'USD',
-                paymentMethod,
-              };
-              const res = (await runMockTool(
-                'codemode_execute',
-                { tool: 'wallet.stage_card_onramp', args: onrampArgs },
-                () =>
-                  backend.execute({
-                    tool: 'wallet.stage_card_onramp',
-                    args: onrampArgs,
-                    readOnly: false,
-                  })
-              )) as { approval: PendingApprovalRecord };
-              turnCtx.markHitlRequired(res.approval.id);
-              reactionOutcome = 'approval_staged';
-              uiSpecs.push({
-                type: 'approval_card',
-                title: 'Staged Card Funding Approval',
-                props: {
-                  approvalId: res.approval.id,
-                  actionType: res.approval.actionType,
-                  summary: res.approval.summary,
-                  amountCents: res.approval.amountCents,
-                  currency: res.approval.currency,
-                  status: res.approval.status,
-                  sourceChannel: res.approval.sourceChannel,
-                },
-              });
-              text = `${res.approval.summary}. ${activeMsgs.whatsapp.approvalCards.fallbackCardBody}`;
-            }
           } else if (
             /\b(?:payment\s+link|claimable\s+link|payment\s+request)\b/i.test(lower) &&
             !/\b(?:list|show|my)\b/i.test(lower)

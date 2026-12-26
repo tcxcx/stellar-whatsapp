@@ -214,41 +214,6 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
     ],
   },
   {
-    name: 'send_topup',
-    description: 'Auto-detect mobile carrier and stage an airtime/data top-up for HITL sign-off.',
-    arguments: [
-      {
-        name: 'phoneNumber',
-        description: 'Recipient mobile number in E.164 format.',
-        required: true,
-      },
-      { name: 'amount', description: 'Top-up amount in major units (e.g. 10.00).', required: true },
-      { name: 'countryCode', description: 'Optional 2-letter ISO country code.', required: false },
-    ],
-  },
-  {
-    name: 'pay_bill',
-    description: 'Discover supported utility billers and stage a bill payment for HITL sign-off.',
-    arguments: [
-      {
-        name: 'countryCode',
-        description: '2-letter ISO country code (e.g. EC, MX).',
-        required: true,
-      },
-      {
-        name: 'billerQuery',
-        description: 'Optional utility keyword (e.g. CFE, CNEL, agua, luz).',
-        required: false,
-      },
-      {
-        name: 'accountReference',
-        description: 'Optional customer contract or meter reference.',
-        required: false,
-      },
-      { name: 'amount', description: 'Optional bill amount in major units.', required: false },
-    ],
-  },
-  {
     name: 'complete_kyc',
     description:
       'Check Didit KYC status and launch a hosted identity verification session if required.',
@@ -300,7 +265,13 @@ function mapReceiptStatus(status: string): ReceiptCardStatus {
   const lower = status.toLowerCase();
   if (lower === 'paid' || lower === 'confirmed' || lower === 'completed') return 'paid';
   if (lower === 'failed' || lower === 'rejected' || lower === 'cancelled') return 'failed';
-  if (lower === 'processing' || lower === 'wallet_submitted' || lower === 'bank_payout_pending') {
+  if (
+    lower === 'processing' ||
+    lower === 'wallet_submitted' ||
+    lower === 'fx_converted' ||
+    lower === 'anchor_pending' ||
+    lower === 'bank_payout_pending'
+  ) {
     return 'processing';
   }
   return 'pending';
@@ -345,6 +316,10 @@ function buildSteps(settlement: RemittanceSettlementRecord): TransferTimelineSte
   ];
 }
 
+function isUtf8ContinuationByte(byte: number): boolean {
+  return (byte & 0xc0) === 0x80;
+}
+
 function sliceUtf8Chunk(
   bytes: Uint8Array,
   offset: number,
@@ -353,10 +328,9 @@ function sliceUtf8Chunk(
   const safeOffset = Math.min(bytes.byteLength, Math.max(0, offset));
   let end = Math.min(bytes.byteLength, safeOffset + limit);
 
-  // Back up before any incomplete multi-byte UTF-8 continuation sequence at the cut boundary.
   if (end < bytes.byteLength) {
     let steps = 0;
-    while (end > safeOffset && steps < 4 && ((bytes[end] ?? 0) & 0xc0) === 0x80) {
+    while (end > safeOffset && steps < 4 && isUtf8ContinuationByte(bytes[end] ?? 0)) {
       end -= 1;
       steps += 1;
     }
@@ -500,14 +474,19 @@ export async function readMcpResource(
     let receiveCurrency: string;
     let expiresAt: string;
 
+    const rawLiveRate = Number(parsed.searchParams.get('liveFxRate') ?? '');
+    const liveFxRate = Number.isFinite(rawLiveRate) && rawLiveRate > 0 ? rawLiveRate : undefined;
+    const effectiveSendCurrency: 'USD' | 'EUR' =
+      sendCurrency === 'EUR' && liveFxRate === undefined ? 'USD' : sendCurrency;
+
     if (
       isRemittanceCountryCode(countryPart) &&
       countryPart !== 'EC' &&
-      CORRIDOR_CATALOG[countryPart].receiveCurrency === sendCurrency
+      CORRIDOR_CATALOG[countryPart].receiveCurrency === effectiveSendCurrency
     ) {
       const q = quoteRemittanceCorridor({
         sendAmountCents,
-        sendCurrency,
+        sendCurrency: effectiveSendCurrency,
         destinationCountry: countryPart,
       });
       quoteId = q.quoteId;
@@ -519,7 +498,11 @@ export async function readMcpResource(
       receiveCurrency = q.receiveCurrency;
       expiresAt = q.expiresAt;
     } else {
-      const q = quoteEcuadorOfframp({ sendAmountCents, sendCurrency });
+      const q = quoteEcuadorOfframp({
+        sendAmountCents,
+        sendCurrency: effectiveSendCurrency,
+        ...(liveFxRate !== undefined ? { eurToUsdRate: liveFxRate } : {}),
+      });
       quoteId = q.quoteId;
       corridor = q.corridor;
       feeCents = q.feeCents;
@@ -533,9 +516,9 @@ export async function readMcpResource(
       quoteId,
       corridor,
       deliveryRail,
-      sendDisplay: formatMoney(sendAmountCents, sendCurrency),
-      feeDisplay: formatMoney(feeCents, sendCurrency),
-      fxRateDisplay: `1 ${sendCurrency} = ${fxRate} ${receiveCurrency}`,
+      sendDisplay: formatMoney(sendAmountCents, effectiveSendCurrency),
+      feeDisplay: formatMoney(feeCents, effectiveSendCurrency),
+      fxRateDisplay: `1 ${effectiveSendCurrency} = ${fxRate} ${receiveCurrency}`,
       receiveDisplay: formatMoney(receiveAmountCents, receiveCurrency),
       expiresAt,
       ...(recipientName ? { recipientName } : {}),
@@ -770,49 +753,6 @@ export function getMcpPrompt(
                 `Convert ${args['amount']} ${fromCurrency} to ${toCurrency}.`,
                 '1. Use execute_read to check wallet.get_fiat_balance and wallet.quote_stellar_fx.',
                 '2. Show the live conversion rate and stage the conversion via execute -> whatsapp.stage_fx_convert for human sign-off.',
-              ].join('\n'),
-            },
-          },
-        ],
-      };
-    }
-
-    case 'send_topup': {
-      const countryHint = args['countryCode'] ? ` (${args['countryCode'].toUpperCase()})` : '';
-      return {
-        description: descriptor.description,
-        messages: [
-          {
-            role: 'user',
-            content: {
-              type: 'text',
-              text: [
-                `Send a mobile top-up of ${args['amount']} to ${args['phoneNumber']}${countryHint}.`,
-                '1. Use execute_read to call wallet.detect_topup_operator and confirm carrier & valid amount bounds.',
-                '2. Stage the top-up via execute -> wallet.stage_topup and share the approval elicitation link for passkey confirmation.',
-              ].join('\n'),
-            },
-          },
-        ],
-      };
-    }
-
-    case 'pay_bill': {
-      const country = args['countryCode']!.toUpperCase();
-      const queryPart = args['billerQuery'] ? ` matching "${args['billerQuery']}"` : '';
-      const refPart = args['accountReference'] ? ` for account ${args['accountReference']}` : '';
-      const amtPart = args['amount'] ? ` (${args['amount']})` : '';
-      return {
-        description: descriptor.description,
-        messages: [
-          {
-            role: 'user',
-            content: {
-              type: 'text',
-              text: [
-                `Pay a utility bill in ${country}${queryPart}${refPart}${amtPart}.`,
-                '1. Use execute_read to call wallet.list_billers for the country and identify the exact billerId.',
-                '2. Confirm subscriber accountReference and amount, then stage via execute -> wallet.stage_bill_payment for human sign-off.',
               ].join('\n'),
             },
           },

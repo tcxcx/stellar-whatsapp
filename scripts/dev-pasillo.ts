@@ -155,15 +155,6 @@ export function createUnifiedPasilloGateway(
 
   const rampEnv: RampWorkerEnv = {
     ENVIRONMENT: readEnv(env, 'ENVIRONMENT') ?? 'development',
-    CIRCLE_MINT_API_URL: readEnv(env, 'CIRCLE_MINT_API_URL'),
-    CIRCLE_MINT_API_KEY: readEnv(env, 'CIRCLE_MINT_API_KEY'),
-    CIRCLE_MINT_WALLET_ID: readEnv(env, 'CIRCLE_MINT_WALLET_ID'),
-    CIRCLE_MINT_MOCK: readEnv(env, 'CIRCLE_MINT_MOCK'),
-    BANK_MOCK: readEnv(env, 'BANK_MOCK'),
-    PRODUBANCO_API_URL: readEnv(env, 'PRODUBANCO_API_URL'),
-    PRODUBANCO_API_KEY: readEnv(env, 'PRODUBANCO_API_KEY'),
-    PICHINCHA_API_URL: readEnv(env, 'PICHINCHA_API_URL'),
-    PICHINCHA_API_KEY: readEnv(env, 'PICHINCHA_API_KEY'),
     DIDIT_API_KEY: readEnv(env, 'DIDIT_API_KEY'),
     DIDIT_WORKFLOW_ID: readEnv(env, 'DIDIT_WORKFLOW_ID'),
     DIDIT_WEBHOOK_SECRET: readEnv(env, 'DIDIT_WEBHOOK_SECRET'),
@@ -330,17 +321,10 @@ function summarizeArcStatus(env: Readonly<Record<string, string | undefined>>): 
 }
 
 function summarizeRampStatus(env: Readonly<Record<string, string | undefined>>): string {
-  const liveCircle = readEnv(env, 'CIRCLE_MINT_MOCK') === 'false';
-  const liveBank = readEnv(env, 'BANK_MOCK') === 'false';
-  const liveDidit =
-    readEnv(env, 'DIDIT_MOCK') === 'false' || Boolean(readEnv(env, 'DIDIT_API_KEY'));
-  if (!liveCircle && !liveBank && !liveDidit) return 'simulated (Produbanco/Pichincha + Didit)';
-  const active = [
-    liveCircle ? 'Circle Mint' : null,
-    liveBank ? 'Ecuador Bank' : null,
-    liveDidit ? 'Didit KYC' : null,
-  ].filter(Boolean);
-  return `live (${active.join(', ')})`;
+  const diditReady = Boolean(readEnv(env, 'DIDIT_API_KEY') && readEnv(env, 'DIDIT_WORKFLOW_ID'));
+  return diditReady
+    ? 'live (SEP-24 anchors + Didit KYC)'
+    : 'SEP-24 anchors ready (Didit KYC credentials unset)';
 }
 
 async function autoFundDisposableTestnetSponsor(): Promise<{
@@ -396,7 +380,7 @@ async function main(): Promise<void> {
     ['AI', summarizeAiStatus(runtimeEnv)],
     ['Stellar', summarizeStellarStatus(runtimeEnv, autoFundedPublicKey)],
     ['Iris / Arc', summarizeArcStatus(runtimeEnv)],
-    ['Ecuador Ramp', summarizeRampStatus(runtimeEnv)],
+    ['Stellar Ramp', summarizeRampStatus(runtimeEnv)],
   ];
 
   console.log('\nPasillo unified gateway running\n');

@@ -900,7 +900,7 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
     body: JSON.stringify({
       customerId: 'cust_ana_quito',
       recipientDisplayName: 'Tu mamá',
-      bankDisplayName: 'Produbanco',
+      bankDisplayName: 'MoneyGram Access',
       destinationCity: 'Quito, Ecuador',
       prepared,
       simulation,
@@ -926,7 +926,7 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
     locale: 'es',
     recipientName: 'Tu mamá',
     destinationCountry: 'Quito, Ecuador',
-    bankName: 'Produbanco',
+    bankName: 'MoneyGram Access',
     sendAmountMinor: 20_000n,
     sendCurrency: 'USD',
     feeAmountMinor: 80n,
@@ -986,38 +986,82 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
   const qRes = await rampApp.request('/v1/ramp/quote', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sendAmountCents: 20_000, sendCurrency: 'USD' }),
+    body: JSON.stringify({
+      sendAmountCents: 20_000,
+      sendCurrency: 'USD',
+      customerId: 'cust_ana_quito',
+    }),
   });
+  if (qRes.status !== 200) {
+    throw new Error(`Ramp quote failed (${qRes.status}): ${await qRes.text()}`);
+  }
   const { quote } = (await qRes.json()) as { quote: { quoteId: string } };
-  const bRes = await rampApp.request('/v1/customers/bank-accounts', {
+
+  const bRes = await rampApp.request('/v1/beneficiaries', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       customerId: 'cust_ana_quito',
-      bankId: 'produbanco',
-      accountType: 'savings',
-      accountNumber: '2201984712',
-      holderName: 'María Vera',
-      cedulaOrRuc: '1719843210',
+      fullName: 'María Vera',
+      countryCode: 'EC',
       city: 'Quito',
+      deliveryRail: 'cash_pickup',
+      pickupPartner: 'MoneyGram Access',
+      documentId: '1719843219',
     }),
   });
-  const { bankAccount } = (await bRes.json()) as { bankAccount: { id: string } };
-  const kycRes = await rampApp.request('/v1/kyc/didit/session', {
+  if (bRes.status !== 201) {
+    throw new Error(`Beneficiary save failed (${bRes.status}): ${await bRes.text()}`);
+  }
+  const { beneficiary } = (await bRes.json()) as { beneficiary: { id: string } };
+
+  const listBenRes = await rampApp.request('/v1/beneficiaries?customerId=cust_ana_quito');
+  if (listBenRes.status !== 200) {
+    throw new Error(`Beneficiary list failed (${listBenRes.status}): ${await listBenRes.text()}`);
+  }
+  const listBenJson = (await listBenRes.json()) as { count: number };
+  if (listBenJson.count < 1) {
+    throw new Error('Expected at least 1 saved beneficiary for cust_ana_quito.');
+  }
+
+  const anchorsRes = await rampApp.request('/v1/ramp/anchors');
+  if (anchorsRes.status !== 200) {
+    throw new Error(`Anchors listing failed (${anchorsRes.status}): ${await anchorsRes.text()}`);
+  }
+  const anchorsJson = (await anchorsRes.json()) as {
+    count: number;
+    anchors: Array<{ domain: string }>;
+  };
+  if (anchorsJson.count < 1) {
+    throw new Error('Expected at least 1 verified Stellar SEP-24 anchor.');
+  }
+
+  const kycFailClosedRes = await rampApp.request('/v1/kyc/didit/session', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ customerId: 'cust_ana_quito' }),
   });
-  const { session } = (await kycRes.json()) as {
-    session: { sessionId: string; vendorData: string };
+  if (kycFailClosedRes.status !== 503) {
+    throw new Error(
+      `Expected /v1/kyc/didit/session to fail closed with 503 without credentials, got ${kycFailClosedRes.status}.`
+    );
+  }
+  const kycFailClosedJson = (await kycFailClosedRes.json()) as {
+    code?: string;
   };
+  if (kycFailClosedJson.code !== 'PROVIDER_NOT_CONFIGURED') {
+    throw new Error(
+      `Expected PROVIDER_NOT_CONFIGURED from /v1/kyc/didit/session, got ${JSON.stringify(kycFailClosedJson)}.`
+    );
+  }
+
   const diditBody = {
-    session_id: session.sessionId,
+    session_id: `didit_slice_${nowSec}`,
     status: 'Approved',
-    vendor_data: session.vendorData,
+    vendor_data: 'pasillo:cust_ana_quito',
   };
   const diditSig = await signDiditWebhookV2({ body: diditBody, secret: diditSecret });
-  await rampApp.request('/v1/kyc/didit/webhook', {
+  const webhookRes = await rampApp.request('/v1/kyc/didit/webhook', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -1026,29 +1070,33 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
     },
     body: JSON.stringify(diditBody),
   });
-  const settleRes = await rampApp.request('/v1/settle/offramp', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      customerId: 'cust_ana_quito',
-      quoteId: quote.quoteId,
-      bankAccountId: bankAccount.id,
-      chain: 'XLM',
-      walletTxHash: authJson.submission.txHash,
-      idempotencyKey: `live_ec_${nowSec}`,
-    }),
-  });
-  const settleJson = (await settleRes.json()) as {
-    settlement: { state: { status: string; bankReference?: string } };
+  if (webhookRes.status !== 200) {
+    throw new Error(
+      `Didit KYC webhook verification failed (${webhookRes.status}): ${await webhookRes.text()}`
+    );
+  }
+  const complianceRes = await rampApp.request('/v1/compliance/cust_ana_quito');
+  if (complianceRes.status !== 200) {
+    throw new Error(
+      `Compliance lookup failed (${complianceRes.status}): ${await complianceRes.text()}`
+    );
+  }
+  const complianceJson = (await complianceRes.json()) as {
+    compliance: { kycStatus: string };
   };
+  if (complianceJson.compliance.kycStatus !== 'approved') {
+    throw new Error(
+      `Expected approved compliance status after Didit webhook, got ${complianceJson.compliance.kycStatus}.`
+    );
+  }
 
   const receiptCard = buildSettlementReceiptCard({
     locale: 'es',
     recipientName: 'María Vera',
-    bankName: 'Produbanco',
+    bankName: 'MoneyGram Access',
     receiveAmountMinor: 19_920n,
     receiveCurrency: 'USD',
-    referenceCode: settleJson.settlement.state.bankReference ?? 'PB-TESTNET',
+    referenceCode: `PAS-EC-${quote.quoteId.slice(-6).toUpperCase()}`,
     receiptUrl: authJson.submission.explorerUrl,
     stage: 'deposited',
   });
@@ -1111,14 +1159,17 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
         },
         liveEcuadorWithdrawal: {
           onChainSimulated: false,
-          fiatPayoutSimulated: true,
           treasuryTrustlineTxHash: treasuryTrustlineTx.txHash,
           muxedTreasuryAddress,
           passkeyTransferTxHash: authJson.submission.txHash,
           passkeyTransferLedger: authJson.submission.ledgerOrBlock,
           explorerUrl: authJson.submission.explorerUrl,
           remainingStellarUsdcStroops: finalUsdcStroops.toString(),
-          ecuadorBankSettlement: settleJson.settlement.state,
+          rampQuoteId: quote.quoteId,
+          beneficiaryId: beneficiary.id,
+          verifiedAnchorCount: anchorsJson.count,
+          diditSessionFailClosedCode: kycFailClosedJson.code,
+          diditKycStatus: complianceJson.compliance.kycStatus,
           whatsappQuoteCardTitle: quoteCard.title,
           whatsappReceiptTitle: receiptCard.title,
         },

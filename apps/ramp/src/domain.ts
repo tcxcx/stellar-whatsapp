@@ -2,24 +2,13 @@ import type { BeneficiaryRecord, RemittanceSettlementRecord } from '@stellar-wha
 import type { RemittanceReceiptImageInput } from '@stellar-whatsapp/harness';
 import {
   centsToDollarString,
-  type EcuadorBankAccount,
-  type EcuadorBankId,
   type OfframpSettlementState,
   type RampQuote,
   type SettlementChain,
 } from '@stellar-whatsapp/ramp-core';
 import { z } from 'zod';
 
-export interface SettlementRecord {
-  readonly settlementId: string;
-  readonly customerId: string;
-  readonly referenceCode: string;
-  readonly receiptUrl: string;
-  readonly quote: RampQuote;
-  readonly bankAccount: EcuadorBankAccount;
-  readonly state: OfframpSettlementState;
-  readonly updatedAt: string;
-}
+export type SettlementRecord = RemittanceSettlementRecord;
 
 export const QuoteSchema = z.object({
   sendAmountCents: z.number().int().positive(),
@@ -30,17 +19,6 @@ export const QuoteSchema = z.object({
   liveFxRate: z.number().positive().optional(),
   customerId: z.string().trim().min(1).max(120).optional(),
   workspaceId: z.string().trim().min(1).max(120).optional(),
-});
-
-export const RegisterBankSchema = z.object({
-  customerId: z.string().trim().min(1).max(120),
-  workspaceId: z.string().trim().min(1).max(120).optional(),
-  bankId: z.enum(['produbanco', 'pichincha']),
-  accountType: z.enum(['savings', 'checking']).default('savings'),
-  accountNumber: z.string().trim().min(6).max(32),
-  holderName: z.string().trim().min(2).max(160),
-  cedulaOrRuc: z.string().trim().min(10).max(13),
-  city: z.string().trim().max(80).optional(),
 });
 
 export const UpsertBeneficiarySchema = z.object({
@@ -65,16 +43,6 @@ export const UpsertBeneficiarySchema = z.object({
 export const StartKycSchema = z.object({
   customerId: z.string().trim().min(1).max(120),
   callbackUrl: z.string().url().optional(),
-});
-
-export const SettleOfframpSchema = z.object({
-  customerId: z.string().trim().min(1).max(120),
-  workspaceId: z.string().trim().min(1).max(120).optional(),
-  quoteId: z.string().trim().min(1).max(120),
-  bankAccountId: z.string().trim().min(1).max(120),
-  chain: z.enum(['XLM', 'ARC', 'AVAX', 'BASE']).default('XLM'),
-  walletTxHash: z.string().trim().min(16).max(128),
-  idempotencyKey: z.string().trim().min(1).max(128),
 });
 
 export const AnchorNetworkQuerySchema = z.enum(['stellar-testnet', 'stellar-mainnet']);
@@ -102,61 +70,6 @@ export const Sep24SessionSchema = z.object({
   authToken: z.string().trim().min(1).max(4096).optional(),
 });
 
-export const DetectOperatorSchema = z.object({
-  phone: z.string().trim().min(7).max(24),
-  countryCode: z.string().trim().length(2),
-});
-
-export const ExecuteTopupSchema = z
-  .object({
-    customerId: z.string().trim().min(1).max(120),
-    workspaceId: z.string().trim().min(1).max(120).optional(),
-    operatorId: z.number().int().positive(),
-    operatorName: z.string().trim().min(1).max(160).optional(),
-    recipientPhone: z.string().trim().min(7).max(24),
-    countryCode: z.string().trim().length(2),
-    amountCents: z.number().int().positive().optional(),
-    amountMajor: z.number().positive().optional(),
-    currency: z.string().trim().length(3).default('USD'),
-    idempotencyKey: z.string().trim().min(1).max(128),
-    approvalId: z.string().trim().min(1).max(120).optional(),
-    walletTxHash: z.string().trim().min(16).max(128).optional(),
-  })
-  .refine((data) => data.amountCents !== undefined || data.amountMajor !== undefined, {
-    message: 'Either amountCents or amountMajor is required.',
-  });
-
-export const PayBillSchema = z
-  .object({
-    customerId: z.string().trim().min(1).max(120),
-    workspaceId: z.string().trim().min(1).max(120).optional(),
-    billerId: z.number().int().positive(),
-    billerName: z.string().trim().min(1).max(160).optional(),
-    countryCode: z.string().trim().length(2),
-    subscriberAccountNumber: z.string().trim().min(1).max(128),
-    amountCents: z.number().int().positive().optional(),
-    amountMajor: z.number().positive().optional(),
-    currency: z.string().trim().length(3).default('USD'),
-    idempotencyKey: z.string().trim().min(1).max(128),
-    approvalId: z.string().trim().min(1).max(120).optional(),
-    walletTxHash: z.string().trim().min(16).max(128).optional(),
-  })
-  .refine((data) => data.amountCents !== undefined || data.amountMajor !== undefined, {
-    message: 'Either amountCents or amountMajor is required.',
-  });
-
-export const CardOnrampSessionSchema = z.object({
-  customerId: z.string().trim().min(1).max(120).optional(),
-  destinationAddress: z.string().trim().min(1).max(128).optional(),
-  destinationNetwork: z.string().trim().min(1).max(32).default('stellar'),
-  destinationAsset: z.string().trim().min(1).max(16).default('USDC'),
-  fiatCurrency: z.string().trim().length(3).default('USD'),
-  fiatAmountCents: z.number().int().positive().optional(),
-  fiatAmountMajor: z.number().positive().optional(),
-  customerIpAddress: z.string().trim().max(64).optional(),
-  preferredProvider: z.enum(['stripe', 'coinbase']).optional(),
-});
-
 export const ClaimReferralSchema = z.object({
   code: z.string().trim().min(1).max(64),
   referredCustomerId: z.string().trim().min(1).max(120),
@@ -182,19 +95,7 @@ const StoredRampQuoteSchema = z.object({
   expiresAt: z.string().min(1),
 });
 
-const StoredBankAccountSchema = z.object({
-  id: z.string().min(1),
-  customerId: z.string().min(1),
-  bankId: z.enum(['produbanco', 'pichincha']),
-  bankName: z.enum(['Produbanco', 'Banco Pichincha']),
-  accountType: z.enum(['savings', 'checking']),
-  accountNumber: z.string().min(1),
-  holderName: z.string().min(1),
-  cedulaOrRuc: z.string().min(1),
-  city: z.string().optional(),
-});
-
-const StoredSettlementStateSchema: z.ZodType<OfframpSettlementState> = z.discriminatedUnion(
+export const StoredSettlementStateSchema: z.ZodType<OfframpSettlementState> = z.discriminatedUnion(
   'status',
   [
     z.object({
@@ -226,21 +127,16 @@ const StoredSettlementStateSchema: z.ZodType<OfframpSettlementState> = z.discrim
       settledUsdCents: z.number(),
     }),
     z.object({
-      status: z.literal('circle_mint_redeemed'),
+      status: z.literal('anchor_pending'),
       quoteId: z.string().min(1),
-      circlePayoutId: z.string().min(1),
-    }),
-    z.object({
-      status: z.literal('bank_payout_pending'),
-      quoteId: z.string().min(1),
-      bankId: z.enum(['produbanco', 'pichincha']),
-      bankReference: z.string().min(1),
+      anchorDomain: z.string().min(1),
+      anchorReference: z.string().min(1),
     }),
     z.object({
       status: z.literal('paid'),
       quoteId: z.string().min(1),
-      bankId: z.enum(['produbanco', 'pichincha']),
-      bankReference: z.string().min(1),
+      anchorDomain: z.string().min(1).optional(),
+      settlementReference: z.string().min(1),
       settledAt: z.string().min(1),
     }),
     z.object({
@@ -285,10 +181,6 @@ export function extractLiveFxRate(payload: unknown): number {
   return numeric;
 }
 
-export function isEcuadorBankId(value: string | null | undefined): value is EcuadorBankId {
-  return value === 'produbanco' || value === 'pichincha';
-}
-
 export function normalizeSettlementChain(value: string | null | undefined): SettlementChain {
   if (value === 'XLM' || value === 'ARC' || value === 'AVAX' || value === 'BASE') {
     return value;
@@ -296,74 +188,16 @@ export function normalizeSettlementChain(value: string | null | undefined): Sett
   return 'XLM';
 }
 
-export function beneficiaryToEcuadorBankAccount(
-  beneficiary: BeneficiaryRecord
-): EcuadorBankAccount | null {
-  if (beneficiary.countryCode !== 'EC') return null;
-  if (!isEcuadorBankId(beneficiary.bankCode)) return null;
-  if (!beneficiary.accountNumber || !beneficiary.documentId) return null;
-  const accountType = beneficiary.accountType === 'checking' ? 'checking' : 'savings';
-  const bankName: EcuadorBankAccount['bankName'] =
-    beneficiary.bankCode === 'produbanco' ? 'Produbanco' : 'Banco Pichincha';
-  return {
-    id: beneficiary.id,
-    customerId: beneficiary.customerId,
-    bankId: beneficiary.bankCode,
-    bankName,
-    accountType,
-    accountNumber: beneficiary.accountNumber,
-    holderName: beneficiary.fullName,
-    cedulaOrRuc: beneficiary.documentId,
-    ...(beneficiary.city ? { city: beneficiary.city } : {}),
-  };
-}
-
 export function extractStoredQuote(record: RemittanceSettlementRecord): RampQuote | null {
   const parsed = StoredRampQuoteSchema.safeParse(record.metadata['quote']);
   return parsed.success ? parsed.data : null;
 }
 
-export function extractStoredSettlementRecord(
+export function extractStoredSettlementState(
   record: RemittanceSettlementRecord
-): SettlementRecord | null {
-  const parsedQuote = StoredRampQuoteSchema.safeParse(record.metadata['quote']);
-  const parsedBank = StoredBankAccountSchema.safeParse(record.metadata['bankAccount']);
-  const parsedState = StoredSettlementStateSchema.safeParse(record.metadata['state']);
-  if (!parsedQuote.success || !parsedBank.success || !parsedState.success) {
-    return null;
-  }
-  return {
-    settlementId: record.settlementId,
-    customerId: record.customerId,
-    referenceCode: record.referenceCode,
-    receiptUrl: record.receiptUrl ?? `/v1/receipts/${record.referenceCode}.png`,
-    quote: parsedQuote.data,
-    bankAccount: parsedBank.data,
-    state: parsedState.data,
-    updatedAt: record.updatedAt,
-  };
-}
-
-export function normalizeServiceOrderStatus(raw: string): 'completed' | 'processing' | 'failed' {
-  const normalized = raw.trim().toLowerCase();
-  if (
-    normalized === 'successful' ||
-    normalized === 'success' ||
-    normalized === 'completed' ||
-    normalized === 'paid' ||
-    normalized === 'settled'
-  ) {
-    return 'completed';
-  }
-  if (
-    normalized === 'failed' ||
-    normalized === 'rejected' ||
-    normalized === 'refunded' ||
-    normalized === 'cancelled'
-  ) {
-    return 'failed';
-  }
-  return 'processing';
+): OfframpSettlementState | null {
+  const parsed = StoredSettlementStateSchema.safeParse(record.metadata['state']);
+  return parsed.success ? parsed.data : null;
 }
 
 export function maskAccountNumber(raw: string | null | undefined): string | undefined {
@@ -373,15 +207,18 @@ export function maskAccountNumber(raw: string | null | undefined): string | unde
   return `****${cleaned.slice(-4)}`;
 }
 
+function readOptionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
 function mapReceiptStatus(status: string): RemittanceReceiptImageInput['status'] {
   const normalized = status.trim().toLowerCase();
   if (normalized === 'paid' || normalized === 'completed' || normalized === 'settled') {
     return 'paid';
   }
   if (
-    normalized === 'bank_payout_pending' ||
+    normalized === 'anchor_pending' ||
     normalized === 'processing' ||
-    normalized === 'circle_mint_redeemed' ||
     normalized === 'fx_converted' ||
     normalized === 'wallet_submitted'
   ) {
@@ -405,23 +242,24 @@ export function buildReceiptImageInput(input: {
   readonly referralCode?: string;
 }): RemittanceReceiptImageInput {
   const { settlement, beneficiary, referralCode } = input;
-  const parsedBank = StoredBankAccountSchema.safeParse(settlement.metadata['bankAccount']);
   const recipientName =
-    beneficiary?.fullName ?? (parsedBank.success ? parsedBank.data.holderName : 'Beneficiario');
+    beneficiary?.fullName ??
+    readOptionalString(settlement.metadata['recipientDisplayName']) ??
+    'Beneficiario';
   const bankLabel =
     beneficiary?.bankName ??
     beneficiary?.walletProvider ??
     beneficiary?.pickupPartner ??
     settlement.providerName ??
-    (parsedBank.success ? parsedBank.data.bankName : null);
-  const cityLabel = beneficiary?.city ?? (parsedBank.success ? parsedBank.data.city : null);
+    readOptionalString(settlement.metadata['bankDisplayName']) ??
+    null;
+  const cityLabel =
+    beneficiary?.city ?? readOptionalString(settlement.metadata['destinationCity']) ?? null;
   const destinationParts = [bankLabel, cityLabel, settlement.corridor].filter(
     (part): part is string => typeof part === 'string' && part.trim().length > 0
   );
   const maskedAccount = maskAccountNumber(
-    beneficiary?.accountNumber ??
-      beneficiary?.phoneNumber ??
-      (parsedBank.success ? parsedBank.data.accountNumber : null)
+    beneficiary?.accountNumber ?? beneficiary?.phoneNumber ?? null
   );
 
   return {

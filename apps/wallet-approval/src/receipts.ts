@@ -81,7 +81,6 @@ function mapReceiptStatus(status: string): RemittanceReceiptImageInput['status']
   if (
     normalized === 'bank_payout_pending' ||
     normalized === 'processing' ||
-    normalized === 'circle_mint_redeemed' ||
     normalized === 'fx_converted' ||
     normalized === 'wallet_submitted'
   ) {

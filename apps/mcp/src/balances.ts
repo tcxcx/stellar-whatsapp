@@ -36,6 +36,7 @@ export interface LiveCustomerWalletBalances {
     readonly availableCents: number;
   }>;
   readonly balances: readonly LiveCurrencyBalance[];
+  readonly rpcErrors?: ReadonlyArray<{ readonly network: string; readonly reason: string }>;
   readonly updatedAt: string;
 }
 
@@ -158,16 +159,17 @@ export async function resolveLiveCustomerBalances(
     ? `${explorerBase}${wallet.stellarAddress}`
     : undefined;
 
+  const rpcErrors: Array<{ readonly network: string; readonly reason: string }> = [];
   const balancesByKey = new Map<string, LiveCurrencyBalance>();
 
   if (STELLAR_STRKEY_RE.test(wallet.stellarAddress)) {
     const stellarAdapter = createStellarWalletAdapter({
       mode: 'rpc',
       ...(stellarNetwork === 'stellar-testnet' && options.sorobanRpcUrl
-        ? { testnetSorobanRpcUrl: options.sorobanRpcUrl }
+        ? { testnetRpcUrl: options.sorobanRpcUrl }
         : {}),
       ...(stellarNetwork === 'stellar-mainnet' && options.sorobanRpcUrl
-        ? { mainnetSorobanRpcUrl: options.sorobanRpcUrl }
+        ? { mainnetRpcUrl: options.sorobanRpcUrl }
         : {}),
       ...(stellarNetwork === 'stellar-testnet' && options.horizonUrl
         ? { testnetHorizonUrl: options.horizonUrl }
@@ -191,8 +193,11 @@ export async function resolveLiveCustomerBalances(
           network: stellarNetwork,
         });
       }
-    } catch {
-      // Live RPC unreachable or unfunded account: never fabricate a fake balance.
+    } catch (error) {
+      rpcErrors.push({
+        network: stellarNetwork,
+        reason: error instanceof Error ? error.message : 'stellar_rpc_unavailable',
+      });
     }
   }
 
@@ -223,8 +228,11 @@ export async function resolveLiveCustomerBalances(
           network: arcNetwork,
         });
       }
-    } catch {
-      // Live Arc RPC unreachable: never fabricate a fake balance.
+    } catch (error) {
+      rpcErrors.push({
+        network: arcNetwork,
+        reason: error instanceof Error ? error.message : 'arc_rpc_unavailable',
+      });
     }
   }
 
@@ -281,6 +289,7 @@ export async function resolveLiveCustomerBalances(
     totalEurCents,
     currencies,
     balances,
+    ...(rpcErrors.length > 0 ? { rpcErrors } : {}),
     updatedAt,
   };
 }

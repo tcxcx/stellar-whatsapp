@@ -39,13 +39,16 @@
       "version": "1.0.0",
       "dependencies": {
         "@stellar-whatsapp/db": "workspace:*",
+        "@stellar-whatsapp/didit": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
         "@stellar-whatsapp/i18n": "workspace:*",
         "@stellar-whatsapp/intelligence": "workspace:*",
+        "@stellar-whatsapp/ramp-core": "workspace:*",
         "@stellar-whatsapp/stablefx-client": "workspace:*",
         "@stellar-whatsapp/stellar-raven": "workspace:*",
         "@stellar-whatsapp/wallet-core": "workspace:*",
         "@stellar-whatsapp/wallet-evm": "workspace:*",
+        "@stellar-whatsapp/wallet-policy": "workspace:*",
         "@stellar-whatsapp/wallet-stellar": "workspace:*",
         "@stellar-whatsapp/whatsapp": "workspace:*",
         "hono": "^5.0.0",
@@ -131,6 +134,7 @@
       "dependencies": {
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/didit": "workspace:*",
+        "@stellar-whatsapp/harness": "workspace:*",
         "@stellar-whatsapp/i18n": "workspace:*",
         "@stellar-whatsapp/stellar-raven": "workspace:*",
         "@stellar-whatsapp/wallet-core": "workspace:*",
@@ -161,6 +165,7 @@
         "next": "^16.5.0",
         "react": "19.2.3",
         "react-dom": "19.2.3",
+        "zod": "^4.0.0",
       },
       "devDependencies": {
         "@opennextjs/cloudflare": "^1.20.19",

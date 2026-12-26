@@ -51,77 +51,77 @@ const CORRIDOR_BASE_SPECS: ReadonlyArray<{
     countryName: 'Ecuador',
     receiveCurrency: 'USD',
     feeBps: 40,
-    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup'],
   },
   {
     destinationCountry: 'MX',
     countryName: 'Mexico',
     receiveCurrency: 'MXN',
     feeBps: 50,
-    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup'],
   },
   {
     destinationCountry: 'CO',
     countryName: 'Colombia',
     receiveCurrency: 'COP',
     feeBps: 60,
-    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup'],
   },
   {
     destinationCountry: 'BR',
     countryName: 'Brazil',
     receiveCurrency: 'BRL',
     feeBps: 55,
-    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup'],
   },
   {
     destinationCountry: 'GT',
     countryName: 'Guatemala',
     receiveCurrency: 'GTQ',
     feeBps: 65,
-    payoutMethods: ['bank_deposit', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'cash_pickup'],
   },
   {
     destinationCountry: 'HN',
     countryName: 'Honduras',
     receiveCurrency: 'HNL',
     feeBps: 70,
-    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup'],
   },
   {
     destinationCountry: 'SV',
     countryName: 'El Salvador',
     receiveCurrency: 'USD',
     feeBps: 40,
-    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup'],
   },
   {
     destinationCountry: 'DO',
     countryName: 'Dominican Republic',
     receiveCurrency: 'DOP',
     feeBps: 65,
-    payoutMethods: ['bank_deposit', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'cash_pickup'],
   },
   {
     destinationCountry: 'NI',
     countryName: 'Nicaragua',
     receiveCurrency: 'NIO',
     feeBps: 75,
-    payoutMethods: ['bank_deposit', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'cash_pickup'],
   },
   {
     destinationCountry: 'PE',
     countryName: 'Peru',
     receiveCurrency: 'PEN',
     feeBps: 60,
-    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup'],
   },
   {
     destinationCountry: 'CR',
     countryName: 'Costa Rica',
     receiveCurrency: 'CRC',
     feeBps: 65,
-    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup', 'stellar_wallet'],
+    payoutMethods: ['bank_deposit', 'mobile_wallet', 'cash_pickup'],
   },
 ];
 
@@ -354,7 +354,6 @@ function mapPayoutMethodToDeliveryRail(payoutMethod: string): {
 function inferDelegationScopeKind(allowedActions: readonly string[]): SessionDelegationScopeKind {
   if (allowedActions.length === 1) {
     const only = allowedActions[0]!.toLowerCase();
-    if (only.includes('topup')) return 'topup';
     if (only.includes('remittance') || only.includes('transfer')) return 'remittance';
     if (only.includes('fx') || only.includes('convert')) return 'fx_convert';
   }
@@ -1021,237 +1020,6 @@ export async function executeCanonicalExtensionTool(
       };
     }
 
-    case 'wallet.detect_topup_operator': {
-      asRequiredString(args['phoneNumber'], 'phoneNumber');
-      throw new Error(
-        'PROVIDER_NOT_CONFIGURED: Reloadly Top-Ups provider is not configured (missing RELOADLY_CLIENT_ID and RELOADLY_CLIENT_SECRET).'
-      );
-    }
-
-    case 'wallet.stage_topup': {
-      const phoneNumber = asRequiredString(args['phoneNumber'], 'phoneNumber');
-      const amountCents = asOptionalInteger(args['amountCents'], 0, 0, 500_000);
-      if (amountCents < 100) {
-        throw new Error('amountCents must be at least 100 ($1.00) for mobile top-ups.');
-      }
-      const topupCurrency = sanitizeFiatCurrency(
-        asOptionalString(args['currency']) ?? ctx.personalProfile?.displayCurrency,
-        ctx.currency
-      );
-      const operatorId = asOptionalString(args['operatorId']) ?? 'auto';
-      const countryCode = (asOptionalString(args['countryCode']) ?? 'EC').toUpperCase();
-      const recipientName = asOptionalString(args['recipientName']);
-      const operatorName =
-        asOptionalString(args['operatorName']) ??
-        (operatorId !== 'auto' ? `Operator ${operatorId}` : 'Mobile Carrier');
-
-      const formattedAmount = formatMoneyForLocale(amountCents, topupCurrency, ctx.activeLang);
-      const summary = recipientName
-        ? `Mobile top-up ${formattedAmount} for ${recipientName} (${phoneNumber})`
-        : `Mobile top-up ${formattedAmount} to ${phoneNumber}`;
-
-      const approval = await ctx.store.stageApproval({
-        workspaceId: ctx.workspaceId,
-        createdByUserId: ctx.actorId,
-        actionType: 'wallet.mobile_topup',
-        summary,
-        amountCents,
-        currency: topupCurrency,
-        payload: {
-          customerId: ctx.customerId,
-          phoneNumber,
-          amountCents,
-          currency: topupCurrency,
-          operatorId,
-          operatorName,
-          countryCode,
-          ...(recipientName ? { recipientName } : {}),
-        },
-        sourceChannel: ctx.channel,
-      });
-
-      const order = await ctx.store.saveServiceOrder({
-        workspaceId: ctx.workspaceId,
-        customerId: ctx.customerId,
-        kind: 'topup',
-        countryCode,
-        providerName: 'reloadly',
-        operatorOrBillerId: operatorId,
-        operatorOrBillerName: operatorName,
-        targetReference: phoneNumber,
-        amountCents,
-        currency: topupCurrency,
-        feeCents: 0,
-        idempotencyKey: `topup:${approval.id}`,
-        approvalId: approval.id,
-        status: 'staged',
-        metadata: recipientName ? { recipientName } : {},
-      });
-
-      ctx.onApprovalStaged(approval);
-      await ctx.store.recordAuditEvent({
-        workspaceId: ctx.workspaceId,
-        actorUserId: ctx.actorId,
-        category: 'approval',
-        action: 'wallet.stage_topup',
-        targetType: 'pending_approval',
-        targetId: approval.id,
-        metadata: {
-          channel: ctx.channel,
-          serviceOrderId: order.id,
-          countryCode,
-          amountCents,
-          currency: topupCurrency,
-        },
-      });
-
-      return {
-        handled: true,
-        result: {
-          approval,
-          operatorName,
-          serviceOrderId: order.id,
-        },
-      };
-    }
-
-    case 'wallet.list_billers': {
-      throw new Error(
-        'PROVIDER_NOT_CONFIGURED: Reloadly Utilities provider is not configured (missing RELOADLY_CLIENT_ID and RELOADLY_CLIENT_SECRET).'
-      );
-    }
-
-    case 'wallet.stage_bill_payment': {
-      const billerId = asRequiredString(args['billerId'], 'billerId');
-      const accountReference = asRequiredString(args['accountReference'], 'accountReference');
-      const amountCents = asOptionalInteger(args['amountCents'], 0, 0, 5_000_000);
-      if (amountCents < 100) {
-        throw new Error('amountCents must be at least 100 ($1.00) for bill payments.');
-      }
-      const billCurrency = sanitizeFiatCurrency(
-        asOptionalString(args['currency']) ?? ctx.personalProfile?.displayCurrency,
-        ctx.currency
-      );
-      const countryCode = (asOptionalString(args['countryCode']) ?? 'EC').toUpperCase();
-      const billerName = asOptionalString(args['billerName']) ?? billerId;
-      const formattedAmount = formatMoneyForLocale(amountCents, billCurrency, ctx.activeLang);
-      const summary = `Pay ${billerName} bill ${formattedAmount} (acct ${accountReference})`;
-
-      const approval = await ctx.store.stageApproval({
-        workspaceId: ctx.workspaceId,
-        createdByUserId: ctx.actorId,
-        actionType: 'wallet.bill_payment',
-        summary,
-        amountCents,
-        currency: billCurrency,
-        payload: {
-          customerId: ctx.customerId,
-          billerId,
-          billerName,
-          accountReference,
-          amountCents,
-          currency: billCurrency,
-          countryCode,
-        },
-        sourceChannel: ctx.channel,
-      });
-
-      const order = await ctx.store.saveServiceOrder({
-        workspaceId: ctx.workspaceId,
-        customerId: ctx.customerId,
-        kind: 'bill_pay',
-        countryCode,
-        providerName: 'reloadly',
-        operatorOrBillerId: billerId,
-        operatorOrBillerName: billerName,
-        targetReference: accountReference,
-        amountCents,
-        currency: billCurrency,
-        feeCents: 0,
-        idempotencyKey: `bill:${approval.id}`,
-        approvalId: approval.id,
-        status: 'staged',
-      });
-
-      ctx.onApprovalStaged(approval);
-      await ctx.store.recordAuditEvent({
-        workspaceId: ctx.workspaceId,
-        actorUserId: ctx.actorId,
-        category: 'approval',
-        action: 'wallet.stage_bill_payment',
-        targetType: 'pending_approval',
-        targetId: approval.id,
-        metadata: {
-          channel: ctx.channel,
-          serviceOrderId: order.id,
-          billerId,
-          countryCode,
-          amountCents,
-        },
-      });
-
-      return {
-        handled: true,
-        result: {
-          approval,
-          billerId,
-          serviceOrderId: order.id,
-        },
-      };
-    }
-
-    case 'wallet.stage_card_onramp': {
-      const amountCents = asOptionalInteger(args['amountCents'], 0, 0, 5_000_000);
-      if (amountCents < 500) {
-        throw new Error('amountCents must be at least 500 ($5.00) for card on-ramp.');
-      }
-      const onrampCurrency: 'USD' | 'EUR' = args['currency'] === 'EUR' ? 'EUR' : 'USD';
-      const paymentMethod = asOptionalString(args['paymentMethod']) ?? 'debit_card';
-      const countryCode = asOptionalString(args['countryCode'])?.toUpperCase();
-      const formattedAmount = formatMoneyForLocale(amountCents, onrampCurrency, ctx.activeLang);
-      const summary = `Fund wallet ${formattedAmount} via ${paymentMethod}`;
-
-      const approval = await ctx.store.stageApproval({
-        workspaceId: ctx.workspaceId,
-        createdByUserId: ctx.actorId,
-        actionType: 'wallet.card_onramp',
-        summary,
-        amountCents,
-        currency: onrampCurrency,
-        payload: {
-          customerId: ctx.customerId,
-          amountCents,
-          currency: onrampCurrency,
-          paymentMethod,
-          ...(countryCode ? { countryCode } : {}),
-        },
-        sourceChannel: ctx.channel,
-      });
-      ctx.onApprovalStaged(approval);
-      await ctx.store.recordAuditEvent({
-        workspaceId: ctx.workspaceId,
-        actorUserId: ctx.actorId,
-        category: 'approval',
-        action: 'wallet.stage_card_onramp',
-        targetType: 'pending_approval',
-        targetId: approval.id,
-        metadata: {
-          channel: ctx.channel,
-          amountCents,
-          currency: onrampCurrency,
-          paymentMethod,
-        },
-      });
-
-      return {
-        handled: true,
-        result: {
-          approval,
-          checkoutSessionId: approval.id,
-        },
-      };
-    }
-
     case 'wallet.get_receipt': {
       const receiptId = asOptionalString(args['receiptId']);
       const transferId = asOptionalString(args['transferId']);
@@ -1308,30 +1076,6 @@ export async function executeCanonicalExtensionTool(
         };
       }
 
-      if (lookupId) {
-        const order = await ctx.store.getServiceOrder(lookupId);
-        if (order && order.workspaceId === ctx.workspaceId && order.customerId === ctx.customerId) {
-          return {
-            handled: true,
-            result: {
-              found: true,
-              receipt: {
-                receiptId: order.id,
-                referenceCode: order.receiptCode,
-                status: order.status,
-                recipientName: `${order.operatorOrBillerName} (${order.targetReference})`,
-                sendAmountCents: order.amountCents,
-                sendCurrency: order.currency,
-                feeCents: order.feeCents,
-                receiveAmountCents: order.amountCents,
-                receiveCurrency: order.currency,
-                createdAt: order.createdAt,
-              },
-            },
-          };
-        }
-      }
-
       if (approvalId) {
         const approval = await ctx.store.getPendingApproval(approvalId);
         if (approval && approval.workspaceId === ctx.workspaceId) {
@@ -1359,29 +1103,6 @@ export async function executeCanonicalExtensionTool(
             },
           };
         }
-      }
-
-      const recentOrders = await ctx.store.listServiceOrders(ctx.customerId, undefined, 1);
-      if (!lookupId && !approvalId && !txHash && recentOrders[0]) {
-        const order = recentOrders[0];
-        return {
-          handled: true,
-          result: {
-            found: true,
-            receipt: {
-              receiptId: order.id,
-              referenceCode: order.receiptCode,
-              status: order.status,
-              recipientName: `${order.operatorOrBillerName} (${order.targetReference})`,
-              sendAmountCents: order.amountCents,
-              sendCurrency: order.currency,
-              feeCents: order.feeCents,
-              receiveAmountCents: order.amountCents,
-              receiveCurrency: order.currency,
-              createdAt: order.createdAt,
-            },
-          },
-        };
       }
 
       return {

@@ -13,11 +13,7 @@ export type RemittanceCountryCode =
 
 export type DeliveryRail = 'bank_deposit' | 'mobile_wallet' | 'cash_pickup';
 
-export type CorridorSettlementMode =
-  | 'stellar_usdc_1to1'
-  | 'stellar_sep24_anchor'
-  | 'arc_fx_bridge'
-  | 'bank_partner_api';
+export type CorridorSettlementMode = 'stellar_usdc_1to1' | 'stellar_sep24_anchor' | 'arc_fx_bridge';
 
 export type VerifiedAnchorDomain =
   | 'stellar.moneygram.com'
@@ -58,16 +54,9 @@ export const CORRIDOR_CATALOG: Readonly<Record<RemittanceCountryCode, CorridorCa
     receiveCurrency: 'USD',
     deliveryRails: ['bank_deposit', 'mobile_wallet', 'cash_pickup'],
     anchorDomains: ['stellar.moneygram.com', 'mykobo.co'],
-    supportedBanksOrWallets: [
-      'Produbanco',
-      'Banco Pichincha',
-      'Banco Guayaquil',
-      'Banco del Pacífico',
-      'Deuna',
-      'MoneyGram Access',
-    ],
+    supportedBanksOrWallets: ['Stellar USDC Wallet', 'MoneyGram Access', 'Deuna', 'MYKOBO SEP-24'],
     feeBps: 40,
-    settlementMode: 'bank_partner_api',
+    settlementMode: 'stellar_usdc_1to1',
   },
   MX: {
     countryCode: 'MX',

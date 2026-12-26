@@ -50,12 +50,6 @@ export interface McpWorkerEnv {
   readonly DIDIT_API_KEY?: string;
   readonly DIDIT_WORKFLOW_ID?: string;
   readonly DIDIT_CALLBACK_URL?: string;
-  readonly RELOADLY_CLIENT_ID?: string;
-  readonly RELOADLY_CLIENT_SECRET?: string;
-  readonly RELOADLY_SANDBOX?: string;
-  readonly STRIPE_SECRET_KEY?: string;
-  readonly COINBASE_ONRAMP_APP_ID?: string;
-  readonly COINBASE_ONRAMP_API_KEY?: string;
   readonly WHATSAPP_ACCESS_TOKEN?: string;
   readonly GOOGLE_API_KEY?: string;
   readonly GEMINI_API_KEY?: string;
@@ -196,12 +190,6 @@ export default {
         diditApiKey: env.DIDIT_API_KEY,
         diditWorkflowId: env.DIDIT_WORKFLOW_ID,
         diditCallbackUrl: env.DIDIT_CALLBACK_URL,
-        reloadlyClientId: env.RELOADLY_CLIENT_ID,
-        reloadlyClientSecret: env.RELOADLY_CLIENT_SECRET,
-        reloadlySandbox: env.RELOADLY_SANDBOX === 'true',
-        stripeSecretKey: env.STRIPE_SECRET_KEY,
-        coinbaseOnrampAppId: env.COINBASE_ONRAMP_APP_ID,
-        coinbaseOnrampApiKey: env.COINBASE_ONRAMP_API_KEY,
         approvalPublicUrl: env.APPROVAL_PUBLIC_URL,
         publicAppUrl: env.NEXT_PUBLIC_APP_URL,
         arcRpcUrl: env.ARC_RPC_URL,
@@ -209,9 +197,9 @@ export default {
       },
       workerLoader: env.CODE_LOADER,
       authSecret,
-      requireAuth: Boolean(authSecret),
+      requireAuth: env.ENVIRONMENT === 'production' || Boolean(authSecret),
       hmacSecret: env.HARNESS_HMAC_SECRET,
-      requireHmacOnInternal: Boolean(env.HARNESS_HMAC_SECRET),
+      requireHmacOnInternal: env.ENVIRONMENT === 'production' || Boolean(env.HARNESS_HMAC_SECRET),
       stellarNetwork:
         env.STELLAR_NETWORK === 'stellar-mainnet' ? 'stellar-mainnet' : 'stellar-testnet',
       sorobanRpcUrl: env.STELLAR_SOROBAN_RPC_URL,

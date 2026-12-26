@@ -107,7 +107,7 @@ function settlementProgressPercent(status: string): number {
       return 55;
     case 'fx_converted':
       return 70;
-    case 'circle_mint_redeemed':
+    case 'anchor_pending':
       return 85;
     case 'bank_payout_pending':
     case 'processing':

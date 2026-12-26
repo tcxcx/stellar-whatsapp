@@ -7,6 +7,11 @@ import type {
   WorkspaceRecord,
 } from '@stellar-whatsapp/db';
 import {
+  KNOWN_TOOLSETS,
+  type KnownToolset,
+  type McpBearerTokenClaims,
+} from '@stellar-whatsapp/harness';
+import {
   formatLocaleMoney,
   formatLocaleTime,
   getLocaleBundle,
@@ -17,34 +22,40 @@ import {
   t,
 } from '@stellar-whatsapp/i18n';
 import {
-  AVAILABLE_TOOLSETS,
   BrandLogo,
   buildCliConnectCommand,
-  buildConnectorSnippet,
-  buildGrokBotManifest,
   buildOneClickInstallUrl,
-  buildScopedMcpUrl,
   CHANNEL_TARGETS,
   type ConnectorId,
   isUiSpec,
   MCP_CLIENT_TARGETS,
+  TOOLSET_METADATA,
   type UiSpec,
   UiSpecRenderer,
 } from '@stellar-whatsapp/ui';
 import {
+  AlertTriangle,
   ArrowUpRight,
   Check,
   Copy,
   Download,
   ExternalLink,
   Globe,
+  KeyRound,
   Send,
   Shield,
   Sparkles,
   Terminal,
+  X,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { buildLocaleCookieHeader } from '@/lib/locale';
+import {
+  buildAuthenticatedConnectorSnippet,
+  buildAuthenticatedGrokBotManifest,
+  doesTokenMatchScope,
+  safeBuildScopedMcpUrl,
+} from '@/lib/mcp-snippets';
 
 type ActiveTab = 'chat' | 'approvals' | 'connect';
 
@@ -73,6 +84,32 @@ interface BusyApprovalAction {
   readonly action: 'approved' | 'rejected' | 'mint';
 }
 
+type McpTokenState =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'minting' }
+  | {
+      readonly kind: 'minted';
+      readonly token: string;
+      readonly headerValue: string;
+      readonly expiresAt: string;
+      readonly claims: McpBearerTokenClaims;
+    }
+  | {
+      readonly kind: 'error';
+      readonly code?: string;
+      readonly message: string;
+    };
+
+const MCP_TOKEN_TTL_OPTIONS: ReadonlyArray<{
+  readonly label: string;
+  readonly seconds: number;
+}> = [
+  { label: '15m', seconds: 900 },
+  { label: '1h', seconds: 3_600 },
+  { label: '4h', seconds: 14_400 },
+  { label: '24h', seconds: 86_400 },
+];
+
 export interface WorkspaceShellProps {
   readonly initialWorkspace: WorkspaceRecord;
   readonly initialApprovals: readonly PendingApprovalRecord[];
@@ -84,22 +121,19 @@ export interface WorkspaceShellProps {
   readonly initialLocale?: SupportedLanguageCode;
 }
 
-const PASILLO_TESTNET_PROOF = {
+const STELLAR_TESTNET_CONTRACT_REFERENCES = {
   stellarSmartAccount: 'CBHJBQFOW7G6KTN4VTDGHAEPZTENFWGGRIXOZGXFA4ZI3YMIQZYHCDFH',
+  stellarSmartAccountExplorerUrl:
+    'https://stellar.expert/explorer/testnet/contract/CBHJBQFOW7G6KTN4VTDGHAEPZTENFWGGRIXOZGXFA4ZI3YMIQZYHCDFH',
   arcEvmAccount: '0xffd5a2b49c784341d0e4f083c2f771ce4ddda3e1',
-  wasmHash: 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
-  deployTxHash: 'c48f9adec2fe2958ecf9c65f5c5cbc5b77c697734dbff988e41bb13028e0c8bc',
-  deployLedger: 6424581,
   cctpBurnTxHash: '70090f48fa965276e47d1ff5a956a29fcaee502bc41b106561249c130e44c7c8',
   cctpBurnLedger: 6424585,
   cctpBurnExplorerUrl:
     'https://stellar.expert/explorer/testnet/tx/70090f48fa965276e47d1ff5a956a29fcaee502bc41b106561249c130e44c7c8',
-  irisEventNonce: '0x63fb0751744d4ca77a088aa5eaff5e58a04f0a1c6c4b5a690b58ce14585a8e34',
   passkeyTransferTxHash: 'b29a0b7785d8ae49699b4cedc4e33bbf8d7a614e521306596b2ad5400b92e70d',
   passkeyTransferLedger: 6424588,
   explorerTxUrl:
     'https://stellar.expert/explorer/testnet/tx/b29a0b7785d8ae49699b4cedc4e33bbf8d7a614e521306596b2ad5400b92e70d',
-  sandboxPayoutRef: 'PB-STL_EC_869A8',
 } as const;
 
 const QUICK_PROMPTS: ReadonlyArray<{
@@ -190,9 +224,11 @@ export function WorkspaceShell({
 
   const [mcpUrlInput, setMcpUrlInput] = useState(initialMcpUrl);
   const [readOnlyMode, setReadOnlyMode] = useState(false);
-  const [selectedToolsets, setSelectedToolsets] = useState<readonly string[]>([
-    ...AVAILABLE_TOOLSETS,
+  const [selectedToolsets, setSelectedToolsets] = useState<readonly KnownToolset[]>([
+    ...KNOWN_TOOLSETS,
   ]);
+  const [tokenTtlSeconds, setTokenTtlSeconds] = useState<number>(3_600);
+  const [mcpTokenState, setMcpTokenState] = useState<McpTokenState>({ kind: 'idle' });
   const [inspectedConnector, setInspectedConnector] = useState<ConnectorId>('grok-bot');
 
   const localeBundle = useMemo(() => getLocaleBundle(activeLocale, 'en'), [activeLocale]);
@@ -264,7 +300,20 @@ export function WorkspaceShell({
 
   const messages = useMemo(() => [welcomeMessage, ...chatMessages], [welcomeMessage, chatMessages]);
 
-  const connectionOptions = useMemo(
+  const mintedTokenMatchesScope = useMemo(() => {
+    if (mcpTokenState.kind !== 'minted') return false;
+    return doesTokenMatchScope(mcpTokenState.claims, {
+      readOnly: readOnlyMode,
+      toolsets: selectedToolsets,
+    });
+  }, [mcpTokenState, readOnlyMode, selectedToolsets]);
+
+  const activeAuthorizationHeader =
+    mcpTokenState.kind === 'minted' && mintedTokenMatchesScope
+      ? mcpTokenState.headerValue
+      : undefined;
+
+  const baseConnectionOptions = useMemo(
     () => ({
       mcpUrl: mcpUrlInput,
       appUrl: initialAppUrl,
@@ -274,11 +323,30 @@ export function WorkspaceShell({
     [mcpUrlInput, initialAppUrl, readOnlyMode, selectedToolsets]
   );
 
-  const scopedMcpUrl = useMemo(() => buildScopedMcpUrl(connectionOptions), [connectionOptions]);
+  const scopedMcpUrl = useMemo(
+    () => safeBuildScopedMcpUrl(baseConnectionOptions, initialMcpUrl),
+    [baseConnectionOptions, initialMcpUrl]
+  );
+
+  const safeConnectionOptions = useMemo(
+    () => ({
+      mcpUrl: scopedMcpUrl,
+      appUrl: initialAppUrl,
+      readOnly: readOnlyMode,
+      toolsets: selectedToolsets,
+      ...(activeAuthorizationHeader ? { authorizationHeader: activeAuthorizationHeader } : {}),
+    }),
+    [scopedMcpUrl, initialAppUrl, readOnlyMode, selectedToolsets, activeAuthorizationHeader]
+  );
+
+  const inspectedConnectorSnippet = useMemo(
+    () => buildAuthenticatedConnectorSnippet(inspectedConnector, safeConnectionOptions),
+    [inspectedConnector, safeConnectionOptions]
+  );
 
   const grokBotManifestJson = useMemo(
-    () => JSON.stringify(buildGrokBotManifest(connectionOptions), null, 2),
-    [connectionOptions]
+    () => JSON.stringify(buildAuthenticatedGrokBotManifest(safeConnectionOptions), null, 2),
+    [safeConnectionOptions]
   );
 
   const latestTelemetry = useMemo(() => {
@@ -448,14 +516,75 @@ export function WorkspaceShell({
     [activeLocale]
   );
 
-  const toggleToolset = (toolset: string) => {
+  const toggleToolset = (toolset: KnownToolset) => {
     setSelectedToolsets((prev) => {
       if (prev.includes(toolset)) {
         return prev.length === 1 ? prev : prev.filter((item) => item !== toolset);
       }
-      return [...prev, toolset];
+      return KNOWN_TOOLSETS.filter(
+        (candidate) => candidate === toolset || prev.includes(candidate)
+      );
     });
   };
+
+  const selectAllToolsets = () => {
+    setSelectedToolsets([...KNOWN_TOOLSETS]);
+  };
+
+  const handleMintMcpBearerToken = useCallback(async () => {
+    setMcpTokenState({ kind: 'minting' });
+    try {
+      const response = await fetch('/api/mcp-token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          readOnly: readOnlyMode,
+          toolsets: selectedToolsets,
+          ttlSeconds: tokenTtlSeconds,
+        }),
+      });
+      const payload = (await response.json()) as {
+        token?: string;
+        expiresAt?: string;
+        claims?: McpBearerTokenClaims;
+        headerValue?: string;
+        error?: string;
+      };
+
+      if (
+        !response.ok ||
+        typeof payload.token !== 'string' ||
+        typeof payload.headerValue !== 'string' ||
+        typeof payload.expiresAt !== 'string' ||
+        !payload.claims
+      ) {
+        const errorCode = payload.error;
+        const errorMessage =
+          errorCode === 'MCP_AUTH_SECRET_NOT_CONFIGURED'
+            ? 'Server signing secret is not configured (set AUTH_SESSION_SECRET or HARNESS_HMAC_SECRET). No unsigned token was issued.'
+            : errorCode || `Token minting failed with HTTP ${response.status}.`;
+        setMcpTokenState({
+          kind: 'error',
+          ...(errorCode ? { code: errorCode } : {}),
+          message: errorMessage,
+        });
+        return;
+      }
+
+      setMcpTokenState({
+        kind: 'minted',
+        token: payload.token,
+        headerValue: payload.headerValue,
+        expiresAt: payload.expiresAt,
+        claims: payload.claims,
+      });
+    } catch {
+      setMcpTokenState({
+        kind: 'error',
+        message: 'Network error while minting signed MCP Bearer token.',
+      });
+    }
+  }, [readOnlyMode, selectedToolsets, tokenTtlSeconds]);
 
   const downloadGrokBotManifest = () => {
     const blob = new Blob([`${grokBotManifestJson}\n`], { type: 'application/json' });
@@ -749,60 +878,59 @@ export function WorkspaceShell({
                   </span>
                   <span
                     dir="ltr"
-                    className="font-code text-[10px] px-1.5 py-0.5 rounded-full bg-[#EDF3EC] text-[#2E5D34]"
+                    className="font-code text-[10px] px-1.5 py-0.5 rounded-full bg-[#F2F1ED] text-[#57554F] border border-[#E6E4DF]"
                   >
-                    CCTP v2 Live
+                    Testnet Refs
                   </span>
                 </div>
+                <p className="text-[11px] text-[#6E6C66] leading-snug">
+                  Verified on-chain Stellar Testnet contract and settlement references (not live
+                  user balances).
+                </p>
                 <dl className="grid grid-cols-1 gap-2 text-[11px]">
                   <div className="flex flex-col gap-0.5 py-1 border-b border-[#F1EFEA]">
-                    <dt className="text-[#6E6C66]">Stellar Smart Account (OZ v0.8.0)</dt>
+                    <dt className="text-[#6E6C66]">Reference Smart Account (OZ v0.8.0)</dt>
                     <dd dir="ltr" className="font-code text-[#141413] break-all">
-                      {PASILLO_TESTNET_PROOF.stellarSmartAccount}
-                    </dd>
-                  </div>
-                  <div className="flex flex-col gap-0.5 py-1 border-b border-[#F1EFEA]">
-                    <dt className="text-[#6E6C66]">Paired Arc EVM Wallet</dt>
-                    <dd dir="ltr" className="font-code text-[#141413] break-all">
-                      {PASILLO_TESTNET_PROOF.arcEvmAccount}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
-                    <dt className="text-[#6E6C66]">Stellar → Arc CCTP Burn</dt>
-                    <dd dir="ltr" className="font-code text-[#141413]">
                       <a
-                        href={PASILLO_TESTNET_PROOF.cctpBurnExplorerUrl}
+                        href={STELLAR_TESTNET_CONTRACT_REFERENCES.stellarSmartAccountExplorerUrl}
                         target="_blank"
                         rel="noreferrer"
                         className="underline hover:text-[#2E5D34]"
                       >
-                        {PASILLO_TESTNET_PROOF.cctpBurnTxHash.slice(0, 12)}...
+                        {STELLAR_TESTNET_CONTRACT_REFERENCES.stellarSmartAccount}
                       </a>
                     </dd>
                   </div>
-                  <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
-                    <dt className="text-[#6E6C66]">Circle Iris v2 (27 → 26)</dt>
-                    <dd dir="ltr" className="font-code text-[#2E5D34] font-semibold">
-                      complete
+                  <div className="flex flex-col gap-0.5 py-1 border-b border-[#F1EFEA]">
+                    <dt className="text-[#6E6C66]">Paired Arc EVM Reference</dt>
+                    <dd dir="ltr" className="font-code text-[#141413] break-all">
+                      {STELLAR_TESTNET_CONTRACT_REFERENCES.arcEvmAccount}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2 py-1 border-b border-[#F1EFEA]">
-                    <dt className="text-[#6E6C66]">Passkey Ecuador Transfer</dt>
+                    <dt className="text-[#6E6C66]">CCTP Burn Tx (Ledger 6424585)</dt>
                     <dd dir="ltr" className="font-code text-[#141413]">
                       <a
-                        href={PASILLO_TESTNET_PROOF.explorerTxUrl}
+                        href={STELLAR_TESTNET_CONTRACT_REFERENCES.cctpBurnExplorerUrl}
                         target="_blank"
                         rel="noreferrer"
                         className="underline hover:text-[#2E5D34]"
                       >
-                        {PASILLO_TESTNET_PROOF.passkeyTransferTxHash.slice(0, 12)}...
+                        {STELLAR_TESTNET_CONTRACT_REFERENCES.cctpBurnTxHash.slice(0, 12)}...
                       </a>
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2 py-1">
-                    <dt className="text-[#6E6C66]">Arc FX / Ecuador Payout</dt>
-                    <dd dir="ltr" className="font-code text-[#8A5A00]">
-                      Simulated RFQ / {PASILLO_TESTNET_PROOF.sandboxPayoutRef}
+                    <dt className="text-[#6E6C66]">Passkey Transfer Tx (Ledger 6424588)</dt>
+                    <dd dir="ltr" className="font-code text-[#141413]">
+                      <a
+                        href={STELLAR_TESTNET_CONTRACT_REFERENCES.explorerTxUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline hover:text-[#2E5D34]"
+                      >
+                        {STELLAR_TESTNET_CONTRACT_REFERENCES.passkeyTransferTxHash.slice(0, 12)}...
+                      </a>
                     </dd>
                   </div>
                 </dl>
@@ -1114,33 +1242,218 @@ export function WorkspaceShell({
                 </label>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span dir="ltr" className="text-[11px] text-[#6E6C66] me-1">
-                    ?toolsets=
-                  </span>
-                  {AVAILABLE_TOOLSETS.map((toolset) => {
-                    const active = selectedToolsets.includes(toolset);
+              <div className="flex flex-col gap-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span dir="ltr" className="font-code text-[11px] text-[#6E6C66]">
+                      ?toolsets= ({selectedToolsets.length}/{KNOWN_TOOLSETS.length})
+                    </span>
+                    {selectedToolsets.length < KNOWN_TOOLSETS.length ? (
+                      <button
+                        type="button"
+                        onClick={selectAllToolsets}
+                        className="text-[11px] font-medium text-[#57554F] underline hover:text-[#141413] cursor-pointer"
+                      >
+                        Select all {KNOWN_TOOLSETS.length}
+                      </button>
+                    ) : null}
+                  </div>
+                  <code dir="ltr" className="font-code text-[11px] text-[#57554F] break-all">
+                    {scopedMcpUrl}
+                  </code>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                  {TOOLSET_METADATA.map((meta) => {
+                    const active = selectedToolsets.includes(meta.id);
                     return (
                       <button
-                        key={toolset}
+                        key={meta.id}
                         type="button"
-                        dir="ltr"
-                        onClick={() => toggleToolset(toolset)}
-                        className={`px-2.5 py-1 rounded-md font-code text-[11px] border cursor-pointer ${
+                        aria-pressed={active}
+                        onClick={() => toggleToolset(meta.id)}
+                        className={`text-start rounded-lg border px-3 py-2.5 flex flex-col gap-1 cursor-pointer ${
                           active
                             ? 'bg-[#141413] text-white border-[#141413]'
-                            : 'bg-white text-[#57554F] border-[#DFDDD7] hover:bg-[#F7F6F3]'
+                            : 'bg-[#FAFAF8] text-[#141413] border-[#DFDDD7] hover:bg-[#F3F1EC]'
                         }`}
                       >
-                        {toolset}
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span
+                            dir="ltr"
+                            className={`font-code text-[11px] font-semibold ${
+                              active ? 'text-white' : 'text-[#141413]'
+                            }`}
+                          >
+                            {meta.id}
+                          </span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded-full ${
+                              active ? 'bg-white/15 text-white' : 'bg-[#EFECE6] text-[#6E6C66]'
+                            }`}
+                          >
+                            {active ? 'on' : 'off'}
+                          </span>
+                        </div>
+                        <span
+                          className={`text-[11px] font-medium leading-tight ${
+                            active ? 'text-[#F1EFE9]' : 'text-[#4B4A46]'
+                          }`}
+                        >
+                          {meta.label}
+                        </span>
+                        <span
+                          className={`text-[10px] leading-snug line-clamp-2 ${
+                            active ? 'text-[#C8C5BC]' : 'text-[#6E6C66]'
+                          }`}
+                        >
+                          {meta.summary}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
-                <code dir="ltr" className="font-code text-[11px] text-[#57554F] break-all">
-                  {scopedMcpUrl}
-                </code>
+              </div>
+
+              <div className="rounded-lg border border-[#EAE8E3] bg-[#FAFAF8] p-4 flex flex-col gap-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-8 h-8 rounded-md border border-[#E6E4DF] bg-white flex items-center justify-center text-[#141413] shrink-0">
+                      <KeyRound className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold text-[#141413]">
+                        Signed MCP Bearer Token
+                      </div>
+                      <p className="text-[11px] text-[#6E6C66]">
+                        Mint an HMAC-SHA256 signed token scoped to the active toolsets and access
+                        mode, then embed its Authorization header in client snippets below.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <label className="inline-flex items-center gap-1.5 rounded-md border border-[#DFDDD7] bg-white px-2.5 py-1.5 text-[11px] text-[#57554F]">
+                      <span>TTL</span>
+                      <select
+                        aria-label="MCP Bearer token TTL"
+                        value={tokenTtlSeconds}
+                        onChange={(event) => setTokenTtlSeconds(Number(event.target.value))}
+                        className="bg-transparent font-code text-[11px] font-medium text-[#141413] focus:outline-none cursor-pointer"
+                      >
+                        {MCP_TOKEN_TTL_OPTIONS.map((option) => (
+                          <option key={option.seconds} value={option.seconds}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={mcpTokenState.kind === 'minting'}
+                      onClick={() => void handleMintMcpBearerToken()}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-[#141413] text-white px-3 py-1.5 text-xs font-medium hover:bg-[#2A2927] disabled:opacity-50 cursor-pointer"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      {mcpTokenState.kind === 'minting'
+                        ? 'Minting...'
+                        : mcpTokenState.kind === 'minted'
+                          ? 'Re-mint Bearer Token'
+                          : 'Mint Signed Bearer Token'}
+                    </button>
+
+                    {mcpTokenState.kind === 'minted' ? (
+                      <button
+                        type="button"
+                        onClick={() => setMcpTokenState({ kind: 'idle' })}
+                        className="inline-flex items-center gap-1 rounded-md border border-[#DFDDD7] bg-white px-2.5 py-1.5 text-xs font-medium text-[#57554F] hover:text-[#141413] cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        Clear
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {mcpTokenState.kind === 'error' ? (
+                  <div
+                    role="alert"
+                    className="rounded-md border border-[#E9B9BC] bg-[#FDEBEC] px-3 py-2.5 text-xs text-[#872422] flex items-start gap-2"
+                  >
+                    <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                    <div className="flex flex-col gap-0.5">
+                      {mcpTokenState.code ? (
+                        <code dir="ltr" className="font-code text-[11px] font-semibold">
+                          {mcpTokenState.code}
+                        </code>
+                      ) : null}
+                      <span>{mcpTokenState.message}</span>
+                    </div>
+                  </div>
+                ) : null}
+
+                {mcpTokenState.kind === 'minted' ? (
+                  <div className="flex flex-col gap-2">
+                    {!mintedTokenMatchesScope ? (
+                      <div
+                        role="status"
+                        className="rounded-md border border-[#E5CA78] bg-[#FBF3DB] px-3 py-2 text-xs text-[#7D5100] flex items-center gap-2"
+                      >
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Selected toolsets or read-only mode changed since minting. Re-mint to
+                          embed an updated Authorization header in snippets.
+                        </span>
+                      </div>
+                    ) : null}
+
+                    <div className="rounded-md border border-[#DFDDD7] bg-white px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0 flex flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span
+                            className={`px-2 py-0.5 rounded-full font-semibold ${
+                              mintedTokenMatchesScope
+                                ? 'bg-[#EDF3EC] text-[#2E5D34]'
+                                : 'bg-[#FBF3DB] text-[#8A5A00]'
+                            }`}
+                          >
+                            {mintedTokenMatchesScope ? 'Embedded in snippets' : 'Stale scope'}
+                          </span>
+                          <span dir="ltr" className="font-code text-[#57554F]">
+                            mode: {mcpTokenState.claims.readOnly ? 'read_only' : 'read_write'}
+                          </span>
+                          <span dir="ltr" className="font-code text-[#57554F]">
+                            toolsets: {(mcpTokenState.claims.toolsets ?? KNOWN_TOOLSETS).join(', ')}
+                          </span>
+                          <span dir="ltr" className="font-code text-[#6E6C66]">
+                            expires: {formatLocaleTime(mcpTokenState.expiresAt, activeLocale)}
+                          </span>
+                        </div>
+                        <code dir="ltr" className="font-code text-[11px] text-[#141413] break-all">
+                          Authorization: {mcpTokenState.headerValue}
+                        </code>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyText(
+                            'mcp_auth_header',
+                            `Authorization: ${mcpTokenState.headerValue}`
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-md border border-[#DFDDD7] bg-[#FAFAF8] px-2.5 py-1.5 text-[11px] font-medium text-[#141413] hover:bg-[#F1EFE9] cursor-pointer shrink-0 self-start sm:self-center"
+                      >
+                        {copiedKey === 'mcp_auth_header' ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        {copiedKey === 'mcp_auth_header' ? web.copied : `${web.copy} Header`}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             </div>
 
@@ -1156,8 +1469,8 @@ export function WorkspaceShell({
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {MCP_CLIENT_TARGETS.map((target) => {
-                  const installUrl = buildOneClickInstallUrl(target.id, connectionOptions);
-                  const cliCmd = buildCliConnectCommand(target.id, connectionOptions);
+                  const installUrl = buildOneClickInstallUrl(target.id, safeConnectionOptions);
+                  const cliCmd = buildCliConnectCommand(target.id, safeConnectionOptions);
                   const isSelected = inspectedConnector === target.id;
                   return (
                     <article
@@ -1241,14 +1554,16 @@ export function WorkspaceShell({
                     <span className="text-xs font-semibold text-[#141413]">
                       Selected Config (<span dir="ltr">{inspectedConnector}</span>)
                     </span>
+                    {activeAuthorizationHeader && inspectedConnector !== 'whatsapp' ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#EDF3EC] text-[#2E5D34]">
+                        Bearer Auth
+                      </span>
+                    ) : null}
                   </div>
                   <button
                     type="button"
                     onClick={() =>
-                      void copyText(
-                        `snippet_${inspectedConnector}`,
-                        buildConnectorSnippet(inspectedConnector, connectionOptions)
-                      )
+                      void copyText(`snippet_${inspectedConnector}`, inspectedConnectorSnippet)
                     }
                     className="inline-flex items-center gap-1 rounded-md border border-[#DFDDD7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#141413] hover:bg-[#F7F6F3] cursor-pointer"
                   >
@@ -1264,7 +1579,7 @@ export function WorkspaceShell({
                   dir="ltr"
                   className="m-0 p-4 font-code text-[11px] leading-relaxed text-[#2F2E2B] bg-[#FAFAF8] overflow-x-auto flex-1"
                 >
-                  {buildConnectorSnippet(inspectedConnector, connectionOptions)}
+                  {inspectedConnectorSnippet}
                 </pre>
               </div>
 

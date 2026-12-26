@@ -25,14 +25,10 @@ import {
   sanitizePostHogSessionId,
   scrubPii,
 } from '@stellar-whatsapp/intelligence';
-import {
-  createCardOnrampClient,
-  createCircleMintProvider,
-  createReloadlyTopupClient,
-  isProviderNotConfiguredError,
-} from '@stellar-whatsapp/ramp-core';
+import { isProviderNotConfiguredError, quoteEcuadorOfframp } from '@stellar-whatsapp/ramp-core';
 import { createEvmWalletAdapter } from '@stellar-whatsapp/wallet-evm';
 import { createMcpApp } from '../apps/mcp/src/app';
+import { createRampApp } from '../apps/ramp/src/app';
 
 interface GateCheckResult {
   readonly id: string;
@@ -542,7 +538,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
   results.push(
     await runGate(
       '09-canonical-catalog',
-      'Canonical 62-tool catalog invariants and EN/ES/PT BM25F intent ranking',
+      'Canonical 57-tool catalog invariants and EN/ES/PT BM25F intent ranking',
       () => {
         const expectedToolsets = ['whatsapp', 'wallet', 'approvals', 'memory', 'session'];
         assert(
@@ -552,8 +548,8 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
         );
 
         assert(
-          CANONICAL_TOOL_CATALOG.length === 62,
-          `Expected 62 canonical tools, got ${CANONICAL_TOOL_CATALOG.length}`
+          CANONICAL_TOOL_CATALOG.length === 57,
+          `Expected 57 canonical tools, got ${CANONICAL_TOOL_CATALOG.length}`
         );
 
         const seen = new Set<string>();
@@ -601,12 +597,16 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
             expectedAny: ['wallet.prepare_remittance', 'wallet.quote_remittance'],
           },
           {
-            query: 'recarga claro',
-            expectedAny: ['wallet.stage_topup', 'wallet.detect_topup_operator'],
+            query: 'retirar efectivo sep24 anchor',
+            expectedAny: ['wallet.discover_anchors', 'wallet.stage_anchor_cashout'],
           },
           {
-            query: 'pagar luz',
-            expectedAny: ['wallet.stage_bill_payment', 'wallet.list_billers'],
+            query: 'cotizar tipo de cambio usdc eurc',
+            expectedAny: ['wallet.quote_stellar_fx', 'whatsapp.stage_fx_convert'],
+          },
+          {
+            query: 'delegate session key',
+            expectedAny: ['wallet.stage_session_delegation', 'wallet.list_session_delegations'],
           },
           {
             query: 'kyc',
@@ -626,7 +626,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           );
         }
 
-        return `verified 62 unique strict tools, 0 forbidden calls, and top-3 EN/ES/PT ranking across ${intentChecks.length} intents`;
+        return `verified 57 unique strict tools, 0 forbidden calls, and top-3 EN/ES/PT ranking across ${intentChecks.length} intents`;
       }
     )
   );
@@ -723,7 +723,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
   results.push(
     await runGate(
       '11-mcp-apps-stash-prompts-sse',
-      'MCP Apps HTML resources, 6 prompts, >32 KB D1 stash chunking, and Streamable HTTP SSE',
+      'MCP Apps HTML resources, 4 prompts, >32 KB D1 stash chunking, and Streamable HTTP SSE',
       async () => {
         const store = createMemoryHarnessStore();
         await store.seedDemoWorkspace();
@@ -770,7 +770,17 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
         const prompts = (promptsList.body.result?.['prompts'] ?? []) as ReadonlyArray<{
           readonly name: string;
         }>;
-        assert(prompts.length === 6, `Expected 6 MCP prompts, got ${prompts.length}`);
+        const expectedPrompts = [
+          'send_remittance',
+          'convert_fx',
+          'complete_kyc',
+          'delegate_session_key',
+        ];
+        const promptNames = prompts.map((entry) => entry.name);
+        assert(
+          prompts.length === 4 && expectedPrompts.every((name) => promptNames.includes(name)),
+          `Expected 4 MCP prompts (${expectedPrompts.join(', ')}), got [${promptNames.join(', ')}]`
+        );
 
         const bigRes = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'tools/call', {
           name: 'execute_read',
@@ -877,44 +887,36 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           `Unlinked workspace must report zero balance without synthetic funds, got ${JSON.stringify(balData)}`
         );
 
-        const circleErr = await expectReject(
-          () =>
-            createCircleMintProvider({ apiUrl: 'https://api-sandbox.circle.com' }).redeemToUsdWire({
-              amountCents: 10_000,
-              currency: 'USD',
-              idempotencyKey: 'gate-circle-unconfigured',
+        const fxRateErr = await expectReject(
+          async () =>
+            quoteEcuadorOfframp({
+              sendAmountCents: 10_000,
+              sendCurrency: 'EUR',
             }),
-          'unconfigured createCircleMintProvider'
+          'quoteEcuadorOfframp EUR/USD without live FX rate'
         );
         assert(
-          isProviderNotConfiguredError(circleErr),
-          'Expected ProviderNotConfiguredError from unconfigured Circle Mint provider'
+          isProviderNotConfiguredError(fxRateErr),
+          'Expected ProviderNotConfiguredError from quoteEcuadorOfframp EUR/USD without live FX rate'
         );
 
-        const reloadlyErr = await expectReject(
-          () =>
-            createReloadlyTopupClient({}).detectOperator({
-              phone: '+593980668984',
-              countryCode: 'EC',
-            }),
-          'unconfigured createReloadlyTopupClient'
-        );
+        const rampApp = createRampApp();
+        const diditRes = await rampApp.request('/v1/kyc/didit/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ customerId: 'cust_gate_12' }),
+        });
         assert(
-          isProviderNotConfiguredError(reloadlyErr),
-          'Expected ProviderNotConfiguredError from unconfigured Reloadly topup client'
+          diditRes.status === 503,
+          `Expected 503 from unconfigured /v1/kyc/didit/session, got ${diditRes.status}`
         );
-
-        const cardOnrampErr = await expectReject(
-          () =>
-            createCardOnrampClient({}).createSession({
-              destinationAddress: 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N',
-              fiatAmountMajor: 50,
-            }),
-          'unconfigured createCardOnrampClient'
-        );
+        const diditJson = (await diditRes.json()) as {
+          readonly ok?: boolean;
+          readonly code?: string;
+        };
         assert(
-          isProviderNotConfiguredError(cardOnrampErr),
-          'Expected ProviderNotConfiguredError from unconfigured card onramp client'
+          diditJson.ok === false && diditJson.code === 'PROVIDER_NOT_CONFIGURED',
+          `Expected PROVIDER_NOT_CONFIGURED from /v1/kyc/didit/session, got ${JSON.stringify(diditJson)}`
         );
 
         const zeroRpcFetch = (async () =>
@@ -986,7 +988,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           referenceCode: 'PAS-GATE12',
           status: 'paid',
           recipientName: 'Maria Vera',
-          destinationLabel: 'Produbanco · Quito',
+          destinationLabel: 'MoneyGram Access · Quito',
           maskedAccount: '****4712',
           sendDisplay: '$200.00 USD',
           feeDisplay: '$0.80 USD',
@@ -1002,7 +1004,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           'Expected valid PNG magic bytes (89 50 4e 47 0d 0a 1a 0a) from renderRemittanceReceiptPng'
         );
 
-        return `verified 0-cent unlinked balance, 3 ProviderNotConfiguredError gates, EVM_SUBMITTER_NOT_CONFIGURED, and ${png.byteLength} B PNG receipt`;
+        return `verified 0-cent unlinked balance, EUR/USD FX + Didit 503 fail-closed gates, EVM_SUBMITTER_NOT_CONFIGURED, and ${png.byteLength} B PNG receipt`;
       }
     )
   );

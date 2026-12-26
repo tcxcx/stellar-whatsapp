@@ -1,18 +1,34 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { createMemoryHarnessStore, DEMO_USER_EMAIL, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
-import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
+import {
+  createMemoryHarnessStore,
+  DEMO_USER_EMAIL,
+  DEMO_USER_ID,
+  DEMO_WORKSPACE_ID,
+} from '@stellar-whatsapp/db';
+import {
+  CANONICAL_TOOL_CATALOG,
+  HARNESS_SIGNATURE_HEADER,
+  signHmacPayload,
+  verifyMcpBearerToken,
+} from '@stellar-whatsapp/harness';
 import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
 import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import {
   type OtpDeliveryPayload,
+  PASILLO_ACTION_IDS,
+  type SendWhatsAppImageMessageInput,
   type SendWhatsAppTextReceiptInput,
   signWhatsAppPayload,
+  type WhatsAppTemplatePayload,
 } from '@stellar-whatsapp/whatsapp';
 import { createApiApp } from './app';
+import { API_CODEMODE_CATALOG, dispatchCodeModeTool } from './codemode-dispatch';
 import { createPasilloChannelHooks } from './pasillo-wiring';
 
 const ALERT_EVAL_NOW = () => new Date('2026-12-25T21:00:00.000Z');
 const CARD_MINT_NOW = () => new Date('2026-12-25T21:15:00.000Z');
+const MCP_TOKEN_NOW = () => new Date('2026-12-25T22:00:00.000Z');
+const SETTLEMENT_NOTIF_NOW = () => new Date('2026-12-25T22:10:00.000Z');
 
 describe('stellar-whatsapp-api Hono v5 application', () => {
   const previousAiProvider = process.env.AI_PROVIDER;
@@ -798,5 +814,1007 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     expect(yieldStageBody?.['sessionKind']).toBe('yield_deposit');
     const yieldSteps = yieldStageBody?.['steps'] as Array<{ kind: string }> | undefined;
     expect(yieldSteps?.[0]?.kind).toBe('yield_deposit');
+  });
+
+  test('unifies codemode-dispatch onto all 57 CANONICAL_TOOL_CATALOG tools with zero drift and multilingual search', async () => {
+    expect(API_CODEMODE_CATALOG).toHaveLength(57);
+    expect(API_CODEMODE_CATALOG.map((item) => item.name)).toEqual(
+      CANONICAL_TOOL_CATALOG.map((item) => item.name)
+    );
+    expect(
+      API_CODEMODE_CATALOG.map((item) => ({
+        name: item.name,
+        toolset: item.toolset,
+        readOnly: item.readOnly,
+      }))
+    ).toEqual(
+      CANONICAL_TOOL_CATALOG.map((item) => ({
+        name: item.name,
+        toolset: item.toolset,
+        readOnly: item.readOnly,
+      }))
+    );
+
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const hmacSecret = 'canonical-57-hmac-secret-0123456789';
+    const app = createApiApp({ store, hmacSecret });
+
+    const allPayload = JSON.stringify({ query: '*', limit: 100 });
+    const allSig = await signHmacPayload(allPayload, hmacSecret);
+    const allRes = await app.request('/internal/codemode/search', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [HARNESS_SIGNATURE_HEADER]: allSig.header,
+      },
+      body: allPayload,
+    });
+    expect(allRes.status).toBe(200);
+    const allJson = (await allRes.json()) as { tools: Array<{ name: string }> };
+    expect(allJson.tools).toHaveLength(57);
+
+    const spanishPayload = JSON.stringify({ query: 'retiro efectivo', limit: 5 });
+    const spanishSig = await signHmacPayload(spanishPayload, hmacSecret);
+    const spanishRes = await app.request('/internal/codemode/search', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [HARNESS_SIGNATURE_HEADER]: spanishSig.header,
+      },
+      body: spanishPayload,
+    });
+    expect(spanishRes.status).toBe(200);
+    const spanishJson = (await spanishRes.json()) as { tools: Array<{ name: string }> };
+    expect(
+      spanishJson.tools.some(
+        (t) => t.name === 'wallet.stage_anchor_cashout' || t.name === 'wallet.discover_anchors'
+      )
+    ).toBe(true);
+
+    const roPayload = JSON.stringify({ query: '*', readOnly: true, limit: 100 });
+    const roSig = await signHmacPayload(roPayload, hmacSecret);
+    const roRes = await app.request('/internal/codemode/search', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [HARNESS_SIGNATURE_HEADER]: roSig.header,
+      },
+      body: roPayload,
+    });
+    expect(roRes.status).toBe(200);
+    const roJson = (await roRes.json()) as { tools: Array<{ name: string; readOnly: boolean }> };
+    expect(roJson.tools.every((t) => t.readOnly)).toBe(true);
+    expect(roJson.tools.length).toBe(
+      CANONICAL_TOOL_CATALOG.filter((entry) => entry.readOnly).length
+    );
+
+    const forbiddenPayload = JSON.stringify({
+      tool: 'wallet.call_contract',
+      args: {},
+      readOnly: false,
+    });
+    const forbiddenSig = await signHmacPayload(forbiddenPayload, hmacSecret);
+    const forbiddenRes = await app.request('/internal/codemode/execute', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [HARNESS_SIGNATURE_HEADER]: forbiddenSig.header,
+      },
+      body: forbiddenPayload,
+    });
+    expect(forbiddenRes.status).toBe(403);
+
+    const dispatchOutcomes = await Promise.all(
+      CANONICAL_TOOL_CATALOG.map(async (descriptor) => {
+        try {
+          await dispatchCodeModeTool(
+            {
+              store,
+              workspaceId: DEMO_WORKSPACE_ID,
+              actorId: DEMO_USER_ID,
+              scope: 'workspace',
+              channel: 'mcp',
+              readOnly: false,
+              liveRpc: false,
+            },
+            descriptor.name,
+            {}
+          );
+          return null;
+        } catch (err) {
+          return typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code ?? '')
+            : 'OTHER';
+        }
+      })
+    );
+    for (const code of dispatchOutcomes) {
+      expect(code).not.toBe('UNKNOWN_TOOL');
+    }
+  });
+
+  test('POST /v1/mcp/token enforces configured secret, validates workspace/scopes, and mints verifiable bearer tokens', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const fixedNowSecs = Math.floor(MCP_TOKEN_NOW().getTime() / 1000);
+
+    const prevAuthSecret = process.env.AUTH_SESSION_SECRET;
+    const prevHmacSecret = process.env.HARNESS_HMAC_SECRET;
+    delete process.env.AUTH_SESSION_SECRET;
+    delete process.env.HARNESS_HMAC_SECRET;
+    try {
+      const unconfiguredApp = createApiApp({ store, now: MCP_TOKEN_NOW });
+      const unconfiguredRes = await unconfiguredApp.request('/v1/mcp/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workspaceId: DEMO_WORKSPACE_ID }),
+      });
+      expect(unconfiguredRes.status).toBe(503);
+      const unconfiguredJson = (await unconfiguredRes.json()) as { code: string };
+      expect(unconfiguredJson.code).toBe('PROVIDER_NOT_CONFIGURED');
+    } finally {
+      if (prevAuthSecret !== undefined) process.env.AUTH_SESSION_SECRET = prevAuthSecret;
+      if (prevHmacSecret !== undefined) process.env.HARNESS_HMAC_SECRET = prevHmacSecret;
+    }
+
+    const authSecret = 'mcp-session-secret-for-unit-test-0123456789';
+    const hmacSecret = 'mcp-hmac-secret-for-unit-test-0123456789';
+    const app = createApiApp({
+      store,
+      authSessionSecret: authSecret,
+      hmacSecret,
+      now: MCP_TOKEN_NOW,
+    });
+
+    const unauthRes = await app.request('/v1/mcp/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ workspaceId: DEMO_WORKSPACE_ID }),
+    });
+    expect(unauthRes.status).toBe(401);
+
+    const signedPost = async (payload: Record<string, unknown>) => {
+      const raw = JSON.stringify(payload);
+      const sig = await signHmacPayload(raw, hmacSecret, fixedNowSecs);
+      return app.request('/v1/mcp/token', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          [HARNESS_SIGNATURE_HEADER]: sig.header,
+        },
+        body: raw,
+      });
+    };
+
+    const unknownWsRes = await signedPost({ workspaceId: 'ws_does_not_exist' });
+    expect(unknownWsRes.status).toBe(404);
+
+    const invalidToolsetRes = await signedPost({
+      workspaceId: DEMO_WORKSPACE_ID,
+      toolsets: ['bogus_toolset'],
+    });
+    expect(invalidToolsetRes.status).toBe(400);
+
+    const okRes = await signedPost({
+      sub: 'cust_token_1',
+      workspaceId: DEMO_WORKSPACE_ID,
+      scope: 'personal',
+      readOnly: true,
+      toolsets: ['whatsapp', 'wallet', 'wallet'],
+      ttlSeconds: 900,
+    });
+    expect(okRes.status).toBe(200);
+    expect(okRes.headers.get('cache-control')).toBe('no-store');
+    const okBody = (await okRes.json()) as {
+      ok: boolean;
+      token: string;
+      expiresAt: string;
+      claims: {
+        sub: string;
+        workspaceId: string;
+        scope: string;
+        readOnly: boolean;
+        toolsets: string[];
+        iat: number;
+        exp: number;
+      };
+    };
+    expect(okBody.ok).toBe(true);
+    expect(okBody.token).toStartWith('pas_mcp_v1.');
+    expect(okBody.claims.sub).toBe('cust_token_1');
+    expect(okBody.claims.scope).toBe('personal');
+    expect(okBody.claims.readOnly).toBe(true);
+    expect(okBody.claims.toolsets).toEqual(['whatsapp', 'wallet']);
+    expect(okBody.claims.exp - okBody.claims.iat).toBe(900);
+
+    const verified = await verifyMcpBearerToken(
+      `Bearer ${okBody.token}`,
+      authSecret,
+      fixedNowSecs + 10
+    );
+    expect(verified.ok).toBe(true);
+    if (verified.ok) {
+      expect(verified.claims.sub).toBe('cust_token_1');
+      expect(verified.claims.workspaceId).toBe(DEMO_WORKSPACE_ID);
+      expect(verified.claims.readOnly).toBe(true);
+      expect(verified.claims.toolsets).toEqual(['whatsapp', 'wallet']);
+    }
+
+    const expired = await verifyMcpBearerToken(
+      `Bearer ${okBody.token}`,
+      authSecret,
+      fixedNowSecs + 901
+    );
+    expect(expired).toEqual({ ok: false, reason: 'expired' });
+  });
+
+  test('renders GET /v1/receipts/:code.png and .svg and dispatches HMAC-protected settlement notifications with PNG + template fallback', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const hmacSecret = 'settlement-notif-hmac-secret-0123456789';
+    const fixedNowSecs = Math.floor(SETTLEMENT_NOTIF_NOW().getTime() / 1000);
+
+    await store.upsertCustomerWallet({
+      customerId: 'cust_ec_sender',
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '593991112233',
+      displayName: 'Mateo',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01',
+      arcDeployed: true,
+      passkeyCredentialId: 'cred_ec_1',
+      passkeyPublicKeySpki: 'spki_ec_1',
+      passkeyRpId: 'pasillo.example',
+      passkeyCounter: 1,
+      holdings: [],
+      locale: 'es-EC',
+    });
+
+    const referrerCode = await store.getOrCreateReferralCode(DEMO_WORKSPACE_ID, 'cust_referrer_1');
+    const claimed = await store.claimReferral(referrerCode.referralCode, 'cust_ec_sender');
+    expect(claimed?.status).toBe('claimed');
+
+    const beneficiary = await store.upsertBeneficiary({
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId: 'cust_ec_sender',
+      fullName: 'Rosa Paredes',
+      countryCode: 'EC',
+      city: 'Quito',
+      deliveryRail: 'mobile_wallet',
+      bankCode: 'deuna',
+      bankName: 'Deuna',
+      accountType: 'savings',
+      accountNumber: '1200456789',
+      documentId: '1710034065',
+    });
+
+    const settlement = await store.saveRemittanceSettlement({
+      settlementId: 'stl_ec_receipt_1',
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId: 'cust_ec_sender',
+      quoteId: 'q_ec_1',
+      beneficiaryId: beneficiary.id,
+      corridor: 'US-EC',
+      deliveryRail: 'mobile_wallet',
+      sendCurrency: 'USD',
+      receiveCurrency: 'USD',
+      sendAmountCents: 20_000,
+      feeCents: 80,
+      receiveAmountCents: 19_920,
+      fxRate: '1.000000',
+      sourceChain: 'XLM',
+      walletTxHash: 'a'.repeat(64),
+      idempotencyKey: 'idem_receipt_1',
+      status: 'paid',
+      referenceCode: 'PASILLO-RCPT1001',
+      providerName: 'Deuna',
+      providerReference: 'SEP24-998877',
+    });
+
+    const sentImages: SendWhatsAppImageMessageInput[] = [];
+    const sentTemplates: WhatsAppTemplatePayload[] = [];
+    let forceWindowExpired = false;
+
+    const app = createApiApp({
+      store,
+      hmacSecret,
+      appBaseUrl: 'https://api.pasillo.example',
+      adapterConfig: {
+        whatsappAccessToken: 'wa_token_test',
+        whatsappPhoneNumberId: '100200300',
+      },
+      now: SETTLEMENT_NOTIF_NOW,
+      sendWhatsAppImageImpl: async (input) => {
+        sentImages.push(input);
+        if (forceWindowExpired) {
+          return {
+            ok: false,
+            status: 400,
+            error: '(#131047) Re-engagement message',
+            classification: {
+              kind: 'terminal_recipient_or_payload',
+              code: 131047,
+              httpStatus: 400,
+              reason: 'WhatsApp 24-hour customer service window expired; UTILITY template required',
+              retryable: false,
+              alertOps: false,
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          messageId: 'wamid.img.receipt.1',
+          responseBody: { messages: [{ id: 'wamid.img.receipt.1' }] },
+        };
+      },
+      sendWhatsAppTemplateImpl: async (payload) => {
+        sentTemplates.push(payload);
+        return {
+          ok: true,
+          status: 200,
+          messageId: 'wamid.tpl.receipt.1',
+          responseBody: { messages: [{ id: 'wamid.tpl.receipt.1' }] },
+        };
+      },
+    });
+
+    const pngRes = await app.request('/v1/receipts/PASILLO-RCPT1001.png');
+    expect(pngRes.status).toBe(200);
+    expect(pngRes.headers.get('content-type')).toBe('image/png');
+    const pngBytes = new Uint8Array(await pngRes.arrayBuffer());
+    expect(Array.from(pngBytes.slice(0, 8))).toEqual([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+
+    const svgRes = await app.request('/v1/receipts/PASILLO-RCPT1001.svg');
+    expect(svgRes.status).toBe(200);
+    expect(svgRes.headers.get('content-type')).toContain('image/svg+xml');
+    const svgText = await svgRes.text();
+    expect(svgText).toContain('<svg');
+    expect(svgText).toContain('PASILLO-RCPT1001');
+    expect(svgText).toContain('Rosa Paredes');
+    expect(svgText).toContain('****6789');
+
+    expect((await app.request('/v1/receipts/PASILLO-RCPT1001.jpg')).status).toBe(404);
+    expect((await app.request('/v1/receipts/UNKNOWN-REF.png')).status).toBe(404);
+
+    const unsignedNotif = await app.request('/v1/internal/notifications/settlement', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ settlementId: settlement.settlementId }),
+    });
+    expect(unsignedNotif.status).toBe(401);
+
+    const notifPayload = JSON.stringify({ settlementId: settlement.settlementId });
+    const notifSig = await signHmacPayload(notifPayload, hmacSecret, fixedNowSecs);
+    const notifRes = await app.request('/v1/internal/notifications/settlement', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [HARNESS_SIGNATURE_HEADER]: notifSig.header,
+      },
+      body: notifPayload,
+    });
+    expect(notifRes.status).toBe(200);
+    const notifJson = (await notifRes.json()) as {
+      ok: boolean;
+      delivered: boolean;
+      method: string;
+      fallbackAttempted: boolean;
+      referralQualified: boolean;
+      receiptPngUrl: string;
+      caption: string;
+    };
+    expect(notifJson.ok).toBe(true);
+    expect(notifJson.delivered).toBe(true);
+    expect(notifJson.method).toBe('image');
+    expect(notifJson.fallbackAttempted).toBe(false);
+    expect(notifJson.referralQualified).toBe(true);
+    expect(notifJson.receiptPngUrl).toBe(
+      'https://api.pasillo.example/v1/receipts/PASILLO-RCPT1001.png'
+    );
+    expect(notifJson.caption).toContain('PASILLO-RCPT1001');
+    expect(notifJson.caption).toContain('Rosa Paredes');
+    expect(sentImages).toHaveLength(1);
+    const firstImg = sentImages[0]!;
+    expect('bytes' in firstImg).toBe(true);
+    if ('bytes' in firstImg) {
+      expect(Array.from(firstImg.bytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    }
+
+    const referrerList = await store.listReferralsByReferrer('cust_referrer_1');
+    expect(referrerList.some((r) => r.status === 'qualified' && r.rewardCents === 500)).toBe(true);
+
+    forceWindowExpired = true;
+    const fallbackRes = await app.request('/v1/internal/notifications/settlement', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [HARNESS_SIGNATURE_HEADER]: notifSig.header,
+      },
+      body: notifPayload,
+    });
+    expect(fallbackRes.status).toBe(200);
+    const fallbackJson = (await fallbackRes.json()) as {
+      ok: boolean;
+      delivered: boolean;
+      method: string;
+      fallbackAttempted: boolean;
+      messageId: string;
+    };
+    expect(fallbackJson.ok).toBe(true);
+    expect(fallbackJson.delivered).toBe(true);
+    expect(fallbackJson.method).toBe('template');
+    expect(fallbackJson.fallbackAttempted).toBe(true);
+    expect(fallbackJson.messageId).toBe('wamid.tpl.receipt.1');
+    expect(sentTemplates).toHaveLength(1);
+    expect(sentTemplates[0]?.template.name).toBe('pasillo_transfer_settled_v1');
+  });
+
+  test('executes live beneficiary CRUD, real wallet balances, simulate_remittance, payment_request, referrals, session delegations, and fails closed with PROVIDER_NOT_CONFIGURED', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const hmacSecret = 'codemode-live-tools-secret-0123456789';
+    const app = createApiApp({
+      store,
+      hmacSecret,
+      adapterConfig: {},
+      visionConfig: {},
+      providers: {},
+    });
+
+    async function callTool(
+      tool: string,
+      args: Record<string, unknown>,
+      options?: { readonly actorId?: string; readonly readOnly?: boolean }
+    ) {
+      const payload = JSON.stringify({
+        tool,
+        args,
+        readOnly: options?.readOnly ?? false,
+      });
+      const sig = await signHmacPayload(payload, hmacSecret);
+      const res = await app.request(
+        '/internal/codemode/execute',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            [HARNESS_SIGNATURE_HEADER]: sig.header,
+            'x-workspace-id': DEMO_WORKSPACE_ID,
+            'x-actor-id': options?.actorId ?? 'cust_live_1',
+          },
+          body: payload,
+        },
+        { STELLAR_LIVE_RPC: 'false' }
+      );
+      return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    }
+
+    const unlinkedBal = await callTool('wallet.get_fiat_balance', {}, { readOnly: true });
+    expect(unlinkedBal.status).toBe(200);
+    expect((unlinkedBal.body['data'] as Record<string, unknown>)['walletLinked']).toBe(false);
+    expect((unlinkedBal.body['data'] as Record<string, unknown>)['totalAvailableCents']).toBe(0);
+
+    await store.upsertCustomerWallet({
+      customerId: 'cust_live_1',
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '593990009988',
+      displayName: 'Sofia',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01',
+      arcDeployed: true,
+      passkeyCredentialId: 'cred_live_1',
+      passkeyPublicKeySpki: 'spki_live_1',
+      passkeyRpId: 'pasillo.example',
+      passkeyCounter: 1,
+      holdings: [
+        {
+          currencyCode: 'USD',
+          tokenSymbol: 'USDC',
+          network: 'stellar-testnet',
+          decimals: 7,
+          rawAmount: '1250000000',
+          displayAmount: '125.00',
+          usdEquivalentCents: 12_500,
+          synthetic: false,
+        },
+        {
+          currencyCode: 'EUR',
+          tokenSymbol: 'EURC',
+          network: 'arc-testnet',
+          decimals: 6,
+          rawAmount: '45000000',
+          displayAmount: '45.00',
+          usdEquivalentCents: 4_882,
+          synthetic: false,
+        },
+      ],
+      locale: 'es-EC',
+    });
+
+    const realBal = await callTool('wallet.get_fiat_balance', {}, { readOnly: true });
+    expect(realBal.status).toBe(200);
+    expect((realBal.body['data'] as Record<string, unknown>)['walletLinked']).toBe(true);
+    expect((realBal.body['data'] as Record<string, unknown>)['totalAvailableCents']).toBe(12_500);
+
+    const waWallet = await callTool('whatsapp.get_wallet', {}, { readOnly: true });
+    expect(waWallet.status).toBe(200);
+    expect((waWallet.body['data'] as Record<string, unknown>)['available']).toBe(true);
+    expect((waWallet.body['data'] as Record<string, unknown>)['totalDisplayUsdCents']).toBe(12_500);
+
+    const badCedula = await callTool('wallet.save_beneficiary', {
+      fullName: 'Invalid Cedula',
+      countryCode: 'EC',
+      payoutMethod: 'mobile_wallet',
+      bankName: 'Deuna',
+      accountNumber: '1234567890',
+      documentId: '1710034069',
+    });
+    expect(badCedula.status).toBe(400);
+    expect((badCedula.body['error'] as Record<string, unknown>)['code']).toBe(
+      'INVALID_ECUADOR_DOCUMENT'
+    );
+
+    const badClabe = await callTool('wallet.save_beneficiary', {
+      fullName: 'Invalid CLABE',
+      countryCode: 'MX',
+      payoutMethod: 'bank_deposit',
+      bankName: 'BBVA',
+      accountType: 'clabe',
+      accountNumber: '032180000118359710',
+    });
+    expect(badClabe.status).toBe(400);
+    expect((badClabe.body['error'] as Record<string, unknown>)['code']).toBe(
+      'INVALID_MEXICAN_CLABE'
+    );
+
+    const savedEc = await callTool('wallet.save_beneficiary', {
+      fullName: 'Elena Vargas',
+      alias: 'Mama',
+      countryCode: 'EC',
+      payoutMethod: 'cash_pickup',
+      bankName: 'MoneyGram Access',
+      accountType: 'savings',
+      accountNumber: '1009988776',
+      documentId: '1710034065',
+      city: 'Quito',
+    });
+    expect(savedEc.status).toBe(200);
+    const ecBen = (savedEc.body['data'] as { beneficiary: { id: string; accountLast4: string } })
+      .beneficiary;
+    expect(ecBen.accountLast4).toBe('8776');
+
+    const savedMx = await callTool('wallet.save_beneficiary', {
+      fullName: 'Carlos Mendez',
+      countryCode: 'MX',
+      payoutMethod: 'bank_deposit',
+      bankName: 'BBVA Mexico',
+      accountType: 'clabe',
+      accountNumber: '032180000118359719',
+      city: 'CDMX',
+    });
+    expect(savedMx.status).toBe(200);
+
+    const listed = await callTool(
+      'wallet.list_beneficiaries',
+      { countryCode: 'EC' },
+      { readOnly: true }
+    );
+    expect(listed.status).toBe(200);
+    expect((listed.body['data'] as { count: number }).count).toBe(1);
+
+    const sim = await callTool(
+      'wallet.simulate_remittance',
+      {
+        sendAmountCents: 5_000,
+        sendCurrency: 'USD',
+        beneficiaryId: ecBen.id,
+      },
+      { readOnly: true }
+    );
+    expect(sim.status).toBe(200);
+    const simData = sim.body['data'] as {
+      ok: boolean;
+      corridor: string;
+      policyAllowed: boolean;
+      balanceSufficient: boolean;
+      feeCents: number;
+      receiveAmountCents: number;
+    };
+    expect(simData.ok).toBe(true);
+    expect(simData.corridor).toBe('US-EC');
+    expect(simData.policyAllowed).toBe(true);
+    expect(simData.balanceSufficient).toBe(true);
+    expect(simData.feeCents).toBe(25);
+    expect(simData.receiveAmountCents).toBe(4_975);
+
+    const payReq = await callTool('wallet.stage_payment_request', {
+      amountCents: 3_500,
+      currency: 'USD',
+      payerName: 'Diego',
+      memo: 'Cena',
+    });
+    expect(payReq.status).toBe(200);
+    const payReqData = payReq.body['data'] as {
+      requestId: string;
+      approval: { actionType: string; status: string };
+    };
+    expect(payReqData.requestId.length).toBeGreaterThan(0);
+    expect(payReqData.approval.actionType).toBe('wallet.payment_request');
+    expect(payReqData.approval.status).toBe('pending');
+
+    const referralSummary = await callTool('wallet.get_referral_summary', {}, { readOnly: true });
+    expect(referralSummary.status).toBe(200);
+    const refData = referralSummary.body['data'] as {
+      referralCode: string;
+      shareUrl: string;
+      invitedCount: number;
+    };
+    expect(refData.referralCode).toMatch(/^FLX-[A-Z0-9]+$/);
+    expect(refData.shareUrl).toContain(refData.referralCode);
+
+    const stagedDel = await callTool('wallet.stage_session_delegation', {
+      delegateLabel: 'Weekly family allowance',
+      maxPerTxCents: 5_000,
+      maxDailyCents: 15_000,
+      allowedActions: ['wallet.prepare_remittance'],
+      recurrence: 'weekly',
+    });
+    expect(stagedDel.status).toBe(200);
+    const delId = (stagedDel.body['data'] as { delegationId: string }).delegationId;
+    expect(delId.length).toBeGreaterThan(0);
+
+    const listDels = await callTool(
+      'wallet.list_session_delegations',
+      { status: 'pending' },
+      { readOnly: true }
+    );
+    expect(listDels.status).toBe(200);
+    expect((listDels.body['data'] as { count: number }).count).toBe(1);
+
+    const revoked = await callTool('wallet.revoke_session_delegation', {
+      delegationId: delId,
+      reason: 'User paused recurring transfer',
+    });
+    expect(revoked.status).toBe(200);
+    expect((revoked.body['data'] as { status: string }).status).toBe('revoked');
+
+    const deletedBen = await callTool('wallet.delete_beneficiary', { beneficiaryId: ecBen.id });
+    expect(deletedBen.status).toBe(200);
+    expect((deletedBen.body['data'] as { deleted: boolean }).deleted).toBe(true);
+
+    const corridorsRes = await callTool(
+      'wallet.list_corridors',
+      { destinationCountry: 'EC' },
+      { readOnly: true }
+    );
+    expect(corridorsRes.status).toBe(200);
+    const ecCorridors = (
+      corridorsRes.body['data'] as {
+        corridors: Array<{ code: string; supportedBanksOrWallets: string[] }>;
+      }
+    ).corridors;
+    expect(ecCorridors).toHaveLength(1);
+    expect(ecCorridors[0]?.supportedBanksOrWallets).toContain('MoneyGram Access');
+    expect(ecCorridors[0]?.supportedBanksOrWallets).toContain('Deuna');
+
+    const anchorsRes = await callTool(
+      'wallet.discover_anchors',
+      { network: 'stellar-mainnet' },
+      { readOnly: true }
+    );
+    expect(anchorsRes.status).toBe(200);
+    expect((anchorsRes.body['data'] as { count: number }).count).toBeGreaterThan(0);
+
+    const anchorCashoutRes = await callTool('wallet.stage_anchor_cashout', {
+      anchorDomain: 'testanchor.stellar.org',
+      amountCents: 5_000,
+      currency: 'USD',
+      destinationCity: 'Quito',
+    });
+    expect(anchorCashoutRes.status).toBe(200);
+    expect(
+      (anchorCashoutRes.body['data'] as { approval: { actionType: string } }).approval.actionType
+    ).toBe('wallet.anchor_cashout');
+
+    const anchorSettlement = await store.saveRemittanceSettlement({
+      settlementId: 'stl_live_anchor_1',
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId: 'cust_live_1',
+      quoteId: 'q_live_anchor_1',
+      corridor: 'US-EC',
+      deliveryRail: 'cash_pickup',
+      sendCurrency: 'USD',
+      receiveCurrency: 'USD',
+      sendAmountCents: 5_000,
+      feeCents: 25,
+      receiveAmountCents: 4_975,
+      fxRate: '1.000000',
+      sourceChain: 'XLM',
+      walletTxHash: 'c'.repeat(64),
+      idempotencyKey: 'idem_live_anchor_1',
+      status: 'anchor_pending',
+      referenceCode: 'PASILLO-ANC0001',
+      providerName: 'Stellar SEP-24 Anchor',
+    });
+
+    const transferStatusRes = await callTool(
+      'wallet.get_transfer_status',
+      { transferId: anchorSettlement.settlementId },
+      { readOnly: true }
+    );
+    expect(transferStatusRes.status).toBe(200);
+    expect((transferStatusRes.body['data'] as { status: string }).status).toBe('processing');
+
+    const receiptRes = await callTool(
+      'wallet.get_receipt',
+      { receiptId: anchorSettlement.referenceCode },
+      { readOnly: true }
+    );
+    expect(receiptRes.status).toBe(200);
+    expect(
+      (receiptRes.body['data'] as { found: boolean; receipt: { status: string } }).receipt.status
+    ).toBe('processing');
+
+    const removedToolNames = [
+      'wallet.detect_topup_operator',
+      'wallet.stage_topup',
+      'wallet.list_billers',
+      'wallet.stage_bill_payment',
+      'wallet.stage_card_onramp',
+    ] as const;
+    const removedResults = await Promise.all(removedToolNames.map((name) => callTool(name, {})));
+    for (const res of removedResults) {
+      expect(res.status).toBe(404);
+      expect((res.body['error'] as Record<string, unknown>)['code']).toBe('UNKNOWN_TOOL');
+    }
+
+    const providerFailClosedCases: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+      ['wallet.start_kyc', {}],
+      ['whatsapp.parse_media_document', { mediaId: 'media_12345' }],
+      [
+        'wallet.quote_remittance',
+        { sendAmountCents: 10_000, sendCurrency: 'USD', corridor: 'US-MX' },
+      ],
+    ];
+
+    const failClosedResults = await Promise.all(
+      providerFailClosedCases.map(([toolName, args]) => callTool(toolName, args))
+    );
+    for (const res of failClosedResults) {
+      expect(res.status).toBe(503);
+      expect((res.body['error'] as Record<string, unknown>)['code']).toBe(
+        'PROVIDER_NOT_CONFIGURED'
+      );
+    }
+  });
+
+  test('wires WhatsApp Flow IDs and Vision OCR config into createWhatsAppBot and attributes referral codes on onboarding', async () => {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const waSecret = 'flow-vision-wa-secret';
+
+    const referrer = await store.getOrCreateReferralCode(DEMO_WORKSPACE_ID, 'cust_referrer_wa');
+    await store.upsertCustomerWallet({
+      customerId: 'wa_593995554433',
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '593995554433',
+      displayName: 'Lucia',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01',
+      arcDeployed: true,
+      passkeyCredentialId: 'cred_lucia',
+      passkeyPublicKeySpki: 'spki_lucia',
+      passkeyRpId: 'pasillo.example',
+      passkeyCounter: 1,
+      holdings: [],
+      locale: 'es',
+    });
+
+    const capturedTurns: string[] = [];
+    const app = createApiApp({
+      store,
+      adapterConfig: {
+        whatsappAppSecret: waSecret,
+        whatsappAccessToken: 'wa_meta_token_test',
+      },
+      approvalService: {
+        async fetch() {
+          return Response.json(
+            {
+              ok: true,
+              onboardingUrl:
+                'https://approve.pasillo.example/onboard/onb_ref_1?token=tok_ref_12345678',
+            },
+            { status: 201 }
+          );
+        },
+      },
+      runTurn: async (input) => {
+        capturedTurns.push(input.message);
+        return {
+          text: 'Recibido',
+          reactionOutcome: 'completed',
+          injectionFlagged: false,
+        };
+      },
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.startsWith('https://graph.facebook.com/')) {
+          return Response.json({
+            url: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=img_1',
+            mime_type: 'image/jpeg',
+          });
+        }
+        if (url.startsWith('https://lookaside.fbsbx.com/')) {
+          return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), {
+            status: 200,
+            headers: { 'content-type': 'image/jpeg' },
+          });
+        }
+        if (url.startsWith('https://generativelanguage.googleapis.com/')) {
+          return Response.json({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        kind: 'bank_slip',
+                        summary: 'Deuna transfer slip for Rosa',
+                        bankName: 'Deuna',
+                        accountNumber: '1200456789',
+                        holderName: 'Rosa Paredes',
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        }
+        throw new Error(`Unexpected fetch URL: ${url}`);
+      }) as unknown as typeof fetch,
+    });
+
+    const flowRaw = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                contacts: [{ wa_id: '593995554433', profile: { name: 'Lucia' } }],
+                messages: [
+                  {
+                    id: 'wamid.flow.1',
+                    from: '593995554433',
+                    timestamp: '1750000100',
+                    type: 'interactive',
+                    interactive: {
+                      type: 'button_reply',
+                      button_reply: { id: PASILLO_ACTION_IDS.sendGuide, title: 'Enviar dinero' },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const flowSig = await signWhatsAppPayload(flowRaw, waSecret);
+    const flowRes = await app.fetch(
+      new Request('http://localhost/v1/channels/whatsapp/webhook', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hub-signature-256': flowSig,
+        },
+        body: flowRaw,
+      }),
+      { WHATSAPP_FLOW_SEND_ID: 'flow_send_live_123' }
+    );
+    expect(flowRes.status).toBe(200);
+    const flowJson = (await flowRes.json()) as {
+      rendered: {
+        type: string;
+        interactive?: { type: string; action?: { parameters?: { flow_id?: string } } };
+      };
+    };
+    expect(flowJson.rendered.type).toBe('interactive');
+    expect(flowJson.rendered.interactive?.type).toBe('flow');
+    expect(flowJson.rendered.interactive?.action?.parameters?.flow_id).toBe('flow_send_live_123');
+
+    const imgRaw = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                contacts: [{ wa_id: '593995554433', profile: { name: 'Lucia' } }],
+                messages: [
+                  {
+                    id: 'wamid.img.ocr.1',
+                    from: '593995554433',
+                    timestamp: '1750000200',
+                    type: 'image',
+                    image: {
+                      id: 'media_bank_slip_1',
+                      mime_type: 'image/jpeg',
+                      caption: 'Guarda esta cuenta',
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const imgSig = await signWhatsAppPayload(imgRaw, waSecret);
+    const imgRes = await app.fetch(
+      new Request('http://localhost/v1/channels/whatsapp/webhook', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hub-signature-256': imgSig,
+        },
+        body: imgRaw,
+      }),
+      { GOOGLE_GENERATIVE_AI_API_KEY: 'test-gemini-vision-key' }
+    );
+    expect(imgRes.status).toBe(200);
+    expect(capturedTurns[0]).toContain('Deuna');
+    expect(capturedTurns[0]).toContain('1200456789');
+
+    const onboardRefRaw = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                contacts: [{ wa_id: '593997776655', profile: { name: 'Nuevo Usuario' } }],
+                messages: [
+                  {
+                    id: 'wamid.ref.onboard.1',
+                    from: '593997776655',
+                    timestamp: '1750000300',
+                    type: 'text',
+                    text: { body: `Hola vengo referido con codigo ${referrer.referralCode}` },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const onboardRefSig = await signWhatsAppPayload(onboardRefRaw, waSecret);
+    const onboardRefRes = await app.request('/v1/channels/whatsapp/webhook', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-hub-signature-256': onboardRefSig,
+      },
+      body: onboardRefRaw,
+    });
+    expect(onboardRefRes.status).toBe(200);
+
+    const updatedRef = await store.getReferralByCode(referrer.referralCode);
+    expect(updatedRef?.status).toBe('claimed');
+    expect(updatedRef?.referredCustomerId).toBe('wa_593997776655');
   });
 });

@@ -22,7 +22,6 @@ import {
   type McpStashRecord,
   type ReferralRecord,
   type RemittanceSettlementRecord,
-  type ServiceOrderRecord,
   type SessionDelegationRecord,
   type WalletApprovalSessionKind,
   type WalletApprovalSessionRecord,
@@ -410,7 +409,7 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           tokenHash,
           channelThreadId: 'wa_thread_42',
           recipientDisplayName: 'Maria Lopez',
-          bankDisplayName: 'Banco Pichincha',
+          bankDisplayName: 'Stellar SEP-24 Anchor',
           destinationCity: 'Quito, Ecuador',
           prepared: { intentHash: 'abc123', unsignedPayload: 'AAAA', sponsorMode: 'oz-channels' },
           simulation: { ok: true, estimatedFeeStroopsOrWei: '100' },
@@ -1586,12 +1585,7 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
     test(`${label}: supports extended WalletApprovalSessionKind variants`, async () => {
       const store = await create();
       try {
-        const kinds: WalletApprovalSessionKind[] = [
-          'topup',
-          'bill_pay',
-          'session_delegation',
-          'payment_request',
-        ];
+        const kinds: WalletApprovalSessionKind[] = ['session_delegation', 'payment_request'];
         const savedAll = await Promise.all(
           kinds.map((kind) =>
             store.saveWalletApprovalSession({
@@ -1854,117 +1848,6 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
       }
     });
 
-    test(`${label}: saves service orders idempotently, filters by kind, and updates lifecycle status`, async () => {
-      const store = await create();
-      try {
-        expect(await store.getServiceOrder('ord_missing')).toBeNull();
-        expect(await store.getServiceOrderByIdempotencyKey('idem_ord_missing')).toBeNull();
-        expect(await store.updateServiceOrder('ord_missing', { status: 'completed' })).toBeNull();
-
-        const topup: ServiceOrderRecord = await store.saveServiceOrder({
-          id: 'ord_topup_1',
-          workspaceId: 'ws_demo_stellar',
-          customerId: 'cust_ana',
-          kind: 'topup',
-          countryCode: ' mx ',
-          providerName: 'reloadly',
-          operatorOrBillerId: 'telcel_mx',
-          operatorOrBillerName: 'Telcel Mexico',
-          targetReference: '+525512345678',
-          amountCents: 1000,
-          currency: ' usd ',
-          feeCents: 50,
-          idempotencyKey: 'idem_ord_1',
-          receiptCode: 'RCP-TOPUP-01',
-          createdAt: '2026-12-25T10:00:00.000Z',
-          updatedAt: '2026-12-25T10:00:00.000Z',
-        });
-        expect(topup.countryCode).toBe('MX');
-        expect(topup.currency).toBe('USD');
-        expect(topup.status).toBe('staged');
-
-        const idempotentReplay = await store.saveServiceOrder({
-          id: 'ord_topup_retry',
-          workspaceId: 'ws_demo_stellar',
-          customerId: 'cust_ana',
-          kind: 'topup',
-          countryCode: 'MX',
-          providerName: 'reloadly',
-          operatorOrBillerId: 'telcel_mx',
-          operatorOrBillerName: 'Telcel Mexico',
-          targetReference: '+525512345678',
-          amountCents: 9999,
-          idempotencyKey: 'idem_ord_1',
-          receiptCode: 'RCP-TOPUP-RETRY',
-        });
-        expect(idempotentReplay).toEqual(topup);
-
-        await expect(
-          store.saveServiceOrder({
-            id: 'ord_receipt_conflict',
-            workspaceId: 'ws_demo_stellar',
-            customerId: 'cust_ana',
-            kind: 'topup',
-            countryCode: 'MX',
-            providerName: 'reloadly',
-            operatorOrBillerId: 'telcel_mx',
-            operatorOrBillerName: 'Telcel Mexico',
-            targetReference: '+525512345678',
-            amountCents: 500,
-            idempotencyKey: 'idem_ord_different',
-            receiptCode: 'RCP-TOPUP-01',
-          })
-        ).rejects.toThrow();
-
-        const bill = await store.saveServiceOrder({
-          id: 'ord_bill_1',
-          workspaceId: 'ws_demo_stellar',
-          customerId: 'cust_ana',
-          kind: 'bill_pay',
-          countryCode: 'MX',
-          providerName: 'arcus',
-          operatorOrBillerId: 'cfe_mx',
-          operatorOrBillerName: 'CFE Luz',
-          targetReference: '123456789012',
-          amountCents: 4500,
-          idempotencyKey: 'idem_ord_2',
-          createdAt: '2026-12-25T11:00:00.000Z',
-          updatedAt: '2026-12-25T11:00:00.000Z',
-        });
-
-        expect(await store.getServiceOrder('ord_topup_1')).toEqual(topup);
-        expect(await store.getServiceOrderByIdempotencyKey('idem_ord_1')).toEqual(topup);
-        expect((await store.listServiceOrders('cust_ana')).map((o) => o.id)).toEqual([
-          bill.id,
-          topup.id,
-        ]);
-        expect((await store.listServiceOrders('cust_ana', 'topup')).map((o) => o.id)).toEqual([
-          topup.id,
-        ]);
-        expect((await store.listServiceOrders('cust_ana', 'bill_pay')).map((o) => o.id)).toEqual([
-          bill.id,
-        ]);
-        expect(await store.listServiceOrders('cust_ana', undefined, 1)).toHaveLength(1);
-        expect(await store.listServiceOrders('cust_ana', undefined, 0)).toEqual([]);
-
-        const updated = await store.updateServiceOrder('ord_topup_1', {
-          approvalId: 'apr_topup_1',
-          walletTxHash: 'tx_topup_1',
-          externalOrderId: 'rld_999',
-          status: 'completed',
-          metadata: { pin: '4455' },
-          updatedAt: '2026-12-25T12:00:00.000Z',
-        });
-        expect(updated?.approvalId).toBe('apr_topup_1');
-        expect(updated?.walletTxHash).toBe('tx_topup_1');
-        expect(updated?.externalOrderId).toBe('rld_999');
-        expect(updated?.status).toBe('completed');
-        expect(updated?.metadata).toEqual({ pin: '4455' });
-      } finally {
-        store.close?.();
-      }
-    });
-
     test(`${label}: drives referral code issuance, case-insensitive lookup, guarded claims, and single qualification`, async () => {
       const store = await create();
       try {
@@ -2106,9 +1989,9 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           id: 'del_1',
           workspaceId: 'ws_demo_stellar',
           customerId: 'cust_ana',
-          delegateLabel: 'WhatsApp Assistant Auto-Topup',
+          delegateLabel: 'WhatsApp Assistant Auto-Remittance',
           delegatePublicKey: 'GDELEGATEKEY111111111111111111111111111111111111111111111',
-          scopeKind: 'topup',
+          scopeKind: 'remittance',
           maxPerTxCents: 2500,
           maxDailyCents: 10000,
           allowedCorridors: ['US-MX', 'US-CO'],
@@ -2708,29 +2591,6 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           'created_at',
           'updated_at',
         ],
-        service_orders: [
-          'id',
-          'workspace_id',
-          'customer_id',
-          'kind',
-          'country_code',
-          'provider_name',
-          'operator_or_biller_id',
-          'operator_or_biller_name',
-          'target_reference',
-          'amount_cents',
-          'currency',
-          'fee_cents',
-          'idempotency_key',
-          'approval_id',
-          'wallet_tx_hash',
-          'external_order_id',
-          'status',
-          'receipt_code',
-          'metadata_json',
-          'created_at',
-          'updated_at',
-        ],
         referrals: [
           'id',
           'workspace_id',
@@ -2808,7 +2668,6 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           'idx_remittance_settlements_customer_created',
           'idx_remittance_settlements_status',
         ],
-        service_orders: ['idx_service_orders_customer_kind_created'],
         referrals: ['idx_referrals_referrer', 'idx_referrals_referred'],
         mcp_stashes: ['idx_mcp_stashes_workspace_created'],
         session_delegations: ['idx_session_delegations_customer_status'],
@@ -2823,6 +2682,11 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           expect(idxNames).toContain(required);
         }
       }
+
+      const serviceOrdersTable = sqlite
+        .query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'service_orders'`)
+        .get();
+      expect(serviceOrdersTable).toBeNull();
     } finally {
       sqlite.close();
     }

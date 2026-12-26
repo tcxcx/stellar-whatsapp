@@ -9,6 +9,10 @@ import {
   ensureD1Schema,
   type HarnessStore,
   hashSecretToken,
+  type ReferralRecord,
+  type RemittanceSettlementRecord,
+  type SessionDelegationRecord,
+  type SessionDelegationScopeKind,
   type WalletApprovalSessionRecord,
   type WalletGuardianRecord,
   type YieldPositionRecord,
@@ -18,6 +22,7 @@ import {
   type DiditKycClient,
   type DiditTransactionScreeningResult,
 } from '@stellar-whatsapp/didit';
+import { renderRemittanceReceiptPng, renderRemittanceReceiptSvg } from '@stellar-whatsapp/harness';
 import { isolateLtr, normalizeSupportedLocale, t } from '@stellar-whatsapp/i18n';
 import {
   assessStellarCounterpartyRisk,
@@ -75,6 +80,14 @@ import {
   SESSION_KIND_CONFIG,
 } from './pages';
 
+import {
+  buildApprovalReceiptImageInput,
+  inferCorridorFromDestination,
+  mapNetworkToSourceChain,
+  maskAccountForReceipt,
+  parseDeliveryRail,
+} from './receipts';
+
 export { assertFiatCustomerCopy };
 export type { ConversionMetadata };
 
@@ -87,6 +100,7 @@ export interface WalletApprovalEnv {
   readonly ENVIRONMENT?: string;
   readonly APPROVAL_ORIGIN?: string;
   readonly APPROVAL_RP_ID?: string;
+  readonly ARC_RPC_URL?: string;
   readonly STELLAR_LIVE_RPC?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
   readonly STELLAR_HORIZON_URL?: string;
@@ -296,6 +310,11 @@ const RedeemClaimSchema = z.object({
   code: z.string().trim().min(8).max(256),
 });
 
+const StartKycProxySchema = z.object({
+  customerId: z.string().trim().min(1).max(120),
+  callbackUrl: z.string().url().optional(),
+});
+
 const RecoverySchema = z.object({
   customerId: z.string().min(1).max(120),
   family: z.enum(['stellar', 'evm']).default('stellar'),
@@ -344,6 +363,18 @@ function readDigitsString(value: unknown): string | undefined {
     return String(value);
   }
   return undefined;
+}
+
+function parseDelegationScopeKind(value: unknown): SessionDelegationScopeKind {
+  if (value === 'remittance' || value === 'fx_convert' || value === 'all_bounded') {
+    return value;
+  }
+  return 'all_bounded';
+}
+
+function readStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
 }
 
 function maxRiskLevel(a: RiskLevel, b: RiskLevel): RiskLevel {
@@ -657,18 +688,93 @@ const DEFAULT_POLICY: WalletPolicyConfig = {
   allowedNetworks: ['stellar-testnet', 'arc-testnet', 'avalanche-fuji'],
 };
 
+async function hydrateCustomerPasskey(input: {
+  readonly wallet: CustomerWalletRecord | null;
+  readonly stellarAdapter: WalletAdapter;
+  readonly evmAdapter: WalletAdapter;
+  readonly targetAddress?: string;
+  readonly family: 'stellar' | 'evm';
+  readonly network: CanonicalTransferIntent['network'];
+  readonly fallbackRpId: string;
+}): Promise<PasskeyPublicCredential | undefined> {
+  const { wallet, stellarAdapter, evmAdapter, targetAddress, family, network, fallbackRpId } =
+    input;
+  if (!wallet || !wallet.passkeyCredentialId || !wallet.passkeyPublicKeySpki) {
+    return undefined;
+  }
+  const storedPasskey: PasskeyPublicCredential = {
+    credentialId: wallet.passkeyCredentialId,
+    publicKeySpkiBase64Url: wallet.passkeyPublicKeySpki,
+    rpId: wallet.passkeyRpId || fallbackRpId,
+    counter: wallet.passkeyCounter,
+    createdAt: wallet.createdAt,
+  };
+
+  if (family === 'stellar' && isStellarWalletAdapter(stellarAdapter)) {
+    const addressesToHydrate = new Set<string>();
+    if (targetAddress) addressesToHydrate.add(targetAddress);
+    if (wallet.stellarAddress) addressesToHydrate.add(wallet.stellarAddress);
+    await Promise.all(
+      [...addressesToHydrate].map((addr) => {
+        const existing = stellarAdapter.getRegisteredPasskey(addr);
+        const passkeyToHydrate: PasskeyPublicCredential = existing
+          ? {
+              ...storedPasskey,
+              counter: Math.max(existing.counter, storedPasskey.counter),
+            }
+          : storedPasskey;
+        return stellarAdapter.hydratePasskey(addr, passkeyToHydrate);
+      })
+    );
+    return targetAddress
+      ? (stellarAdapter.getRegisteredPasskey(targetAddress) ?? storedPasskey)
+      : storedPasskey;
+  }
+
+  if (family === 'evm') {
+    await evmAdapter.createAccount({
+      customerId: wallet.customerId,
+      network,
+      passkey: storedPasskey,
+    });
+  }
+
+  return storedPasskey;
+}
+
 export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions = {}) {
   const app = new Hono<{ Bindings: WalletApprovalEnv }>();
-  const evmAdapter = options.evmAdapter ?? createEvmWalletAdapter({ mode: 'deterministic' });
   const policy = options.policy ?? DEFAULT_POLICY;
   const nowFn = options.now ?? (() => new Date());
   const sendWhatsAppReceiptImpl = options.sendWhatsAppReceiptImpl ?? sendWhatsAppTextReceipt;
   const defaultMemoryStore = createMemoryHarnessStore();
   const d1StoreCache = new WeakMap<D1DatabaseLike, Promise<HarnessStore>>();
   const stellarAdapterCache = new Map<string, StellarWalletAdapter>();
+  const evmAdapterCache = new Map<string, WalletAdapter>();
   const secretSlotMap = new Map<string, number>();
   let nextSecretSlot = 1;
   const consumedNonces = new Set<string>();
+
+  function resolveEvmAdapter(env: WalletApprovalEnv | undefined): WalletAdapter {
+    if (options.evmAdapter) return options.evmAdapter;
+    const rpcUrl = env?.ARC_RPC_URL?.trim() ?? '';
+    const mode: 'rpc' | 'deterministic' = rpcUrl ? 'rpc' : 'deterministic';
+    const cacheKey = `${mode}:${rpcUrl}`;
+    const cached = evmAdapterCache.get(cacheKey);
+    if (cached) return cached;
+    const adapter = createEvmWalletAdapter({
+      mode,
+      ...(rpcUrl ? { rpcUrl } : {}),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      now: nowFn,
+    });
+    evmAdapterCache.set(cacheKey, adapter);
+    return adapter;
+  }
+
+  function hasRampBinding(env: WalletApprovalEnv | undefined): boolean {
+    return Boolean(options.rampService ?? env?.RAMP ?? env?.RAMP_BASE_URL?.trim());
+  }
 
   function getSecretSlot(raw: string | undefined): number {
     const trimmed = raw?.trim();
@@ -787,58 +893,6 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       whatsappAccessToken,
       whatsappPhoneNumberId,
     };
-  }
-
-  async function hydrateCustomerPasskey(input: {
-    readonly wallet: CustomerWalletRecord | null;
-    readonly stellarAdapter: WalletAdapter;
-    readonly targetAddress?: string;
-    readonly family: 'stellar' | 'evm';
-    readonly network: CanonicalTransferIntent['network'];
-    readonly fallbackRpId: string;
-  }): Promise<PasskeyPublicCredential | undefined> {
-    const { wallet, stellarAdapter, targetAddress, family, network, fallbackRpId } = input;
-    if (!wallet || !wallet.passkeyCredentialId || !wallet.passkeyPublicKeySpki) {
-      return undefined;
-    }
-    const storedPasskey: PasskeyPublicCredential = {
-      credentialId: wallet.passkeyCredentialId,
-      publicKeySpkiBase64Url: wallet.passkeyPublicKeySpki,
-      rpId: wallet.passkeyRpId || fallbackRpId,
-      counter: wallet.passkeyCounter,
-      createdAt: wallet.createdAt,
-    };
-
-    if (family === 'stellar' && isStellarWalletAdapter(stellarAdapter)) {
-      const addressesToHydrate = new Set<string>();
-      if (targetAddress) addressesToHydrate.add(targetAddress);
-      if (wallet.stellarAddress) addressesToHydrate.add(wallet.stellarAddress);
-      await Promise.all(
-        [...addressesToHydrate].map((addr) => {
-          const existing = stellarAdapter.getRegisteredPasskey(addr);
-          const passkeyToHydrate: PasskeyPublicCredential = existing
-            ? {
-                ...storedPasskey,
-                counter: Math.max(existing.counter, storedPasskey.counter),
-              }
-            : storedPasskey;
-          return stellarAdapter.hydratePasskey(addr, passkeyToHydrate);
-        })
-      );
-      return targetAddress
-        ? (stellarAdapter.getRegisteredPasskey(targetAddress) ?? storedPasskey)
-        : storedPasskey;
-    }
-
-    if (family === 'evm') {
-      await evmAdapter.createAccount({
-        customerId: wallet.customerId,
-        network,
-        passkey: storedPasskey,
-      });
-    }
-
-    return storedPasskey;
   }
 
   async function callFxServiceJson(input: {
@@ -1093,6 +1147,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     }
 
     const stellarAdapter = resolveStellarAdapter(c.env);
+    const evmAdapter = resolveEvmAdapter(c.env);
     const passkey: PasskeyPublicCredential = {
       ...parsed.data.passkey,
       createdAt: parsed.data.passkey.createdAt ?? nowIso,
@@ -1233,6 +1288,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     }
     const store = await resolveStore(c.env);
     const stellarAdapter = resolveStellarAdapter(c.env);
+    const evmAdapter = resolveEvmAdapter(c.env);
     const adapter = parsed.data.family === 'evm' ? evmAdapter : stellarAdapter;
     const passkey: PasskeyPublicCredential = {
       ...parsed.data.passkey,
@@ -1363,7 +1419,11 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     const ravenConfigured = Boolean(options.ravenProvider?.isConfigured() || ravenToken);
     const liveRpcChecksEnabled =
       c.env?.STELLAR_LIVE_RPC?.trim().toLowerCase() === 'true' || ravenConfigured;
-    if (liveRpcChecksEnabled && parsed.data.sessionKind !== 'policy_update') {
+    if (
+      liveRpcChecksEnabled &&
+      parsed.data.sessionKind !== 'policy_update' &&
+      parsed.data.sessionKind !== 'session_delegation'
+    ) {
       const targetAddress =
         parsed.data.sessionKind === 'guardian_update'
           ? (readNonEmptyString(parsed.data.actionMetadata?.['signerKey']) ??
@@ -1648,6 +1708,26 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
           decision: 'rejected',
         });
       }
+      const rejectedParsedSession = parseStoredApprovalSession(record);
+      const rejectedMeta = rejectedParsedSession?.actionMetadata;
+      if (record.sessionKind === 'session_delegation') {
+        const delegationId =
+          readNonEmptyString(rejectedMeta?.['delegationId']) ??
+          readNonEmptyString(rejectedMeta?.['id']);
+        if (delegationId) {
+          const existingDel = await store.getSessionDelegation(delegationId);
+          if (
+            existingDel &&
+            existingDel.customerId === record.customerId &&
+            existingDel.status === 'staged'
+          ) {
+            await store.updateSessionDelegation(existingDel.id, {
+              status: 'revoked',
+              updatedAt: nowIso,
+            });
+          }
+        }
+      }
       await store.recordAuditEvent({
         workspaceId: record.workspaceId,
         actorUserId: record.customerId,
@@ -1791,9 +1871,11 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     const expectedOrigin = resolveOrigin(c.env);
     const expectedRpId = resolveRpId(c.env);
     const stellarAdapter = resolveStellarAdapter(c.env);
+    const evmAdapter = resolveEvmAdapter(c.env);
     const hydratedPasskey = await hydrateCustomerPasskey({
       wallet,
       stellarAdapter,
+      evmAdapter,
       targetAddress: prepared.intent.walletAddress,
       family: prepared.intent.family,
       network: prepared.intent.network,
@@ -1811,6 +1893,9 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
     let persistedClaimableLink: ClaimablePaymentLinkRecord | undefined;
     let generatedClaimUrl: string | undefined;
     let persistedAnchorSession: AnchorSessionRecord | undefined;
+    let persistedSettlement: RemittanceSettlementRecord | undefined;
+    let qualifiedReferral: ReferralRecord | null = null;
+    let persistedSessionDelegation: SessionDelegationRecord | undefined;
 
     if (hasSorobanSteps) {
       if (!isStellarWalletAdapter(stellarAdapter)) {
@@ -2407,7 +2492,252 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         createdAt: nowIso,
         updatedAt: nowIso,
       });
+    } else if (sessionKind === 'transfer') {
+      const sourceChain = mapNetworkToSourceChain(prepared.intent.network);
+      const quoteId = readNonEmptyString(actionMetadata?.['quoteId']) ?? `quote_${record.intentId}`;
+      const settlementIdHash = await sha256Hex(`pasillo:stl:${record.intentId}`);
+      const settlementId = `stl_${settlementIdHash.slice(0, 14)}`;
+      const refHash = await sha256Hex(`pasillo:ref:${record.intentId}:${submitted.txHash}`);
+      const referenceCode = `PAS-${refHash.slice(0, 8).toUpperCase()}`;
+      const beneficiaryId =
+        readNonEmptyString(actionMetadata?.['beneficiaryId']) ??
+        (readNonEmptyString(prepared.intent.beneficiaryId) || null);
+      const sendCurrency = prepared.intent.displayCurrency.trim().toUpperCase();
+      const receiveCurrency =
+        readNonEmptyString(actionMetadata?.['receiveCurrency'])?.toUpperCase() ?? sendCurrency;
+      const sendAmountCents = prepared.intent.displayAmountCents;
+      const feeCents = prepared.intent.displayFeeCents;
+      const receiveAmountCents =
+        readNonNegativeInt(actionMetadata?.['receiveAmountCents']) ??
+        Math.max(0, sendAmountCents - feeCents);
+      const corridor =
+        readNonEmptyString(actionMetadata?.['corridor']) ??
+        inferCorridorFromDestination(record.destinationCity, sendCurrency);
+      const deliveryRail = parseDeliveryRail(actionMetadata?.['deliveryRail']);
+      const fxRate = readNonEmptyString(actionMetadata?.['fxRate']) ?? '1.000000';
+      const maskedAccount =
+        readNonEmptyString(actionMetadata?.['maskedAccount']) ??
+        maskAccountForReceipt(readNonEmptyString(actionMetadata?.['accountNumber']));
+      const receiptPngPath = `/v1/receipts/${referenceCode}.png`;
+
+      persistedSettlement = await store.saveRemittanceSettlement({
+        settlementId,
+        workspaceId: record.workspaceId,
+        customerId: record.customerId,
+        quoteId,
+        beneficiaryId,
+        corridor,
+        deliveryRail,
+        sendCurrency,
+        receiveCurrency,
+        sendAmountCents,
+        feeCents,
+        receiveAmountCents,
+        fxRate,
+        sourceChain,
+        walletTxHash: submitted.txHash,
+        idempotencyKey: `approval:${record.intentId}`,
+        status: 'paid',
+        referenceCode,
+        providerName: record.bankDisplayName,
+        providerReference: submitted.txHash,
+        receiptUrl: receiptPngPath,
+        metadata: {
+          intentId: record.intentId,
+          intentHash: prepared.intentHash,
+          recipientDisplayName: record.recipientDisplayName,
+          bankDisplayName: record.bankDisplayName,
+          destinationCity: record.destinationCity,
+          ...(maskedAccount ? { maskedAccount } : {}),
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      if (beneficiaryId) {
+        const existingBeneficiary = await store.getBeneficiary(beneficiaryId);
+        if (existingBeneficiary) {
+          await store.touchBeneficiaryUsed(beneficiaryId, nowIso);
+        }
+      }
+
+      qualifiedReferral = await store.qualifyReferral(
+        record.customerId,
+        persistedSettlement.settlementId,
+        1000
+      );
+    } else if (sessionKind === 'session_delegation') {
+      const delegationId =
+        readNonEmptyString(actionMetadata?.['delegationId']) ??
+        readNonEmptyString(actionMetadata?.['id']);
+      const contextRuleId =
+        readNonNegativeInt(actionMetadata?.['contextRuleId']) ??
+        readNonNegativeInt(steps[0]?.args['contextRuleId']) ??
+        (steps[0] && steps[0].contextRuleIds.length > 0 ? steps[0].contextRuleIds[0] : undefined);
+
+      let targetDelegation = delegationId ? await store.getSessionDelegation(delegationId) : null;
+      if (targetDelegation && targetDelegation.customerId !== record.customerId) {
+        return c.json(
+          { ok: false, error: 'Session delegation belongs to a different customer' },
+          403
+        );
+      }
+      if (!targetDelegation && !delegationId) {
+        const delegateLabel =
+          readNonEmptyString(actionMetadata?.['delegateLabel']) ?? record.recipientDisplayName;
+        const customerDelegations = await store.listSessionDelegations(record.customerId);
+        targetDelegation =
+          customerDelegations.find(
+            (item) => item.status === 'staged' && item.delegateLabel === delegateLabel
+          ) ??
+          customerDelegations.find((item) => item.status === 'staged') ??
+          null;
+      }
+
+      if (targetDelegation) {
+        persistedSessionDelegation =
+          (await store.updateSessionDelegation(targetDelegation.id, {
+            status: 'active',
+            ...(contextRuleId !== undefined ? { contextRuleId } : {}),
+            updatedAt: nowIso,
+          })) ?? targetDelegation;
+      } else {
+        const delegateLabel =
+          readNonEmptyString(actionMetadata?.['delegateLabel']) ?? record.recipientDisplayName;
+        const delegatePublicKey =
+          readNonEmptyString(actionMetadata?.['delegatePublicKey']) ??
+          `ed25519:active_${record.intentId}`;
+        const maxPerTxCents =
+          readPositiveInt(actionMetadata?.['maxPerTxCents']) ??
+          Math.max(100, prepared.intent.displayAmountCents);
+        const maxDailyCents =
+          readPositiveInt(actionMetadata?.['maxDailyCents']) ?? Math.max(maxPerTxCents, 10_000);
+        const expiresAt =
+          readNonEmptyString(actionMetadata?.['expiresAt']) ??
+          new Date(nowFn().getTime() + 7 * 86_400_000).toISOString();
+        persistedSessionDelegation = await store.saveSessionDelegation({
+          ...(delegationId ? { id: delegationId } : {}),
+          workspaceId: record.workspaceId,
+          customerId: record.customerId,
+          delegateLabel,
+          delegatePublicKey,
+          scopeKind: parseDelegationScopeKind(actionMetadata?.['scopeKind']),
+          maxPerTxCents,
+          maxDailyCents,
+          allowedCorridors: readStringArray(
+            actionMetadata?.['allowedCorridors'] ?? actionMetadata?.['allowedRecipients']
+          ),
+          contextRuleId: contextRuleId ?? null,
+          status: 'active',
+          expiresAt,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+    } else if (sessionKind === 'payment_request') {
+      const requestId =
+        readNonEmptyString(actionMetadata?.['requestId']) ??
+        readNonEmptyString(actionMetadata?.['linkId']) ??
+        readNonEmptyString(actionMetadata?.['claimId']);
+      const existingRequest = requestId ? await store.getClaimablePaymentLink(requestId) : null;
+      if (actionMetadata?.['mode'] === 'pay' && existingRequest) {
+        persistedClaimableLink =
+          (await store.updateClaimablePaymentLinkStatus(existingRequest.id, {
+            status: 'claimed',
+            claimedByCustomerId: record.customerId,
+            claimTxHash: submitted.txHash,
+            updatedAt: nowIso,
+          })) ?? existingRequest;
+        const settlementIdHash = await sha256Hex(`pasillo:stl:${record.intentId}`);
+        const settlementId = `stl_${settlementIdHash.slice(0, 14)}`;
+        const refHash = await sha256Hex(`pasillo:ref:${record.intentId}:${submitted.txHash}`);
+        const referenceCode = `PAS-${refHash.slice(0, 8).toUpperCase()}`;
+        const sendCurrency = prepared.intent.displayCurrency.trim().toUpperCase();
+        persistedSettlement = await store.saveRemittanceSettlement({
+          settlementId,
+          workspaceId: record.workspaceId,
+          customerId: record.customerId,
+          quoteId: `payreq_${existingRequest.id}`,
+          corridor: inferCorridorFromDestination(record.destinationCity, sendCurrency),
+          deliveryRail: 'mobile_wallet',
+          sendCurrency,
+          receiveCurrency: sendCurrency,
+          sendAmountCents: prepared.intent.displayAmountCents,
+          feeCents: prepared.intent.displayFeeCents,
+          receiveAmountCents: Math.max(
+            0,
+            prepared.intent.displayAmountCents - prepared.intent.displayFeeCents
+          ),
+          fxRate: '1.000000',
+          sourceChain: mapNetworkToSourceChain(prepared.intent.network),
+          walletTxHash: submitted.txHash,
+          idempotencyKey: `approval:${record.intentId}`,
+          status: 'paid',
+          referenceCode,
+          providerName: record.bankDisplayName,
+          providerReference: submitted.txHash,
+          receiptUrl: `/v1/receipts/${referenceCode}.png`,
+          metadata: {
+            intentId: record.intentId,
+            paymentRequestId: existingRequest.id,
+            recipientDisplayName: record.recipientDisplayName,
+            bankDisplayName: record.bankDisplayName,
+            destinationCity: record.destinationCity,
+          },
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        qualifiedReferral = await store.qualifyReferral(
+          record.customerId,
+          persistedSettlement.settlementId,
+          1000
+        );
+      } else if (existingRequest) {
+        persistedClaimableLink =
+          (await store.updateClaimablePaymentLinkStatus(existingRequest.id, {
+            status: 'open',
+            txHash: submitted.txHash,
+            updatedAt: nowIso,
+          })) ?? existingRequest;
+        generatedClaimUrl = `${expectedOrigin}/pay/${persistedClaimableLink.id}`;
+      } else {
+        const rawCode = randomTokenHex(16);
+        const claimCodeHash = await hashSecretToken(rawCode, 'pasillo:payment-request:v1');
+        const ttlSeconds = readPositiveInt(actionMetadata?.['ttlSeconds']) ?? 72 * 3_600;
+        const linkExpiresAt =
+          readNonEmptyString(actionMetadata?.['expiresAt']) ??
+          new Date(nowFn().getTime() + ttlSeconds * 1000).toISOString();
+        persistedClaimableLink = await store.saveClaimablePaymentLink({
+          ...(requestId ? { id: requestId } : {}),
+          workspaceId: record.workspaceId,
+          senderCustomerId: record.customerId,
+          kind: 'payment_request',
+          claimCodeHash,
+          recipientHint:
+            readNonEmptyString(actionMetadata?.['payerName']) ?? record.recipientDisplayName,
+          assetCode: prepared.intent.asset,
+          amountCents:
+            readPositiveInt(actionMetadata?.['amountCents']) ?? prepared.intent.displayAmountCents,
+          currency:
+            readNonEmptyString(actionMetadata?.['currency']) ?? prepared.intent.displayCurrency,
+          status: 'open',
+          txHash: submitted.txHash,
+          expiresAt: linkExpiresAt,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+        generatedClaimUrl = `${expectedOrigin}/pay/${persistedClaimableLink.id}`;
+      }
     }
+
+    const senderReferral = await store.getOrCreateReferralCode(
+      record.workspaceId,
+      record.customerId
+    );
+    const referralCode = senderReferral.referralCode;
+    const referenceCode = persistedSettlement?.referenceCode;
+    const receiptPngUrl = referenceCode ? `/v1/receipts/${referenceCode}.png` : undefined;
+    const receiptSvgUrl = referenceCode ? `/v1/receipts/${referenceCode}.svg` : undefined;
 
     const baseExecutionResult: Record<string, unknown> = {
       status: 'approved',
@@ -2421,6 +2751,13 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       ...(persistedClaimableLink ? { claimableLink: persistedClaimableLink } : {}),
       ...(generatedClaimUrl ? { claimUrl: generatedClaimUrl } : {}),
       ...(persistedAnchorSession ? { anchorSession: persistedAnchorSession } : {}),
+      ...(persistedSettlement ? { settlement: persistedSettlement } : {}),
+      ...(referenceCode ? { referenceCode } : {}),
+      ...(receiptPngUrl ? { receiptPngUrl } : {}),
+      ...(receiptSvgUrl ? { receiptSvgUrl } : {}),
+      ...(referralCode ? { referralCode } : {}),
+      ...(qualifiedReferral ? { qualifiedReferral } : {}),
+      ...(persistedSessionDelegation ? { sessionDelegation: persistedSessionDelegation } : {}),
       decidedAt: nowIso,
     };
 
@@ -2463,6 +2800,16 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         ...(persistedYieldPosition ? { yieldPositionId: persistedYieldPosition.id } : {}),
         ...(persistedClaimableLink ? { claimableLinkId: persistedClaimableLink.id } : {}),
         ...(persistedAnchorSession ? { anchorSessionId: persistedAnchorSession.id } : {}),
+        ...(persistedSettlement
+          ? {
+              settlementId: persistedSettlement.settlementId,
+              referenceCode: persistedSettlement.referenceCode,
+            }
+          : {}),
+        ...(qualifiedReferral ? { qualifiedReferralId: qualifiedReferral.id } : {}),
+        ...(persistedSessionDelegation
+          ? { sessionDelegationId: persistedSessionDelegation.id }
+          : {}),
       },
     });
 
@@ -2533,11 +2880,15 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
             apy: isolateLtr(apyPct, receiptBundle.language),
           }),
         });
-      } else if (sessionKind === 'claimable_link') {
+      } else if (sessionKind === 'claimable_link' || sessionKind === 'payment_request') {
         const linkSummary = generatedClaimUrl
           ? t(sMsgs.paymentLinkCreated, { amount: sendLabel, url: generatedClaimUrl })
           : `${sendLabel} · ${record.recipientDisplayName}`;
         receiptBody = t(rMsgs.receiptConfirmedAction, { summary: linkSummary });
+      } else if (sessionKind === 'session_delegation') {
+        receiptBody = t(rMsgs.receiptConfirmedAction, {
+          summary: persistedSessionDelegation?.delegateLabel ?? record.recipientDisplayName,
+        });
       } else {
         receiptBody = t(rMsgs.receiptConfirmedAction, {
           summary: t(sMsgs.anchorReadySummary, { anchor: record.bankDisplayName }),
@@ -2574,11 +2925,123 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
         ...(persistedClaimableLink ? { claimableLink: persistedClaimableLink } : {}),
         ...(generatedClaimUrl ? { claimUrl: generatedClaimUrl } : {}),
         ...(persistedAnchorSession ? { anchorSession: persistedAnchorSession } : {}),
+        ...(persistedSettlement ? { settlement: persistedSettlement } : {}),
+        ...(referenceCode ? { referenceCode } : {}),
+        ...(receiptPngUrl ? { receiptPngUrl } : {}),
+        ...(receiptSvgUrl ? { receiptSvgUrl } : {}),
+        ...(referralCode ? { referralCode } : {}),
+        ...(qualifiedReferral ? { qualifiedReferral } : {}),
+        ...(persistedSessionDelegation ? { sessionDelegation: persistedSessionDelegation } : {}),
         ...(stepSubmissions ? { stepSubmissions } : {}),
         ...(whatsappReceipt ? { whatsappReceipt } : {}),
       },
       200
     );
+  });
+
+  app.get('/v1/receipts/:receiptFile', async (c) => {
+    const receiptFile = c.req.param('receiptFile').trim();
+    const isPng = receiptFile.endsWith('.png');
+    const isSvg = receiptFile.endsWith('.svg');
+    if (!isPng && !isSvg) {
+      return c.json(
+        { ok: false, error: 'Unsupported receipt format. Expected .png or .svg.' },
+        404
+      );
+    }
+
+    const referenceCode = receiptFile.slice(0, -4).trim();
+    if (!referenceCode) {
+      return c.json({ ok: false, error: 'Receipt reference code is required.' }, 404);
+    }
+
+    const store = await resolveStore(c.env);
+    const settlement = await store.getRemittanceSettlementByReference(referenceCode);
+    if (!settlement || settlement.status === 'quoted') {
+      return c.json({ ok: false, error: 'Receipt not found.' }, 404);
+    }
+
+    const [beneficiary, referral] = await Promise.all([
+      settlement.beneficiaryId
+        ? store.getBeneficiary(settlement.beneficiaryId)
+        : Promise.resolve(null),
+      store.getOrCreateReferralCode(settlement.workspaceId, settlement.customerId),
+    ]);
+
+    const receiptInput = buildApprovalReceiptImageInput({
+      settlement,
+      beneficiary,
+      referralCode: referral.referralCode,
+    });
+
+    if (isPng) {
+      const pngBytes = renderRemittanceReceiptPng(receiptInput);
+      return new Response(new Uint8Array(pngBytes), {
+        status: 200,
+        headers: {
+          'content-type': 'image/png',
+          'cache-control': 'private, max-age=300',
+        },
+      });
+    }
+
+    const svg = renderRemittanceReceiptSvg(receiptInput);
+    return new Response(svg, {
+      status: 200,
+      headers: {
+        'content-type': 'image/svg+xml; charset=utf-8',
+        'cache-control': 'private, max-age=300',
+      },
+    });
+  });
+
+  app.post('/v1/kyc/start', async (c) => {
+    const raw = await c.req.json().catch(() => null);
+    const parsed = StartKycProxySchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json({ ok: false, error: parsed.error.message }, 400);
+    }
+    if (!hasRampBinding(c.env)) {
+      return c.json(
+        {
+          ok: false,
+          code: 'PROVIDER_NOT_CONFIGURED',
+          provider: 'DIDIT_KYC',
+          missingEnvVars: ['RAMP'],
+          error: 'KYC service binding (RAMP) is not configured.',
+        },
+        503
+      );
+    }
+    try {
+      const rampRes = await callRampServiceJson({
+        env: c.env,
+        path: '/v1/kyc/didit/session',
+        body: parsed.data,
+      });
+      return new Response(
+        JSON.stringify(
+          rampRes.data ?? {
+            ok: rampRes.ok,
+            ...(rampRes.ok ? {} : { error: 'KYC upstream error.' }),
+          }
+        ),
+        {
+          status: rampRes.status,
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        }
+      );
+    } catch (err) {
+      return c.json(
+        {
+          ok: false,
+          code: 'PROVIDER_NOT_CONFIGURED',
+          provider: 'DIDIT_KYC',
+          error: err instanceof Error ? err.message : 'KYC service unavailable.',
+        },
+        503
+      );
+    }
   });
 
   app.get('/claim/:claimId', async (c) => {
@@ -2772,11 +3235,14 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       );
     }
 
+    const challengeBase64Url = bytesToBase64Url(new TextEncoder().encode(requestLink.id));
     return c.html(
       renderPayPageHtml({
         requestLink,
         requesterName: requesterWallet?.displayName ?? bundle.messages.whatsapp.defaultCustomerName,
         bundle,
+        rpId: resolveRpId(c.env),
+        challengeBase64Url,
       }),
       200
     );
@@ -2789,6 +3255,7 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return c.json({ ok: false, error: parsed.error.message }, 400);
     }
     const stellarAdapter = resolveStellarAdapter(c.env);
+    const evmAdapter = resolveEvmAdapter(c.env);
     const adapter = parsed.data.family === 'evm' ? evmAdapter : stellarAdapter;
     const plan = await adapter.initiateRecovery({
       customerId: parsed.data.customerId,

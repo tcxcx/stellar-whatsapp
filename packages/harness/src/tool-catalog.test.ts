@@ -44,11 +44,6 @@ const EXPECTED_CATALOG_TOOL_NAMES = [
   'wallet.get_kyc_status',
   'wallet.start_kyc',
   'wallet.stage_payment_request',
-  'wallet.detect_topup_operator',
-  'wallet.stage_topup',
-  'wallet.list_billers',
-  'wallet.stage_bill_payment',
-  'wallet.stage_card_onramp',
   'wallet.get_receipt',
   'wallet.get_referral_summary',
   'wallet.stage_session_delegation',
@@ -75,10 +70,11 @@ const EXPECTED_CATALOG_TOOL_NAMES = [
 ] as const;
 
 describe('canonical tool catalog invariants', () => {
-  test('contains all 62 lossless superset tools with zero duplicates, strict flat schemas, and zero forbidden arbitrary calls', () => {
+  test('contains all 57 live tools with zero duplicates, strict flat schemas, and zero forbidden arbitrary calls', () => {
     const seen = new Set<string>();
     const knownSet = new Set<string>(KNOWN_TOOLSETS);
 
+    expect(EXPECTED_CATALOG_TOOL_NAMES).toHaveLength(57);
     expect(CANONICAL_TOOL_CATALOG).toHaveLength(EXPECTED_CATALOG_TOOL_NAMES.length);
 
     for (const expectedName of EXPECTED_CATALOG_TOOL_NAMES) {
@@ -136,8 +132,6 @@ describe('canonical tool catalog invariants', () => {
       'wallet.prepare_remittance',
       'whatsapp.stage_transfer',
       'wallet.stage_payment_request',
-      'wallet.stage_topup',
-      'wallet.stage_bill_payment',
       'wallet.stage_session_delegation',
     ]) {
       expect(getCanonicalTool(approvalTool)?.uiResourceUri).toBe('ui://pasillo/approval-preview');
@@ -170,21 +164,26 @@ describe('multilingual BM25 canonical catalog search', () => {
     expect(quitoRes.slice(0, 4).map((t) => t.name)).toContain('wallet.prepare_remittance');
     expect(quitoRes.slice(0, 4).map((t) => t.name)).toContain('wallet.quote_remittance');
 
-    const topupRes = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
-      query: 'recarga claro',
+    const anchorRes = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
+      query: 'retiro de efectivo anchor sep24',
       limit: 5,
     });
-    expect(new Set(topupRes.slice(0, 2).map((t) => t.name))).toEqual(
-      new Set(['wallet.stage_topup', 'wallet.detect_topup_operator'])
+    expect(new Set(anchorRes.slice(0, 2).map((t) => t.name))).toEqual(
+      new Set(['wallet.discover_anchors', 'wallet.stage_anchor_cashout'])
     );
 
-    const billRes = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
-      query: 'pagar recibo de luz',
+    const stellarFxRes = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
+      query: 'tipo de cambio usdc eurc dex',
       limit: 5,
     });
-    expect(new Set(billRes.slice(0, 2).map((t) => t.name))).toEqual(
-      new Set(['wallet.stage_bill_payment', 'wallet.list_billers'])
-    );
+    expect(stellarFxRes[0]?.name).toBe('wallet.quote_stellar_fx');
+
+    const savingsRes = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
+      query: 'ahorro yield vault defindex',
+      limit: 5,
+    });
+    expect(savingsRes.slice(0, 3).map((t) => t.name)).toContain('wallet.list_savings_vaults');
+    expect(savingsRes.slice(0, 3).map((t) => t.name)).toContain('wallet.stage_savings_deposit');
 
     const kycRes = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
       query: 'kyc verify identity',
@@ -221,13 +220,13 @@ describe('multilingual BM25 canonical catalog search', () => {
     expect(accented.slice(0, 2).map((t) => t.name)).toContain('wallet.get_kyc_status');
     expect(accented.slice(0, 2).map((t) => t.name)).toContain('wallet.start_kyc');
 
-    const readOnlyTopup = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
-      query: 'recarga claro',
+    const readOnlyAnchor = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
+      query: 'retiro de efectivo anchor sep24',
       readOnly: true,
       limit: 5,
     });
-    expect(readOnlyTopup.every((t) => t.readOnly)).toBe(true);
-    expect(readOnlyTopup[0]?.name).toBe('wallet.detect_topup_operator');
+    expect(readOnlyAnchor.every((t) => t.readOnly)).toBe(true);
+    expect(readOnlyAnchor[0]?.name).toBe('wallet.discover_anchors');
 
     const wildcardApprovals = searchCanonicalCatalog(CANONICAL_TOOL_CATALOG, {
       query: '*',

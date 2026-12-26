@@ -8,7 +8,6 @@ import type {
   InboundDepositSource,
   OpsItemStatus,
   ReferralStatus,
-  ServiceOrderKind,
   SessionDelegationScopeKind,
   SessionDelegationStatus,
   WalletApprovalSessionKind,
@@ -627,63 +626,6 @@ export interface UpdateRemittanceSettlementPatch {
   readonly updatedAt?: string;
 }
 
-export interface ServiceOrderRecord {
-  readonly id: string;
-  readonly workspaceId: string;
-  readonly customerId: string;
-  readonly kind: ServiceOrderKind;
-  readonly countryCode: string;
-  readonly providerName: string;
-  readonly operatorOrBillerId: string;
-  readonly operatorOrBillerName: string;
-  readonly targetReference: string;
-  readonly amountCents: number;
-  readonly currency: string;
-  readonly feeCents: number;
-  readonly idempotencyKey: string;
-  readonly approvalId: string | null;
-  readonly walletTxHash: string | null;
-  readonly externalOrderId: string | null;
-  readonly status: string;
-  readonly receiptCode: string;
-  readonly metadata: Record<string, unknown>;
-  readonly createdAt: string;
-  readonly updatedAt: string;
-}
-
-export interface SaveServiceOrderInput {
-  readonly id?: string;
-  readonly workspaceId: string;
-  readonly customerId: string;
-  readonly kind: ServiceOrderKind;
-  readonly countryCode: string;
-  readonly providerName: string;
-  readonly operatorOrBillerId: string;
-  readonly operatorOrBillerName: string;
-  readonly targetReference: string;
-  readonly amountCents: number;
-  readonly currency?: string;
-  readonly feeCents?: number;
-  readonly idempotencyKey: string;
-  readonly approvalId?: string | null;
-  readonly walletTxHash?: string | null;
-  readonly externalOrderId?: string | null;
-  readonly status?: string;
-  readonly receiptCode?: string;
-  readonly metadata?: Record<string, unknown>;
-  readonly createdAt?: string;
-  readonly updatedAt?: string;
-}
-
-export interface UpdateServiceOrderPatch {
-  readonly approvalId?: string | null;
-  readonly walletTxHash?: string | null;
-  readonly externalOrderId?: string | null;
-  readonly status?: string;
-  readonly metadata?: Record<string, unknown>;
-  readonly updatedAt?: string;
-}
-
 export interface ReferralRecord {
   readonly id: string;
   readonly workspaceId: string;
@@ -1011,18 +953,6 @@ export interface HarnessStore {
     settlementId: string,
     patch: UpdateRemittanceSettlementPatch
   ): Promise<RemittanceSettlementRecord | null>;
-  saveServiceOrder(input: SaveServiceOrderInput): Promise<ServiceOrderRecord>;
-  getServiceOrder(id: string): Promise<ServiceOrderRecord | null>;
-  getServiceOrderByIdempotencyKey(idempotencyKey: string): Promise<ServiceOrderRecord | null>;
-  listServiceOrders(
-    customerId: string,
-    kind?: ServiceOrderKind,
-    limit?: number
-  ): Promise<ServiceOrderRecord[]>;
-  updateServiceOrder(
-    id: string,
-    patch: UpdateServiceOrderPatch
-  ): Promise<ServiceOrderRecord | null>;
   getOrCreateReferralCode(workspaceId: string, referrerCustomerId: string): Promise<ReferralRecord>;
   getReferralByCode(code: string): Promise<ReferralRecord | null>;
   claimReferral(code: string, referredCustomerId: string): Promise<ReferralRecord | null>;

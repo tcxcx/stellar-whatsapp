@@ -51,6 +51,24 @@ export type {
   EvaluateFxRateAlertsResult,
   ServiceBindingFetcher,
 } from './app';
+export {
+  API_CODEMODE_CATALOG,
+  type CodeModeCatalogDescriptor,
+  type CodeModeDispatchContext,
+  CodeModeDispatchError,
+  type CodeModeProviderConfig,
+  type CodeModeServiceFetcher,
+  dispatchCodeModeTool,
+  searchCodeModeCatalog,
+} from './codemode-dispatch';
+export {
+  buildSettlementReceiptImageInput,
+  type BuildSettlementReceiptImageInputParams,
+  deliverSettlementReceiptNotification,
+  type DeliverSettlementReceiptNotificationInput,
+  type DeliverSettlementReceiptNotificationResult,
+  renderReceiptImageArtifact,
+} from './receipts';
 
 export default {
   fetch: app.fetch.bind(app),

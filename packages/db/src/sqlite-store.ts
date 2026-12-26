@@ -18,7 +18,6 @@ import {
   toMcpStashRecord,
   toReferralRecord,
   toRemittanceSettlementRecord,
-  toServiceOrderRecord,
   toSessionDelegationRecord,
   toWalletApprovalSessionRecord,
   toWalletGuardianRecord,
@@ -47,7 +46,6 @@ import {
   remittanceSettlements,
   SCHEMA_DDL_STATEMENTS,
   SCHEMA_MIGRATION_ALTER_STATEMENTS,
-  serviceOrders,
   sessionDelegations,
   users,
   walletApprovalSessions,
@@ -1725,103 +1723,6 @@ export function createSqliteHarnessStore(dbPath = ':memory:'): HarnessStore & { 
         .returning()
         .get();
       return row ? toRemittanceSettlementRecord(row) : null;
-    },
-
-    async saveServiceOrder(input) {
-      const now = new Date().toISOString();
-      const id = input.id ?? `ord_${crypto.randomUUID().slice(0, 12)}`;
-      const receiptCode =
-        input.receiptCode?.trim() ||
-        `RCP-${crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()}`;
-      const inserted = db
-        .insert(serviceOrders)
-        .values({
-          id,
-          workspaceId: input.workspaceId,
-          customerId: input.customerId,
-          kind: input.kind,
-          countryCode: input.countryCode.trim().toUpperCase(),
-          providerName: input.providerName,
-          operatorOrBillerId: input.operatorOrBillerId,
-          operatorOrBillerName: input.operatorOrBillerName,
-          targetReference: input.targetReference,
-          amountCents: input.amountCents,
-          currency: (input.currency ?? 'USD').trim().toUpperCase(),
-          feeCents: input.feeCents ?? 0,
-          idempotencyKey: input.idempotencyKey,
-          approvalId: input.approvalId ?? null,
-          walletTxHash: input.walletTxHash ?? null,
-          externalOrderId: input.externalOrderId ?? null,
-          status: input.status ?? 'staged',
-          receiptCode,
-          metadataJson: JSON.stringify(input.metadata ?? {}),
-          createdAt: input.createdAt ?? now,
-          updatedAt: input.updatedAt ?? now,
-        })
-        .onConflictDoNothing()
-        .returning()
-        .get();
-      if (inserted) {
-        return toServiceOrderRecord(inserted);
-      }
-      const existing = db
-        .select()
-        .from(serviceOrders)
-        .where(eq(serviceOrders.idempotencyKey, input.idempotencyKey))
-        .get();
-      if (!existing) {
-        throw new Error(`UNIQUE constraint failed: service_orders (${id} / ${receiptCode})`);
-      }
-      return toServiceOrderRecord(existing);
-    },
-
-    async getServiceOrder(id) {
-      const row = db.select().from(serviceOrders).where(eq(serviceOrders.id, id)).get();
-      return row ? toServiceOrderRecord(row) : null;
-    },
-
-    async getServiceOrderByIdempotencyKey(idempotencyKey) {
-      const row = db
-        .select()
-        .from(serviceOrders)
-        .where(eq(serviceOrders.idempotencyKey, idempotencyKey))
-        .get();
-      return row ? toServiceOrderRecord(row) : null;
-    },
-
-    async listServiceOrders(customerId, kind, limit = 50) {
-      const safeLimit = Math.max(0, Math.trunc(limit));
-      if (safeLimit === 0) return [];
-      const cond =
-        kind !== undefined
-          ? and(eq(serviceOrders.customerId, customerId), eq(serviceOrders.kind, kind))
-          : eq(serviceOrders.customerId, customerId);
-      const rows = db
-        .select()
-        .from(serviceOrders)
-        .where(cond)
-        .orderBy(desc(serviceOrders.createdAt), desc(serviceOrders.id))
-        .limit(safeLimit)
-        .all();
-      return rows.map(toServiceOrderRecord);
-    },
-
-    async updateServiceOrder(id, patch) {
-      const updateSet: Partial<typeof serviceOrders.$inferInsert> = {
-        updatedAt: patch.updatedAt ?? new Date().toISOString(),
-      };
-      if (patch.approvalId !== undefined) updateSet.approvalId = patch.approvalId;
-      if (patch.walletTxHash !== undefined) updateSet.walletTxHash = patch.walletTxHash;
-      if (patch.externalOrderId !== undefined) updateSet.externalOrderId = patch.externalOrderId;
-      if (patch.status !== undefined) updateSet.status = patch.status;
-      if (patch.metadata !== undefined) updateSet.metadataJson = JSON.stringify(patch.metadata);
-      const row = db
-        .update(serviceOrders)
-        .set(updateSet)
-        .where(eq(serviceOrders.id, id))
-        .returning()
-        .get();
-      return row ? toServiceOrderRecord(row) : null;
     },
 
     async getOrCreateReferralCode(workspaceId, referrerCustomerId) {
