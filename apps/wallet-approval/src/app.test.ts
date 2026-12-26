@@ -1269,7 +1269,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     };
 
     const capturedInputs: ScreenTransactionInput[] = [];
-    const baseDidit = createDiditKycClient({ mock: true });
+    const baseDidit = createDiditKycClient({});
     const decliningDidit: DiditKycClient = {
       ...baseDidit,
       async screenTransaction(input) {
@@ -1289,7 +1289,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
               reason: 'Counterparty matched sanctions screening.',
             },
           ],
-          mock: false,
           screenedAt: '2026-12-24T23:45:00.000Z',
         };
       },
@@ -1454,7 +1453,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
   test('attaches complianceScreening and persists score when Didit transaction monitoring approves authorization', async () => {
     const store = createMemoryHarnessStore();
     const stellarAdapter = createStellarWalletAdapter({ mode: 'deterministic' });
-    const baseDidit = createDiditKycClient({ mock: true });
+    const baseDidit = createDiditKycClient({});
     const approvingDidit: DiditKycClient = {
       ...baseDidit,
       async screenTransaction(input) {
@@ -1472,7 +1471,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
               scoreDelta: 8,
             },
           ],
-          mock: false,
           screenedAt: '2026-12-24T23:46:00.000Z',
         };
       },
@@ -1885,7 +1883,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     const store = createMemoryHarnessStore();
     await store.seedDemoWorkspace();
     const capturedScreeningInputs: ScreenTransactionInput[] = [];
-    const baseDidit = createDiditKycClient({ mock: true });
+    const baseDidit = createDiditKycClient({});
     const spyDidit: DiditKycClient = {
       ...baseDidit,
       async screenTransaction(input) {
@@ -1895,7 +1893,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
           status: 'APPROVED',
           score: 3,
           ruleRuns: [],
-          mock: false,
           screenedAt: '2026-12-25T20:00:00.000Z',
         };
       },

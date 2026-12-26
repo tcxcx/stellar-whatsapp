@@ -35,7 +35,6 @@ export interface DiditSessionResult {
   readonly verificationUrl: string;
   readonly status: DiditKycStatus;
   readonly vendorData: string;
-  readonly mock: boolean;
 }
 
 export interface DiditDecisionSummary {
@@ -68,7 +67,6 @@ export interface DiditTransactionScreeningResult {
   readonly status: DiditTransactionStatus;
   readonly score: number;
   readonly ruleRuns: readonly DiditTransactionRuleRun[];
-  readonly mock: boolean;
   readonly screenedAt: string;
 }
 
@@ -154,7 +152,6 @@ export interface DiditPhoneSendResult {
   readonly phoneNumber: string;
   readonly channel: DiditPhoneChannel;
   readonly status: string;
-  readonly mock: boolean;
 }
 
 export interface CheckPhoneVerificationInput {
@@ -170,7 +167,6 @@ export interface DiditPhoneCheckResult {
   readonly lineType?: string;
   readonly disposable?: boolean;
   readonly voip?: boolean;
-  readonly mock: boolean;
 }
 
 export type DiditFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -180,7 +176,6 @@ export interface DiditClientConfig {
   readonly workflowId?: string;
   readonly webhookSecret?: string;
   readonly callbackUrl?: string;
-  readonly mock?: boolean;
   readonly fetchImpl?: DiditFetch;
 }
 
@@ -698,85 +693,6 @@ function extractListItems(payload: unknown, ...keys: readonly string[]): unknown
   return [];
 }
 
-function evaluateMockTransaction(input: ScreenTransactionInput): DiditTransactionScreeningResult {
-  const counterpartyLower = input.counterpartyName.toLowerCase();
-  const sanctioned = counterpartyLower.includes('sanctioned') || counterpartyLower.includes('ofac');
-  const screenedAt = new Date().toISOString();
-
-  if (sanctioned || input.amount >= 50_000) {
-    const ruleRuns: DiditTransactionRuleRun[] = [];
-    if (sanctioned) {
-      ruleRuns.push({
-        ruleId: 'mock_sanctions_watchlist',
-        ruleName: 'Sanctions & OFAC Watchlist',
-        matched: true,
-        action: 'DECLINE',
-        severity: 'CRITICAL',
-        scoreDelta: 95,
-        reason: 'Counterparty matched sanctions or OFAC screening list.',
-      });
-    }
-    if (input.amount >= 50_000) {
-      ruleRuns.push({
-        ruleId: 'mock_high_value_decline',
-        ruleName: 'High-Value Limit',
-        matched: true,
-        action: 'DECLINE',
-        severity: 'HIGH',
-        scoreDelta: 90,
-        reason: 'Transaction amount meets or exceeds decline threshold (50000).',
-      });
-    }
-    return {
-      transactionId: input.transactionId,
-      status: 'DECLINED',
-      score: sanctioned ? 95 : 90,
-      ruleRuns,
-      mock: true,
-      screenedAt,
-    };
-  }
-
-  if (input.amount >= 10_000) {
-    return {
-      transactionId: input.transactionId,
-      status: 'IN_REVIEW',
-      score: 55,
-      ruleRuns: [
-        {
-          ruleId: 'mock_edd_review_threshold',
-          ruleName: 'Enhanced Due Diligence Threshold',
-          matched: true,
-          action: 'IN_REVIEW',
-          severity: 'MEDIUM',
-          scoreDelta: 55,
-          reason: 'Transaction amount meets or exceeds manual review threshold (10000).',
-        },
-      ],
-      mock: true,
-      screenedAt,
-    };
-  }
-
-  return {
-    transactionId: input.transactionId,
-    status: 'APPROVED',
-    score: 5,
-    ruleRuns: [
-      {
-        ruleId: 'mock_baseline_aml',
-        ruleName: 'Baseline AML Screening',
-        matched: false,
-        action: 'APPROVE',
-        severity: 'LOW',
-        scoreDelta: 5,
-      },
-    ],
-    mock: true,
-    screenedAt,
-  };
-}
-
 export interface DiditKycClient {
   createSession(input: {
     readonly customerId: string;
@@ -816,11 +732,10 @@ export interface DiditKycClient {
 export function createDiditKycClient(config: DiditClientConfig): DiditKycClient {
   const fetchImpl =
     config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
-  const mockDestinations: DiditWebhookDestination[] = [];
 
   function requireApiKey(operation: string): string {
     if (!config.apiKey) {
-      throw new Error(`DIDIT_API_KEY is required for ${operation} when DIDIT_MOCK is not enabled.`);
+      throw new Error(`DIDIT_API_KEY is required for ${operation}.`);
     }
     return config.apiKey;
   }
@@ -828,25 +743,8 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
   const client: DiditKycClient = {
     async createSession(input) {
       const vendorData = diditVendorDataForCustomer(input.customerId);
-      if (config.mock === true) {
-        const sessionId = `didit_mock_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-        const base = (input.callbackUrl ?? config.callbackUrl ?? 'https://verify.didit.me').replace(
-          /\/+$/,
-          ''
-        );
-        return {
-          sessionId,
-          verificationUrl: `${base}/kyc/session/${sessionId}`,
-          status: 'not_started',
-          vendorData,
-          mock: true,
-        };
-      }
-
       if (!config.apiKey || !config.workflowId) {
-        throw new Error(
-          'DIDIT_API_KEY and DIDIT_WORKFLOW_ID are required when DIDIT_MOCK is not enabled.'
-        );
+        throw new Error('DIDIT_API_KEY and DIDIT_WORKFLOW_ID are required.');
       }
 
       const response = await fetchImpl(DIDIT_SESSIONS_URL, {
@@ -884,20 +782,10 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
         verificationUrl: payload.url,
         status: normalizeDiditStatus(payload.status),
         vendorData,
-        mock: false,
       };
     },
 
     async getSessionDecision(sessionId) {
-      if (config.mock === true) {
-        return {
-          sessionId,
-          status: 'approved',
-          vendorData: '',
-          updatedAt: new Date().toISOString(),
-        };
-      }
-
       const apiKey = requireApiKey('getSessionDecision');
       const url = `${DIDIT_SESSIONS_URL}${encodeURIComponent(sessionId)}/decision/`;
       const response = await fetchImpl(url, {
@@ -924,16 +812,6 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
     },
 
     async listWorkflows() {
-      if (config.mock === true) {
-        return [
-          {
-            id: config.workflowId ?? 'wf_mock_kyc_default',
-            name: 'Mock KYC Workflow',
-            status: 'active',
-          },
-        ];
-      }
-
       const apiKey = requireApiKey('listWorkflows');
       const response = await fetchImpl(DIDIT_WORKFLOWS_URL, {
         method: 'GET',
@@ -970,10 +848,6 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
     },
 
     async screenTransaction(input) {
-      if (config.mock === true) {
-        return evaluateMockTransaction(input);
-      }
-
       const apiKey = requireApiKey('screenTransaction');
       const category: 'finance' =
         input.category === 'crypto' || !input.category ? 'finance' : input.category;
@@ -1031,16 +905,11 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
         status: normalizeDiditTransactionStatus(data.status),
         score: toFiniteNumber(data.score, 0),
         ruleRuns: normalizeRuleRuns(data.rule_runs),
-        mock: false,
         screenedAt: toIsoTimestamp(data.screened_at ?? data.updated_at ?? data.created_at),
       };
     },
 
     async listWebhookDestinations() {
-      if (config.mock === true) {
-        return [...mockDestinations];
-      }
-
       const apiKey = requireApiKey('listWebhookDestinations');
       const response = await fetchImpl(DIDIT_WEBHOOK_DESTINATIONS_URL, {
         method: 'GET',
@@ -1080,25 +949,6 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
       }
 
       const webhookVersion = input.webhookVersion ?? 'v3';
-      if (config.mock === true) {
-        const secretSharedKey = `didit_mock_whsec_${crypto.randomUUID().replace(/-/g, '')}`;
-        const destination: DiditWebhookDestination = {
-          id: `whd_mock_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
-          label: input.label,
-          url: normalizedTargetUrl,
-          subscribedEvents: [...input.subscribedEvents],
-          webhookVersion,
-          enabled: true,
-          secretSharedKey,
-        };
-        mockDestinations.push(destination);
-        return {
-          created: true,
-          destination,
-          secretSharedKey,
-        };
-      }
-
       const apiKey = requireApiKey('ensureWebhookDestination');
       const response = await fetchImpl(DIDIT_WEBHOOK_DESTINATIONS_URL, {
         method: 'POST',
@@ -1138,16 +988,6 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
 
     async sendPhoneVerification(input) {
       const channel: DiditPhoneChannel = input.channel ?? 'whatsapp';
-      if (config.mock === true) {
-        return {
-          requestId: `didit_phone_mock_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
-          phoneNumber: input.phoneNumber,
-          channel,
-          status: 'sent',
-          mock: true,
-        };
-      }
-
       const apiKey = requireApiKey('sendPhoneVerification');
       const response = await fetchImpl(DIDIT_PHONE_SEND_URL, {
         method: 'POST',
@@ -1182,23 +1022,10 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
         phoneNumber: readStringField(record, 'phone_number') ?? input.phoneNumber,
         channel: returnedChannel === 'sms' ? 'sms' : channel,
         status,
-        mock: false,
       };
     },
 
     async checkPhoneVerification(input) {
-      if (config.mock === true) {
-        const verified = input.code.trim() === '123456';
-        return {
-          verified,
-          phoneNumber: input.phoneNumber,
-          status: verified ? 'approved' : 'declined',
-          disposable: false,
-          voip: false,
-          mock: true,
-        };
-      }
-
       const apiKey = requireApiKey('checkPhoneVerification');
       const response = await fetchImpl(DIDIT_PHONE_CHECK_URL, {
         method: 'POST',
@@ -1237,7 +1064,6 @@ export function createDiditKycClient(config: DiditClientConfig): DiditKycClient 
         ...(lineType ? { lineType } : {}),
         ...(typeof phoneMeta.disposable === 'boolean' ? { disposable: phoneMeta.disposable } : {}),
         ...(typeof phoneMeta.voip === 'boolean' ? { voip: phoneMeta.voip } : {}),
-        mock: false,
       };
     },
 

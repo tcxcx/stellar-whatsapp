@@ -58,7 +58,6 @@ export interface RampWorkerEnv {
   readonly DIDIT_API_KEY?: string;
   readonly DIDIT_WORKFLOW_ID?: string;
   readonly DIDIT_WEBHOOK_SECRET?: string;
-  readonly DIDIT_MOCK?: string;
   readonly STABLEFX_MOCK?: string;
   readonly FX?: StableFxServiceBinding;
 }
@@ -128,7 +127,6 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
       apiKey: env?.DIDIT_API_KEY,
       workflowId: env?.DIDIT_WORKFLOW_ID,
       webhookSecret: options.diditWebhookSecret ?? env?.DIDIT_WEBHOOK_SECRET,
-      mock: false,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     });
   }

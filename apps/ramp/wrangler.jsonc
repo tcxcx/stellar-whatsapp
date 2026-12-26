@@ -9,7 +9,6 @@
   },
   "vars": {
     "ENVIRONMENT": "production",
-    "DIDIT_MOCK": "false",
     "STABLEFX_MOCK": "false",
   },
   "d1_databases": [

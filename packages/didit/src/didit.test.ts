@@ -60,19 +60,42 @@ describe('@stellar-whatsapp/didit', () => {
     ).toBe(false);
   });
 
-  test('creates deterministic mock KYC session and parses verified webhook decision', async () => {
+  test('creates KYC session via Didit v3 API, fails closed without credentials, and parses verified webhook decision', async () => {
     const secret = 'didit-webhook-secret-test';
+    const capturedBodies: Array<Record<string, unknown>> = [];
     const client = createDiditKycClient({
-      mock: true,
+      apiKey: 'didit_live_key',
+      workflowId: 'wf_kyc_v3',
       webhookSecret: secret,
       callbackUrl: 'https://approve.pasillo.app',
+      fetchImpl: async (_input, init) => {
+        capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            session_id: 'sess_ec_live_1',
+            url: 'https://verify.didit.me/session/sess_ec_live_1',
+            status: 'Not Started',
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } }
+        );
+      },
     });
 
     const session = await client.createSession({ customerId: 'cust_ec_1' });
-    expect(session.mock).toBe(true);
+    expect(session.sessionId).toBe('sess_ec_live_1');
     expect(session.vendorData).toBe('pasillo:cust_ec_1');
-    expect(session.verificationUrl).toStartWith('https://approve.pasillo.app/kyc/session/');
+    expect(session.verificationUrl).toBe('https://verify.didit.me/session/sess_ec_live_1');
+    expect(capturedBodies[0]).toEqual({
+      workflow_id: 'wf_kyc_v3',
+      vendor_data: 'pasillo:cust_ec_1',
+      callback: 'https://approve.pasillo.app',
+    });
     expect(normalizeDiditStatus('In Review')).toBe('in_review');
+
+    const unconfigured = createDiditKycClient({ webhookSecret: secret });
+    await expect(unconfigured.createSession({ customerId: 'cust_ec_1' })).rejects.toThrow(
+      'DIDIT_API_KEY and DIDIT_WORKFLOW_ID'
+    );
 
     const nowSec = 1_760_000_500;
     const body = {
@@ -101,55 +124,6 @@ describe('@stellar-whatsapp/didit', () => {
       expect(verified.summary.fullName).toBe('María Vera');
       expect(verified.summary.countryCode).toBe('EC');
     }
-  });
-
-  test('screens transactions deterministically in mock mode across low, review, and decline thresholds', async () => {
-    const client = createDiditKycClient({ mock: true });
-
-    const approved = await client.screenTransaction({
-      transactionId: 'tx_low_1',
-      customerId: 'cust_ana',
-      direction: 'outbound',
-      amount: 250,
-      currency: 'USD',
-      counterpartyName: 'Banco Pichincha',
-    });
-    expect(approved.status).toBe('APPROVED');
-    expect(approved.score).toBe(5);
-    expect(approved.mock).toBe(true);
-    expect(approved.ruleRuns.length).toBeGreaterThan(0);
-
-    const review = await client.screenTransaction({
-      transactionId: 'tx_mid_1',
-      customerId: 'cust_ana',
-      direction: 'outbound',
-      amount: 10_000,
-      currency: 'USD',
-      counterpartyName: 'Andes Imports SA',
-    });
-    expect(review.status).toBe('IN_REVIEW');
-    expect(review.score).toBeGreaterThanOrEqual(50);
-
-    const highValueDeclined = await client.screenTransaction({
-      transactionId: 'tx_high_1',
-      customerId: 'cust_ana',
-      direction: 'outbound',
-      amount: 50_000,
-      currency: 'USD',
-      counterpartyName: 'Large Wire Corp',
-    });
-    expect(highValueDeclined.status).toBe('DECLINED');
-
-    const sanctionedDeclined = await client.screenTransaction({
-      transactionId: 'tx_ofac_1',
-      customerId: 'cust_ana',
-      direction: 'outbound',
-      amount: 100,
-      currency: 'USD',
-      counterpartyName: 'OFAC Sanctioned Entity',
-    });
-    expect(sanctionedDeclined.status).toBe('DECLINED');
-    expect(sanctionedDeclined.ruleRuns.some((r) => r.matched)).toBe(true);
   });
 
   test('screens live transactions against Didit v3 API and fails closed on non-2xx', async () => {
@@ -187,7 +161,6 @@ describe('@stellar-whatsapp/didit', () => {
 
     const client = createDiditKycClient({
       apiKey: 'test_api_key_value',
-      mock: false,
       fetchImpl: fetchMock,
     });
 
@@ -233,7 +206,6 @@ describe('@stellar-whatsapp/didit', () => {
     expect(result.transactionId).toBe('tx_live_42');
     expect(result.status).toBe('IN_REVIEW');
     expect(result.score).toBe(62);
-    expect(result.mock).toBe(false);
     expect(result.ruleRuns).toEqual([
       {
         ruleId: 'r_cross_border',
@@ -249,7 +221,6 @@ describe('@stellar-whatsapp/didit', () => {
 
     const failClient = createDiditKycClient({
       apiKey: 'test_api_key_value',
-      mock: false,
       fetchImpl: async () => new Response('upstream error', { status: 503 }),
     });
     await expect(
@@ -263,7 +234,7 @@ describe('@stellar-whatsapp/didit', () => {
       })
     ).rejects.toThrow('503');
 
-    const missingKeyClient = createDiditKycClient({ mock: false });
+    const missingKeyClient = createDiditKycClient({});
     await expect(
       missingKeyClient.screenTransaction({
         transactionId: 'tx_no_key',
@@ -280,7 +251,6 @@ describe('@stellar-whatsapp/didit', () => {
     const capturedBodies: Array<Record<string, unknown>> = [];
     const client = createDiditKycClient({
       apiKey: 'live_key_fallback',
-      mock: false,
       fetchImpl: async (_input, init) => {
         capturedBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
         return new Response(
@@ -360,7 +330,7 @@ describe('@stellar-whatsapp/didit', () => {
     );
 
     try {
-      const client = createDiditKycClient({ apiKey: 'live_key_bound', mock: false });
+      const client = createDiditKycClient({ apiKey: 'live_key_bound' });
       const res = await client.screenTransaction({
         transactionId: 'tx_bound_fetch',
         customerId: 'cust_bound',
@@ -457,7 +427,6 @@ describe('@stellar-whatsapp/didit', () => {
 
     const client = createDiditKycClient({
       apiKey: 'test_api_key',
-      mock: false,
       fetchImpl: fetchMock,
     });
 
@@ -495,30 +464,12 @@ describe('@stellar-whatsapp/didit', () => {
     });
     expect(second.created).toBe(false);
     expect(second.destination.id).toBe('whd_live_1');
-
-    const mockClient = createDiditKycClient({ mock: true });
-    const mockWorkflows = await mockClient.listWorkflows();
-    expect(mockWorkflows.length).toBe(1);
-    const mockDecision = await mockClient.getSessionDecision('sess_mock_1');
-    expect(mockDecision.status).toBe('approved');
-    const mockCreated = await mockClient.ensureWebhookDestination({
-      label: 'Mock Hook',
-      url: webhookUrl,
-      subscribedEvents: ['status.updated'],
-    });
-    expect(mockCreated.created).toBe(true);
-    const mockReused = await mockClient.ensureWebhookDestination({
-      label: 'Mock Hook',
-      url: webhookUrl,
-      subscribedEvents: ['status.updated'],
-    });
-    expect(mockReused.created).toBe(false);
   });
 
   test('verifies both raw-body HMAC and canonical v2 signatures and parses all 3 webhook event kinds', async () => {
     const secret = 'didit-v3-webhook-secret';
     const nowSec = 1_760_002_000;
-    const client = createDiditKycClient({ webhookSecret: secret, mock: true });
+    const client = createDiditKycClient({ webhookSecret: secret });
 
     const txPayload = {
       webhook_type: 'transaction.status.updated',
@@ -651,28 +602,20 @@ describe('@stellar-whatsapp/didit', () => {
     expect(parseDiditWebhookEvent({ unrelated: true })).toBeNull();
   });
 
-  test('supports phone OTP verification in mock and live modes', async () => {
-    const mockClient = createDiditKycClient({ mock: true });
-    const sentMock = await mockClient.sendPhoneVerification({
-      phoneNumber: '+593991234567',
-      channel: 'whatsapp',
-    });
-    expect(sentMock.mock).toBe(true);
-    expect(sentMock.channel).toBe('whatsapp');
-    expect(sentMock.status).toBe('sent');
-
-    const badCheck = await mockClient.checkPhoneVerification({
-      phoneNumber: '+593991234567',
-      code: '000000',
-    });
-    expect(badCheck.verified).toBe(false);
-
-    const goodCheck = await mockClient.checkPhoneVerification({
-      phoneNumber: '+593991234567',
-      code: '123456',
-    });
-    expect(goodCheck.verified).toBe(true);
-    expect(goodCheck.status).toBe('approved');
+  test('supports phone OTP verification against Didit v3 API and fails closed without API key', async () => {
+    const unconfiguredClient = createDiditKycClient({});
+    await expect(
+      unconfiguredClient.sendPhoneVerification({
+        phoneNumber: '+593991234567',
+        channel: 'whatsapp',
+      })
+    ).rejects.toThrow('DIDIT_API_KEY');
+    await expect(
+      unconfiguredClient.checkPhoneVerification({
+        phoneNumber: '+593991234567',
+        code: '654321',
+      })
+    ).rejects.toThrow('DIDIT_API_KEY');
 
     const phoneRequests: Array<{ url: string; body: unknown }> = [];
     const liveFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -706,7 +649,6 @@ describe('@stellar-whatsapp/didit', () => {
 
     const liveClient = createDiditKycClient({
       apiKey: 'live_key',
-      mock: false,
       fetchImpl: liveFetch,
     });
     const sentLive = await liveClient.sendPhoneVerification({
@@ -714,7 +656,6 @@ describe('@stellar-whatsapp/didit', () => {
       channel: 'whatsapp',
     });
     expect(sentLive.requestId).toBe('ph_req_1');
-    expect(sentLive.mock).toBe(false);
 
     const checkedLive = await liveClient.checkPhoneVerification({
       phoneNumber: '+593991234567',
@@ -723,7 +664,6 @@ describe('@stellar-whatsapp/didit', () => {
     expect(checkedLive.verified).toBe(true);
     expect(checkedLive.carrier).toBe('Claro Ecuador');
     expect(checkedLive.voip).toBe(false);
-    expect(checkedLive.mock).toBe(false);
     expect(phoneRequests).toEqual([
       {
         url: 'https://verification.didit.me/v3/phone/send/',

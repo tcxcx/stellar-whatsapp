@@ -125,12 +125,7 @@ describe('stellar-whatsapp-ramp Worker', () => {
       d1_databases: Array<{ binding: string }>;
       services: Array<{ binding: string; service: string }>;
     };
-    expect(Object.keys(wranglerJson.vars).sort()).toEqual([
-      'DIDIT_MOCK',
-      'ENVIRONMENT',
-      'STABLEFX_MOCK',
-    ]);
-    expect(wranglerJson.vars['DIDIT_MOCK']).toBe('false');
+    expect(Object.keys(wranglerJson.vars).sort()).toEqual(['ENVIRONMENT', 'STABLEFX_MOCK']);
     expect(wranglerJson.vars['STABLEFX_MOCK']).toBe('false');
     expect(wranglerJson.d1_databases.map((db) => db.binding)).toEqual(['DB']);
     expect(wranglerJson.services).toEqual([{ binding: 'FX', service: 'stellar-whatsapp-fx' }]);
@@ -504,10 +499,9 @@ describe('stellar-whatsapp-ramp Worker', () => {
     );
     expect(kycSessionRes.status).toBe(201);
     const { session } = (await kycSessionRes.json()) as {
-      session: { sessionId: string; vendorData: string; mock: boolean };
+      session: { sessionId: string; vendorData: string };
     };
     expect(session.sessionId).toBe('didit_live_sess_1');
-    expect(session.mock).toBe(false);
 
     const kycWebhookBody = {
       session_id: session.sessionId,

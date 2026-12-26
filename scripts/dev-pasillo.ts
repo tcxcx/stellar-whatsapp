@@ -158,7 +158,6 @@ export function createUnifiedPasilloGateway(
     DIDIT_API_KEY: readEnv(env, 'DIDIT_API_KEY'),
     DIDIT_WORKFLOW_ID: readEnv(env, 'DIDIT_WORKFLOW_ID'),
     DIDIT_WEBHOOK_SECRET: readEnv(env, 'DIDIT_WEBHOOK_SECRET'),
-    DIDIT_MOCK: readEnv(env, 'DIDIT_MOCK'),
     STABLEFX_MOCK: readEnv(env, 'STABLEFX_MOCK'),
     FX: fxService,
   };

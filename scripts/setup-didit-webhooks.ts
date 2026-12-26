@@ -172,7 +172,6 @@ export async function runSetupDiditWebhooks(options: {
   const webhookLabel = env.DIDIT_WEBHOOK_LABEL?.trim() || DEFAULT_WEBHOOK_LABEL;
   const didit = createDiditKycClient({
     apiKey,
-    mock: false,
     fetchImpl: options.fetchImpl,
   });
 

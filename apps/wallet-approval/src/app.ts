@@ -113,7 +113,6 @@ export interface WalletApprovalEnv {
   readonly OZ_CHANNELS_PLUGIN_ID?: string;
   readonly DIDIT_API_KEY?: string;
   readonly DIDIT_WORKFLOW_ID?: string;
-  readonly DIDIT_MOCK?: string;
   readonly DIDIT_TX_MONITORING?: string;
   readonly FX?: ServiceFetcher;
   readonly FX_BASE_URL?: string;
@@ -850,19 +849,14 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
       return true;
     }
     const apiKey = env?.DIDIT_API_KEY?.trim();
-    const mockDisabled = env?.DIDIT_MOCK?.trim().toLowerCase() !== 'true';
-    return Boolean(apiKey) && mockDisabled;
+    return Boolean(apiKey);
   }
 
   function resolveDiditClient(env: WalletApprovalEnv | undefined): DiditKycClient {
     if (options.diditClient) return options.diditClient;
-    const rawMock = env?.DIDIT_MOCK?.trim().toLowerCase();
-    const mock =
-      rawMock === 'true' ? true : rawMock === 'false' ? false : !env?.DIDIT_API_KEY?.trim();
     return createDiditKycClient({
       apiKey: env?.DIDIT_API_KEY,
       workflowId: env?.DIDIT_WORKFLOW_ID,
-      mock,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     });
   }
@@ -1852,7 +1846,6 @@ export function createWalletApprovalApp(options: CreateWalletApprovalAppOptions 
           status: screening.status,
           score: screening.score,
           ruleCount: screening.ruleRuns.length,
-          mock: screening.mock,
         },
       });
       if (screening.status === 'DECLINED') {

@@ -2023,7 +2023,6 @@ export async function dispatchCodeModeTool(
             apiKey,
             workflowId,
             ...(callbackUrl ? { callbackUrl } : {}),
-            mock: false,
             ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
           });
           const session = await client.createSession({

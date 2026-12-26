@@ -1995,7 +1995,6 @@ const TOOL_HANDLERS: Readonly<Record<string, CatalogToolHandler>> = {
       apiKey,
       workflowId,
       ...(callbackUrl ? { callbackUrl } : {}),
-      mock: false,
       ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
     });
 
