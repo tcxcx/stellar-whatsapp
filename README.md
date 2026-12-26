@@ -8,9 +8,9 @@ Pasillo is a WhatsApp-native global money account. Hold digital dollars, euros, 
 
 <p align="center">
   <img
-    src="./docs/assets/demo-tx.webp"
-    alt="Pasillo transfer approval demo showing a 125.00 USDC payment sliding to approve and generating a WhatsApp payment link"
-    width="340"
+    src="./docs/assets/demo-landing.webp"
+    alt="Pasillo landing page walkthrough showing WhatsApp transfers, USD to EUR conversion, QR merchant checkout, and MoneyGram cash pickup"
+    width="100%"
   />
 </p>
 
@@ -22,6 +22,14 @@ Each customer uses one WhatsApp identity and one passkey to control two non-cust
 Native USDC bridges directly between Stellar (CCTP Domain 27) and Arc (CCTP Domain 26) through Circle CCTP v2 contracts without wrapped USDC or synthetic Stellar balances.
 
 ## What customers can do in WhatsApp
+
+<p align="center">
+  <img
+    src="./docs/assets/demo-tx.webp"
+    alt="Pasillo transfer approval demo showing a 125.00 USDC payment sliding to approve and generating a WhatsApp payment link"
+    width="340"
+  />
+</p>
 
 - **Speak or type in 32 languages.** Every WhatsApp menu, deposit alert, Face ID approval screen, receipt, and Web Desk page supports all 32 languages in `packages/i18n`, including Arabic right-to-left layout and 32-language ElevenLabs OGG/Opus voice replies.
 - **Exchange currencies with smart routing.** Liquid Stellar pairs check live Horizon DEX path payments first for 5-second settlement. Cross-chain pairs route through Circle CCTP v2 and `apps/fx` using LI.FI, Arc DEX, institutional StableFX, or labeled simulated RFQ.
