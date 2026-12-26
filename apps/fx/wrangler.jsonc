@@ -12,7 +12,6 @@
     "STABLEFX_ENVIRONMENT": "sandbox",
     "STABLEFX_CHAIN_ID": "5042002",
     "STABLEFX_BASE_URL": "https://api-sandbox.circle.com",
-    "STABLEFX_MOCK": "false",
     "CCTP_LIVE": "true",
     "ARC_RPC_URL": "https://rpc.testnet.arc.io",
     "LIFI_API_URL": "https://li.quest/v1",

@@ -125,8 +125,7 @@ describe('stellar-whatsapp-ramp Worker', () => {
       d1_databases: Array<{ binding: string }>;
       services: Array<{ binding: string; service: string }>;
     };
-    expect(Object.keys(wranglerJson.vars).sort()).toEqual(['ENVIRONMENT', 'STABLEFX_MOCK']);
-    expect(wranglerJson.vars['STABLEFX_MOCK']).toBe('false');
+    expect(Object.keys(wranglerJson.vars).sort()).toEqual(['ENVIRONMENT']);
     expect(wranglerJson.d1_databases.map((db) => db.binding)).toEqual(['DB']);
     expect(wranglerJson.services).toEqual([{ binding: 'FX', service: 'stellar-whatsapp-fx' }]);
 

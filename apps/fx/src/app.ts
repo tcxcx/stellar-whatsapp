@@ -18,8 +18,6 @@ import {
   createLiFiFxProvider,
   createLiveCctpBridgeAdapter,
   createPersistentConversionStore,
-  createSimulatedCctpBridgeAdapter,
-  createSimulatedRfqProvider,
   createStableFxClient,
   createStableFxProvider,
   type CrossChainBridgeAdapter,
@@ -56,7 +54,6 @@ export interface FxWorkerEnv {
   readonly STABLEFX_BASE_URL?: string;
   readonly STABLEFX_API_KEY?: string;
   readonly STABLEFX_HMAC_SECRET?: string;
-  readonly STABLEFX_MOCK?: string;
   readonly STABLEFX_INSTITUTIONAL_KYB_APPROVED?: string;
   readonly STABLEFX_ALLOW_PRINCIPAL_FLOW?: string;
   readonly ARC_FX_PAIRS_URL?: string;
@@ -74,7 +71,7 @@ export interface FxWorkerEnv {
   readonly MOTORA_FX?: StableFxServiceBinding;
 }
 
-const ProviderSelectionSchema = z.enum(['auto', 'lifi', 'stablefx', 'arc-dex', 'simulated-rfq']);
+const ProviderSelectionSchema = z.enum(['auto', 'lifi', 'stablefx', 'arc-dex']);
 const WalletModeSchema = z.enum(['customer_owned', 'institutional_principal']);
 const ChainIdSchema = z.union([z.literal(5042002), z.literal(5042)]);
 const DecimalAmountSchema = z.string().regex(/^\d+(?:\.\d{1,18})?$/);
@@ -153,7 +150,6 @@ const AdvanceConversionBodySchema = z.object({
 
 export interface CreateFxAppOptions {
   readonly hmacSecret?: string;
-  readonly mock?: boolean;
   readonly chainId?: StableFxChainId;
   readonly now?: () => Date;
   readonly upstreamPairsUrl?: string;
@@ -168,12 +164,10 @@ export interface CreateFxAppOptions {
   readonly institutionalKybApproved?: boolean;
   readonly allowInstitutionalPrincipalFlow?: boolean;
   readonly defaultProviderPreference?: readonly FxProviderId[];
-  readonly executionSlippageBps?: number;
   readonly fetchImpl?: typeof fetch;
   readonly conversionStore?: ConversionStateStore;
   readonly store?: HarnessStore;
   readonly bridgeAdapter?: CrossChainBridgeAdapter;
-  readonly liveCctp?: boolean;
   readonly arcSponsorPrivateKey?: `0x${string}`;
   readonly arcRpcUrl?: string;
   readonly stellarNetwork?: StellarNetwork;
@@ -259,7 +253,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
   let nextD1Id = 1;
   let nextSponsorKeyId = 1;
   let nextLiFiKeyId = 1;
-  const defaultSimulatedBridgeAdapter = createSimulatedCctpBridgeAdapter();
   const registryCache = new Map<string, ArcFxChainRegistry>();
   const runtimeCache = new Map<
     string,
@@ -269,15 +262,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
   function resolveChainId(env: FxWorkerEnv | undefined): StableFxChainId {
     if (options.chainId) return options.chainId;
     return env?.STABLEFX_CHAIN_ID === '5042' ? 5042 : 5042002;
-  }
-
-  function resolveMock(env: FxWorkerEnv | undefined): boolean {
-    if (options.mock !== undefined) return options.mock;
-    return env?.STABLEFX_MOCK === 'true';
-  }
-
-  function resolveLiveCctp(env: FxWorkerEnv | undefined): boolean {
-    return resolveBoolFlag(options.liveCctp, env?.CCTP_LIVE);
   }
 
   function resolveIrisApiBaseUrl(env: FxWorkerEnv | undefined, chainId: ArcChainId): string {
@@ -381,11 +365,9 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
   function resolveBridgeAdapter(
     env: FxWorkerEnv | undefined,
     chainId: ArcChainId,
-    liveCctp: boolean,
     sponsorPrivateKey: `0x${string}` | undefined
   ): CrossChainBridgeAdapter {
     if (options.bridgeAdapter) return options.bridgeAdapter;
-    if (!liveCctp) return defaultSimulatedBridgeAdapter;
 
     const irisApiBaseUrl = resolveIrisApiBaseUrl(env, chainId);
     const arcRpcUrl = options.arcRpcUrl?.trim() || env?.ARC_RPC_URL?.trim() || undefined;
@@ -446,8 +428,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     readonly orchestrator: CrossChainConversionOrchestrator;
   }> {
     const defaultChainId = resolveChainId(env);
-    const mock = resolveMock(env);
-    const liveCctp = resolveLiveCctp(env);
     const sponsorPrivateKey = parseArcSponsorPrivateKey(
       options.arcSponsorPrivateKey ?? env?.ARC_SPONSOR_PRIVATE_KEY
     );
@@ -455,7 +435,7 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     const hasDb = Boolean(options.conversionStore || optionsPersistentStore || env?.DB);
     const dbId = getDbId(env?.DB);
     const sponsorKeyId = getSponsorKeyId(sponsorPrivateKey);
-    const irisApiBaseUrl = liveCctp ? resolveIrisApiBaseUrl(env, defaultChainId) : '';
+    const irisApiBaseUrl = resolveIrisApiBaseUrl(env, defaultChainId);
     const arcRpcUrl = options.arcRpcUrl?.trim() || env?.ARC_RPC_URL?.trim() || '';
     const dexApiUrl = options.dexApiUrl ?? env?.ARC_DEX_API_URL;
     const dexApiKey = options.dexApiKey ?? env?.ARC_DEX_API_KEY;
@@ -480,8 +460,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     const upstreamPairsUrl = options.upstreamPairsUrl ?? env?.ARC_FX_PAIRS_URL;
     const fingerprint = JSON.stringify({
       defaultChainId,
-      mock,
-      liveCctp,
       hasArcSponsor,
       sponsorKeyId,
       hasDb,
@@ -519,7 +497,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
       serviceBinding: env?.MOTORA_FX,
       fetchImpl: options.fetchImpl,
       defaultChainId,
-      mock,
       now: nowFn,
     });
 
@@ -529,7 +506,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
         apiKey: lifiApiKey,
         integrator: options.lifiIntegrator,
         enabled: !lifiExplicitlyDisabled,
-        allowQuotedExecutionFallback: mock,
         fetchImpl: options.fetchImpl,
         registries,
         defaultChainId,
@@ -552,27 +528,11 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
         allowInstitutionalPrincipalFlow: allowPrincipal,
         now: nowFn,
       }),
-      ...(mock
-        ? [
-            createSimulatedRfqProvider({
-              registries,
-              defaultChainId,
-              executionSlippageBps: options.executionSlippageBps,
-              now: nowFn,
-            }),
-          ]
-        : []),
     ];
 
     const defaultPreference: readonly FxProviderId[] =
       options.defaultProviderPreference ??
-      (lifiAutoEnabled
-        ? mock
-          ? ['lifi', 'arc-dex', 'stablefx', 'simulated-rfq']
-          : ['lifi', 'arc-dex', 'stablefx']
-        : mock
-          ? ['arc-dex', 'stablefx', 'simulated-rfq']
-          : ['arc-dex', 'stablefx']);
+      (lifiAutoEnabled ? ['lifi', 'arc-dex', 'stablefx'] : ['arc-dex', 'stablefx']);
 
     const router = createFxProviderRouter({
       providers,
@@ -581,7 +541,7 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
       defaultChainId,
       now: nowFn,
     });
-    const bridgeAdapter = resolveBridgeAdapter(env, defaultChainId, liveCctp, sponsorPrivateKey);
+    const bridgeAdapter = resolveBridgeAdapter(env, defaultChainId, sponsorPrivateKey);
     const orchestrator = createCrossChainConversionOrchestrator({
       fxRouter: router,
       store: conversionStore,
@@ -617,7 +577,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
 
   app.get('/health', async (c) => {
     const chainId = resolveChainId(c.env);
-    const mock = resolveMock(c.env);
     const registry = await resolveRegistry(c.env, chainId);
     return c.json({
       ok: true,
@@ -626,10 +585,7 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
       network: chainId === 5042 ? 'arc-mainnet' : 'arc-testnet',
       supportedAssets: registry.assetList.map((asset) => asset.symbol),
       pairCount: registry.pairs.length,
-      providers: mock
-        ? ['lifi', 'arc-dex', 'stablefx', 'simulated-rfq']
-        : ['lifi', 'arc-dex', 'stablefx'],
-      mock,
+      providers: ['lifi', 'arc-dex', 'stablefx'],
       stellarNativePathEnabled: true,
     });
   });
@@ -781,7 +737,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
     if (!outcome.ok) {
       if (
         !stellarNativePath &&
-        !resolveMock(c.env) &&
         parsed.data.provider === 'auto' &&
         isStellarPathAsset(fromAsset) &&
         isStellarPathAsset(toAsset)
@@ -814,7 +769,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
             executionMode: 'stellar_native_path',
             minReceiveAmount: stellarNativePath.destinationAmount,
             ...(computedRate ? { rate: computedRate } : {}),
-            simulated: false,
             stellarNativePath,
             recommendedRoute: 'stellar_native_path' as const,
             attempts: outcome.attempts,
@@ -847,7 +801,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
         providerId: outcome.quote.providerId,
         executionMode: outcome.quote.executionMode,
         minReceiveAmount: outcome.quote.minReceiveAmount,
-        simulated: outcome.quote.simulated,
         quote: outcome.quote,
         attempts: outcome.attempts,
         ...(stellarNativePath
@@ -927,7 +880,6 @@ export function createFxApp(options: CreateFxAppOptions = {}) {
         providerId: outcome.trade.providerId,
         executionMode: outcome.trade.executionMode,
         minReceiveAmount: outcome.trade.minReceiveAmount,
-        simulated: outcome.trade.simulated,
         trade: outcome.trade,
       },
       200

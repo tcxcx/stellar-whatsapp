@@ -194,6 +194,37 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
           { status: 200 }
         );
       }
+      if (req.url.startsWith('https://iris.test/v2/messages/27')) {
+        return Response.json({
+          messages: [
+            {
+              status: 'complete',
+              eventNonce: '77',
+              message: `0x${'11'.repeat(32)}`,
+              attestation: `0x${'22'.repeat(32)}`,
+            },
+          ],
+        });
+      }
+      if (req.url === 'https://dex.arc.test/quote') {
+        const body = (await req.json()) as { fromAmount?: string };
+        const amt = Number.parseFloat(body.fromAmount ?? '20');
+        return Response.json({
+          quoteId: 'sfx_q_dex_e2e_1',
+          toAmount: (amt * 0.92).toFixed(2),
+          minAmountOut: (amt * 0.91).toFixed(2),
+          rate: '0.920000',
+          feeAmount: '0.03',
+        });
+      }
+      if (req.url === 'https://dex.arc.test/swap') {
+        return Response.json({
+          tradeId: 'dex_t_e2e_1',
+          status: 'settled',
+          amountOut: '18.40',
+          txHash: `0x${'ef'.repeat(32)}`,
+        });
+      }
       throw new Error(`Unexpected external network request in offline E2E test: ${req.url}`);
     }) as unknown as typeof fetch;
 
@@ -205,8 +236,8 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
         ENVIRONMENT: 'test',
         AI_PROVIDER: 'mock',
         STELLAR_LIVE_RPC: 'false',
-        CCTP_LIVE: 'false',
-        STABLEFX_MOCK: 'true',
+        ARC_DEX_API_URL: 'https://dex.arc.test',
+        IRIS_API_BASE_URL: 'https://iris.test',
         STABLEFX_HMAC_SECRET: 'e2e-stablefx-hmac-secret-32-bytes!',
         WHATSAPP_APP_SECRET: WA_APP_SECRET,
         WHATSAPP_VERIFY_TOKEN: WA_VERIFY_TOKEN,

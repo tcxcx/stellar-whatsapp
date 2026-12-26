@@ -58,7 +58,6 @@ export interface RampWorkerEnv {
   readonly DIDIT_API_KEY?: string;
   readonly DIDIT_WORKFLOW_ID?: string;
   readonly DIDIT_WEBHOOK_SECRET?: string;
-  readonly STABLEFX_MOCK?: string;
   readonly FX?: StableFxServiceBinding;
 }
 
@@ -138,7 +137,6 @@ export function createRampApp(options: CreateRampAppOptions = {}) {
     }
     return createStableFxClient({
       serviceBinding: env.FX,
-      mock: false,
       now: nowFn,
     });
   }

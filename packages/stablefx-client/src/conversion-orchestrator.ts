@@ -136,7 +136,7 @@ export interface ConversionRecord {
   readonly cctpMessageHex?: string;
   readonly cctpAttestationHex?: string;
   readonly destinationMintTxHash?: string;
-  readonly destinationMintMode?: 'live_onchain' | 'attested_pending_arc_gas' | 'simulated';
+  readonly destinationMintMode?: 'live_onchain' | 'attested_pending_arc_gas';
   readonly fxTradeId?: string;
   readonly fxTxHash?: string;
   readonly actualReceivedAmount?: string;
@@ -276,7 +276,6 @@ export interface BridgeBurnInput {
 
 export interface BridgeBurnResult {
   readonly txHash: string;
-  readonly simulated: boolean;
   readonly submittedAt?: string;
 }
 
@@ -290,7 +289,6 @@ export interface BridgeAttestationInput {
 export interface BridgeAttestationResult {
   readonly attestationHash: string;
   readonly cctpNonce: string;
-  readonly simulated: boolean;
   readonly messageHex?: `0x${string}`;
   readonly attestationHex?: `0x${string}`;
 }
@@ -310,9 +308,8 @@ export interface BridgeMintInput {
 
 export interface BridgeMintResult {
   readonly txHash: string;
-  readonly simulated: boolean;
   readonly liveOnChain?: boolean;
-  readonly mode?: 'live_onchain' | 'attested_pending_arc_gas' | 'simulated';
+  readonly mode?: 'live_onchain' | 'attested_pending_arc_gas';
   readonly mintedAt?: string;
 }
 
@@ -329,7 +326,6 @@ export interface BridgeUnwindInput {
 
 export interface BridgeUnwindResult {
   readonly txHash: string;
-  readonly simulated: boolean;
 }
 
 export interface CrossChainBridgeAdapter {
@@ -337,60 +333,6 @@ export interface CrossChainBridgeAdapter {
   fetchAttestation(input: BridgeAttestationInput): Promise<BridgeAttestationResult>;
   mintDestination(input: BridgeMintInput): Promise<BridgeMintResult>;
   unwindToSource(input: BridgeUnwindInput): Promise<BridgeUnwindResult>;
-}
-
-function randomHex64(): string {
-  const a = crypto.randomUUID().replace(/-/g, '');
-  const b = crypto.randomUUID().replace(/-/g, '');
-  return `0x${a}${b}`;
-}
-
-export function createSimulatedCctpBridgeAdapter(): CrossChainBridgeAdapter {
-  return {
-    async submitBurn(input) {
-      const existingTxHash = input.existingTxHash?.trim();
-      if (existingTxHash) {
-        return {
-          txHash: existingTxHash,
-          simulated: false,
-          submittedAt: new Date().toISOString(),
-        };
-      }
-      return {
-        txHash:
-          input.direction === 'stellar_to_arc_fx'
-            ? `xlm_burn_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
-            : randomHex64(),
-        simulated: true,
-      };
-    },
-    async fetchAttestation() {
-      return {
-        attestationHash: randomHex64(),
-        cctpNonce: `${Date.now()}`,
-        simulated: true,
-      };
-    },
-    async mintDestination(input) {
-      return {
-        txHash:
-          input.direction === 'stellar_to_arc_fx'
-            ? randomHex64()
-            : `xlm_mint_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`,
-        simulated: true,
-        mode: 'simulated',
-      };
-    },
-    async unwindToSource(input) {
-      return {
-        txHash:
-          input.direction === 'stellar_to_arc_fx'
-            ? `xlm_unwind_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`
-            : randomHex64(),
-        simulated: true,
-      };
-    },
-  };
 }
 
 export interface LiveCctpReceiveMessageInput {
@@ -457,7 +399,6 @@ export function createLiveCctpBridgeAdapter(
       }
       return {
         txHash: existingTxHash,
-        simulated: false,
         submittedAt: nowFn().toISOString(),
       };
     },
@@ -525,7 +466,6 @@ export function createLiveCctpBridgeAdapter(
             return {
               attestationHash: attestationHex,
               cctpNonce: eventNonce,
-              simulated: false,
               messageHex,
               attestationHex,
             };
@@ -562,7 +502,6 @@ export function createLiveCctpBridgeAdapter(
         });
         return {
           txHash: submitted.txHash,
-          simulated: false,
           liveOnChain: submitted.mode === 'live_onchain',
           mode: submitted.mode,
           mintedAt: nowFn().toISOString(),
@@ -572,7 +511,6 @@ export function createLiveCctpBridgeAdapter(
       const nonceTag = input.cctpNonce?.trim() || input.conversionId;
       return {
         txHash: `attested_pending_arc_gas:${nonceTag}`,
-        simulated: false,
         liveOnChain: false,
         mode: 'attested_pending_arc_gas',
         mintedAt: nowFn().toISOString(),
@@ -621,8 +559,8 @@ export interface RecoverConversionInput {
 
 export interface CrossChainConversionOrchestratorConfig {
   readonly fxRouter: FxProviderRouter;
+  readonly bridgeAdapter: CrossChainBridgeAdapter;
   readonly store?: ConversionStateStore;
-  readonly bridgeAdapter?: CrossChainBridgeAdapter;
   readonly registries?: Partial<Record<ArcChainId, ArcFxChainRegistry>>;
   readonly defaultChainId?: ArcChainId;
   readonly now?: () => Date;
@@ -659,7 +597,7 @@ export function createCrossChainConversionOrchestrator(
   config: CrossChainConversionOrchestratorConfig
 ): CrossChainConversionOrchestrator {
   const store = config.store ?? createInMemoryConversionStore();
-  const bridgeAdapter = config.bridgeAdapter ?? createSimulatedCctpBridgeAdapter();
+  const bridgeAdapter = config.bridgeAdapter;
   const defaultChainId: ArcChainId = config.defaultChainId ?? 5042002;
   const nowFn = config.now ?? (() => new Date());
 
@@ -1001,7 +939,7 @@ export function createCrossChainConversionOrchestrator(
             strandedAmount: record.bridgeAmountUsdc,
           });
         }
-        const destinationMintMode = mint.mode ?? (mint.simulated ? 'simulated' : 'live_onchain');
+        const destinationMintMode = mint.mode ?? 'live_onchain';
         const mintDetail =
           destinationMintMode === 'attested_pending_arc_gas'
             ? 'CCTP attestation ready; destination Arc receiveMessage awaits Arc gas sponsorship.'
@@ -1427,7 +1365,7 @@ export function createCrossChainConversionOrchestrator(
             cctpForwarderAddress: current.cctpForwarderAddress,
             amountUsdc: current.bridgeAmountUsdc,
           });
-          const destinationMintMode = mint.mode ?? (mint.simulated ? 'simulated' : 'live_onchain');
+          const destinationMintMode = mint.mode ?? 'live_onchain';
           current = transition(
             current,
             'destination_minted',

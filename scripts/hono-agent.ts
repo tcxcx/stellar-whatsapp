@@ -46,7 +46,7 @@ const SERVICES: Record<ServiceId, ServiceDescriptor> = {
     description: 'Hono v5 Circle StableFX Arc sandbox/mainnet worker (@stellar-whatsapp/fx)',
     async createApp() {
       const { createFxApp } = await import('../apps/fx/src/app');
-      return createFxApp({ mock: true, chainId: 5042002 });
+      return createFxApp({ chainId: 5042002 });
     },
   },
   ramp: {
@@ -329,30 +329,64 @@ const MCP_SMOKE_PROBES: readonly SmokeProbe[] = [
 
 const FX_SMOKE_PROBES: readonly SmokeProbe[] = [
   {
-    name: 'GET /health returns Arc Testnet 5042002 StableFX status',
+    name: 'GET /health returns Arc Testnet 5042002 StableFX status with live providers only',
     async run(fetchFn) {
       const res = await fetchFn(new Request('http://localhost/health'));
-      const body = (await res.json()) as { ok?: boolean; chainId?: number };
+      const body = (await res.json()) as {
+        ok?: boolean;
+        chainId?: number;
+        providers?: string[];
+      };
+      const providers = body.providers ?? [];
       return {
-        ok: res.status === 200 && body.ok === true && body.chainId === 5042002,
-        detail: `status=${res.status} chainId=${body.chainId ?? 0}`,
+        ok:
+          res.status === 200 &&
+          body.ok === true &&
+          body.chainId === 5042002 &&
+          providers.includes('lifi') &&
+          !providers.includes('simulated-rfq'),
+        detail: `status=${res.status} chainId=${body.chainId ?? 0} providers=${providers.join(',')}`,
       };
     },
   },
   {
-    name: 'POST /v1/fx/quote quotes EURC -> USDC on Arc Testnet',
+    name: 'GET /v1/fx/pairs returns canonical Arc Testnet pair registry',
+    async run(fetchFn) {
+      const res = await fetchFn(new Request('http://localhost/v1/fx/pairs?chainId=5042002'));
+      const body = (await res.json()) as {
+        ok?: boolean;
+        chainId?: number;
+        pairs?: Array<{ id: string }>;
+      };
+      return {
+        ok:
+          res.status === 200 &&
+          body.ok === true &&
+          body.chainId === 5042002 &&
+          (body.pairs?.length ?? 0) >= 10,
+        detail: `status=${res.status} pairs=${body.pairs?.length ?? 0}`,
+      };
+    },
+  },
+  {
+    name: 'POST /v1/fx/quote fails closed without unconfigured live FX providers',
     async run(fetchFn) {
       const res = await fetchFn(
         new Request('http://localhost/v1/fx/quote', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ fromAsset: 'EURC', toAsset: 'USDC', fromAmount: '200.00' }),
+          body: JSON.stringify({
+            fromAsset: 'USDC',
+            toAsset: 'PHPC',
+            fromAmount: '200.00',
+            provider: 'arc-dex',
+          }),
         })
       );
-      const body = (await res.json()) as { ok?: boolean; quote?: { quoteId?: string } };
+      const body = (await res.json()) as { ok?: boolean; code?: string };
       return {
-        ok: res.status === 200 && body.ok === true && Boolean(body.quote?.quoteId),
-        detail: `status=${res.status} quoteId=${body.quote?.quoteId ?? 'none'}`,
+        ok: res.status === 503 && body.ok === false && body.code === 'PROVIDER_UNAVAILABLE',
+        detail: `status=${res.status} code=${body.code ?? 'none'}`,
       };
     },
   },

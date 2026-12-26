@@ -629,46 +629,35 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
   });
 
   const fxApp = createFxApp({
-    mock: true,
     chainId: 5042002,
+    lifiEnabled: true,
     bridgeAdapter: {
       async submitBurn(input) {
         if (input.direction === 'stellar_to_arc_fx') {
           return {
             txHash: stellarToArcBurnSubmission.txHash,
-            simulated: false,
           };
         }
-        return {
-          txHash: `0x${crypto.randomUUID().replace(/-/g, '').padEnd(64, '0')}`,
-          simulated: true,
-        };
+        throw new Error('Reverse Arc burn requires a funded Arc sponsor wallet.');
       },
       async fetchAttestation(input) {
         if (input.direction === 'stellar_to_arc_fx') {
           return {
             attestationHash: liveIrisAttestation.attestation,
             cctpNonce: liveIrisAttestation.eventNonce,
-            simulated: false,
           };
         }
+        throw new Error('Reverse Arc attestation requires an on-chain Arc burn txHash.');
+      },
+      async mintDestination(input) {
         return {
-          attestationHash: `0x${'ab'.repeat(32)}`,
-          cctpNonce: `arc_att_${nowSec}`,
-          simulated: true,
+          txHash: `attested_pending_arc_gas:${input.cctpNonce ?? input.conversionId}`,
+          liveOnChain: false,
+          mode: 'attested_pending_arc_gas',
         };
       },
-      async mintDestination() {
-        return {
-          txHash: `0x${crypto.randomUUID().replace(/-/g, '').padEnd(64, '0')}`,
-          simulated: true,
-        };
-      },
-      async unwindToSource() {
-        return {
-          txHash: `0x${crypto.randomUUID().replace(/-/g, '').padEnd(64, '0')}`,
-          simulated: true,
-        };
+      async unwindToSource(input) {
+        throw new Error(`Live unwind requires signed transfer for ${input.conversionId}.`);
       },
     },
   });
@@ -711,7 +700,6 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
         executionMode: string;
         toAmount: string;
         minReceiveAmount: string;
-        simulated: boolean;
       };
     };
   };
@@ -733,7 +721,7 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
       syntheticAssetIssued: false;
       actualReceivedAmount?: string;
       fxTradeId?: string;
-      quote: { providerId: string; executionMode: string; simulated: boolean };
+      quote: { providerId: string; executionMode: string };
     };
   };
   if (!forwardDone.ok || forwardDone.conversion.status !== 'completed') {
@@ -1148,7 +1136,6 @@ async function runLivePasilloVerticalSlice(): Promise<void> {
           forwardConversionStatus: forwardDone.conversion.status,
           forwardProviderId: forwardDone.conversion.quote.providerId,
           forwardExecutionMode: forwardDone.conversion.quote.executionMode,
-          fxSimulated: forwardDone.conversion.quote.simulated,
           syntheticAssetIssued: forwardDone.conversion.syntheticAssetIssued,
           eurHeldOnArc: eurReceivedDecimal,
           unifiedMulticurrencyPortfolio: unifiedPortfolio,

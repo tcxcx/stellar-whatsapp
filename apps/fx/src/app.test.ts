@@ -4,23 +4,131 @@ import {
   ARC_MAINNET_FX_ESCROW,
   ARC_NATIVE_GAS_PRECOMPILE,
   ARC_TESTNET_FX_ESCROW,
+  type CrossChainBridgeAdapter,
+  getCanonicalArcRegistry,
   MOTORA_FX_SIGNATURE_HEADER,
+  resolveAssetUsdReferenceRate,
   signMotoraFxRequest,
 } from '@stellar-whatsapp/stablefx-client';
 import { createFxApp } from './app';
 
 const SAMPLE_STELLAR_WALLET = 'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ';
 const SAMPLE_ARC_WALLET = '0x1111111111111111111111111111111111111111';
+const TEST_DEX_API_URL = 'https://dex.arc.test';
+
+function createTestDexFetch(options?: {
+  readonly now?: () => Date;
+  readonly executionSlippageBps?: number;
+}): typeof fetch {
+  let seq = 0;
+  const quotes = new Map<string, { toAmount: string; decimals: number }>();
+  const nowFn = options?.now ?? (() => new Date());
+  const slippageBps = options?.executionSlippageBps ?? 0;
+
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    if (url.endsWith('/quote')) {
+      seq += 1;
+      const chainId = (body['chainId'] === 5042 ? 5042 : 5042002) as 5042 | 5042002;
+      const fromSymbol = String(body['fromAsset']);
+      const toSymbol = String(body['toAsset']);
+      const fromAmount = Number.parseFloat(String(body['fromAmount']));
+      const registry = getCanonicalArcRegistry(chainId, nowFn);
+      const fromEntry = registry.assets[fromSymbol]!;
+      const toEntry = registry.assets[toSymbol]!;
+      const fromUsd = resolveAssetUsdReferenceRate(fromEntry) ?? 1;
+      const toUsd = resolveAssetUsdReferenceRate(toEntry) ?? 1;
+      const grossOut = fromAmount * (fromUsd / toUsd) * 0.9985;
+      const precision = toEntry.decimals === 8 ? 8 : 2;
+      const toAmount = grossOut.toFixed(precision);
+      const maxSlippageBps = Number(body['maxSlippageBps'] ?? 50);
+      const minAmountOut = (grossOut * (1 - maxSlippageBps / 10_000)).toFixed(precision);
+      const quoteId = `sfx_q_dex_${seq}`;
+      quotes.set(quoteId, { toAmount, decimals: toEntry.decimals });
+      return new Response(
+        JSON.stringify({
+          quoteId,
+          toAmount,
+          minAmountOut,
+          rate: (grossOut / fromAmount).toFixed(6),
+          feeAmount: (fromAmount * 0.0015).toFixed(2),
+          expiresAt: new Date(nowFn().getTime() + 60_000).toISOString(),
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    seq += 1;
+    const quoteId = String(body['quoteId']);
+    const saved = quotes.get(quoteId);
+    const baseOut = saved ? Number.parseFloat(saved.toAmount) : 100;
+    const precision = saved?.decimals === 8 ? 8 : 2;
+    const amountOut = (baseOut * (1 - slippageBps / 10_000)).toFixed(precision);
+    return new Response(
+      JSON.stringify({
+        tradeId: `dex_t_${seq}`,
+        status: 'settled',
+        amountOut,
+        txHash: `0x${String(seq).padStart(64, 'e')}`,
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }) as unknown as typeof fetch;
+}
+
+function createTestBridgeAdapter(): CrossChainBridgeAdapter {
+  let seq = 0;
+  return {
+    async submitBurn(input) {
+      seq += 1;
+      return {
+        txHash:
+          input.existingTxHash ??
+          (input.direction === 'stellar_to_arc_fx'
+            ? `xlm_burn_${String(seq).padStart(16, '0')}`
+            : `0x${String(seq).padStart(64, 'a')}`),
+      };
+    },
+    async fetchAttestation() {
+      seq += 1;
+      return {
+        attestationHash: `0x${String(seq).padStart(64, 'b')}`,
+        cctpNonce: String(seq),
+      };
+    },
+    async mintDestination(input) {
+      seq += 1;
+      return {
+        txHash:
+          input.direction === 'stellar_to_arc_fx'
+            ? `0x${String(seq).padStart(64, 'c')}`
+            : `xlm_mint_${String(seq).padStart(16, '0')}`,
+        mode: 'live_onchain',
+      };
+    },
+    async unwindToSource(input) {
+      seq += 1;
+      return {
+        txHash:
+          input.direction === 'stellar_to_arc_fx'
+            ? `xlm_unwind_${String(seq).padStart(16, '0')}`
+            : `0x${String(seq).padStart(64, 'd')}`,
+      };
+    },
+  };
+}
 
 describe('stellar-whatsapp-fx Worker', () => {
-  test('quotes and executes StableFX conversions with fail-closed HMAC auth', async () => {
+  test('quotes and executes Arc DEX conversions with fail-closed HMAC auth', async () => {
     const secret = 'fx-worker-hmac-secret-minimum-32-chars!!';
     const nowSec = 1_760_001_000;
+    const now = () => new Date(nowSec * 1000);
     const app = createFxApp({
       hmacSecret: secret,
-      mock: true,
       chainId: 5042002,
-      now: () => new Date(nowSec * 1000),
+      dexApiUrl: TEST_DEX_API_URL,
+      fetchImpl: createTestDexFetch({ now }),
+      now,
     });
 
     const health = await app.request('/health');
@@ -69,14 +177,12 @@ describe('stellar-whatsapp-fx Worker', () => {
       providerId: string;
       executionMode: string;
       minReceiveAmount: string;
-      simulated: boolean;
       quote: { quoteId: string };
     };
     expect(quoteJson.ok).toBe(true);
     expect(quoteJson.quote.quoteId).toStartWith('sfx_q_');
-    expect(quoteJson.providerId).toBe('simulated-rfq');
-    expect(quoteJson.executionMode).toBe('simulated_rfq');
-    expect(quoteJson.simulated).toBe(true);
+    expect(quoteJson.providerId).toBe('arc-dex');
+    expect(quoteJson.executionMode).toBe('permissionless_dex');
     expect(Number.parseFloat(quoteJson.minReceiveAmount)).toBeGreaterThan(200);
 
     const execBody = JSON.stringify({
@@ -103,21 +209,20 @@ describe('stellar-whatsapp-fx Worker', () => {
       ok: boolean;
       providerId: string;
       executionMode: string;
-      simulated: boolean;
       trade: { status: string; quoteId: string };
     };
     expect(execJson.ok).toBe(true);
-    expect(execJson.providerId).toBe('simulated-rfq');
-    expect(execJson.executionMode).toBe('simulated_rfq');
-    expect(execJson.simulated).toBe(true);
+    expect(execJson.providerId).toBe('arc-dex');
+    expect(execJson.executionMode).toBe('permissionless_dex');
     expect(execJson.trade.status).toBe('settled');
     expect(execJson.trade.quoteId).toBe(quoteJson.quote.quoteId);
   });
 
   test('serves dynamic pairs for testnet and mainnet and rejects unsupported pairs and precompile entries', async () => {
     const app = createFxApp({
-      mock: true,
       chainId: 5042002,
+      dexApiUrl: TEST_DEX_API_URL,
+      fetchImpl: createTestDexFetch(),
       registryOverlay: {
         assets: [
           {
@@ -222,7 +327,7 @@ describe('stellar-whatsapp-fx Worker', () => {
   });
 
   test('enforces explicit provider selection for arc-dex and stablefx', async () => {
-    const app = createFxApp({ mock: true, chainId: 5042002 });
+    const app = createFxApp({ chainId: 5042002 });
 
     const dexRes = await app.request('/v1/fx/quote', {
       method: 'POST',
@@ -260,7 +365,12 @@ describe('stellar-whatsapp-fx Worker', () => {
   });
 
   test('runs stateful conversion routes with idempotency and unwind recovery', async () => {
-    const app = createFxApp({ mock: true, chainId: 5042002 });
+    const app = createFxApp({
+      chainId: 5042002,
+      dexApiUrl: TEST_DEX_API_URL,
+      fetchImpl: createTestDexFetch(),
+      bridgeAdapter: createTestBridgeAdapter(),
+    });
 
     const createPayload = {
       direction: 'stellar_to_arc_fx',
@@ -324,9 +434,10 @@ describe('stellar-whatsapp-fx Worker', () => {
     expect(fetched.conversion.status).toBe('completed');
 
     const slippingApp = createFxApp({
-      mock: true,
       chainId: 5042002,
-      executionSlippageBps: 250,
+      dexApiUrl: TEST_DEX_API_URL,
+      fetchImpl: createTestDexFetch({ executionSlippageBps: 250 }),
+      bridgeAdapter: createTestBridgeAdapter(),
     });
     const slipCreate = await slippingApp.request('/v1/fx/conversions', {
       method: 'POST',
@@ -379,7 +490,14 @@ describe('stellar-whatsapp-fx Worker', () => {
 
   test('persists conversions durably across separate createFxApp instances sharing one HarnessStore', async () => {
     const sharedStore = createMemoryHarnessStore();
-    const appBeforeRestart = createFxApp({ mock: true, chainId: 5042002, store: sharedStore });
+    const sharedDexFetch = createTestDexFetch();
+    const appBeforeRestart = createFxApp({
+      chainId: 5042002,
+      store: sharedStore,
+      dexApiUrl: TEST_DEX_API_URL,
+      fetchImpl: sharedDexFetch,
+      bridgeAdapter: createTestBridgeAdapter(),
+    });
 
     const payload = {
       direction: 'stellar_to_arc_fx',
@@ -406,7 +524,13 @@ describe('stellar-whatsapp-fx Worker', () => {
     expect(created.idempotentReplay).toBe(false);
     expect(created.conversion.status).toBe('authorized');
 
-    const appAfterRestart = createFxApp({ mock: true, chainId: 5042002, store: sharedStore });
+    const appAfterRestart = createFxApp({
+      chainId: 5042002,
+      store: sharedStore,
+      dexApiUrl: TEST_DEX_API_URL,
+      fetchImpl: sharedDexFetch,
+      bridgeAdapter: createTestBridgeAdapter(),
+    });
 
     const getRes = await appAfterRestart.request(
       `/v1/fx/conversions/${created.conversion.conversionId}`
@@ -468,9 +592,13 @@ describe('stellar-whatsapp-fx Worker', () => {
     const sampleMessageHex = `0x${'11'.repeat(64)}`;
     const sampleAttestationHex = `0x${'22'.repeat(65)}`;
 
-    const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+    const dexFetch = createTestDexFetch();
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(TEST_DEX_API_URL)) {
+        return dexFetch(input, init);
+      }
       seenIrisUrls.push(url);
       if (url.includes('/v2/messages/27')) {
         return new Response(
@@ -491,10 +619,9 @@ describe('stellar-whatsapp-fx Worker', () => {
     }) as typeof fetch;
 
     const app = createFxApp({
-      mock: true,
       chainId: 5042002,
       store: sharedStore,
-      liveCctp: true,
+      dexApiUrl: TEST_DEX_API_URL,
       fetchImpl: mockFetch,
     });
 
@@ -591,9 +718,9 @@ describe('stellar-whatsapp-fx Worker', () => {
     ).toBe(true);
 
     const envControlledApp = createFxApp({
-      mock: true,
       chainId: 5042002,
       store: sharedStore,
+      dexApiUrl: TEST_DEX_API_URL,
       fetchImpl: mockFetch,
     });
     const envCreateReq = new Request('http://localhost/v1/fx/conversions', {
@@ -643,12 +770,16 @@ describe('stellar-whatsapp-fx Worker', () => {
     );
   });
 
-  test('routes explicit provider=lifi and LIFI_ENABLED auto-routing with fallback to simulated-rfq', async () => {
+  test('routes explicit provider=lifi and LIFI_ENABLED auto-routing with fallback to arc-dex', async () => {
     const seenUrls: string[] = [];
     const seenApiKeys: Array<string | null> = [];
+    const dexFetch = createTestDexFetch();
     const mockFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(TEST_DEX_API_URL)) {
+        return dexFetch(input, init);
+      }
       seenUrls.push(url);
       seenApiKeys.push(new Headers(init?.headers).get('x-lifi-api-key'));
       if (url.includes('0x5048504300000000000000000000000005042002')) {
@@ -683,8 +814,8 @@ describe('stellar-whatsapp-fx Worker', () => {
     }) as typeof fetch;
 
     const app = createFxApp({
-      mock: true,
       chainId: 5042002,
+      dexApiUrl: TEST_DEX_API_URL,
       fetchImpl: mockFetch,
     });
 
@@ -699,7 +830,7 @@ describe('stellar-whatsapp-fx Worker', () => {
     });
     expect(offlineAuto.status).toBe(200);
     const offlineJson = (await offlineAuto.json()) as { providerId: string };
-    expect(offlineJson.providerId).toBe('simulated-rfq');
+    expect(offlineJson.providerId).toBe('arc-dex');
     expect(seenUrls).toHaveLength(0);
 
     const explicitLiFi = await app.request('/v1/fx/quote', {
@@ -717,13 +848,11 @@ describe('stellar-whatsapp-fx Worker', () => {
       ok: boolean;
       providerId: string;
       executionMode: string;
-      simulated: boolean;
       quote: { quoteId: string; toAmount: string; metadata?: { tool?: string } };
     };
     expect(lifiJson.ok).toBe(true);
     expect(lifiJson.providerId).toBe('lifi');
     expect(lifiJson.executionMode).toBe('permissionless_dex');
-    expect(lifiJson.simulated).toBe(false);
     expect(lifiJson.quote.toAmount).toBe('101.130129');
     expect(lifiJson.quote.metadata?.tool).toBe('fly');
     expect(seenUrls).toHaveLength(1);
@@ -736,18 +865,15 @@ describe('stellar-whatsapp-fx Worker', () => {
         idempotencyKey: 'lifi_worker_exec_1',
       }),
     });
-    expect(lifiExec.status).toBe(200);
+    expect(lifiExec.status).toBe(503);
     const lifiExecJson = (await lifiExec.json()) as {
       ok: boolean;
+      code: string;
       providerId: string;
-      simulated: boolean;
-      trade: { status: string; settlementTxHash?: string };
     };
-    expect(lifiExecJson.ok).toBe(true);
+    expect(lifiExecJson.ok).toBe(false);
     expect(lifiExecJson.providerId).toBe('lifi');
-    expect(lifiExecJson.simulated).toBe(true);
-    expect(lifiExecJson.trade.status).toBe('settled');
-    expect(lifiExecJson.trade.settlementTxHash).toBeUndefined();
+    expect(lifiExecJson.code).toBe('PROVIDER_UNAVAILABLE');
 
     const envAutoRes = await app.fetch(
       new Request('http://localhost/v1/fx/quote', {
@@ -766,9 +892,8 @@ describe('stellar-whatsapp-fx Worker', () => {
       }
     );
     expect(envAutoRes.status).toBe(200);
-    const envAutoJson = (await envAutoRes.json()) as { providerId: string; simulated: boolean };
+    const envAutoJson = (await envAutoRes.json()) as { providerId: string };
     expect(envAutoJson.providerId).toBe('lifi');
-    expect(envAutoJson.simulated).toBe(false);
     expect(seenApiKeys[1]).toBe('worker-lifi-secret');
 
     const envFallbackRes = await app.fetch(
@@ -791,7 +916,7 @@ describe('stellar-whatsapp-fx Worker', () => {
       providerId: string;
       attempts: Array<{ providerId: string; ok: boolean; code?: string }>;
     };
-    expect(envFallbackJson.providerId).toBe('simulated-rfq');
+    expect(envFallbackJson.providerId).toBe('arc-dex');
     expect(envFallbackJson.attempts[0]).toMatchObject({
       providerId: 'lifi',
       ok: false,
@@ -830,7 +955,6 @@ describe('stellar-whatsapp-fx Worker', () => {
 
     const app = createFxApp({
       hmacSecret: secret,
-      mock: true,
       chainId: 5042002,
       fetchImpl: mockFetch,
       now: () => new Date(nowSec * 1000),
@@ -958,9 +1082,13 @@ describe('stellar-whatsapp-fx Worker', () => {
 
   test('probes native Stellar DEX on POST /v1/fx/quote only when preferStellarNative is true', async () => {
     const seenHorizonUrls: string[] = [];
-    const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
+    const dexFetch = createTestDexFetch();
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith(TEST_DEX_API_URL)) {
+        return dexFetch(input, init);
+      }
       seenHorizonUrls.push(url);
       if (url.includes('source_amount=500.00')) {
         return new Response(JSON.stringify({ _embedded: { records: [] } }), {
@@ -989,8 +1117,8 @@ describe('stellar-whatsapp-fx Worker', () => {
     }) as typeof fetch;
 
     const app = createFxApp({
-      mock: true,
       chainId: 5042002,
+      dexApiUrl: TEST_DEX_API_URL,
       fetchImpl: mockFetch,
     });
 
@@ -1084,7 +1212,7 @@ describe('stellar-whatsapp-fx Worker', () => {
     expect(xlmJson.stellarNativePath.destinationAmount).toBe('412.5000000');
   });
 
-  test('routes through live LI.FI and falls through to live Horizon DEX without fake StableFX or simulated RFQ fills when STABLEFX_MOCK is false', async () => {
+  test('routes through live LI.FI and falls through to live Horizon DEX without simulated RFQ providers', async () => {
     const mockFetch: typeof fetch = (async (input: RequestInfo | URL) => {
       const url =
         typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -1131,7 +1259,6 @@ describe('stellar-whatsapp-fx Worker', () => {
     });
 
     const liveEnv = {
-      STABLEFX_MOCK: 'false',
       LIFI_ENABLED: 'true',
       LIFI_API_URL: 'https://li.quest/v1',
       CCTP_LIVE: 'true',
@@ -1141,11 +1268,9 @@ describe('stellar-whatsapp-fx Worker', () => {
     expect(healthRes.status).toBe(200);
     const healthJson = (await healthRes.json()) as {
       ok: boolean;
-      mock: boolean;
       providers: string[];
     };
     expect(healthJson.ok).toBe(true);
-    expect(healthJson.mock).toBe(false);
     expect(healthJson.providers).toEqual(['lifi', 'arc-dex', 'stablefx']);
 
     const lifiRes = await app.fetch(
@@ -1164,11 +1289,9 @@ describe('stellar-whatsapp-fx Worker', () => {
     const lifiJson = (await lifiRes.json()) as {
       ok: boolean;
       providerId: string;
-      simulated: boolean;
       quote: { quoteId: string };
     };
     expect(lifiJson.providerId).toBe('lifi');
-    expect(lifiJson.simulated).toBe(false);
 
     const execWithoutSigner = await app.fetch(
       new Request('http://localhost/v1/fx/execute', {
@@ -1204,7 +1327,6 @@ describe('stellar-whatsapp-fx Worker', () => {
       ok: boolean;
       providerId: string;
       executionMode: string;
-      simulated: boolean;
       rate?: string;
       recommendedRoute: string;
       stellarNativePath: { ok: boolean; destinationAmount: string };
@@ -1213,7 +1335,6 @@ describe('stellar-whatsapp-fx Worker', () => {
     expect(horizonJson.ok).toBe(true);
     expect(horizonJson.providerId).toBe('stellar-native-dex');
     expect(horizonJson.executionMode).toBe('stellar_native_path');
-    expect(horizonJson.simulated).toBe(false);
     expect(horizonJson.rate).toBe('1.084200');
     expect(horizonJson.stellarNativePath.destinationAmount).toBe('108.4200000');
     expect(horizonJson.attempts.map((a) => a.providerId)).toEqual(['lifi', 'arc-dex', 'stablefx']);
@@ -1257,6 +1378,6 @@ describe('stellar-whatsapp-fx Worker', () => {
       }),
       liveEnv
     );
-    expect(explicitSimRes.status).toBe(503);
+    expect(explicitSimRes.status).toBe(400);
   });
 });

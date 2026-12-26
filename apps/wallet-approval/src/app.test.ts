@@ -947,9 +947,45 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     const hmacSecret = 'pasillo-fx-approval-hmac-secret-32-chars!!';
     const fxApp = createFxApp({
       store,
-      mock: true,
       chainId: 5042002,
       hmacSecret,
+      dexApiUrl: 'https://dex.arc.test',
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/v2/messages/27')) {
+          return Response.json({
+            messages: [
+              {
+                status: 'complete',
+                eventNonce: '42',
+                message: `0x${'11'.repeat(32)}`,
+                attestation: `0x${'22'.repeat(32)}`,
+              },
+            ],
+          });
+        }
+        if (url.endsWith('/quote')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { fromAmount?: string };
+          const amt = Number.parseFloat(body.fromAmount ?? '200');
+          const out = (amt * 0.92).toFixed(2);
+          return Response.json({
+            quoteId: 'sfx_q_dex_cctp_test',
+            toAmount: out,
+            minAmountOut: (amt * 0.91).toFixed(2),
+            rate: '0.920000',
+            feeAmount: '0.30',
+          });
+        }
+        if (url.endsWith('/swap')) {
+          return Response.json({
+            tradeId: 'dex_t_cctp_test',
+            status: 'settled',
+            amountOut: '184.00',
+            txHash: `0x${'cd'.repeat(32)}`,
+          });
+        }
+        return new Response('not found', { status: 404 });
+      }) as typeof fetch,
     });
     const sentReceipts: Array<{ to: string; body: string }> = [];
 

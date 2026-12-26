@@ -12,13 +12,12 @@ import {
   type EvmAddress,
   findSupportedFxPair,
   getCanonicalArcRegistry,
-  resolveAssetUsdReferenceRate,
   validateArcContractAddress,
 } from './registry';
 
-export type FxProviderId = 'lifi' | 'arc-dex' | 'stablefx' | 'simulated-rfq';
+export type FxProviderId = 'lifi' | 'arc-dex' | 'stablefx';
 export type FxProviderPreference = FxProviderId | 'auto';
-export type FxExecutionMode = 'institutional_rfq' | 'permissionless_dex' | 'simulated_rfq';
+export type FxExecutionMode = 'institutional_rfq' | 'permissionless_dex';
 export type FxWalletMode = 'customer_owned' | 'institutional_principal';
 export type FxQuoteMetadata = Readonly<Record<string, string | number | boolean>>;
 
@@ -51,8 +50,6 @@ export interface FxQuoteResult {
   readonly quoteId: string;
   readonly providerId: FxProviderId;
   readonly executionMode: FxExecutionMode;
-  readonly simulated: boolean;
-  readonly mock: boolean;
   readonly chainId: ArcChainId;
   readonly settlementNetwork: 'arc-testnet' | 'arc-mainnet';
   readonly fromAsset: string;
@@ -87,8 +84,6 @@ export interface FxTradeResult {
   readonly quoteId: string;
   readonly providerId: FxProviderId;
   readonly executionMode: FxExecutionMode;
-  readonly simulated: boolean;
-  readonly mock: boolean;
   readonly status: 'pending' | 'settled' | 'failed';
   readonly chainId: ArcChainId;
   readonly fromAsset?: string;
@@ -360,8 +355,6 @@ export function createStableFxProvider(config: StableFxProviderConfig = {}): FxE
           quoteId: rawQuote.quoteId,
           providerId: 'stablefx',
           executionMode: 'institutional_rfq',
-          simulated: rawQuote.mock,
-          mock: rawQuote.mock,
           chainId: rawQuote.chainId,
           settlementNetwork: rawQuote.settlementNetwork,
           fromAsset: rawQuote.fromAsset,
@@ -436,8 +429,6 @@ export function createStableFxProvider(config: StableFxProviderConfig = {}): FxE
             quoteId: trade.quoteId,
             providerId: 'stablefx',
             executionMode: 'institutional_rfq',
-            simulated: trade.mock,
-            mock: trade.mock,
             status: trade.status,
             chainId: trade.chainId,
             fromAsset: knownQuote?.fromAsset,
@@ -613,8 +604,6 @@ export function createArcDexProvider(config: ArcDexProviderConfig = {}): FxExecu
             : `sfx_q_dex_${parsed.data.quoteId}`,
           providerId: 'arc-dex',
           executionMode: 'permissionless_dex',
-          simulated: false,
-          mock: false,
           chainId,
           settlementNetwork: chainId === 5042 ? 'arc-mainnet' : 'arc-testnet',
           fromAsset: fromSymbol,
@@ -743,8 +732,6 @@ export function createArcDexProvider(config: ArcDexProviderConfig = {}): FxExecu
             quoteId: req.quoteId,
             providerId: 'arc-dex',
             executionMode: 'permissionless_dex',
-            simulated: false,
-            mock: false,
             status: parsed.data.status,
             chainId: knownQuote?.chainId ?? defaultChainId,
             fromAsset: knownQuote?.fromAsset,
@@ -853,7 +840,6 @@ export interface LiFiFxProviderConfig {
     transactionRequest: LiFiTransactionRequest,
     context: LiFiExecutionContext
   ) => Promise<LiFiSubmitTransactionResult>;
-  readonly allowQuotedExecutionFallback?: boolean;
 }
 
 function pow10BigInt(exponent: number): bigint {
@@ -1179,8 +1165,6 @@ export function createLiFiFxProvider(config: LiFiFxProviderConfig = {}): FxExecu
           quoteId,
           providerId: 'lifi',
           executionMode: 'permissionless_dex',
-          simulated: false,
-          mock: false,
           chainId,
           settlementNetwork: chainId === 5042 ? 'arc-mainnet' : 'arc-testnet',
           fromAsset: fromSymbol,
@@ -1303,8 +1287,6 @@ export function createLiFiFxProvider(config: LiFiFxProviderConfig = {}): FxExecu
             quoteId: req.quoteId,
             providerId: 'lifi',
             executionMode: 'permissionless_dex',
-            simulated: false,
-            mock: false,
             status: submitted.status ?? 'settled',
             chainId: knownQuote.chainId,
             fromAsset: knownQuote.fromAsset,
@@ -1327,225 +1309,14 @@ export function createLiFiFxProvider(config: LiFiFxProviderConfig = {}): FxExecu
         }
       }
 
-      if (config.allowQuotedExecutionFallback === false) {
-        return {
-          ok: false,
-          providerId: 'lifi',
-          code: 'PROVIDER_UNAVAILABLE',
-          providerUnavailable: true,
-          message:
-            'LI.FI on-chain execution requires a configured submitTransaction signer and cached transactionRequest.',
-        };
-      }
-
-      const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 14);
-      const trade: FxTradeResult = {
-        tradeId: `sfx_t_lifi_${suffix}`,
-        quoteId: req.quoteId,
+      return {
+        ok: false,
         providerId: 'lifi',
-        executionMode: 'simulated_rfq',
-        simulated: true,
-        mock: false,
-        status: 'settled',
-        chainId: knownQuote.chainId,
-        fromAsset: knownQuote.fromAsset,
-        toAsset: knownQuote.toAsset,
-        fromAmount: knownQuote.fromAmount,
-        receivedAmount: knownQuote.toAmount,
-        minReceiveAmount: effectiveMin,
+        code: 'PROVIDER_UNAVAILABLE',
+        providerUnavailable: true,
+        message:
+          'LI.FI on-chain execution requires a configured submitTransaction signer and cached transactionRequest.',
       };
-      idempotentTrades.set(req.idempotencyKey, trade);
-      return { ok: true, trade };
-    },
-  };
-}
-
-export interface SimulatedRfqProviderConfig {
-  readonly registries?: Partial<Record<ArcChainId, ArcFxChainRegistry>>;
-  readonly defaultChainId?: ArcChainId;
-  readonly defaultSpreadBps?: number;
-  readonly defaultBridgeFeeUsd?: number;
-  readonly quoteTtlMs?: number;
-  readonly executionSlippageBps?: number;
-  readonly now?: () => Date;
-}
-
-export function createSimulatedRfqProvider(
-  config: SimulatedRfqProviderConfig = {}
-): FxExecutionProvider {
-  const defaultChainId: ArcChainId = config.defaultChainId ?? 5042002;
-  const nowFn = config.now ?? (() => new Date());
-  const defaultSpreadBps = config.defaultSpreadBps ?? 15;
-  const defaultBridgeFeeUsd = config.defaultBridgeFeeUsd ?? 0;
-  const quoteTtlMs = config.quoteTtlMs ?? 60_000;
-  const quoteCache = new Map<string, FxQuoteResult>();
-  const idempotentTrades = new Map<string, FxTradeResult>();
-
-  return {
-    id: 'simulated-rfq',
-    label: 'Simulated Arc RFQ (Sandbox/Testnet Fallback)',
-    executionMode: 'simulated_rfq',
-    requiresInstitutionalKyb: false,
-    supportsCustomerOwnedWallet: true,
-
-    async listPairs(chainId) {
-      const registry = resolveRegistryForChain(chainId, config.registries, nowFn);
-      return registry.pairs;
-    },
-
-    async quote(req) {
-      const chainId = req.chainId ?? defaultChainId;
-      const registry = resolveRegistryForChain(chainId, config.registries, nowFn);
-      const fromSymbol = req.fromAsset.trim().toUpperCase();
-      const toSymbol = req.toAsset.trim().toUpperCase();
-      const pair = findSupportedFxPair(registry, fromSymbol, toSymbol);
-      const fromAssetEntry = registry.assets[fromSymbol];
-      const toAssetEntry = registry.assets[toSymbol];
-      if (!pair || !fromAssetEntry || !toAssetEntry) {
-        return {
-          ok: false,
-          providerId: 'simulated-rfq',
-          code: 'UNSUPPORTED_PAIR',
-          providerUnavailable: false,
-          message: `Pair ${fromSymbol}/${toSymbol} is not supported on Arc chain ${chainId}.`,
-        };
-      }
-
-      const fromAmountNum = parsePositiveAmount(req.fromAmount);
-      if (fromAmountNum === null) {
-        return {
-          ok: false,
-          providerId: 'simulated-rfq',
-          code: 'INVALID_AMOUNT',
-          providerUnavailable: false,
-          message: `Invalid fromAmount "${req.fromAmount}".`,
-        };
-      }
-
-      const fromUsd = resolveAssetUsdReferenceRate(fromAssetEntry);
-      const toUsd = resolveAssetUsdReferenceRate(toAssetEntry);
-      if (fromUsd === null || toUsd === null) {
-        return {
-          ok: false,
-          providerId: 'simulated-rfq',
-          code: 'UNSUPPORTED_PAIR',
-          providerUnavailable: false,
-          message: `Missing USD reference rate for ${fromSymbol}/${toSymbol}.`,
-        };
-      }
-
-      const spreadBps = req.spreadBps ?? defaultSpreadBps;
-      const maxSlippageBps = req.maxSlippageBps ?? 50;
-      const bridgeFeeUsd = req.bridgeFeeUsd ?? defaultBridgeFeeUsd;
-      const bridgeFeeInFromAsset = bridgeFeeUsd > 0 ? bridgeFeeUsd / fromUsd : 0;
-      const executionFeeInFromAsset = fromAmountNum * (spreadBps / 10_000);
-      const totalFeeInFromAsset = executionFeeInFromAsset + bridgeFeeInFromAsset;
-      const netFromAmount = fromAmountNum - totalFeeInFromAsset;
-      if (netFromAmount <= 0) {
-        return {
-          ok: false,
-          providerId: 'simulated-rfq',
-          code: 'INVALID_AMOUNT',
-          providerUnavailable: false,
-          message: `fromAmount ${req.fromAmount} ${fromSymbol} does not cover execution and bridge fees.`,
-        };
-      }
-
-      const rawRate = fromUsd / toUsd;
-      const grossOut = netFromAmount * rawRate;
-      const effectiveRate = grossOut / fromAmountNum;
-      const toAmount = formatAssetAmount(grossOut, toAssetEntry.decimals);
-      const minReceiveAmount = computeMinReceiveAmount(
-        toAmount,
-        maxSlippageBps,
-        toAssetEntry.decimals
-      );
-
-      const quote: FxQuoteResult = {
-        quoteId: `sfx_q_sim_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-        providerId: 'simulated-rfq',
-        executionMode: 'simulated_rfq',
-        simulated: true,
-        mock: true,
-        chainId,
-        settlementNetwork: chainId === 5042 ? 'arc-mainnet' : 'arc-testnet',
-        fromAsset: fromSymbol,
-        toAsset: toSymbol,
-        fromAssetAddress: fromAssetEntry.address,
-        toAssetAddress: toAssetEntry.address,
-        fromAmount: formatAssetAmount(fromAmountNum, fromAssetEntry.decimals),
-        toAmount,
-        minReceiveAmount,
-        maxSlippageBps,
-        rate: effectiveRate.toFixed(6),
-        executionFeeAmount: formatAssetAmount(executionFeeInFromAsset, fromAssetEntry.decimals),
-        bridgeFeeAmount: formatAssetAmount(bridgeFeeInFromAsset, fromAssetEntry.decimals),
-        feeAmount: formatAssetAmount(totalFeeInFromAsset, fromAssetEntry.decimals),
-        feeAsset: fromSymbol,
-        expiresAt: new Date(nowFn().getTime() + quoteTtlMs).toISOString(),
-      };
-      quoteCache.set(quote.quoteId, quote);
-      return { ok: true, quote };
-    },
-
-    async execute(req) {
-      const cachedTrade = idempotentTrades.get(req.idempotencyKey);
-      if (cachedTrade) {
-        return { ok: true, trade: cachedTrade };
-      }
-
-      const knownQuote = req.expectedQuote ?? quoteCache.get(req.quoteId);
-      if (knownQuote && nowFn().getTime() > Date.parse(knownQuote.expiresAt)) {
-        return {
-          ok: false,
-          providerId: 'simulated-rfq',
-          code: 'QUOTE_EXPIRED',
-          providerUnavailable: false,
-          message: `Simulated RFQ quote ${req.quoteId} expired at ${knownQuote.expiresAt}.`,
-        };
-      }
-
-      const effectiveMin = req.minReceiveAmount ?? knownQuote?.minReceiveAmount;
-      let receivedAmount = knownQuote?.toAmount;
-      if (knownQuote && receivedAmount) {
-        const slippageBps = config.executionSlippageBps ?? 0;
-        if (slippageBps > 0) {
-          const registry = resolveRegistryForChain(knownQuote.chainId, config.registries, nowFn);
-          const toEntry = registry.assets[knownQuote.toAsset];
-          const decimals = toEntry?.decimals ?? 6;
-          const slipped = Number.parseFloat(receivedAmount) * (1 - slippageBps / 10_000);
-          receivedAmount = formatAssetAmount(Math.max(0, slipped), decimals);
-        }
-        if (effectiveMin && compareDecimalStrings(receivedAmount, effectiveMin) < 0) {
-          return {
-            ok: false,
-            providerId: 'simulated-rfq',
-            code: 'SLIPPAGE_EXCEEDED',
-            providerUnavailable: false,
-            message: `Simulated RFQ received ${receivedAmount} ${knownQuote.toAsset}, below minReceiveAmount ${effectiveMin}.`,
-          };
-        }
-      }
-
-      const suffix = crypto.randomUUID().replace(/-/g, '');
-      const trade: FxTradeResult = {
-        tradeId: `sfx_t_sim_${suffix.slice(0, 14)}`,
-        quoteId: req.quoteId,
-        providerId: 'simulated-rfq',
-        executionMode: 'simulated_rfq',
-        simulated: true,
-        mock: true,
-        status: 'settled',
-        chainId: knownQuote?.chainId ?? defaultChainId,
-        fromAsset: knownQuote?.fromAsset,
-        toAsset: knownQuote?.toAsset,
-        fromAmount: knownQuote?.fromAmount,
-        receivedAmount,
-        minReceiveAmount: effectiveMin,
-        settlementTxHash: `0x${suffix}${suffix}`,
-      };
-      idempotentTrades.set(req.idempotencyKey, trade);
-      return { ok: true, trade };
     },
   };
 }
@@ -1573,12 +1344,7 @@ export interface FxProviderRouter {
   execute(req: FxRouterExecuteRequest): Promise<FxRouterExecuteOutcome>;
 }
 
-const DEFAULT_PROVIDER_PREFERENCE: readonly FxProviderId[] = [
-  'lifi',
-  'arc-dex',
-  'stablefx',
-  'simulated-rfq',
-];
+const DEFAULT_PROVIDER_PREFERENCE: readonly FxProviderId[] = ['lifi', 'arc-dex', 'stablefx'];
 
 export function createFxProviderRouter(config: FxProviderRouterConfig): FxProviderRouter {
   const defaultChainId: ArcChainId = config.defaultChainId ?? 5042002;

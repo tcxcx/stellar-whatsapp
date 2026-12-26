@@ -133,7 +133,6 @@ export function createUnifiedPasilloGateway(
     STABLEFX_BASE_URL: readEnv(env, 'STABLEFX_BASE_URL'),
     STABLEFX_API_KEY: readEnv(env, 'STABLEFX_API_KEY'),
     STABLEFX_HMAC_SECRET: stableFxHmacSecret,
-    STABLEFX_MOCK: readEnv(env, 'STABLEFX_MOCK'),
     STABLEFX_INSTITUTIONAL_KYB_APPROVED: readEnv(env, 'STABLEFX_INSTITUTIONAL_KYB_APPROVED'),
     STABLEFX_ALLOW_PRINCIPAL_FLOW: readEnv(env, 'STABLEFX_ALLOW_PRINCIPAL_FLOW'),
     ARC_FX_PAIRS_URL: readEnv(env, 'ARC_FX_PAIRS_URL'),
@@ -158,7 +157,6 @@ export function createUnifiedPasilloGateway(
     DIDIT_API_KEY: readEnv(env, 'DIDIT_API_KEY'),
     DIDIT_WORKFLOW_ID: readEnv(env, 'DIDIT_WORKFLOW_ID'),
     DIDIT_WEBHOOK_SECRET: readEnv(env, 'DIDIT_WEBHOOK_SECRET'),
-    STABLEFX_MOCK: readEnv(env, 'STABLEFX_MOCK'),
     FX: fxService,
   };
 

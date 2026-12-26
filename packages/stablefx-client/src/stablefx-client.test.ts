@@ -13,8 +13,6 @@ import {
   createLiFiFxProvider,
   createLiveCctpBridgeAdapter,
   createPersistentConversionStore,
-  createSimulatedCctpBridgeAdapter,
-  createSimulatedRfqProvider,
   createStableFxClient,
   createStableFxProvider,
   type CrossChainBridgeAdapter,
@@ -25,6 +23,7 @@ import {
   type FxConversionPersistenceRecord,
   getCanonicalArcRegistry,
   type LiFiTransactionRequest,
+  resolveAssetUsdReferenceRate,
   signMotoraFxRequest,
   STELLAR_CCTP_FORWARDER_BY_CHAIN,
   verifyMotoraFxSignature,
@@ -32,6 +31,110 @@ import {
 
 const SAMPLE_STELLAR_CONTRACT = 'CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ';
 const SAMPLE_ARC_WALLET = '0x1111111111111111111111111111111111111111';
+
+function createTestBridgeAdapter(): CrossChainBridgeAdapter {
+  let seq = 0;
+  return {
+    async submitBurn(input) {
+      seq += 1;
+      return {
+        txHash:
+          input.existingTxHash ??
+          (input.direction === 'stellar_to_arc_fx'
+            ? `xlm_burn_${String(seq).padStart(16, '0')}`
+            : `0x${String(seq).padStart(64, 'a')}`),
+      };
+    },
+    async fetchAttestation() {
+      seq += 1;
+      return {
+        attestationHash: `0x${String(seq).padStart(64, 'b')}`,
+        cctpNonce: String(seq),
+      };
+    },
+    async mintDestination(input) {
+      seq += 1;
+      return {
+        txHash:
+          input.direction === 'stellar_to_arc_fx'
+            ? `0x${String(seq).padStart(64, 'c')}`
+            : `xlm_mint_${String(seq).padStart(16, '0')}`,
+        mode: 'live_onchain',
+      };
+    },
+    async unwindToSource(input) {
+      seq += 1;
+      return {
+        txHash:
+          input.direction === 'stellar_to_arc_fx'
+            ? `xlm_unwind_${String(seq).padStart(16, '0')}`
+            : `0x${String(seq).padStart(64, 'd')}`,
+      };
+    },
+  };
+}
+
+function createTestDexFetch(options?: {
+  readonly now?: () => Date;
+  readonly quoteTtlMs?: number;
+  readonly executionSlippageBps?: number;
+}): typeof fetch {
+  let seq = 0;
+  const quotes = new Map<string, { toAmount: string; decimals: number }>();
+  const nowFn = options?.now ?? (() => new Date());
+  const ttlMs = options?.quoteTtlMs ?? 60_000;
+  const slippageBps = options?.executionSlippageBps ?? 0;
+
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    if (url.endsWith('/quote')) {
+      seq += 1;
+      const chainId = (body['chainId'] === 5042 ? 5042 : 5042002) as 5042 | 5042002;
+      const fromSymbol = String(body['fromAsset']);
+      const toSymbol = String(body['toAsset']);
+      const fromAmount = Number.parseFloat(String(body['fromAmount']));
+      const registry = getCanonicalArcRegistry(chainId, nowFn);
+      const fromEntry = registry.assets[fromSymbol]!;
+      const toEntry = registry.assets[toSymbol]!;
+      const fromUsd = resolveAssetUsdReferenceRate(fromEntry) ?? 1;
+      const toUsd = resolveAssetUsdReferenceRate(toEntry) ?? 1;
+      const grossOut = fromAmount * (fromUsd / toUsd) * 0.9985;
+      const precision = toEntry.decimals === 8 ? 8 : 2;
+      const toAmount = grossOut.toFixed(precision);
+      const maxSlippageBps = Number(body['maxSlippageBps'] ?? 50);
+      const minAmountOut = (grossOut * (1 - maxSlippageBps / 10_000)).toFixed(precision);
+      const quoteId = `sfx_q_dex_${seq}`;
+      quotes.set(quoteId, { toAmount, decimals: toEntry.decimals });
+      return new Response(
+        JSON.stringify({
+          quoteId,
+          toAmount,
+          minAmountOut,
+          rate: (grossOut / fromAmount).toFixed(6),
+          feeAmount: (fromAmount * 0.0015).toFixed(2),
+          expiresAt: new Date(nowFn().getTime() + ttlMs).toISOString(),
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    seq += 1;
+    const quoteId = String(body['quoteId']);
+    const saved = quotes.get(quoteId);
+    const baseOut = saved ? Number.parseFloat(saved.toAmount) : 100;
+    const precision = saved?.decimals === 8 ? 8 : 2;
+    const amountOut = (baseOut * (1 - slippageBps / 10_000)).toFixed(precision);
+    return new Response(
+      JSON.stringify({
+        tradeId: `dex_t_${seq}`,
+        status: 'settled',
+        amountOut,
+        txHash: `0x${String(seq).padStart(64, 'e')}`,
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }) as unknown as typeof fetch;
+}
 
 describe('@stellar-whatsapp/stablefx-client', () => {
   test('signs and verifies HMAC headers with replay protection', async () => {
@@ -81,8 +184,57 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     ).toBe(false);
   });
 
-  test('quotes and executes EURC to USDC StableFX on Arc Testnet in mock mode', async () => {
-    const client = createStableFxClient({ mock: true, defaultChainId: 5042002 });
+  test('quotes and executes EURC to USDC StableFX over signed HTTP', async () => {
+    const hmacSecret = 'stablefx-client-hmac-secret-32-chars!!';
+    const capturedPaths: string[] = [];
+    const client = createStableFxClient({
+      baseUrl: 'https://fx.test',
+      hmacSecret,
+      defaultChainId: 5042002,
+      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input));
+        capturedPaths.push(url.pathname);
+        const body = String(init?.body ?? '');
+        const sig = new Headers(init?.headers).get('X-Bufi-Motora-Fx-Signature');
+        expect(
+          await verifyMotoraFxSignature({
+            secret: hmacSecret,
+            header: sig,
+            method: 'POST',
+            path: url.pathname,
+            body,
+          })
+        ).toBe(true);
+        if (url.pathname === '/v1/fx/quote') {
+          return new Response(
+            JSON.stringify({
+              quoteId: 'sfx_q_live_1',
+              chainId: 5042002,
+              fromAsset: 'EURC',
+              toAsset: 'USDC',
+              fromAmount: '200.00',
+              toAmount: '216.67',
+              rate: '1.083350',
+              feeAmount: '0.30',
+              feeAsset: 'EURC',
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+              settlementNetwork: 'arc-testnet',
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            tradeId: 'sfx_t_live_1',
+            quoteId: 'sfx_q_live_1',
+            status: 'settled',
+            chainId: 5042002,
+            settlementTxHash: `0x${'ab'.repeat(32)}`,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }) as typeof fetch,
+    });
     const quote = await client.quote({
       fromAsset: 'EURC',
       toAsset: 'USDC',
@@ -98,6 +250,7 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     });
     expect(trade.status).toBe('settled');
     expect(trade.settlementTxHash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(capturedPaths).toEqual(['/v1/fx/quote', '/v1/fx/execute']);
   });
 
   test('seeds canonical Arc Testnet (5042002) and Arc Mainnet (5042) registries accurately', () => {
@@ -211,9 +364,27 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     expect(rejectionCodes).toContain('UNSUPPORTED_PAIR_REJECTED');
   });
 
-  test('enforces StableFX default-deny bonded mode, Arc DEX availability + slippage, and Simulated RFQ routing', async () => {
+  test('enforces StableFX default-deny bonded mode, Arc DEX availability + slippage, and provider fallback routing', async () => {
+    const stableFxFetch: typeof fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          quoteId: 'sfx_q_inst_1',
+          chainId: 5042002,
+          fromAsset: 'EURC',
+          toAsset: 'USDC',
+          fromAmount: '100.00',
+          toAmount: '108.34',
+          rate: '1.083400',
+          feeAmount: '0.15',
+          feeAsset: 'EURC',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          settlementNetwork: 'arc-testnet',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )) as unknown as typeof fetch;
+
     const stableFxDenied = createStableFxProvider({
-      clientConfig: { mock: true },
+      clientConfig: { baseUrl: 'https://fx.test', fetchImpl: stableFxFetch },
     });
     const kybRes = await stableFxDenied.quote({
       fromAsset: 'EURC',
@@ -226,7 +397,7 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     }
 
     const stableFxKyb = createStableFxProvider({
-      clientConfig: { mock: true },
+      clientConfig: { baseUrl: 'https://fx.test', fetchImpl: stableFxFetch },
       institutionalKybApproved: true,
     });
     const retailDenied = await stableFxKyb.quote({
@@ -307,10 +478,14 @@ describe('@stellar-whatsapp/stablefx-client', () => {
       }
     }
 
-    const simulated = createSimulatedRfqProvider({ defaultBridgeFeeUsd: 0.25 });
+    const configuredDex = createArcDexProvider({
+      dexApiUrl: 'https://dex.arc.test',
+      fetchImpl: createTestDexFetch(),
+    });
+    const disabledLiFi = createLiFiFxProvider({ enabled: false });
     const router = createFxProviderRouter({
-      providers: [unconfiguredDex, stableFxDenied, simulated],
-      defaultPreference: ['arc-dex', 'stablefx', 'simulated-rfq'],
+      providers: [disabledLiFi, stableFxDenied, configuredDex],
+      defaultPreference: ['lifi', 'stablefx', 'arc-dex'],
     });
 
     const routed = await router.quote({
@@ -322,10 +497,8 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     });
     expect(routed.ok).toBe(true);
     if (routed.ok) {
-      expect(routed.providerId).toBe('simulated-rfq');
-      expect(routed.quote.executionMode).toBe('simulated_rfq');
-      expect(routed.quote.simulated).toBe(true);
-      expect(routed.quote.bridgeFeeAmount).toBe('0.25');
+      expect(routed.providerId).toBe('arc-dex');
+      expect(routed.quote.executionMode).toBe('permissionless_dex');
       expect(Number.parseFloat(routed.quote.minReceiveAmount)).toBeLessThan(
         Number.parseFloat(routed.quote.toAmount)
       );
@@ -359,13 +532,18 @@ describe('@stellar-whatsapp/stablefx-client', () => {
 
   test('orchestrates stellar_to_arc_fx and arc_fx_to_stellar end-to-end without synthetic Stellar assets', async () => {
     const router = createFxProviderRouter({
-      providers: [createSimulatedRfqProvider()],
-      defaultPreference: ['simulated-rfq'],
+      providers: [
+        createArcDexProvider({
+          dexApiUrl: 'https://dex.arc.test',
+          fetchImpl: createTestDexFetch(),
+        }),
+      ],
+      defaultPreference: ['arc-dex'],
     });
     const orchestrator = createCrossChainConversionOrchestrator({
       fxRouter: router,
       store: createInMemoryConversionStore(),
-      bridgeAdapter: createSimulatedCctpBridgeAdapter(),
+      bridgeAdapter: createTestBridgeAdapter(),
     });
 
     const created = await orchestrator.createConversion({
@@ -469,12 +647,19 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     const now = () => new Date(nowMs);
 
     const expiryRouter = createFxProviderRouter({
-      providers: [createSimulatedRfqProvider({ now, quoteTtlMs: 30_000 })],
-      defaultPreference: ['simulated-rfq'],
+      providers: [
+        createArcDexProvider({
+          dexApiUrl: 'https://dex.arc.test',
+          fetchImpl: createTestDexFetch({ now, quoteTtlMs: 30_000 }),
+          now,
+        }),
+      ],
+      defaultPreference: ['arc-dex'],
       now,
     });
     const expiryOrchestrator = createCrossChainConversionOrchestrator({
       fxRouter: expiryRouter,
+      bridgeAdapter: createTestBridgeAdapter(),
       now,
     });
 
@@ -497,12 +682,19 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     ).rejects.toThrow('CONVERSION_QUOTE_EXPIRED');
 
     const slippingRouter = createFxProviderRouter({
-      providers: [createSimulatedRfqProvider({ now, executionSlippageBps: 200 })],
-      defaultPreference: ['simulated-rfq'],
+      providers: [
+        createArcDexProvider({
+          dexApiUrl: 'https://dex.arc.test',
+          fetchImpl: createTestDexFetch({ now, executionSlippageBps: 200 }),
+          now,
+        }),
+      ],
+      defaultPreference: ['arc-dex'],
       now,
     });
     const slipOrchestrator = createCrossChainConversionOrchestrator({
       fxRouter: slippingRouter,
+      bridgeAdapter: createTestBridgeAdapter(),
       now,
     });
 
@@ -577,24 +769,31 @@ describe('@stellar-whatsapp/stablefx-client', () => {
 
     let burnCount = 0;
     let attestationAttempts = 0;
+    const baseTestBridge = createTestBridgeAdapter();
     const flakyBridge: CrossChainBridgeAdapter = {
-      ...createSimulatedCctpBridgeAdapter(),
+      ...baseTestBridge,
       async submitBurn(input) {
         burnCount += 1;
-        return createSimulatedCctpBridgeAdapter().submitBurn(input);
+        return baseTestBridge.submitBurn(input);
       },
       async fetchAttestation(input) {
         attestationAttempts += 1;
         if (attestationAttempts === 1) {
           throw new Error('Iris attestation temporarily unavailable');
         }
-        return createSimulatedCctpBridgeAdapter().fetchAttestation(input);
+        return baseTestBridge.fetchAttestation(input);
       },
     };
     const bridgeOrchestrator = createCrossChainConversionOrchestrator({
       fxRouter: createFxProviderRouter({
-        providers: [createSimulatedRfqProvider({ now })],
-        defaultPreference: ['simulated-rfq'],
+        providers: [
+          createArcDexProvider({
+            dexApiUrl: 'https://dex.arc.test',
+            fetchImpl: createTestDexFetch({ now }),
+            now,
+          }),
+        ],
+        defaultPreference: ['arc-dex'],
         now,
       }),
       bridgeAdapter: flakyBridge,
@@ -657,13 +856,18 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     };
 
     const router = createFxProviderRouter({
-      providers: [createSimulatedRfqProvider()],
-      defaultPreference: ['simulated-rfq'],
+      providers: [
+        createArcDexProvider({
+          dexApiUrl: 'https://dex.arc.test',
+          fetchImpl: createTestDexFetch(),
+        }),
+      ],
+      defaultPreference: ['arc-dex'],
     });
     const orchestratorA = createCrossChainConversionOrchestrator({
       fxRouter: router,
       store: createPersistentConversionStore(backend),
-      bridgeAdapter: createSimulatedCctpBridgeAdapter(),
+      bridgeAdapter: createTestBridgeAdapter(),
     });
 
     const created = await orchestratorA.createConversion({
@@ -685,7 +889,7 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     const orchestratorB = createCrossChainConversionOrchestrator({
       fxRouter: router,
       store: createPersistentConversionStore(backend),
-      bridgeAdapter: createSimulatedCctpBridgeAdapter(),
+      bridgeAdapter: createTestBridgeAdapter(),
     });
     const replay = await orchestratorB.createConversion({
       direction: 'stellar_to_arc_fx',
@@ -712,8 +916,13 @@ describe('@stellar-whatsapp/stablefx-client', () => {
 
   test('createLiveCctpBridgeAdapter requires real passkey burn hash, polls Iris v2, and handles live vs pending Arc mint', async () => {
     const router = createFxProviderRouter({
-      providers: [createSimulatedRfqProvider()],
-      defaultPreference: ['simulated-rfq'],
+      providers: [
+        createArcDexProvider({
+          dexApiUrl: 'https://dex.arc.test',
+          fetchImpl: createTestDexFetch(),
+        }),
+      ],
+      defaultPreference: ['arc-dex'],
     });
     const requestedUrls: string[] = [];
     const buildIrisFetch = () => {
@@ -958,7 +1167,6 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     }
     expect(quoteOutcome.quote.providerId).toBe('lifi');
     expect(quoteOutcome.quote.executionMode).toBe('permissionless_dex');
-    expect(quoteOutcome.quote.simulated).toBe(false);
     expect(quoteOutcome.quote.fromAmount).toBe('100.00');
     expect(quoteOutcome.quote.toAmount).toBe('101.130129');
     expect(quoteOutcome.quote.minReceiveAmount).toBe('100.624478');
@@ -993,7 +1201,6 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     });
     expect(liveExec.ok).toBe(true);
     if (liveExec.ok) {
-      expect(liveExec.trade.simulated).toBe(false);
       expect(liveExec.trade.executionMode).toBe('permissionless_dex');
       expect(liveExec.trade.status).toBe('settled');
       expect(liveExec.trade.settlementTxHash).toBe(`0x${'ab'.repeat(32)}`);
@@ -1035,17 +1242,15 @@ describe('@stellar-whatsapp/stablefx-client', () => {
         expect(slippageBlocked.code).toBe('SLIPPAGE_EXCEEDED');
       }
 
-      const fallbackExec = await unsignedProvider.execute({
+      const unsignedExec = await unsignedProvider.execute({
         quoteId: unsignedQuote.quote.quoteId,
         idempotencyKey: 'lifi_unsigned_exec_1',
       });
-      expect(fallbackExec.ok).toBe(true);
-      if (fallbackExec.ok) {
-        expect(fallbackExec.trade.providerId).toBe('lifi');
-        expect(fallbackExec.trade.status).toBe('settled');
-        expect(fallbackExec.trade.simulated).toBe(true);
-        expect(fallbackExec.trade.executionMode).toBe('simulated_rfq');
-        expect(fallbackExec.trade.settlementTxHash).toBeUndefined();
+      expect(unsignedExec.ok).toBe(false);
+      if (!unsignedExec.ok) {
+        expect(unsignedExec.providerId).toBe('lifi');
+        expect(unsignedExec.code).toBe('PROVIDER_UNAVAILABLE');
+        expect(unsignedExec.providerUnavailable).toBe(true);
       }
     }
 
@@ -1064,8 +1269,15 @@ describe('@stellar-whatsapp/stablefx-client', () => {
 
     quoteBehavior = 'no_route';
     const router = createFxProviderRouter({
-      providers: [unsignedProvider, createSimulatedRfqProvider({ now })],
-      defaultPreference: ['lifi', 'simulated-rfq'],
+      providers: [
+        unsignedProvider,
+        createArcDexProvider({
+          dexApiUrl: 'https://dex.arc.test',
+          fetchImpl: createTestDexFetch({ now }),
+          now,
+        }),
+      ],
+      defaultPreference: ['lifi', 'arc-dex'],
       now,
     });
     const fallbackRouted = await router.quote({
@@ -1076,7 +1288,7 @@ describe('@stellar-whatsapp/stablefx-client', () => {
     });
     expect(fallbackRouted.ok).toBe(true);
     if (fallbackRouted.ok) {
-      expect(fallbackRouted.providerId).toBe('simulated-rfq');
+      expect(fallbackRouted.providerId).toBe('arc-dex');
       expect(fallbackRouted.attempts).toHaveLength(2);
       expect(fallbackRouted.attempts[0]).toMatchObject({
         providerId: 'lifi',
