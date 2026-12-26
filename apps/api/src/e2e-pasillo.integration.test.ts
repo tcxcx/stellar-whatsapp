@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { nativeToScVal } from '@stellar/stellar-sdk';
 import { DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
@@ -7,6 +7,7 @@ import {
   signHmacPayload,
   verifyMcpBearerToken,
 } from '@stellar-whatsapp/harness';
+import type { LanguageModelV4, LanguageModelV4CallOptions } from '@stellar-whatsapp/intelligence';
 import { bytesToBase64Url, type ForeignCurrencyHolding } from '@stellar-whatsapp/wallet-core';
 import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import {
@@ -155,31 +156,155 @@ async function sendSignedWhatsAppWebhook(input: {
   );
 }
 
-describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance flow', () => {
-  const previousEnv = {
-    AI_PROVIDER: process.env.AI_PROVIDER,
-    STELLAR_LIVE_RPC: process.env.STELLAR_LIVE_RPC,
-    STELLAR_SPONSOR_SECRET: process.env.STELLAR_SPONSOR_SECRET,
-    CCTP_LIVE: process.env.CCTP_LIVE,
+function findLatestUserText(prompt: LanguageModelV4CallOptions['prompt']): string {
+  for (let i = prompt.length - 1; i >= 0; i -= 1) {
+    const msg = prompt[i];
+    if (msg?.role !== 'user') continue;
+    return msg.content
+      .filter((part) => part.type === 'text')
+      .map((part) => part.text)
+      .join('\n');
+  }
+  return '';
+}
+
+function findLastToolResult(prompt: LanguageModelV4CallOptions['prompt']): unknown {
+  const last = prompt[prompt.length - 1];
+  if (last?.role !== 'tool') return undefined;
+  const part = last.content[last.content.length - 1];
+  if (part && part.type === 'tool-result') {
+    const out = part.output;
+    return out.type === 'json' ? out.value : out;
+  }
+  return undefined;
+}
+
+function createE2eToolDrivingModel(): LanguageModelV4 {
+  let callSeq = 0;
+
+  const zeroUsage = {
+    inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 20, text: 20, reasoning: 0 },
   };
 
-  beforeAll(() => {
-    process.env.AI_PROVIDER = 'mock';
-    process.env.STELLAR_LIVE_RPC = 'false';
-    process.env.CCTP_LIVE = 'false';
-    delete process.env.STELLAR_SPONSOR_SECRET;
-  });
+  return {
+    specificationVersion: 'v4',
+    provider: 'google',
+    modelId: 'e2e-tool-driver',
+    supportedUrls: {},
+    async doGenerate(options) {
+      const toolResult = findLastToolResult(options.prompt);
+      const userText = findLatestUserText(options.prompt);
 
-  afterAll(() => {
-    for (const [key, val] of Object.entries(previousEnv)) {
-      if (val === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = val;
+      if (toolResult !== undefined) {
+        const record = toolResult as Record<string, unknown>;
+        const portfolio = record['portfolio'] as
+          | {
+              totalDisplayUsdCents?: number;
+              balances?: Array<{ currency: string; formattedAmount: string }>;
+            }
+          | undefined;
+        if (portfolio?.balances) {
+          const lines = portfolio.balances.map((b) => `${b.currency}: ${b.formattedAmount}`);
+          const total = ((portfolio.totalDisplayUsdCents ?? 0) / 100).toFixed(2);
+          return {
+            content: [
+              { type: 'text', text: `Tu saldo total es $${total} USD.\n${lines.join('\n')}` },
+            ],
+            finishReason: { unified: 'stop', raw: 'stop' },
+            usage: zeroUsage,
+            warnings: [],
+          };
+        }
+        return {
+          content: [{ type: 'text', text: 'Operación preparada. Confírmala con Face ID.' }],
+          finishReason: { unified: 'stop', raw: 'stop' },
+          usage: zeroUsage,
+          warnings: [],
+        };
       }
-    }
-  });
 
+      callSeq += 1;
+      if (/saldo|balance/i.test(userText)) {
+        return {
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: `e2e_tc_${callSeq}`,
+              toolName: 'codemode_execute',
+              input: JSON.stringify({ tool: 'whatsapp.get_balance', args: {} }),
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+          usage: zeroUsage,
+          warnings: [],
+        };
+      }
+
+      if (/convierte/i.test(userText)) {
+        return {
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: `e2e_tc_${callSeq}`,
+              toolName: 'codemode_execute',
+              input: JSON.stringify({
+                tool: 'whatsapp.stage_fx_convert',
+                args: {
+                  fromCurrency: 'USD',
+                  toCurrency: 'EUR',
+                  amountCents: 2_000,
+                },
+              }),
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+          usage: zeroUsage,
+          warnings: [],
+        };
+      }
+
+      if (/env[ií]a/i.test(userText)) {
+        return {
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: `e2e_tc_${callSeq}`,
+              toolName: 'codemode_execute',
+              input: JSON.stringify({
+                tool: 'whatsapp.stage_transfer',
+                args: {
+                  kind: 'remittance_send_usd',
+                  counterparty: 'Mamá · Deuna',
+                  recipientDisplayName: 'Mamá',
+                  bankDisplayName: 'Deuna',
+                  destinationCity: 'Ecuador',
+                  amountCents: 5_000,
+                  currency: 'USD',
+                },
+              }),
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+          usage: zeroUsage,
+          warnings: [],
+        };
+      }
+
+      return {
+        content: [{ type: 'text', text: 'Hola, ¿en qué te puedo ayudar hoy?' }],
+        finishReason: { unified: 'stop', raw: 'stop' },
+        usage: zeroUsage,
+        warnings: [],
+      };
+    },
+    async doStream() {
+      throw new Error('Streaming not expected in E2E test');
+    },
+  };
+}
+
+describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance flow', () => {
   test('proves onboarding, balance, multicurrency FX conversion, and remittance with real SQLite and WebAuthn P-256', async () => {
     const store = createSqliteHarnessStore(':memory:');
     const outboundMessages: WhatsAppInteractiveReplyPayload[] = [];
@@ -282,9 +407,9 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       publicUrl: PUBLIC_URL,
       rpId: RP_ID,
       stellarAdapter: e2eStellarAdapter,
+      modelConfig: { customModel: createE2eToolDrivingModel() },
       env: {
         ENVIRONMENT: 'test',
-        AI_PROVIDER: 'mock',
         ARC_DEX_API_URL: 'https://dex.arc.test',
         IRIS_API_BASE_URL: 'https://iris.test',
         STABLEFX_HMAC_SECRET: 'e2e-stablefx-hmac-secret-32-bytes!',
@@ -762,9 +887,9 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       store,
       publicUrl: PUBLIC_URL,
       rpId: RP_ID,
+      modelConfig: { customModel: createE2eToolDrivingModel() },
       env: {
         ENVIRONMENT: 'test',
-        AI_PROVIDER: 'mock',
         WHATSAPP_APP_SECRET: WA_APP_SECRET,
         WHATSAPP_VERIFY_TOKEN: WA_VERIFY_TOKEN,
       },

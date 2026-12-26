@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import {
   createMemoryHarnessStore,
   DEMO_USER_EMAIL,
@@ -11,6 +11,7 @@ import {
   signHmacPayload,
   verifyMcpBearerToken,
 } from '@stellar-whatsapp/harness';
+import type { LanguageModelV4 } from '@stellar-whatsapp/intelligence';
 import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
 import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import {
@@ -30,20 +31,30 @@ const CARD_MINT_NOW = () => new Date('2026-12-25T21:15:00.000Z');
 const MCP_TOKEN_NOW = () => new Date('2026-12-25T22:00:00.000Z');
 const SETTLEMENT_NOTIF_NOW = () => new Date('2026-12-25T22:10:00.000Z');
 
+function createTestLanguageModel(replyText: string): LanguageModelV4 {
+  return {
+    specificationVersion: 'v4',
+    provider: 'google',
+    modelId: 'test-model',
+    supportedUrls: {},
+    async doGenerate() {
+      return {
+        content: [{ type: 'text', text: replyText }],
+        finishReason: { unified: 'stop', raw: 'stop' },
+        usage: {
+          inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+          outputTokens: { total: 10, text: 10, reasoning: 0 },
+        },
+        warnings: [],
+      };
+    },
+    async doStream() {
+      throw new Error('Streaming not expected in unit test');
+    },
+  };
+}
+
 describe('stellar-whatsapp-api Hono v5 application', () => {
-  const previousAiProvider = process.env.AI_PROVIDER;
-
-  beforeAll(() => {
-    process.env.AI_PROVIDER = 'mock';
-  });
-
-  afterAll(() => {
-    if (previousAiProvider === undefined) {
-      delete process.env.AI_PROVIDER;
-    } else {
-      process.env.AI_PROVIDER = previousAiProvider;
-    }
-  });
   test('GET /health returns expected service identity and trace headers', async () => {
     const app = createApiApp({ store: createMemoryHarnessStore() });
     const res = await app.request('/health');
@@ -185,6 +196,7 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     const verifyToken = 'wa-verify-token-123';
     const app = createApiApp({
       store,
+      modelConfig: { customModel: createTestLanguageModel('Workspace summary is ready.') },
       adapterConfig: {
         whatsappAppSecret: appSecret,
         whatsappVerifyToken: verifyToken,
@@ -482,6 +494,19 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     expect(body.uiSpecs).toHaveLength(1);
     expect(body.stagedApprovals).toEqual([]);
     expect(body.traceId.length).toBeGreaterThan(0);
+
+    const unconfiguredApp = createApiApp({ store, modelConfig: { env: {} } });
+    const unconfiguredRes = await unconfiguredApp.request('/v1/chat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'Give me a WhatsApp overview', channel: 'whatsapp' }),
+    });
+    expect(unconfiguredRes.status).toBe(503);
+    expect(await unconfiguredRes.json()).toMatchObject({
+      ok: false,
+      code: 'PROVIDER_NOT_CONFIGURED',
+      provider: 'AI_PROVIDER',
+    });
   });
 
   test('POST /internal/alerts/evaluate enforces HMAC, short-circuits with zero upstream calls when empty, and triggers localized WhatsApp rate alerts without moving funds', async () => {

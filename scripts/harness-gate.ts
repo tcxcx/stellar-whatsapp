@@ -21,7 +21,9 @@ import {
   capturePostHogAiGeneration,
   capturePostHogDirectToolCall,
   createCodeModeTools,
+  isAiProviderNotConfiguredError,
   isReadOnlyCodemodeExecuteTool,
+  resolveLanguageModel,
   sanitizePostHogSessionId,
   scrubPii,
 } from '@stellar-whatsapp/intelligence';
@@ -341,8 +343,8 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           fetchImpl: mockFetch,
           distinctId: 'usr_demo',
           sessionId: 'whatsapp:+15551234567',
-          model: 'mock/deterministic',
-          provider: 'mock',
+          model: 'google/gemini-2.5-flash',
+          provider: 'google',
           latencyMs: 12,
           inputPreview: `Email founder@stellar-whatsapp.example or call +15551234567 with Bearer supersecrettoken123 and seed ${stellarSecret}`,
           outputPreview: 'Done.',
@@ -1080,6 +1082,17 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           stellarSubmitErr instanceof Error &&
             stellarSubmitErr.message.includes('STELLAR_RELAYER_NOT_CONFIGURED'),
           `Expected STELLAR_RELAYER_NOT_CONFIGURED, got ${String(stellarSubmitErr)}`
+        );
+
+        let aiProviderErr: unknown;
+        try {
+          resolveLanguageModel({ env: {} });
+        } catch (err) {
+          aiProviderErr = err;
+        }
+        assert(
+          isAiProviderNotConfiguredError(aiProviderErr),
+          `Expected AiProviderNotConfiguredError when no LLM key is set, got ${String(aiProviderErr)}`
         );
 
         const png = renderRemittanceReceiptPng({

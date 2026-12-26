@@ -48,6 +48,7 @@ import {
   createRustMemoryClient,
   createRustPersonalWalletStore,
   createRustTurnMemoryBackend,
+  isAiProviderNotConfiguredError,
   type ModelConfig,
   normalizeStellarPathAsset,
   type PersonalWalletMemoryStore,
@@ -175,6 +176,7 @@ export interface CreateApiAppDeps {
   readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
+  readonly modelConfig?: ModelConfig;
   readonly replayStore?: WebhookReplayStore;
   readonly approvalService?: ServiceBindingFetcher;
   readonly approvalPublicUrl?: string;
@@ -1193,8 +1195,21 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     if (err instanceof HTTPException) {
       return err.getResponse();
     }
-    const message = err instanceof Error ? err.message : String(err);
     const trace = c.get('trace');
+    if (isAiProviderNotConfiguredError(err)) {
+      return c.json(
+        {
+          ok: false,
+          code: err.code,
+          provider: err.provider,
+          missingEnvVars: err.missingEnvVars,
+          error: err.message,
+          ...(trace ? { traceId: trace.traceId } : {}),
+        },
+        503
+      );
+    }
+    const message = err instanceof Error ? err.message : String(err);
     return c.json(
       {
         ok: false,
@@ -1573,7 +1588,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   ) => {
     const store = await resolveStore(c.env);
     const pasillo = resolvePasilloRuntime(store, c.env);
-    const modelConfig = resolveModelConfigFromEnv(c.env);
+    const modelConfig = deps?.modelConfig ?? resolveModelConfigFromEnv(c.env);
     const audioConfig = resolveAudioConfig(c.env);
     const visionConfig = resolveVisionConfig(c.env);
     const flowIds = resolveFlowIds(c.env);
@@ -1735,7 +1750,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       const channel: HarnessChannel = json.channel;
       const scope: HarnessScope = json.scope;
       const pasillo = resolvePasilloRuntime(store, c.env);
-      const modelConfig = resolveModelConfigFromEnv(c.env);
+      const modelConfig = deps?.modelConfig ?? resolveModelConfigFromEnv(c.env);
       const rustMemoryClient = resolveRustMemoryClient(c.env);
       const raven = resolveRavenRuntime(c.env);
       const personalWalletStore = resolvePersonalWalletStoreForActor(c.env, actorId, workspaceId);

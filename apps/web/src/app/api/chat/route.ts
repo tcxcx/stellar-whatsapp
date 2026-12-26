@@ -1,5 +1,6 @@
 import {
   buildSystemPromptParts,
+  isAiProviderNotConfiguredError,
   runAgentTurn,
   sha256HexSync,
 } from '@stellar-whatsapp/intelligence';
@@ -68,19 +69,36 @@ export async function POST(request: Request) {
   });
   const cachePrefixHash = sha256HexSync(promptParts.staticPrefix).slice(0, 12);
 
-  const result = await runAgentTurn({
-    message,
-    store,
-    workspaceId: workspace.id,
-    actorId: user.id,
-    actorDisplayName: user.displayName,
-    actorRole: 'owner',
-    channel: 'web',
-    scope: 'workspace',
-    locale: localeBundle.locale,
-    readOnly: Boolean(readOnly),
-    history: history ? history.slice(-8) : undefined,
-  });
+  let result;
+  try {
+    result = await runAgentTurn({
+      message,
+      store,
+      workspaceId: workspace.id,
+      actorId: user.id,
+      actorDisplayName: user.displayName,
+      actorRole: 'owner',
+      channel: 'web',
+      scope: 'workspace',
+      locale: localeBundle.locale,
+      readOnly: Boolean(readOnly),
+      history: history ? history.slice(-8) : undefined,
+    });
+  } catch (err) {
+    if (isAiProviderNotConfiguredError(err)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          code: err.code,
+          provider: err.provider,
+          missingEnvVars: err.missingEnvVars,
+          error: err.message,
+        },
+        { status: 503 }
+      );
+    }
+    throw err;
+  }
 
   const uiSpec = adaptIntelligenceToUiSpec(result.uiSpecs, {
     injectionFlagged: result.injectionFlagged,

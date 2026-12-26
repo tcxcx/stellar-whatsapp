@@ -32,10 +32,11 @@ export default async function HomePage({ searchParams }: HomePageProps) {
 
   const initialMcpUrl = process.env.NEXT_PUBLIC_MCP_URL?.trim() || 'http://localhost:8788/mcp';
   const initialAppUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || 'http://localhost:3000';
-  const resolvedModel = resolveLanguageModel();
-  const aiProviderLabel = resolvedModel.isMock
-    ? 'unconfigured AI key'
-    : `${resolvedModel.provider} · ${resolvedModel.modelId}`;
+  let aiProviderLabel = 'unconfigured AI key';
+  try {
+    const resolvedModel = resolveLanguageModel();
+    aiProviderLabel = `${resolvedModel.provider} · ${resolvedModel.modelId}`;
+  } catch {}
 
   return (
     <WorkspaceShell

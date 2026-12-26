@@ -1,6 +1,7 @@
 import { Keypair } from '@stellar/stellar-sdk';
 import type { HarnessStore } from '@stellar-whatsapp/db';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
+import type { ModelConfig } from '@stellar-whatsapp/intelligence';
 import type { StellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import type { sendWhatsAppCloudReply, sendWhatsAppTextReceipt } from '@stellar-whatsapp/whatsapp';
 import { type ApiWorkerEnv, createApiApp, type ServiceBindingFetcher } from '../apps/api/src/app';
@@ -23,6 +24,7 @@ export interface UnifiedPasilloGatewayConfig {
   readonly sendWhatsAppReplyImpl?: typeof sendWhatsAppCloudReply;
   readonly sendWhatsAppReceiptImpl?: typeof sendWhatsAppTextReceipt;
   readonly stellarAdapter?: StellarWalletAdapter;
+  readonly modelConfig?: ModelConfig;
 }
 
 export interface UnifiedPasilloGateway {
@@ -197,6 +199,7 @@ export function createUnifiedPasilloGateway(
     fxService,
     rampService,
     ...(config?.stellarAdapter ? { stellarAdapter: config.stellarAdapter } : {}),
+    ...(config?.modelConfig ? { modelConfig: config.modelConfig } : {}),
     ...(whatsappAccessToken && whatsappPhoneNumberId
       ? {
           whatsappConfig: {
@@ -243,6 +246,7 @@ export function createUnifiedPasilloGateway(
       whatsappPhoneNumberId,
     },
     ...(config?.stellarAdapter ? { stellarAdapter: config.stellarAdapter } : {}),
+    ...(config?.modelConfig ? { modelConfig: config.modelConfig } : {}),
     ...(config?.dispatchOutboundWhatsApp !== undefined
       ? { dispatchOutboundWhatsApp: config.dispatchOutboundWhatsApp }
       : {}),
@@ -282,14 +286,13 @@ export function createUnifiedPasilloGateway(
 }
 
 function summarizeAiStatus(env: Readonly<Record<string, string | undefined>>): string {
-  const provider = readEnv(env, 'AI_PROVIDER') ?? 'mock';
-  if (provider === 'mock') return 'simulated (mock)';
+  const provider = readEnv(env, 'AI_PROVIDER') ?? 'google';
   const hasKey = Boolean(
     readEnv(env, 'GOOGLE_GENERATIVE_AI_API_KEY') ||
     readEnv(env, 'OPENAI_API_KEY') ||
     readEnv(env, 'ANTHROPIC_API_KEY')
   );
-  return hasKey ? `live (${provider})` : `simulated (${provider}, no API key)`;
+  return hasKey ? `live (${provider})` : `unconfigured (${provider}, API key required)`;
 }
 
 function summarizeStellarStatus(

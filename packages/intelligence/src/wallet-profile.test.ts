@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
+import type { LanguageModelV4 } from '@ai-sdk/provider';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { createLocalMemoryRuntime } from '../../../apps/memory/shim.mjs';
 import {
@@ -58,6 +59,51 @@ function createLocalRustClient() {
     },
   });
   return { client, runtime };
+}
+
+function createToolStepModel(
+  tool: string,
+  args: Record<string, unknown>,
+  finalText: string
+): LanguageModelV4 {
+  let called = false;
+  const usage = {
+    inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 10, text: 10, reasoning: 0 },
+  };
+  return {
+    specificationVersion: 'v4',
+    provider: 'google',
+    modelId: 'wallet-profile-test-model',
+    supportedUrls: {},
+    async doGenerate() {
+      if (!called) {
+        called = true;
+        return {
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc_wp_1',
+              toolName: 'codemode_execute',
+              input: JSON.stringify({ tool, args }),
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: 'tool_calls' },
+          usage,
+          warnings: [],
+        };
+      }
+      return {
+        content: [{ type: 'text', text: finalText }],
+        finishReason: { unified: 'stop', raw: 'stop' },
+        usage,
+        warnings: [],
+      };
+    },
+    async doStream() {
+      throw new Error('Streaming not expected in unit test');
+    },
+  };
 }
 
 async function samplePortfolio(): Promise<WalletPortfolioSummary> {
@@ -242,7 +288,13 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       customerId: userId,
       channel: 'whatsapp',
       scope: 'personal',
-      modelConfig: { provider: 'mock' },
+      modelConfig: {
+        customModel: createToolStepModel(
+          'wallet.set_preference',
+          { language: 'ko', locale: 'ko-KR', responseMode: 'audio' },
+          '개인 지갑 설정이 업데이트되었습니다.'
+        ),
+      },
       memoryBackend: rustTurnMemory,
       personalWalletStore,
       walletPortfolioProvider: samplePortfolio,
@@ -261,7 +313,9 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       customerId: userId,
       channel: 'whatsapp',
       scope: 'personal',
-      modelConfig: { provider: 'mock' },
+      modelConfig: {
+        customModel: createToolStepModel('whatsapp.get_balance', {}, '총 잔액: $20.00'),
+      },
       memoryBackend: rustTurnMemory,
       personalWalletStore,
       walletPortfolioProvider: samplePortfolio,
@@ -279,7 +333,13 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       customerId: userId,
       channel: 'whatsapp',
       scope: 'personal',
-      modelConfig: { provider: 'mock' },
+      modelConfig: {
+        customModel: createToolStepModel(
+          'whatsapp.stage_transfer',
+          { counterparty: 'Mamá', amountCents: 5_000, currency: 'USD' },
+          '승인 대기 중입니다.'
+        ),
+      },
       memoryBackend: rustTurnMemory,
       personalWalletStore,
     });
@@ -305,12 +365,20 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       customerId: userId,
       channel: 'whatsapp',
       scope: 'personal',
-      modelConfig: { provider: 'mock' },
+      modelConfig: {
+        customModel: createToolStepModel(
+          'whatsapp.stage_transfer',
+          { counterparty: 'BadActorCorp', amountCents: 5_000, currency: 'USD' },
+          'Blocked counterparty BadActorCorp cannot receive funds.'
+        ),
+      },
       memoryBackend: rustTurnMemory,
       personalWalletStore,
     });
-    expect(blockedTurn.reactionOutcome).toBe('refused_unsafe');
     expect(blockedTurn.stagedApprovals).toHaveLength(0);
+    expect((blockedTurn.toolCalls[0]?.output as { blocked?: boolean } | undefined)?.blocked).toBe(
+      true
+    );
     expect(blockedTurn.text).toContain('BadActorCorp');
 
     const promptA = buildSystemPromptParts({
@@ -425,7 +493,13 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       customerId: 'wa_multi_locale',
       channel: 'whatsapp',
       scope: 'personal',
-      modelConfig: { provider: 'mock' },
+      modelConfig: {
+        customModel: createToolStepModel(
+          'wallet.set_preference',
+          { language: 'ar', locale: 'ar-SA' },
+          'تم تحديث اللغة إلى العربية.'
+        ),
+      },
       personalWalletStore: walletStore,
       walletPortfolioProvider: samplePortfolio,
     });
@@ -441,7 +515,9 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       customerId: 'wa_multi_locale',
       channel: 'whatsapp',
       scope: 'personal',
-      modelConfig: { provider: 'mock' },
+      modelConfig: {
+        customModel: createToolStepModel('whatsapp.get_balance', {}, 'رصيدك الإجمالي: $20.00'),
+      },
       personalWalletStore: walletStore,
       walletPortfolioProvider: samplePortfolio,
     });
@@ -456,7 +532,13 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       customerId: 'wa_multi_locale',
       channel: 'whatsapp',
       scope: 'personal',
-      modelConfig: { provider: 'mock' },
+      modelConfig: {
+        customModel: createToolStepModel(
+          'wallet.set_preference',
+          { language: 'pt', locale: 'pt-BR' },
+          'Idioma atualizado para Português.'
+        ),
+      },
       personalWalletStore: walletStore,
       walletPortfolioProvider: samplePortfolio,
     });
@@ -472,7 +554,13 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       customerId: 'wa_multi_locale',
       channel: 'whatsapp',
       scope: 'personal',
-      modelConfig: { provider: 'mock' },
+      modelConfig: {
+        customModel: createToolStepModel(
+          'wallet.set_preference',
+          { language: 'ja', locale: 'ja-JP' },
+          '言語を日本語に更新しました。'
+        ),
+      },
       personalWalletStore: walletStore,
       walletPortfolioProvider: samplePortfolio,
     });

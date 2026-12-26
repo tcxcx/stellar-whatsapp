@@ -1,21 +1,39 @@
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
-import type {
-  LanguageModelV4,
-  LanguageModelV4CallOptions,
-  LanguageModelV4Prompt,
-  LanguageModelV4StreamPart,
-} from '@ai-sdk/provider';
+import type { LanguageModelV4, LanguageModelV4CallOptions } from '@ai-sdk/provider';
 
-export type AiProviderName = 'google' | 'openai' | 'anthropic' | 'mock';
+export type { LanguageModelV4, LanguageModelV4CallOptions };
+
+export type AiProviderName = 'google' | 'openai' | 'anthropic';
 
 export const DEFAULT_MODELS = {
   google: 'google/gemini-2.5-flash',
   openai: 'openai/gpt-4.1-mini',
   anthropic: 'anthropic/claude-sonnet-4-5',
-  mock: 'mock/deterministic-ops-v1',
 } as const satisfies Record<AiProviderName, string>;
+
+export class AiProviderNotConfiguredError extends Error {
+  readonly code = 'PROVIDER_NOT_CONFIGURED' as const;
+  readonly provider = 'AI_PROVIDER' as const;
+  readonly missingEnvVars: readonly string[];
+
+  constructor(missingEnvVars: readonly string[], detail?: string) {
+    const missing = missingEnvVars.join(', ');
+    super(
+      detail ?? `AI_PROVIDER is not configured. Missing required environment variables: ${missing}.`
+    );
+    this.name = 'AiProviderNotConfiguredError';
+    this.missingEnvVars = [...missingEnvVars];
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
+export function isAiProviderNotConfiguredError(
+  error: unknown
+): error is AiProviderNotConfiguredError {
+  return error instanceof AiProviderNotConfiguredError;
+}
 
 export interface ModelConfig {
   readonly provider?: AiProviderName;
@@ -23,6 +41,7 @@ export interface ModelConfig {
   readonly googleApiKey?: string;
   readonly openaiApiKey?: string;
   readonly anthropicApiKey?: string;
+  readonly customModel?: LanguageModelV4;
   readonly env?: Record<string, string | undefined>;
 }
 
@@ -30,119 +49,7 @@ export interface ResolvedLanguageModel {
   readonly provider: AiProviderName;
   readonly modelId: string;
   readonly fullModelId: string;
-  readonly isMock: boolean;
   readonly model: LanguageModelV4;
-}
-
-export interface MockLanguageModelOptions {
-  readonly modelId?: string;
-  readonly responder?: (promptText: string, options: LanguageModelV4CallOptions) => string;
-}
-
-function extractLastUserText(prompt: LanguageModelV4Prompt): string {
-  for (let i = prompt.length - 1; i >= 0; i -= 1) {
-    const msg = prompt[i];
-    if (!msg || msg.role !== 'user') continue;
-    const chunks: string[] = [];
-    for (const part of msg.content) {
-      if (part.type === 'text') {
-        chunks.push(part.text);
-      }
-    }
-    if (chunks.length > 0) {
-      return chunks.join('\n');
-    }
-  }
-  return '';
-}
-
-function estimateTokens(text: string): number {
-  return Math.max(1, Math.ceil(text.length / 4));
-}
-
-export function createMockLanguageModel(options: MockLanguageModelOptions = {}): LanguageModelV4 {
-  const modelId = options.modelId ?? 'deterministic-ops-v1';
-
-  const generateReplyText = (callOptions: LanguageModelV4CallOptions): string => {
-    const promptText = extractLastUserText(callOptions.prompt);
-    if (options.responder) {
-      return options.responder(promptText, callOptions);
-    }
-    if (!promptText.trim()) {
-      return 'Ready to help with workspace operations, memory recall, and staged approvals.';
-    }
-    return `Deterministic mock response for: ${promptText.trim()}`;
-  };
-
-  return {
-    specificationVersion: 'v4',
-    provider: 'mock',
-    modelId,
-    supportedUrls: {},
-
-    async doGenerate(callOptions) {
-      const promptText = extractLastUserText(callOptions.prompt);
-      const reply = generateReplyText(callOptions);
-      const inputCount = estimateTokens(promptText);
-      const outputCount = estimateTokens(reply);
-
-      return {
-        content: [{ type: 'text', text: reply }],
-        finishReason: { unified: 'stop', raw: 'stop' },
-        usage: {
-          inputTokens: {
-            total: inputCount,
-            noCache: inputCount,
-            cacheRead: 0,
-            cacheWrite: 0,
-          },
-          outputTokens: {
-            total: outputCount,
-            text: outputCount,
-            reasoning: 0,
-          },
-        },
-        warnings: [],
-      };
-    },
-
-    async doStream(callOptions) {
-      const promptText = extractLastUserText(callOptions.prompt);
-      const reply = generateReplyText(callOptions);
-      const inputCount = estimateTokens(promptText);
-      const outputCount = estimateTokens(reply);
-      const textId = 'txt_mock_1';
-
-      const stream = new ReadableStream<LanguageModelV4StreamPart>({
-        start(controller) {
-          controller.enqueue({ type: 'stream-start', warnings: [] });
-          controller.enqueue({ type: 'text-start', id: textId });
-          controller.enqueue({ type: 'text-delta', id: textId, delta: reply });
-          controller.enqueue({ type: 'text-end', id: textId });
-          controller.enqueue({
-            type: 'finish',
-            finishReason: { unified: 'stop', raw: 'stop' },
-            usage: {
-              inputTokens: {
-                total: inputCount,
-                noCache: inputCount,
-                cacheRead: 0,
-                cacheWrite: 0,
-              },
-              outputTokens: {
-                total: outputCount,
-                text: outputCount,
-                reasoning: 0,
-              },
-            },
-          });
-          controller.close();
-        },
-      });
-
-      return { stream };
-    },
-  };
 }
 
 function readEnv(
@@ -168,7 +75,6 @@ function inferProviderFromModel(model: string | undefined): AiProviderName | und
   if (model.startsWith('google/')) return 'google';
   if (model.startsWith('openai/')) return 'openai';
   if (model.startsWith('anthropic/')) return 'anthropic';
-  if (model.startsWith('mock/')) return 'mock';
   return undefined;
 }
 
@@ -181,13 +87,22 @@ export function resolveLanguageModel(config: ModelConfig = {}): ResolvedLanguage
   const rawProvider = (config.provider ?? readEnv(env, 'AI_PROVIDER')?.trim())?.toLowerCase();
   const configuredModel = config.model ?? readEnv(env, 'AI_DEFAULT_MODEL')?.trim();
 
-  let chosenProvider: AiProviderName;
-  if (
-    rawProvider === 'google' ||
-    rawProvider === 'openai' ||
-    rawProvider === 'anthropic' ||
-    rawProvider === 'mock'
-  ) {
+  if (config.customModel) {
+    const provider: AiProviderName =
+      rawProvider === 'google' || rawProvider === 'openai' || rawProvider === 'anthropic'
+        ? rawProvider
+        : (inferProviderFromModel(configuredModel) ?? 'google');
+    const bareId = configuredModel ? stripProviderPrefix(configuredModel, provider) : 'custom';
+    return {
+      provider,
+      modelId: bareId,
+      fullModelId: `${provider}/${bareId}`,
+      model: config.customModel,
+    };
+  }
+
+  let chosenProvider: AiProviderName | undefined;
+  if (rawProvider === 'google' || rawProvider === 'openai' || rawProvider === 'anthropic') {
     chosenProvider = rawProvider;
   } else {
     const inferred = inferProviderFromModel(configuredModel);
@@ -199,12 +114,13 @@ export function resolveLanguageModel(config: ModelConfig = {}): ResolvedLanguage
       chosenProvider = 'openai';
     } else if (anthropicKey) {
       chosenProvider = 'anthropic';
-    } else {
-      chosenProvider = 'mock';
     }
   }
 
-  if (chosenProvider === 'google' && googleKey) {
+  if (chosenProvider === 'google') {
+    if (!googleKey) {
+      throw new AiProviderNotConfiguredError(['GOOGLE_GENERATIVE_AI_API_KEY']);
+    }
     const fullModelId = configuredModel?.startsWith('google/')
       ? configuredModel
       : configuredModel && !configuredModel.includes('/')
@@ -216,12 +132,14 @@ export function resolveLanguageModel(config: ModelConfig = {}): ResolvedLanguage
       provider: 'google',
       modelId: bareId,
       fullModelId,
-      isMock: false,
       model: providerFactory(bareId),
     };
   }
 
-  if (chosenProvider === 'openai' && openaiKey) {
+  if (chosenProvider === 'openai') {
+    if (!openaiKey) {
+      throw new AiProviderNotConfiguredError(['OPENAI_API_KEY']);
+    }
     const fullModelId = configuredModel?.startsWith('openai/')
       ? configuredModel
       : configuredModel && !configuredModel.includes('/')
@@ -233,12 +151,14 @@ export function resolveLanguageModel(config: ModelConfig = {}): ResolvedLanguage
       provider: 'openai',
       modelId: bareId,
       fullModelId,
-      isMock: false,
       model: providerFactory(bareId),
     };
   }
 
-  if (chosenProvider === 'anthropic' && anthropicKey) {
+  if (chosenProvider === 'anthropic') {
+    if (!anthropicKey) {
+      throw new AiProviderNotConfiguredError(['ANTHROPIC_API_KEY']);
+    }
     const fullModelId = configuredModel?.startsWith('anthropic/')
       ? configuredModel
       : configuredModel && !configuredModel.includes('/')
@@ -250,18 +170,13 @@ export function resolveLanguageModel(config: ModelConfig = {}): ResolvedLanguage
       provider: 'anthropic',
       modelId: bareId,
       fullModelId,
-      isMock: false,
       model: providerFactory(bareId),
     };
   }
 
-  const mockFullId = DEFAULT_MODELS.mock;
-  const mockBareId = stripProviderPrefix(mockFullId, 'mock');
-  return {
-    provider: 'mock',
-    modelId: mockBareId,
-    fullModelId: mockFullId,
-    isMock: true,
-    model: createMockLanguageModel({ modelId: mockBareId }),
-  };
+  throw new AiProviderNotConfiguredError([
+    'GOOGLE_GENERATIVE_AI_API_KEY',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+  ]);
 }

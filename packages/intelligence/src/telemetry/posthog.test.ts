@@ -68,8 +68,8 @@ describe('PostHog telemetry & privacy', () => {
 
     try {
       const skipped = await capturePostHogAiGeneration({
-        model: 'mock/deterministic-ops-v1',
-        provider: 'mock',
+        model: 'google/gemini-2.5-flash',
+        provider: 'google',
         latencyMs: 12,
         fetchImpl: (async () => {
           fetchCalls += 1;
