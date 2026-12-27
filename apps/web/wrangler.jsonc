@@ -12,20 +12,8 @@
     "binding": "ASSETS",
   },
   "vars": {
+    "PASILLO_WHATSAPP_NUMBER": "59326035499",
     "AI_PROVIDER": "google",
-    "NEXT_PUBLIC_MCP_URL": "https://stellar-whatsapp-mcp.tomas-cordero-esp.workers.dev/mcp",
+    "NEXT_PUBLIC_MCP_URL": "https://stellar-whatsapp-api.tomas-cordero-esp.workers.dev/mcp",
   },
-  // Optional Cloudflare D1 binding for persistent workspace state (falls back to seeded in-memory store when omitted):
-  // "d1_databases": [
-  //   {
-  //     "binding": "DB",
-  //     "database_name": "stellar-whatsapp",
-  //     "database_id": "REPLACE_WITH_D1_ID"
-  //   }
-  // ],
-  // Optional Cloudflare Service Bindings for zero-hop Worker-to-Worker calls:
-  // "services": [
-  //   { "binding": "API", "service": "stellar-whatsapp-api" },
-  //   { "binding": "MCP", "service": "stellar-whatsapp-mcp" }
-  // ]
 }

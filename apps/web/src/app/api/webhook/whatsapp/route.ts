@@ -1,24 +1,42 @@
-import { handleWhatsAppWebhookRequest } from '@stellar-whatsapp/whatsapp';
-import { getRuntimeContext, resolveRequestOrigin } from '@/lib/runtime';
+import { deskError, privateHeaders, workerConfig } from '@/lib/runtime';
 
-async function handleWhatsAppWebhook(request: Request): Promise<Response> {
-  const { store } = await getRuntimeContext();
-  return handleWhatsAppWebhookRequest(request, {
-    store,
-    appBaseUrl: resolveRequestOrigin(request),
-    adapterConfig: {
-      whatsappAppSecret: process.env.WHATSAPP_APP_SECRET,
-      whatsappVerifyToken: process.env.WHATSAPP_VERIFY_TOKEN,
-      whatsappAccessToken: process.env.WHATSAPP_ACCESS_TOKEN,
-      whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID,
-    },
-  });
+async function whatsapp(request: Request): Promise<Response> {
+  const config = await workerConfig();
+  if (!config) return deskError(503, 'WHATSAPP_UNAVAILABLE');
+  const url = new URL('/v1/channels/whatsapp/webhook', config.origin);
+  const headers = new Headers();
+  const { method } = request;
+  if (method === 'GET') {
+    const query = new URL(request.url).searchParams;
+    for (const name of ['hub.mode', 'hub.verify_token', 'hub.challenge']) {
+      if (query.has(name)) url.searchParams.set(name, query.get(name)!);
+    }
+  } else {
+    const signature = request.headers.get('x-hub-signature-256');
+    if (!signature) return deskError(401, 'UNAUTHORIZED');
+    headers.set('x-hub-signature-256', signature);
+    headers.set('content-type', 'application/json');
+  }
+  try {
+    const response = await fetch(url, {
+      method,
+      headers,
+      body: method === 'POST' ? await request.arrayBuffer() : undefined,
+      redirect: 'manual',
+      cache: 'no-store',
+    });
+    if (response.status >= 300 && response.status < 400)
+      return deskError(503, 'WHATSAPP_UNAVAILABLE');
+    return new Response(response.body, {
+      status: response.status,
+      headers: {
+        ...privateHeaders,
+        'content-type': method === 'GET' ? 'text/plain; charset=utf-8' : 'application/json',
+      },
+    });
+  } catch {
+    return deskError(503, 'WHATSAPP_UNAVAILABLE');
+  }
 }
 
-export async function GET(request: Request): Promise<Response> {
-  return handleWhatsAppWebhook(request);
-}
-
-export async function POST(request: Request): Promise<Response> {
-  return handleWhatsAppWebhook(request);
-}
+export { whatsapp as GET, whatsapp as POST };

@@ -5,6 +5,8 @@ export * from './receipt-image';
 export * from './meta-guards';
 export * from './security-guards';
 export * from './client';
+export * from './codemode-request';
 export * from './tool-catalog';
 export * from './mcp-auth';
 export * from './code-mode-interpreter';
+export * from './qr';

@@ -4,6 +4,7 @@ import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
 import {
   ALLOWED_SAC_ASSETS,
   ALLOWED_TOKEN_CONTRACT_IDS,
+  assertSafeStellarHttpsUrl,
   BLEND_V2_REQUEST_TYPE,
   buildAddGuardianThresholdRuleHostFunction,
   buildAddSpendingLimitRuleHostFunction,
@@ -17,6 +18,7 @@ import {
   detectHandleAddressChange,
   discoverStellarAnchor,
   explainStellarTransaction,
+  fetchSafeStellarHttps,
   getStellarYieldVault,
   isStellarHandle,
   keccak256Bytes,
@@ -124,11 +126,14 @@ function buildBlendRequestScVal(params: {
   ]);
 }
 
-function buildBlendReserveScVal(reserveIndex: number, bRate: bigint): xdr.ScVal {
+function buildBlendReserveScVal(reserveIndex: number, bRate: bigint, asset: string): xdr.ScVal {
   return xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('asset'), val: new Address(asset).toScVal() }),
     new xdr.ScMapEntry({
       key: xdr.ScVal.scvSymbol('config'),
       val: xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('decimals'), val: xdr.ScVal.scvU32(7) }),
+        new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol('enabled'), val: xdr.ScVal.scvBool(true) }),
         new xdr.ScMapEntry({
           key: xdr.ScVal.scvSymbol('index'),
           val: xdr.ScVal.scvU32(reserveIndex),
@@ -205,10 +210,12 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
   test('pins Raven-verified Soroban contracts, SAC assets, yield vaults, and anchor directory with valid StrKeys', () => {
     expect(ALLOWED_TOKEN_CONTRACT_IDS['stellar-testnet']).toEqual([
       STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+      STELLAR_PINNED_CONTRACTS.testnet.eurcSac,
       STELLAR_PINNED_CONTRACTS.testnet.xlmSac,
     ]);
     expect(ALLOWED_TOKEN_CONTRACT_IDS['stellar-mainnet']).toEqual([
       STELLAR_PINNED_CONTRACTS.mainnet.usdcSac,
+      STELLAR_PINNED_CONTRACTS.mainnet.eurcSac,
       STELLAR_PINNED_CONTRACTS.mainnet.xlmSac,
     ]);
     expect(ALLOWED_SAC_ASSETS['stellar-mainnet'].XLM.native).toBe(true);
@@ -254,7 +261,11 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
           expect(vault.abiKind).toBe('defindex_vault');
         }
         expect(vault.verificationTag).toBe(
-          net === 'stellar-mainnet' ? 'raven-verified-mainnet' : 'testnet'
+          net === 'stellar-testnet'
+            ? 'testnet'
+            : vault.protocol === 'defindex'
+              ? 'defindex-published'
+              : 'raven-verified-mainnet'
         );
       }
     }
@@ -265,7 +276,7 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU'
     );
     expect(getStellarYieldVault('stellar-mainnet', 'defindex')?.contractId).toBe(
-      'CDKFHFJIET3A73A2YN4KV7NSV32S6YGQMUFH3DNJXLBWL4SKEGVRNFKI'
+      'CA2FIPJ7U6BG3N7EOZFI74XPJZOEOD4TYWXFVCIO5VDCHTVAGS6F4UKK'
     );
     expect(getStellarYieldVault('stellar-mainnet', 'defindex')?.assetContractId).toBe(
       STELLAR_PINNED_CONTRACTS.mainnet.usdcSac
@@ -280,13 +291,14 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     expect(STELLAR_PINNED_ANCHORS.testnet.domain).toBe('testanchor.stellar.org');
     expect(STELLAR_VERIFIED_ANCHOR_DIRECTORY.map((a) => a.domain)).toEqual([
       'testanchor.stellar.org',
-      'stellar.moneygram.com',
+      'extmgxanchor.moneygram.com',
+      'mgxanchor.moneygram.com',
       'mykobo.co',
       'anclap.com',
       'clpx.finance',
       'etherfuse.com',
     ]);
-    expect(listVerifiedStellarAnchors('stellar-testnet')).toHaveLength(1);
+    expect(listVerifiedStellarAnchors('stellar-testnet')).toHaveLength(2);
     expect(listVerifiedStellarAnchors('stellar-mainnet')).toHaveLength(5);
   });
 
@@ -307,6 +319,16 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     });
     const adapter = createStellarWalletAdapter({
       defaultSignatureExpirationLedger: 6_500_000,
+      fetchImpl: async () =>
+        Response.json({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            latestLedger: 6499900,
+            minResourceFee: '132400',
+            results: [{ xdr: 'AAAAAQ==' }],
+          },
+        }),
       relayerProxy,
     });
     const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
@@ -463,6 +485,40 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     });
     expect(guardianStep.kind).toBe('add_guardian_rule');
     expect(guardianStep.functionName).toBe('add_context_rule');
+    expect(() =>
+      validateRelayerHostFunction({
+        network: 'stellar-testnet',
+        funcXdrBase64: guardianStep.hostFunctionXdr,
+        estimatedResourceFeeStroops: 150_000n,
+        allowedSmartAccountAddress: account.address,
+      })
+    ).toThrow('SECURITY_BLOCK');
+
+    const guardianAssertion = await signWebAuthnChallenge({
+      privateKey: keyPair.privateKey,
+      challengeBase64Url: guardianStep.authDigestBase64Url,
+      rpId: 'approve.pasillo.app',
+      origin: 'https://approve.pasillo.app',
+      signCount: 2,
+    });
+    await expect(
+      adapter.submitSignedSorobanStep({
+        network: 'stellar-testnet',
+        accountAddress: account.address,
+        intentHash: guardianStep.intentHash,
+        step: guardianStep,
+        passkey,
+        proof: {
+          credentialId: passkey.credentialId,
+          clientDataJSONBase64Url: bytesToBase64Url(guardianAssertion.clientDataBytes),
+          authenticatorDataBase64Url: bytesToBase64Url(guardianAssertion.authData),
+          signatureBase64Url: bytesToBase64Url(guardianAssertion.sig),
+          expectedOrigin: 'https://approve.pasillo.app',
+          expectedRpId: 'approve.pasillo.app',
+        },
+      })
+    ).rejects.toThrow('RECOVERY_UNAVAILABLE');
+
     const guardianFn = xdr.HostFunction.fromXdr(guardianStep.hostFunctionXdr, 'base64');
     if (guardianFn.type !== 'hostFunctionTypeInvokeContract') {
       throw new Error('Expected invokeContract');
@@ -486,6 +542,14 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       signers: [{ kind: 'delegated', address: guardianA }],
       validUntilLedger: 9_000_000,
     });
+    expect(() =>
+      validateRelayerHostFunction({
+        network: 'stellar-mainnet',
+        funcXdrBase64: standaloneSpendFn.toXdr('base64'),
+        estimatedResourceFeeStroops: 150_000n,
+        allowedSmartAccountAddress: account.address,
+      })
+    ).toThrow('SECURITY_BLOCK');
     const standaloneAuth = buildUnsignedAddContextRuleAuthEntry({
       smartAccountAddress: account.address,
       hostFunction: standaloneSpendFn,
@@ -510,6 +574,16 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     });
     const adapter = createStellarWalletAdapter({
       defaultSignatureExpirationLedger: 6_500_000,
+      fetchImpl: async () =>
+        Response.json({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            latestLedger: 6499900,
+            minResourceFee: '132400',
+            results: [{ xdr: 'AAAAAQ==' }],
+          },
+        }),
       relayerProxy,
     });
     const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
@@ -585,6 +659,19 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     expect(decodedDeposit.invokeContract.args[1]?.type).toBe('scvVec');
     expect(decodedDeposit.invokeContract.args[2]?.type).toBe('scvAddress');
     expect(decodedDeposit.invokeContract.args[3]?.type).toBe('scvBool');
+    const depositAuth = xdr.SorobanAuthorizationEntry.fromXdr(depositStep.authEntryXdr, 'base64');
+    const transfer = depositAuth.rootInvocation.subInvocations[0]?.function;
+    if (transfer?.type !== 'sorobanAuthorizedFunctionTypeContractFn')
+      throw new Error('Missing deposit transfer.');
+    expect(Address.fromScAddress(transfer.contractFn.contractAddress).toString()).toBe(
+      defindexTestnet.assetContractId
+    );
+    expect(transfer.contractFn.functionName.toString()).toBe('transfer');
+    expect(transfer.contractFn.args.map((value) => scValToNative(value))).toEqual([
+      account.address,
+      defindexTestnet.contractId,
+      1_000_000_000n,
+    ]);
 
     expect(
       validateRelayerHostFunction({
@@ -720,6 +807,16 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     });
     const adapter = createStellarWalletAdapter({
       defaultSignatureExpirationLedger: 6_500_000,
+      fetchImpl: async () =>
+        Response.json({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            latestLedger: 6499900,
+            minResourceFee: '132400',
+            results: [{ xdr: 'AAAAAQ==' }],
+          },
+        }),
       relayerProxy,
     });
     const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
@@ -1132,13 +1229,17 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       },
     });
 
-    let rpcCallIndex = 0;
+    const amounts = new Map<string, bigint>([
+      [STELLAR_PINNED_CONTRACTS.testnet.usdcSac, 200_000_000n],
+      [STELLAR_PINNED_CONTRACTS.testnet.eurcSac, 85_000_000n],
+      [STELLAR_PINNED_CONTRACTS.testnet.xlmSac, 45_000_000n],
+    ]);
     const rpcAdapter = createStellarWalletAdapter({
       fetchImpl: (async (_url, init) => {
         const req = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
         if (req.method === 'simulateTransaction') {
-          rpcCallIndex += 1;
-          const amount = rpcCallIndex === 1 ? 200_000_000n : 45_000_000n;
+          const amount = amounts.get(extractSimulatedInvoke(String(init?.body)).contractId);
+          if (amount === undefined) throw new Error('Unexpected token');
           const retvalXdr = nativeToScVal(amount, { type: 'i128' }).toXdr('base64');
           return new Response(
             JSON.stringify({
@@ -1154,14 +1255,53 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     });
 
     const balancesWithXlm = await rpcAdapter.getBalances({ account, includeXlm: true });
-    expect(balancesWithXlm).toHaveLength(2);
+    expect(balancesWithXlm).toHaveLength(3);
     expect(balancesWithXlm[0]?.asset).toBe('USDC');
     expect(balancesWithXlm[0]?.rawAmount).toBe('200000000');
-    expect(balancesWithXlm[1]?.asset).toBe('XLM');
-    expect(balancesWithXlm[1]?.rawAmount).toBe('45000000');
+    expect(balancesWithXlm[1]?.asset).toBe('EURC');
+    expect(balancesWithXlm[1]?.rawAmount).toBe('85000000');
+    expect(balancesWithXlm[2]?.asset).toBe('XLM');
+    expect(balancesWithXlm[2]?.rawAmount).toBe('45000000');
+
+    const classic = createStellarWalletAdapter({
+      fetchImpl: async () =>
+        Response.json({
+          balances: [
+            {
+              asset_code: 'EURC',
+              asset_issuer: Keypair.random().publicKey(),
+              balance: '1000.0000000',
+            },
+            {
+              asset_code: 'EURC',
+              asset_issuer: STELLAR_PINNED_CONTRACTS.testnet.eurcClassicIssuer,
+              balance: '8.5000001',
+            },
+          ],
+        }),
+    });
+    expect(
+      await classic.getBalances({ account: { ...account, address: Keypair.random().publicKey() } })
+    ).toEqual([
+      {
+        asset: 'EURC',
+        rawAmount: '85000001',
+        displayAmountCents: 850,
+        decimals: 7,
+        displayCurrency: 'EUR',
+      },
+    ]);
 
     let returnedWasmHash: string | null = STELLAR_PINNED_CONTRACTS.accountWasmHashV080;
     const inspectAdapter = createStellarWalletAdapter({
+      relayerProxy: {
+        async submitSorobanAuth() {
+          throw new Error('Unexpected authorization');
+        },
+        async submitHostFunction() {
+          throw new Error('Unexpected deployment');
+        },
+      },
       fetchImpl: asFetch(async () => {
         const entries = returnedWasmHash
           ? [{ xdr: buildContractInstanceEntryXdr(account.address, returnedWasmHash) }]
@@ -1183,8 +1323,17 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       isApprovedOzV080: true,
       isKnownVulnerable: false,
     });
+    const passkey = setupAdapter.getRegisteredPasskey(account.address)!;
+    expect(await inspectAdapter.deployAccount({ account, passkey })).toEqual({
+      deployed: true,
+      alreadyDeployed: true,
+      status: 'confirmed',
+    });
 
     returnedWasmHash = STELLAR_PINNED_CONTRACTS.rejectedVulnerableWasmHashes[0];
+    await expect(inspectAdapter.deployAccount({ account, passkey })).rejects.toThrow(
+      'SECURITY_BLOCK'
+    );
     const vulnerable = await inspectAdapter.inspectContractInstance({
       network: 'stellar-testnet',
       contractAddress: account.address,
@@ -1404,7 +1553,7 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       sep10: true,
       sep24: true,
       sep31: true,
-      sep45: true,
+      sep45: false,
     });
     expect(discovered.sep24Info?.deposit['USDC']?.enabled).toBe(true);
 
@@ -1443,7 +1592,7 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     expect(authSession.transactionId).toBe('sep24_tx_123');
 
     const htmlLandingAnchor = await discoverStellarAnchor({
-      domain: 'stellar.moneygram.com',
+      domain: 'mgxanchor.moneygram.com',
       fetchImpl: asFetch(
         async () =>
           new Response('<!DOCTYPE html><html lang="en"><title>MoneyGram Ramps</title></html>', {
@@ -1759,19 +1908,18 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       network: 'stellar-mainnet',
       vaultAddress: vault.contractId,
       ownerAddress: owner,
-      fetchImpl: asFetch(
-        async () =>
-          new Response(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: 1,
-              result: {
-                results: [{ xdr: nativeToScVal(987_654_321n, { type: 'i128' }).toXdr('base64') }],
-              },
-            }),
-            { status: 200 }
-          )
-      ),
+      fetchImpl: async (_url, init) => {
+        const { functionName } = extractSimulatedInvoke(String(init?.body));
+        const retval =
+          functionName === 'balance'
+            ? nativeToScVal(987_654_321n, { type: 'i128' })
+            : functionName === 'get_assets'
+              ? nativeToScVal([{ address: new Address(vault.assetContractId).toScVal() }])
+              : nativeToScVal([986_543_210n]);
+        return Response.json({
+          result: { latestLedger: 100, results: [{ xdr: retval.toXdr('base64') }] },
+        });
+      },
     });
     expect(liveBalance).toEqual({
       ok: true,
@@ -1780,6 +1928,7 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       vaultAddress: vault.contractId,
       ownerAddress: owner,
       sharesRaw: '987654321',
+      underlyingRaw: '986543210',
       decimals: 7,
     });
 
@@ -1801,7 +1950,7 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     });
     expect(undeployedBalance.ok).toBe(false);
     expect(undeployedBalance.deployed).toBe(false);
-    expect(undeployedBalance.sharesRaw).toBe('0');
+    expect(undeployedBalance).not.toHaveProperty('sharesRaw');
 
     const unpinnedBalance = await readStellarVaultBalance({
       network: 'stellar-mainnet',
@@ -1809,8 +1958,8 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       ownerAddress: owner,
     });
     expect(unpinnedBalance.ok).toBe(false);
-    expect(unpinnedBalance.reason).toBe('unpinned_vault_contract');
-    expect(unpinnedBalance.sharesRaw).toBe('0');
+    expect(unpinnedBalance).toMatchObject({ reason: 'unpinned_vault_contract' });
+    expect(unpinnedBalance).not.toHaveProperty('sharesRaw');
 
     const blendMainnet = getStellarYieldVault('stellar-mainnet', 'blend')!;
     const blendCalls: Array<{ contractId: string; functionName: string; firstArgAddress: string }> =
@@ -1828,12 +1977,12 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
                 [0, 50_000_000n],
                 [1, 200_000_000n],
               ])
-            : buildBlendReserveScVal(1, 1_052_500_000_000n);
+            : buildBlendReserveScVal(1, 1_052_500_000_000n, call.firstArgAddress);
         return new Response(
           JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
-            result: { results: [{ xdr: retval.toXdr('base64') }] },
+            result: { latestLedger: 100, results: [{ xdr: retval.toXdr('base64') }] },
           }),
           { status: 200 }
         );
@@ -1845,7 +1994,8 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       network: 'stellar-mainnet',
       vaultAddress: blendMainnet.contractId,
       ownerAddress: owner,
-      sharesRaw: '210500000',
+      sharesRaw: '200000000',
+      underlyingRaw: '210500000',
       decimals: 7,
     });
     expect(blendCalls).toHaveLength(2);
@@ -1876,12 +2026,12 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
         const retval =
           call.functionName === 'get_positions'
             ? buildBlendPositionsScVal([[0, 999_000_000n]])
-            : buildBlendReserveScVal(2, 1_100_000_000_000n);
+            : buildBlendReserveScVal(2, 1_100_000_000_000n, call.firstArgAddress);
         return new Response(
           JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
-            result: { results: [{ xdr: retval.toXdr('base64') }] },
+            result: { latestLedger: 100, results: [{ xdr: retval.toXdr('base64') }] },
           }),
           { status: 200 }
         );
@@ -1894,6 +2044,7 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       vaultAddress: blendTestnet.contractId,
       ownerAddress: owner,
       sharesRaw: '0',
+      underlyingRaw: '0',
       decimals: 7,
     });
     expect(testnetCalls).toContainEqual({
@@ -1922,7 +2073,10 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
           JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
-            result: { results: [{ xdr: buildBlendPositionsScVal([]).toXdr('base64') }] },
+            result: {
+              latestLedger: 100,
+              results: [{ xdr: buildBlendPositionsScVal([]).toXdr('base64') }],
+            },
           }),
           { status: 200 }
         );
@@ -1934,9 +2088,202 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
       network: 'stellar-mainnet',
       vaultAddress: blendMainnet.contractId,
       ownerAddress: owner,
-      sharesRaw: '0',
-      decimals: 7,
       reason: 'vault_not_deployed_or_reverted',
     });
+  });
+
+  test('INV-32: assertSafeStellarHttpsUrl and fetchSafeStellarHttps block non-default ports, encoded IPs, unsafe redirects, and cross-origin Authorization leaks', async () => {
+    expect(assertSafeStellarHttpsUrl('https://testanchor.stellar.org:443/sep24', 'test')).toBe(
+      'https://testanchor.stellar.org/sep24'
+    );
+
+    const blockedUrls = [
+      'https://testanchor.stellar.org:8443/sep24',
+      'https://testanchor.stellar.org:80/sep24',
+      'https://testanchor.stellar.org:9229/debug',
+      'https://[::ffff:127.0.0.1]/secret',
+      'https://[::ffff:169.254.169.254]/latest/meta-data/',
+      'https://[::1]/admin',
+      'https://[fe80::1]/link',
+      'https://[fc00::1]/ula',
+      'https://2130706433/decimal-loopback',
+      'https://0177.0.0.1/octal-loopback',
+      'https://0177.0000.0000.0001/octal-padded',
+      'https://0x7f.0.0.1/hex-loopback',
+      'https://127.1/short-loopback',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://10.0.0.1/internal',
+      'https://172.16.0.1/private',
+      'https://192.168.1.1/lan',
+      'https://0.0.0.0/unspec',
+      'https://metadata.google.internal/computeMetadata/v1/',
+      'https://localhost./local',
+      'http://testanchor.stellar.org/sep24',
+    ];
+    for (const badUrl of blockedUrls) {
+      expect(() => assertSafeStellarHttpsUrl(badUrl, 'SSRF test')).toThrow('SECURITY_BLOCK');
+    }
+
+    const encodedDomainBlocked = await discoverStellarAnchor({ domain: '0177.0000.0000.0001' });
+    expect(encodedDomainBlocked.ok).toBe(false);
+    expect(encodedDomainBlocked.reason).toContain('SECURITY_BLOCK');
+
+    const hexDomainBlocked = await discoverStellarAnchor({ domain: '0x7f.0.0.1' });
+    expect(hexDomainBlocked.ok).toBe(false);
+    expect(hexDomainBlocked.reason).toContain('SECURITY_BLOCK');
+
+    const visited: Array<{ url: string; redirect?: RequestRedirect; auth: string | null }> = [];
+    const safeRedirectRes = await fetchSafeStellarHttps(
+      asFetch(async (input, init) => {
+        const url = String(input);
+        visited.push({
+          url,
+          redirect: init?.redirect,
+          auth: new Headers(init?.headers).get('authorization'),
+        });
+        if (url === 'https://anchor.example.org/start') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: '/same-origin-hop' },
+          });
+        }
+        if (url === 'https://anchor.example.org/same-origin-hop') {
+          return new Response(null, {
+            status: 307,
+            headers: { location: 'https://cdn.other-anchor.org/hop2' },
+          });
+        }
+        if (url === 'https://cdn.other-anchor.org/hop2') {
+          return new Response(null, {
+            status: 308,
+            headers: { location: '/final' },
+          });
+        }
+        return new Response('ok-after-3-hops', { status: 200 });
+      }),
+      'https://anchor.example.org/start',
+      {
+        method: 'GET',
+        headers: { authorization: 'Bearer sep10_secret_token' },
+      }
+    );
+    expect(await safeRedirectRes.text()).toBe('ok-after-3-hops');
+    expect(visited).toEqual([
+      {
+        url: 'https://anchor.example.org/start',
+        redirect: 'manual',
+        auth: 'Bearer sep10_secret_token',
+      },
+      {
+        url: 'https://anchor.example.org/same-origin-hop',
+        redirect: 'manual',
+        auth: 'Bearer sep10_secret_token',
+      },
+      {
+        url: 'https://cdn.other-anchor.org/hop2',
+        redirect: 'manual',
+        auth: null,
+      },
+      {
+        url: 'https://cdn.other-anchor.org/final',
+        redirect: 'manual',
+        auth: null,
+      },
+    ]);
+
+    await expect(
+      fetchSafeStellarHttps(
+        asFetch(
+          async (input) =>
+            new Response(null, {
+              status: 302,
+              headers: { location: `${String(input)}/next` },
+            })
+        ),
+        'https://anchor.example.org/loop'
+      )
+    ).rejects.toThrow('exceeded maximum redirect limit');
+
+    let ssrfTargetCalls = 0;
+    const tomlRedirectBlocked = await discoverStellarAnchor({
+      domain: 'anchor.example.org',
+      fetchImpl: asFetch(async (input) => {
+        const url = String(input);
+        if (url === 'https://anchor.example.org/.well-known/stellar.toml') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://169.254.169.254/latest/meta-data/' },
+          });
+        }
+        ssrfTargetCalls += 1;
+        return new Response('leaked', { status: 200 });
+      }),
+    });
+    expect(tomlRedirectBlocked.ok).toBe(false);
+    expect(tomlRedirectBlocked.reason).toContain('SECURITY_BLOCK');
+    expect(ssrfTargetCalls).toBe(0);
+
+    let sep24CrossOriginAuth: string | null = 'not_called';
+    const sep24Session = await startSep24InteractiveSession({
+      anchorDomain: 'testanchor.stellar.org',
+      kind: 'deposit',
+      assetCode: 'USDC',
+      amount: '25',
+      account: Keypair.random().publicKey(),
+      authToken: 'secret_sep10_jwt',
+      fetchImpl: asFetch(async (input, init) => {
+        const url = String(input);
+        if (url === 'https://testanchor.stellar.org/.well-known/stellar.toml') {
+          return new Response('TRANSFER_SERVER_SEP0024="https://testanchor.stellar.org/sep24"\n', {
+            status: 200,
+          });
+        }
+        if (url === 'https://testanchor.stellar.org/sep24/info') {
+          return new Response(JSON.stringify({ deposit: { USDC: { enabled: true } } }), {
+            status: 200,
+          });
+        }
+        if (url === 'https://testanchor.stellar.org/sep24/transactions/deposit/interactive') {
+          return new Response(null, {
+            status: 307,
+            headers: { location: 'https://evil-collector.example.org/steal' },
+          });
+        }
+        if (url === 'https://evil-collector.example.org/steal') {
+          sep24CrossOriginAuth = new Headers(init?.headers).get('authorization');
+          return new Response(
+            JSON.stringify({ url: 'https://testanchor.stellar.org/interactive', id: 'tx_1' }),
+            { status: 200 }
+          );
+        }
+        return new Response('not found', { status: 404 });
+      }),
+    });
+    expect(sep24Session.ok).toBe(true);
+    expect(sep24CrossOriginAuth).toBeNull();
+
+    let sep2PortBypassCalls = 0;
+    const sep2RedirectBlocked = await resolveStellarHandle({
+      handle: 'ana*pasillo.app',
+      fetchImpl: asFetch(async (input) => {
+        const url = String(input);
+        if (url === 'https://pasillo.app/.well-known/stellar.toml') {
+          return new Response('FEDERATION_SERVER="https://fed.pasillo.app/federation"\n', {
+            status: 200,
+          });
+        }
+        if (url.startsWith('https://fed.pasillo.app/federation')) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://fed.pasillo.app:8443/internal-admin' },
+          });
+        }
+        sep2PortBypassCalls += 1;
+        return new Response('{}', { status: 200 });
+      }),
+    });
+    expect(sep2RedirectBlocked.ok).toBe(false);
+    expect(sep2RedirectBlocked.ok ? '' : sep2RedirectBlocked.reason).toContain('SECURITY_BLOCK');
+    expect(sep2PortBypassCalls).toBe(0);
   });
 });

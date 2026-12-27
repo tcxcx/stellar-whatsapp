@@ -51,11 +51,13 @@ export type FinancialActionKind =
   | 'fiat_remittance_payout'
   | 'p2p_fiat_transfer'
   | 'cross_chain_cctp_rebalance'
+  | 'cross_chain_treasury_transfer'
   | 'claimable_payment_link'
   | 'yield_deposit'
   | 'yield_withdraw'
   | 'anchor_cashout'
   | 'update_spending_policy'
+  | 'update_treasury_policy'
   | 'manage_signers'
   | 'initiate_recovery'
   | 'delegate_session_key'
@@ -171,11 +173,16 @@ export interface PreparedTransaction {
   readonly intent: CanonicalTransferIntent;
   readonly intentHash: string;
   readonly unsignedPayload: string;
-  readonly payloadEncoding: 'soroban-auth-xdr' | 'erc4337-userop-json' | 'cctp-v2-burn-json';
-  readonly sponsorMode: 'oz-channels' | 'arc-usdc-paymaster' | 'treasury-bridge';
+  readonly payloadEncoding:
+    | 'soroban-auth-xdr'
+    | 'erc4337-userop-json'
+    | 'cctp-v2-burn-json'
+    | 'local-action-json';
+  readonly sponsorMode: 'oz-channels' | 'arc-usdc-paymaster' | 'treasury-bridge' | 'none';
 }
 
 export interface TransactionSimulationResult {
+  readonly coverage?: 'transaction' | 'first_step';
   readonly ok: boolean;
   readonly intentHash: string;
   readonly estimatedFeeStroopsOrWei: string;
@@ -192,6 +199,8 @@ export interface SubmittedTransactionResult {
   readonly network: SupportedWalletNetwork;
   readonly txHash: string;
   readonly ledgerOrBlock?: number;
+  readonly blockHash?: string;
+  readonly logIndex?: number;
   readonly status: 'submitted' | 'confirmed' | 'failed';
   readonly explorerUrl: string;
   readonly submittedAt: string;
@@ -204,23 +213,6 @@ export interface TransactionStatusResult {
   readonly ledgerOrBlock?: number;
   readonly confirmedAt?: string;
   readonly failureReason?: string;
-}
-
-export interface RecoveryPlanRequest {
-  readonly customerId: string;
-  readonly accountAddress: string;
-  readonly network: SupportedWalletNetwork;
-  readonly newPasskey: PasskeyPublicCredential;
-  readonly guardianApprovals: readonly string[];
-  readonly timelockSeconds: number;
-  readonly reason: 'lost_device' | 'phone_reassignment' | 'compromised_passkey';
-}
-
-export interface RecoveryPlanResult {
-  readonly recoveryId: string;
-  readonly status: 'timelocked' | 'ready' | 'executed' | 'cancelled';
-  readonly executableAfter: string;
-  readonly unsignedRecoveryPayload: string;
 }
 
 export interface WalletDiscoveryQuery {
@@ -326,7 +318,6 @@ export interface WalletAdapter {
     readonly customerId: string;
     readonly network: SupportedWalletNetwork;
     readonly passkey: PasskeyPublicCredential;
-    readonly recoveryGuardianIds?: readonly string[];
   }): Promise<WalletAccountRecord>;
   discoverWallet?(input: WalletDiscoveryQuery): Promise<WalletDiscoveryResult>;
   getBalances(input: { readonly account: WalletAccountRecord }): Promise<readonly AssetBalance[]>;
@@ -350,7 +341,6 @@ export interface WalletAdapter {
   }): Promise<SubmittedTransactionResult>;
   delegateSessionKey?(input: SessionKeyDelegationRequest): Promise<SessionKeyDelegationResult>;
   revokeSessionKey?(input: SessionKeyRevocationRequest): Promise<SessionKeyRevocationResult>;
-  initiateRecovery(input: RecoveryPlanRequest): Promise<RecoveryPlanResult>;
   getTransactionStatus(input: {
     readonly network: SupportedWalletNetwork;
     readonly txHash: string;

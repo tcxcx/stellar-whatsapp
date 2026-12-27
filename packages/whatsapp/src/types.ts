@@ -1,3 +1,4 @@
+import type { WalletDraft } from './payment-flow';
 import type { PasilloFlowKey, WhatsAppListMenuSpec, WhatsAppTemplatePayload } from './catalog';
 import type { WhatsAppDeliveryErrorClassification } from './delivery-errors';
 
@@ -57,7 +58,7 @@ export interface WhatsAppVisionConfig {
 }
 
 export interface PasilloFlowIdsConfig {
-  readonly sendMoney?: string;
+  readonly walletSend?: string;
   readonly fxConvert?: string;
   readonly mode?: 'draft' | 'published';
 }
@@ -72,7 +73,9 @@ export interface WhatsAppFlowLaunchSpec {
 }
 
 export interface InboundChannelMessage {
+  readonly walletDraft?: WalletDraft | null;
   readonly channel: ChannelType;
+  readonly receivingPhoneNumberId?: string;
   readonly externalUserId: string;
   readonly externalMessageId: string;
   readonly threadId: string;

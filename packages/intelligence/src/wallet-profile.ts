@@ -129,7 +129,8 @@ export interface SaveWalletContactInput {
 }
 
 export interface PortfolioBalanceSummary {
-  readonly totalDisplayUsdCents: number;
+  readonly totalDisplayUsdCents: number | null;
+  readonly savingsUnavailable?: boolean;
   readonly balances: ReadonlyArray<{
     readonly currency: string;
     readonly formattedAmount: string;
@@ -195,13 +196,13 @@ export function normalizeWalletLanguage(raw: string | undefined): WalletLanguage
 export function normalizeResponseMode(raw: string | undefined): WalletResponseMode | undefined {
   if (!raw) return undefined;
   const lower = raw.trim().toLowerCase();
-  if (lower === 'audio' || lower === 'voice' || lower === 'voz' || lower === '음성') {
+  if (lower === 'audio' || lower === 'voice' || lower === 'voz' || lower === 'áudio') {
     return 'audio';
   }
   if (lower === 'both' || lower === 'ambos' || lower === 'voice_and_text') {
     return 'both';
   }
-  if (lower === 'text' || lower === 'texto' || lower === '텍스트') {
+  if (lower === 'text' || lower === 'texto') {
     return 'text';
   }
   if (lower === 'mirror' || lower === 'auto' || lower === 'match') {
@@ -222,7 +223,7 @@ export function normalizeResponseStyle(raw: string | undefined): WalletResponseS
   if (lower === 'casual' || lower === 'friendly' || lower === 'informal') {
     return 'casual';
   }
-  if (lower === 'formal' || lower === 'professional' || lower === '존댓말') {
+  if (lower === 'formal' || lower === 'professional') {
     return 'formal';
   }
   return undefined;
@@ -854,9 +855,9 @@ interface LanguageTermMatcher {
 
 const LATIN_ONLY_RE = /^[\p{Script=Latin}\s'-]+$/u;
 const LANGUAGE_SWITCH_TRIGGER_RE =
-  /(?:talk|speak|reply|answer|respond|switch|change|set|use|prefer|chat|write|habla|h[aá]blame|responde|contesta|cambia|idioma|language|fale|falar|responda|mude|mudar|말해|답해|언어|으로\s*(?:말|답)|로\s*(?:말|답)|話して|答えて|返信|言語|日本語で|说|回复|用中文|语言|تحدث|تكلم|أجب|رد|بالعربية|اللغة|parle|r[eé]ponds|langue|sprich|antworte|sprache|parla|lingua|говори|отвечай|язык|konu[sş]|dil|m[oó]w|j[eę]zyk|n[oó]i|ng[oô]n\s+ng[uữ]|bicara|bahasa|बोल|भाषा|பேச)/iu;
+  /(?:talk|speak|reply|answer|respond|switch|change|set|use|prefer|chat|write|habla|h[aá]blame|responde|contesta|cambia|idioma|language|fale|falar|responda|mude|mudar|تحدث|تكلم|أجب|رد|بالعربية|اللغة)/iu;
 const EXPLICIT_LANGUAGE_CODE_RE =
-  /(?:language|idioma|lang|언어|言語|语言|اللغة|langue|sprache|lingua|taal|язык|dil|j[eę]zyk|ng[oô]n\s+ng[uữ]|bahasa)\s*(?:to|a|para|en|em|in|=|:)?\s*([a-z]{2,3}(?:[-_][a-z]{2})?)(?![\p{L}\p{N}])/iu;
+  /(?:language|idioma|lang|اللغة)\s*(?:to|a|para|en|em|in|=|:)?\s*([a-z]{2,3}(?:[-_][a-z]{2})?)(?![\p{L}\p{N}])/iu;
 
 function escapeRegexLiteral(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -869,8 +870,6 @@ function stripLatinDiacritics(raw: string): string {
 const SUPPLEMENTARY_LANGUAGE_ALIASES: Readonly<Partial<Record<WalletLanguage, readonly string[]>>> =
   {
     ar: ['عربي', 'عربية'],
-    ja: ['にほんご'],
-    zh: ['汉语', '漢語'],
   };
 
 const LANGUAGE_TERM_MATCHERS: readonly LanguageTermMatcher[] = (() => {
@@ -969,13 +968,13 @@ export function parseNaturalPreferenceUpdate(message: string): Record<string, un
   }
 
   if (
-    /(?:always\s+(?:reply|answer|respond)\s+(?:with\s+|in\s+)?(?:voice|audio)|siempre\s+(?:resp[oó]nde|contesta)\w*\s+(?:con\s+|en\s+)?(?:audio|voz)|sempre\s+(?:responda|fale)\s+(?:com\s+|em\s+)?(?:[aá]udio|voz)|prefer\s+(?:voice|audio)|음성으로\s*(?:답|말)|보이스\s*노트|音声で(?:返信|答|話)|(?:رد|أجب)\s*(?:بالصوت|بصوت)|语音回复)/iu.test(
+    /(?:always\s+(?:reply|answer|respond)\s+(?:with\s+|in\s+)?(?:voice|audio)|siempre\s+(?:resp[oó]nde|contesta)\w*\s+(?:con\s+|en\s+)?(?:audio|voz)|sempre\s+(?:responda|fale)\s+(?:com\s+|em\s+)?(?:[aá]udio|voz)|prefer\s+(?:voice|audio)|(?:رد|أجب)\s*(?:بالصوت|بصوت))/iu.test(
       message
     )
   ) {
     patch['responseMode'] = /\b(?:both|ambos|text\s+and\s+audio)\b/i.test(lower) ? 'both' : 'audio';
   } else if (
-    /(?:only\s+text|text\s+only|solo\s+texto|sin\s+audio|apenas\s+texto|somente\s+texto|텍스트로만|テキストのみ|نص\s+فقط|بالنص\s+فقط)/iu.test(
+    /(?:only\s+text|text\s+only|solo\s+texto|sin\s+audio|apenas\s+texto|somente\s+texto|نص\s+فقط|بالنص\s+فقط)/iu.test(
       message
     )
   ) {
@@ -1013,15 +1012,6 @@ export function formatProfileSummaryReply(
   lang: WalletLanguage | undefined
 ): string {
   const effectiveLang = resolveLanguageCode(profile.language ?? lang, 'en');
-  if (effectiveLang === 'ko') {
-    return [
-      `개인 지갑 설정 (${profile.locale ?? 'ko-KR'}):`,
-      `- 언어: ${profile.language ?? 'auto'}`,
-      `- 응답 방식: ${profile.responseMode} (${profile.responseStyle})`,
-      `- 저장된 연락처: ${profile.contacts.length}개`,
-      `- 낯선 주소 경고: ${profile.security.warnOnUnfamiliarAddress ? '켜짐' : '꺼짐'}`,
-    ].join('\n');
-  }
   if (effectiveLang === 'es') {
     return [
       `Tus preferencias de billetera personal (${profile.locale ?? 'es-EC'}):`,
@@ -1059,15 +1049,23 @@ export function formatPortfolioReply(
 ): string {
   const effectiveLang = resolveLanguageCode(language ?? (spanish ? 'es' : 'en'), 'en');
   const catalog = LOCALE_CATALOG[effectiveLang];
+  const lines = portfolio.balances.map(
+    (entry) => `- ${sanitizeBalanceCurrencyCode(entry.currency)}: ${entry.formattedAmount}`
+  );
+  if (portfolio.totalDisplayUsdCents == null) {
+    const messages = getMessages(effectiveLang, 'en');
+    return [
+      messages.whatsapp.menu.rowBalanceTitle,
+      ...lines,
+      ...(portfolio.savingsUnavailable ? [messages.stellar.savingsUnavailable] : []),
+    ].join('\n');
+  }
   const totalFormatted =
     effectiveLang === 'en'
       ? `${formatLocaleMoney(portfolio.totalDisplayUsdCents, 'USD', 'en-US')} USD`
       : formatLocaleMoney(portfolio.totalDisplayUsdCents, 'USD', catalog.defaultLocale);
 
   if (portfolio.balances.length === 0) {
-    if (effectiveLang === 'ko') {
-      return `현재 사용 가능한 잔액은 ${totalFormatted}입니다.`;
-    }
     if (effectiveLang === 'es') {
       return `Tu saldo disponible actualmente es de ${totalFormatted}.`;
     }
@@ -1078,17 +1076,11 @@ export function formatPortfolioReply(
     return `${msgs.whatsapp.menu.sectionWallet} · ${msgs.whatsapp.menu.rowBalanceTitle}: ${totalFormatted}`;
   }
 
-  const lines = portfolio.balances.map(
-    (entry) => `- ${sanitizeBalanceCurrencyCode(entry.currency)}: ${entry.formattedAmount}`
-  );
-  if (effectiveLang === 'ko') {
-    return `현재 사용 가능한 총 잔액은 ${totalFormatted}입니다:\n${lines.join('\n')}`;
-  }
   if (effectiveLang === 'es') {
-    return `Tu saldo total disponible es de ${totalFormatted}:\n${lines.join('\n')}`;
+    return `Tu saldo total es de ${totalFormatted}:\n${lines.join('\n')}`;
   }
   if (effectiveLang === 'en') {
-    return `Your total available balance is ${totalFormatted}:\n${lines.join('\n')}`;
+    return `Your total balance is ${totalFormatted}:\n${lines.join('\n')}`;
   }
   const msgs = getMessages(effectiveLang, 'en');
   return `${msgs.whatsapp.menu.sectionWallet} · ${msgs.whatsapp.menu.rowBalanceTitle}: ${totalFormatted}\n${lines.join('\n')}`;

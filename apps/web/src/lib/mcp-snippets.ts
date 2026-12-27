@@ -23,20 +23,6 @@ export type AuthenticatedGrokBotManifest = GrokBotManifest & {
   };
 };
 
-export function safeBuildScopedMcpUrl(
-  options: McpConnectionOptions,
-  fallbackMcpUrl: string
-): string {
-  try {
-    return buildScopedMcpUrl(options);
-  } catch {
-    return buildScopedMcpUrl({
-      ...options,
-      mcpUrl: fallbackMcpUrl,
-    });
-  }
-}
-
 export function buildAuthenticatedGrokBotManifest(
   options: AuthenticatedMcpConnectionOptions
 ): AuthenticatedGrokBotManifest {
@@ -154,16 +140,12 @@ export function doesTokenMatchScope(
     readonly toolsets: readonly KnownToolset[];
   }
 ): boolean {
-  if (claims.readOnly !== selected.readOnly) {
+  if (claims.readOnly !== selected.readOnly || selected.toolsets.length === 0) {
     return false;
   }
 
-  const claimedSet = new Set<KnownToolset>(
-    claims.toolsets && claims.toolsets.length > 0 ? claims.toolsets : KNOWN_TOOLSETS
-  );
-  const selectedSet = new Set<KnownToolset>(
-    selected.toolsets.length > 0 ? selected.toolsets : KNOWN_TOOLSETS
-  );
+  const claimedSet = new Set<KnownToolset>(claims.toolsets ?? KNOWN_TOOLSETS);
+  const selectedSet = new Set<KnownToolset>(selected.toolsets);
 
   if (claimedSet.size !== selectedSet.size) {
     return false;

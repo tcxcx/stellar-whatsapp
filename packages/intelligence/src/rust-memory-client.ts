@@ -13,7 +13,8 @@ export type RustScopeKey =
   | { readonly kind: 'personal'; readonly user_id: string }
   | { readonly kind: 'workspace'; readonly workspace_id: string };
 
-export type RustMemoryKind = 'fact' | 'preference' | 'decision' | 'procedure' | 'correction';
+export const MEMORY_KINDS = ['fact', 'preference', 'decision', 'procedure', 'correction'] as const;
+export type RustMemoryKind = (typeof MEMORY_KINDS)[number];
 export type RustVisibilityTier = 'standard' | 'admin_private';
 export type RustViewerRole = 'member' | 'admin' | 'owner';
 
@@ -328,7 +329,7 @@ export function createRustMemoryClient(config: RustMemoryClientConfig): RustMemo
       }
     }
 
-    if (!response.ok || !parsed?.ok) {
+    if (!response.ok || parsed?.ok !== true) {
       const detail = parsed?.error ?? `HTTP ${response.status}`;
       throw new Error(`Rust memory request ${method} ${path} failed: ${detail}`);
     }
@@ -347,7 +348,8 @@ export function createRustMemoryClient(config: RustMemoryClientConfig): RustMemo
         '/v1/memories/query',
         req
       );
-      return res.hits ?? [];
+      if (!Array.isArray(res?.hits)) throw new Error('Invalid memory query response.');
+      return res.hits;
     },
 
     deleteMemory(req) {
@@ -383,6 +385,8 @@ export interface RustTurnMemoryEntry {
   readonly createdAt: string;
 }
 
+const walletSlot = /^wp_slot(?:\s|$)/i;
+
 export function createRustTurnMemoryBackend(
   client: RustMemoryClient,
   options: {
@@ -399,8 +403,7 @@ export function createRustTurnMemoryBackend(
   remember(input: {
     readonly content: string;
     readonly category?: string;
-    readonly tags?: readonly string[];
-  }): Promise<RustTurnMemoryEntry>;
+  }): Promise<Pick<RustTurnMemoryEntry, 'id'>>;
 } {
   const rustScope = buildRustScopeKey(options.scope, {
     workspaceId: options.workspaceId,
@@ -409,22 +412,41 @@ export function createRustTurnMemoryBackend(
   const viewer = buildRustViewerPrincipal({
     actorId: options.actorId,
     workspaceId: options.workspaceId,
-    role: 'owner',
+    role: 'member',
   });
   const nowSecsFn = options.nowSecs ?? (() => Math.floor(Date.now() / 1000));
 
   return {
     async recall({ query, limit = 5 }) {
+      if (!query.trim()) throw new Error('Missing memory query.');
       const hits = await client.queryMemories({
         viewer,
         scope: rustScope,
-        query: query.trim() || 'account memory',
+        query: query.trim(),
         limit,
-        reinforce: true,
+        reinforce: false,
         now_secs: nowSecsFn(),
       });
       return hits
-        .filter((hit) => !hit.memory.content.startsWith('wp_slot '))
+        .filter(({ memory }) => {
+          const scope = memory.scope;
+          const sameScope =
+            rustScope.kind === 'personal'
+              ? scope.kind === 'personal' && scope.user_id === rustScope.user_id
+              : scope.kind === 'workspace' && scope.workspace_id === rustScope.workspace_id;
+          if (
+            !sameScope ||
+            memory.visibility !== 'standard' ||
+            typeof memory.id !== 'string' ||
+            !memory.id.trim() ||
+            !memory.content.trim() ||
+            !Number.isSafeInteger(memory.created_at_secs) ||
+            !MEMORY_KINDS.includes(memory.kind)
+          ) {
+            throw new Error('Invalid memory query result.');
+          }
+          return !walletSlot.test(memory.content.trim());
+        })
         .map((hit) => ({
           id: hit.memory.id,
           scope: options.scope,
@@ -437,23 +459,18 @@ export function createRustTurnMemoryBackend(
         }));
     },
 
-    async remember({ content, category = 'fact', tags = [] }) {
-      const normalizedKind: RustMemoryKind =
-        category === 'preference' ||
-        category === 'decision' ||
-        category === 'procedure' ||
-        category === 'correction'
-          ? category
-          : 'fact';
+    async remember({ content, category = 'fact' }) {
+      if (walletSlot.test(content.trim())) throw new Error('Reserved memory content.');
+      const kind = MEMORY_KINDS.find((candidate) => candidate === category);
+      if (!kind || !content.trim()) throw new Error('Invalid memory content or category.');
       const nowSecs = nowSecsFn();
       const outcome = await client.storeMemory({
         scope: rustScope,
         visibility: 'standard',
-        kind: normalizedKind,
+        kind,
         content: content.trim(),
         confidence: 0.9,
         salience: 0.85,
-        is_owner_correction: normalizedKind === 'correction',
         now_secs: nowSecs,
       });
       const id =
@@ -461,17 +478,9 @@ export function createRustTurnMemoryBackend(
           ? outcome.memory.id
           : outcome.status === 'deduplicated'
             ? outcome.existing_id
-            : `skipped_${nowSecs}`;
-      return {
-        id,
-        scope: options.scope,
-        workspaceId: options.workspaceId,
-        actorId: options.actorId,
-        content: content.trim(),
-        category: normalizedKind,
-        tags: [...tags],
-        createdAt: new Date(nowSecs * 1000).toISOString(),
-      };
+            : undefined;
+      if (typeof id !== 'string' || !id.trim()) throw new Error('Memory write was not confirmed.');
+      return { id };
     },
   };
 }

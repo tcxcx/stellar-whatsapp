@@ -1,4 +1,3 @@
-const TEXT_ENCODER = new TextEncoder();
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export const MAX_DECODED_STRING_BYTES = 64 * 1024;
@@ -43,49 +42,107 @@ function stripMarkdownFences(raw: string): string {
 }
 
 function normalizeSmartQuotes(raw: string): string {
-  return raw.replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
+  let stringKind: 'none' | 'ascii' | 'smart' = 'none';
+  let escaped = false;
+  let out = '';
+  let lastSlice = 0;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (stringKind === 'ascii') {
+      if (escaped) {
+        escaped = false;
+      } else if (code === 92) {
+        escaped = true;
+      } else if (code === 34) {
+        stringKind = 'none';
+      }
+      continue;
+    }
+
+    if (stringKind === 'smart') {
+      if (escaped) {
+        escaped = false;
+      } else if (code === 92) {
+        escaped = true;
+      } else if (code === 0x201d) {
+        out += raw.slice(lastSlice, i) + '"';
+        lastSlice = i + 1;
+        stringKind = 'none';
+      } else if (code === 34) {
+        out += raw.slice(lastSlice, i) + '\\"';
+        lastSlice = i + 1;
+      }
+      continue;
+    }
+
+    if (code === 34) {
+      stringKind = 'ascii';
+      continue;
+    }
+
+    if (code === 0x201c || code === 0x201d) {
+      out += raw.slice(lastSlice, i) + '"';
+      lastSlice = i + 1;
+      stringKind = 'smart';
+    } else if (code === 0x2018 || code === 0x2019) {
+      out += raw.slice(lastSlice, i) + "'";
+      lastSlice = i + 1;
+    }
+  }
+
+  if (lastSlice === 0) {
+    return raw;
+  }
+  return out + raw.slice(lastSlice);
 }
 
 function stripTrailingCommas(raw: string): string {
   let out = '';
+  let lastSlice = 0;
   let inString = false;
   let escaped = false;
 
   for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i]!;
+    const code = raw.charCodeAt(i);
     if (inString) {
-      out += ch;
       if (escaped) {
         escaped = false;
-      } else if (ch === '\\') {
+      } else if (code === 92) {
         escaped = true;
-      } else if (ch === '"') {
+      } else if (code === 34) {
         inString = false;
       }
       continue;
     }
 
-    if (ch === '"') {
+    if (code === 34) {
       inString = true;
-      out += ch;
       continue;
     }
 
-    if (ch === ',') {
+    if (code === 44) {
       let lookahead = i + 1;
-      while (lookahead < raw.length && /\s/.test(raw[lookahead]!)) {
-        lookahead += 1;
+      while (lookahead < raw.length) {
+        const ws = raw.charCodeAt(lookahead);
+        if (ws === 32 || ws === 9 || ws === 10 || ws === 13) {
+          lookahead += 1;
+        } else {
+          break;
+        }
       }
-      const next = raw[lookahead];
-      if (next === '}' || next === ']') {
-        continue;
+      const next = raw.charCodeAt(lookahead);
+      if (next === 125 || next === 93) {
+        out += raw.slice(lastSlice, i);
+        lastSlice = i + 1;
       }
     }
-
-    out += ch;
   }
 
-  return out;
+  if (lastSlice === 0) {
+    return raw;
+  }
+  return out + raw.slice(lastSlice);
 }
 
 export function repairToolCallArguments(
@@ -131,47 +188,91 @@ export function repairToolCallArguments(
   return { ok: true, args: clean, repaired: repaired || strippedRef.stripped };
 }
 
-function levenshtein(a: string, b: string): number {
+let levenshteinBuf = new Int32Array(128);
+
+function levenshtein(a: string, b: string, maxDist = Number.POSITIVE_INFINITY): number {
   const m = a.length;
   const n = b.length;
-  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  if (Math.abs(m - n) > maxDist) {
+    return maxDist + 1;
+  }
+  if (m === 0) return n;
+  if (n === 0) return m;
+
+  if (n + 1 > levenshteinBuf.length) {
+    levenshteinBuf = new Int32Array(Math.max(n + 1, levenshteinBuf.length * 2));
+  }
+  const dp = levenshteinBuf;
+  for (let j = 0; j <= n; j += 1) {
+    dp[j] = j;
+  }
 
   for (let i = 1; i <= m; i += 1) {
-    let prev = dp[0] ?? 0;
+    let prev = dp[0]!;
     dp[0] = i;
+    let rowMin = i;
+    const aCode = a.charCodeAt(i - 1);
     for (let j = 1; j <= n; j += 1) {
-      const temp = dp[j] ?? 0;
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[j] = Math.min((dp[j] ?? 0) + 1, (dp[j - 1] ?? 0) + 1, prev + cost);
+      const temp = dp[j]!;
+      const cost = aCode === b.charCodeAt(j - 1) ? 0 : 1;
+      let best = temp + 1;
+      const ins = dp[j - 1]! + 1;
+      const sub = prev + cost;
+      if (ins < best) best = ins;
+      if (sub < best) best = sub;
+      dp[j] = best;
+      if (best < rowMin) rowMin = best;
       prev = temp;
     }
+    if (rowMin > maxDist) {
+      return maxDist + 1;
+    }
   }
-  return dp[n] ?? 0;
+  return dp[n]!;
 }
 
 function suggestClosestKey(unknownKey: string, allowedKeys: readonly string[]): string | undefined {
   const target = unknownKey.toLowerCase();
+  const threshold = Math.max(2, Math.ceil(unknownKey.length * 0.6));
   let bestKey: string | undefined;
-  let bestDistance = Number.POSITIVE_INFINITY;
+  let bestDistance = threshold + 1;
 
-  for (const candidate of allowedKeys) {
-    const dist = levenshtein(target, candidate.toLowerCase());
+  for (let i = 0; i < allowedKeys.length; i += 1) {
+    const candidate = allowedKeys[i]!;
+    const dist = levenshtein(target, candidate.toLowerCase(), bestDistance - 1);
     if (dist < bestDistance) {
       bestDistance = dist;
       bestKey = candidate;
+      if (bestDistance === 0) break;
     }
   }
 
-  const threshold = Math.max(2, Math.ceil(unknownKey.length * 0.6));
   if (bestKey && bestDistance <= threshold) {
     return bestKey;
   }
+  if (target.length >= 3) {
+    const matches = allowedKeys.filter((key) => key.toLowerCase().startsWith(target));
+    if (matches.length === 1) return matches[0];
+  }
   return allowedKeys.length === 1 ? allowedKeys[0] : undefined;
+}
+
+export interface DecodedArgsPropertySchema {
+  readonly type?: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
+  readonly nullable?: boolean;
+  readonly enum?: readonly unknown[];
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly items?: {
+    readonly type?: 'string' | 'number' | 'integer' | 'boolean' | 'object';
+  };
 }
 
 export interface DecodedArgsValidationSchema {
   readonly allowedKeys?: readonly string[];
   readonly requiredKeys?: readonly string[];
+  readonly properties?: Readonly<Record<string, DecodedArgsPropertySchema>>;
+  readonly required?: readonly string[];
   readonly maxStringBytes?: number;
   readonly maxTotalBytes?: number;
   readonly maxDepth?: number;
@@ -195,6 +296,147 @@ export type DecodedArgsValidationResult =
       readonly suggestions?: Record<string, string>;
     };
 
+const PROPERTIES_KEYS_CACHE = new WeakMap<
+  object,
+  { readonly keys: readonly string[]; readonly keySet: ReadonlySet<string> }
+>();
+
+const ALLOWED_KEYS_SET_CACHE = new WeakMap<readonly string[], ReadonlySet<string>>();
+
+function getCachedPropertyKeys(properties: Readonly<Record<string, DecodedArgsPropertySchema>>): {
+  readonly keys: readonly string[];
+  readonly keySet: ReadonlySet<string>;
+} {
+  let cached = PROPERTIES_KEYS_CACHE.get(properties);
+  if (!cached) {
+    const keys = Object.keys(properties);
+    cached = { keys, keySet: new Set(keys) };
+    PROPERTIES_KEYS_CACHE.set(properties, cached);
+  }
+  return cached;
+}
+
+function getCachedAllowedKeySet(allowedKeys: readonly string[]): ReadonlySet<string> {
+  let cached = ALLOWED_KEYS_SET_CACHE.get(allowedKeys);
+  if (!cached) {
+    cached = new Set(allowedKeys);
+    ALLOWED_KEYS_SET_CACHE.set(allowedKeys, cached);
+  }
+  return cached;
+}
+
+function measureDecodedUtf8Bytes(str: string): number {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.byteLength(str, 'utf8');
+  }
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function matchesPrimitiveOrCollectionType(
+  value: unknown,
+  expectedType: NonNullable<DecodedArgsPropertySchema['type']>
+): boolean {
+  switch (expectedType) {
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'array':
+      return Array.isArray(value);
+    case 'object':
+      return isPlainRecord(value);
+  }
+}
+
+function validatePropertyConstraint(
+  key: string,
+  value: unknown,
+  propSchema: DecodedArgsPropertySchema
+): DecodedArgsValidationResult | null {
+  if (value === null) {
+    if (propSchema.nullable === true) {
+      return null;
+    }
+    return {
+      ok: false,
+      code: 'INVALID_ARGS',
+      message: `Argument "${key}" must not be null.`,
+    };
+  }
+
+  if (propSchema.type !== undefined) {
+    if (!matchesPrimitiveOrCollectionType(value, propSchema.type)) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGS',
+        message: `Argument "${key}" must be of type ${propSchema.type}.`,
+      };
+    }
+    if (propSchema.type === 'array' && propSchema.items?.type && Array.isArray(value)) {
+      const itemType = propSchema.items.type;
+      for (let i = 0; i < value.length; i += 1) {
+        if (!matchesPrimitiveOrCollectionType(value[i], itemType)) {
+          return {
+            ok: false,
+            code: 'INVALID_ARGS',
+            message: `Argument "${key}[${i}]" must be of type ${itemType}.`,
+          };
+        }
+      }
+    }
+  }
+
+  if (propSchema.enum && !propSchema.enum.includes(value)) {
+    return {
+      ok: false,
+      code: 'INVALID_ARGS',
+      message: `Argument "${key}" must be one of: ${propSchema.enum.map(String).join(', ')}.`,
+    };
+  }
+
+  if (typeof value === 'number') {
+    if (typeof propSchema.minimum === 'number' && value < propSchema.minimum) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGS',
+        message: `Argument "${key}" (${value}) must be >= ${propSchema.minimum}.`,
+      };
+    }
+    if (typeof propSchema.maximum === 'number' && value > propSchema.maximum) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGS',
+        message: `Argument "${key}" (${value}) must be <= ${propSchema.maximum}.`,
+      };
+    }
+  }
+
+  return null;
+}
+
 export function validateDecodedToolArgs(
   args: unknown,
   schema: DecodedArgsValidationSchema = {}
@@ -211,13 +453,30 @@ export function validateDecodedToolArgs(
   const maxTotalBytes = schema.maxTotalBytes ?? MAX_TOTAL_DECODED_ARGS_BYTES;
   const maxDepth = schema.maxDepth ?? MAX_ARGS_NESTING_DEPTH;
 
-  if (schema.allowedKeys) {
-    const allowedSet = new Set(schema.allowedKeys);
-    const unknownKeys = Object.keys(args).filter((k) => !allowedSet.has(k));
-    if (unknownKeys.length > 0) {
+  const properties = schema.properties;
+  let allowedKeys: readonly string[] | undefined = schema.allowedKeys;
+  let allowedSet: ReadonlySet<string> | undefined;
+  if (allowedKeys !== undefined) {
+    allowedSet = getCachedAllowedKeySet(allowedKeys);
+  } else if (properties !== undefined) {
+    const cached = getCachedPropertyKeys(properties);
+    allowedKeys = cached.keys;
+    allowedSet = cached.keySet;
+  }
+
+  if (allowedSet && allowedKeys) {
+    let unknownKeys: string[] | null = null;
+    for (const key in args) {
+      if (Object.prototype.hasOwnProperty.call(args, key) && !allowedSet.has(key)) {
+        if (!unknownKeys) unknownKeys = [];
+        unknownKeys.push(key);
+      }
+    }
+    if (unknownKeys && unknownKeys.length > 0) {
       const suggestions: Record<string, string> = {};
-      for (const key of unknownKeys) {
-        const suggestion = suggestClosestKey(key, schema.allowedKeys);
+      for (let i = 0; i < unknownKeys.length; i += 1) {
+        const key = unknownKeys[i]!;
+        const suggestion = suggestClosestKey(key, allowedKeys);
         if (suggestion) {
           suggestions[key] = suggestion;
         }
@@ -228,16 +487,32 @@ export function validateDecodedToolArgs(
       return {
         ok: false,
         code: 'UNKNOWN_KEY',
-        message: `Unknown argument key(s): ${hintParts.join(', ')}. Allowed keys: ${schema.allowedKeys.join(', ')}.`,
+        message: `Unknown argument key(s): ${hintParts.join(', ')}. Allowed keys: ${allowedKeys.join(', ')}.`,
         unknownKeys,
         suggestions,
       };
     }
   }
 
-  if (schema.requiredKeys) {
-    const missing = schema.requiredKeys.filter((key) => !(key in args) || args[key] === undefined);
-    if (missing.length > 0) {
+  const requiredKeys = schema.requiredKeys ?? schema.required;
+  if (requiredKeys && requiredKeys.length > 0) {
+    let missing: string[] | null = null;
+    for (let i = 0; i < requiredKeys.length; i += 1) {
+      const key = requiredKeys[i]!;
+      const hasOwn = Object.prototype.hasOwnProperty.call(args, key);
+      const val = hasOwn ? args[key] : undefined;
+      if (!hasOwn || val === undefined) {
+        if (!missing) missing = [];
+        missing.push(key);
+      } else if (val === null && properties?.[key]?.nullable !== true) {
+        return {
+          ok: false,
+          code: 'INVALID_ARGS',
+          message: `Required argument "${key}" must not be null.`,
+        };
+      }
+    }
+    if (missing && missing.length > 0) {
       return {
         ok: false,
         code: 'MISSING_REQUIRED_KEY',
@@ -246,72 +521,172 @@ export function validateDecodedToolArgs(
     }
   }
 
-  let serialized: string;
-  try {
-    serialized = JSON.stringify(args);
-  } catch {
-    return {
-      ok: false,
-      code: 'INVALID_ARGS',
-      message: 'Tool arguments contain non-serializable values.',
-    };
-  }
+  let totalBytes = 0;
+  const activeAncestors = new Set<object>();
 
-  const totalBytes = TEXT_ENCODER.encode(serialized).byteLength;
-  if (totalBytes > maxTotalBytes) {
-    return {
-      ok: false,
-      code: 'PAYLOAD_TOO_LARGE',
-      message: `Decoded tool arguments (${totalBytes} bytes) exceed limit of ${maxTotalBytes} bytes.`,
-    };
-  }
-
-  const stack: Array<{ value: unknown; depth: number; path: string }> = [
-    { value: args, depth: 0, path: '$' },
-  ];
-
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    if (current.depth > maxDepth) {
+  const walk = (
+    value: unknown,
+    depth: number,
+    path: string
+  ): DecodedArgsValidationResult | null => {
+    if (depth > maxDepth) {
       return {
         ok: false,
         code: 'MAX_DEPTH_EXCEEDED',
-        message: `Argument nesting depth at "${current.path}" exceeds maximum of ${maxDepth}.`,
+        message: `Argument nesting depth at "${path}" exceeds maximum of ${maxDepth}.`,
       };
     }
 
-    if (typeof current.value === 'string') {
-      const byteLength = TEXT_ENCODER.encode(current.value).byteLength;
-      if (byteLength > maxStringBytes) {
+    if (value === null) {
+      totalBytes += 4;
+      if (totalBytes > maxTotalBytes) {
+        return {
+          ok: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          message: `Decoded tool arguments (${totalBytes} bytes) exceed limit of ${maxTotalBytes} bytes.`,
+        };
+      }
+      return null;
+    }
+
+    const kind = typeof value;
+    if (kind === 'string') {
+      const decodedBytes = measureDecodedUtf8Bytes(value as string);
+      if (decodedBytes > maxStringBytes) {
         return {
           ok: false,
           code: 'STRING_TOO_LARGE',
-          message: `Decoded string at "${current.path}" (${byteLength} bytes) exceeds limit of ${maxStringBytes} bytes.`,
+          message: `Decoded string at "${path}" (${decodedBytes} bytes) exceeds limit of ${maxStringBytes} bytes.`,
         };
       }
-      continue;
+      totalBytes += decodedBytes + 2;
+      if (totalBytes > maxTotalBytes) {
+        return {
+          ok: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          message: `Decoded tool arguments (${totalBytes} bytes) exceed limit of ${maxTotalBytes} bytes.`,
+        };
+      }
+      return null;
     }
 
-    if (Array.isArray(current.value)) {
-      for (let i = 0; i < current.value.length; i += 1) {
-        stack.push({
-          value: current.value[i],
-          depth: current.depth + 1,
-          path: `${current.path}[${i}]`,
-        });
+    if (kind === 'boolean') {
+      totalBytes += value ? 4 : 5;
+      if (totalBytes > maxTotalBytes) {
+        return {
+          ok: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          message: `Decoded tool arguments (${totalBytes} bytes) exceed limit of ${maxTotalBytes} bytes.`,
+        };
       }
-      continue;
+      return null;
     }
 
-    if (typeof current.value === 'object' && current.value !== null) {
-      for (const [key, val] of Object.entries(current.value)) {
-        stack.push({
-          value: val,
-          depth: current.depth + 1,
-          path: `${current.path}.${key}`,
-        });
+    if (kind === 'number') {
+      totalBytes += Number.isFinite(value) ? String(value).length : 4;
+      if (totalBytes > maxTotalBytes) {
+        return {
+          ok: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          message: `Decoded tool arguments (${totalBytes} bytes) exceed limit of ${maxTotalBytes} bytes.`,
+        };
       }
+      return null;
     }
+
+    if (kind === 'bigint') {
+      return {
+        ok: false,
+        code: 'INVALID_ARGS',
+        message: 'Tool arguments contain non-serializable values.',
+      };
+    }
+
+    if (kind === 'undefined' || kind === 'function' || kind === 'symbol') {
+      totalBytes += 4;
+      return null;
+    }
+
+    const obj = value as object;
+    if (activeAncestors.has(obj)) {
+      return {
+        ok: false,
+        code: 'INVALID_ARGS',
+        message: 'Tool arguments contain non-serializable circular references.',
+      };
+    }
+    activeAncestors.add(obj);
+
+    try {
+      if (Array.isArray(value)) {
+        totalBytes += 2;
+        if (value.length > 1) {
+          totalBytes += value.length - 1;
+        }
+        if (totalBytes > maxTotalBytes) {
+          return {
+            ok: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            message: `Decoded tool arguments (${totalBytes} bytes) exceed limit of ${maxTotalBytes} bytes.`,
+          };
+        }
+        for (let i = 0; i < value.length; i += 1) {
+          const err = walk(value[i], depth + 1, `${path}[${i}]`);
+          if (err) return err;
+        }
+        return null;
+      }
+
+      totalBytes += 2;
+      if (totalBytes > maxTotalBytes) {
+        return {
+          ok: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          message: `Decoded tool arguments (${totalBytes} bytes) exceed limit of ${maxTotalBytes} bytes.`,
+        };
+      }
+
+      let emitted = 0;
+      const record = value as Record<string, unknown>;
+      for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+        const propVal = record[key];
+
+        if (depth === 0 && properties && propVal !== undefined) {
+          const propSchema = properties[key];
+          if (propSchema) {
+            const constraintErr = validatePropertyConstraint(key, propVal, propSchema);
+            if (constraintErr) return constraintErr;
+          }
+        }
+
+        if (propVal === undefined || typeof propVal === 'function' || typeof propVal === 'symbol') {
+          continue;
+        }
+
+        const keyBytes = measureDecodedUtf8Bytes(key);
+        totalBytes += (emitted > 0 ? 1 : 0) + keyBytes + 3;
+        emitted += 1;
+        if (totalBytes > maxTotalBytes) {
+          return {
+            ok: false,
+            code: 'PAYLOAD_TOO_LARGE',
+            message: `Decoded tool arguments (${totalBytes} bytes) exceed limit of ${maxTotalBytes} bytes.`,
+          };
+        }
+
+        const err = walk(propVal, depth + 1, `${path}.${key}`);
+        if (err) return err;
+      }
+      return null;
+    } finally {
+      activeAncestors.delete(obj);
+    }
+  };
+
+  const walkErr = walk(args, 0, '$');
+  if (walkErr) {
+    return walkErr;
   }
 
   return { ok: true };
@@ -348,8 +723,8 @@ export type LoopGuardCheckResult =
 export class RepetitionLoopGuard {
   private readonly maxIdenticalSuccesses: number;
   private readonly maxIdenticalErrors: number;
-  private readonly successCounts = new Map<string, number>();
-  private readonly errorCounts = new Map<string, number>();
+  private lastFingerprint: string | null = null;
+  private streakCount = 0;
 
   constructor(options: RepetitionLoopGuardOptions = {}) {
     this.maxIdenticalSuccesses = options.maxIdenticalSuccesses ?? 3;
@@ -368,32 +743,40 @@ export class RepetitionLoopGuard {
     if (entry.ok) {
       const canonicalResult = canonicalizeJsonValue(entry.result ?? null);
       const fingerprint = `ok:${entry.toolName}:${canonicalArgs}:${canonicalResult}`;
-      const count = (this.successCounts.get(fingerprint) ?? 0) + 1;
-      this.successCounts.set(fingerprint, count);
+      if (this.lastFingerprint === fingerprint) {
+        this.streakCount += 1;
+      } else {
+        this.lastFingerprint = fingerprint;
+        this.streakCount = 1;
+      }
 
-      if (count >= this.maxIdenticalSuccesses) {
+      if (this.streakCount >= this.maxIdenticalSuccesses) {
         return {
           tripped: true,
           code: 'LOOP_DETECTED',
           reason: 'break_identical_success_loop',
-          count,
-          message: `Loop detected: "${entry.toolName}" returned identical succeeding results ${count} times with identical arguments.`,
+          count: this.streakCount,
+          message: `Loop detected: "${entry.toolName}" returned identical succeeding results ${this.streakCount} consecutive times with identical arguments.`,
         };
       }
       return { tripped: false };
     }
 
     const fingerprint = `err:${entry.toolName}:${canonicalArgs}:${entry.errorMessage ?? ''}`;
-    const count = (this.errorCounts.get(fingerprint) ?? 0) + 1;
-    this.errorCounts.set(fingerprint, count);
+    if (this.lastFingerprint === fingerprint) {
+      this.streakCount += 1;
+    } else {
+      this.lastFingerprint = fingerprint;
+      this.streakCount = 1;
+    }
 
-    if (count >= this.maxIdenticalErrors) {
+    if (this.streakCount >= this.maxIdenticalErrors) {
       return {
         tripped: true,
         code: 'LOOP_DETECTED',
         reason: 'break_identical_error_loop',
-        count,
-        message: `Loop detected: "${entry.toolName}" failed ${count} consecutive times with identical arguments and error.`,
+        count: this.streakCount,
+        message: `Loop detected: "${entry.toolName}" failed ${this.streakCount} consecutive times with identical arguments and error.`,
       };
     }
 
@@ -401,8 +784,8 @@ export class RepetitionLoopGuard {
   }
 
   reset(): void {
-    this.successCounts.clear();
-    this.errorCounts.clear();
+    this.lastFingerprint = null;
+    this.streakCount = 0;
   }
 }
 

@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { getMessages, SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
 import {
+  extractInboundMessages,
+  parseAllInboundMessages,
   sendWhatsAppCloudReply,
   sendWhatsAppFlowMessage,
   sendWhatsAppImageMessage,
@@ -15,10 +17,10 @@ import {
   whatsappAdapter,
   type WhatsAppInteractiveReplyPayload,
 } from './adapters/whatsapp';
-import { shouldReplyWithWhatsAppVoice } from './audio';
+import { downloadWhatsAppMedia, shouldReplyWithWhatsAppVoice } from './audio';
 import { createWhatsAppBot, handleWhatsAppWebhookRequest } from './bot';
 import {
-  buildBeneficiaryActionId,
+  buildPaymentContactActionId,
   buildConfirmQuoteActionId,
   buildDeliveryRailActionId,
   buildEditQuoteActionId,
@@ -32,6 +34,7 @@ import {
   buildQuickAmountActionId,
   getPasilloFlowCopy,
   PASILLO_ACTION_IDS,
+  parsePasilloInteractiveAction,
   PASILLO_WHATSAPP_FLOWS,
   PASILLO_WHATSAPP_TEMPLATES,
   validatePasilloWhatsAppCatalog,
@@ -52,7 +55,7 @@ import {
   buildQuickAmountButtonsCard,
   buildRemittanceConfirmSummaryCard,
   buildRemittanceQuoteCard,
-  buildSavedBeneficiariesListMenu,
+  buildPaymentContactsListMenu,
   buildSettlementReceiptCaption,
   buildSettlementReceiptCard,
   buildWelcomeMenuCard,
@@ -318,7 +321,7 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
     }
   });
 
-  test('end-to-end WhatsApp webhook mints one-time /approve/:intentId CTA card for staged Stellar transfers', async () => {
+  test('end-to-end WhatsApp webhook delivers a staged passkey CTA exactly once without another challenge', async () => {
     const store = createMemoryHarnessStore();
     const { user, workspace } = await store.seedDemoWorkspace();
     await store.linkChannelIdentity({
@@ -375,8 +378,32 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
           sourceChannel: input.channel,
         });
         return {
-          text: 'Staged Stellar transfer for your review.',
+          text: 'Review your transfer. https://desk.example.com/approve/int_one?token=one-time',
+          voiceReplyText: 'Review https://desk.example.com/approve/int_one?token=one-time',
+          personalProfile: { language: 'en', responseMode: 'both' },
           stagedApprovals: [approval],
+          approvalCards: new Map([
+            [
+              approval.id,
+              {
+                intentId: 'int_one',
+                token: 'one-time',
+                expiresAt: approval.expiresAt,
+                approvalUrl: 'https://desk.example.com/approve/int_one?token=one-time',
+                card: {
+                  title: 'Review',
+                  body: 'Send $300 to Meridian Labs.',
+                  actions: [
+                    {
+                      kind: 'url' as const,
+                      label: 'Review',
+                      url: 'https://desk.example.com/approve/int_one?token=one-time',
+                    },
+                  ],
+                },
+              },
+            ],
+          ]),
           reactionOutcome: 'approval_staged',
           traceId: 'trace_test_123',
         };
@@ -399,10 +426,16 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
     expect(json.ok).toBe(true);
     expect(json.reply.receiveReactionEmoji).toBe('💸');
     expect(json.reply.outcomeReactionEmoji).toBe('⏳');
-    expect(json.reply.approvalUrls?.[0]).toStartWith('https://desk.example.com/approve/int_');
+    expect(json.reply.approvalUrls).toEqual([
+      'https://desk.example.com/approve/int_one?token=one-time',
+    ]);
     expect(json.rendered.type).toBe('interactive');
     expect(json.rendered.interactive?.type).toBe('cta_url');
     expect(json.rendered.interactive?.action?.parameters?.url).toBe(json.reply.approvalUrls?.[0]);
+    expect(json.reply.text).not.toContain('token=');
+    expect(json.reply.voiceNote?.text).toBe('Send $300 to Meridian Labs.');
+    const history = await store.listWhatsAppTurnHistory(workspace.id, '15551230000', 2);
+    expect(JSON.stringify(history)).not.toContain('token=');
 
     const helperRes = await handleWhatsAppWebhookRequest(
       new Request('https://api.example/v1/channels/whatsapp/webhook', {
@@ -418,6 +451,90 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
       }
     );
     expect(helperRes.status).toBe(200);
+  });
+
+  test('only unexpired native cards for this owner survive a partial approval turn', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const cases = [
+      'valid',
+      'expired',
+      'mismatch',
+      'duplicate',
+      'foreign',
+      'failed',
+      'wrong-route',
+      'wrong-id',
+    ];
+    const stagedApprovals = await Promise.all(
+      cases.map((summary) =>
+        store.stageApproval({
+          workspaceId: workspace.id,
+          createdByUserId: summary === 'foreign' ? 'another-user' : user.id,
+          actionType: 'wallet.payment_request',
+          summary,
+          amountCents: 500,
+          currency: 'USD',
+          payload: {},
+          sourceChannel: 'whatsapp',
+        })
+      )
+    );
+    const bot = createWhatsAppBot({
+      store,
+      pasilloHooks: {
+        ensureCustomerOnboarded: async () => ({
+          kind: 'ready',
+          workspaceId: workspace.id,
+          userId: user.id,
+          customerId: user.id,
+        }),
+        mintPasskeyApprovalCard: async ({ approval }) => {
+          const { summary } = approval;
+          if (summary === 'failed') throw new Error('unavailable');
+          const intentId = summary === 'duplicate' ? 'valid' : summary;
+          const token = 'private_' + intentId;
+          const route = summary === 'wrong-route' ? 'message' : 'approve';
+          const approvalUrl =
+            'https://wallet.example/' + route + '/' + intentId + '?token=' + token;
+          const url = summary === 'mismatch' ? 'https://other.example/review' : approvalUrl;
+          return {
+            intentId: summary === 'wrong-id' ? 'another-intent' : intentId,
+            token,
+            approvalUrl,
+            expiresAt: summary === 'expired' ? new Date(0).toISOString() : approval.expiresAt,
+            card: {
+              title: 'Revisar',
+              body: 'Solicitud de pago',
+              actions: [{ kind: 'url', label: 'Revisar', url }],
+            },
+          };
+        },
+      },
+      runTurn: async () => ({
+        stagedApprovals,
+        text: 'Todo listo.',
+        voiceReplyText: 'Todo listo.',
+        personalProfile: { language: 'es', responseMode: 'both' },
+      }),
+    });
+    const { reply, rendered } = await bot.handleMessage({
+      channel: 'whatsapp',
+      externalUserId: '15550100001',
+      threadId: '15550100001',
+      externalMessageId: 'wamid.partial',
+      text: 'Solicita un pago',
+      attachments: [],
+      timestamp: new Date().toISOString(),
+    });
+    expect(reply.approvalUrls).toHaveLength(1);
+    expect(rendered.interactive?.type).toBe('cta_url');
+    expect(reply.approvalUrls?.[0]).toContain('/approve/valid?');
+    expect(reply.followUpTexts).toHaveLength(1);
+    expect(reply.followUpTexts?.[0]).toContain('1 de 8');
+    expect(reply.voiceNote?.text).toContain('1 de 8');
+    expect(reply.text).not.toContain('Todo listo');
+    expect(reply.text).not.toContain('token=');
   });
 
   test('blocks duplicate wamid replays and rejects stale webhook timestamps', async () => {
@@ -703,7 +820,7 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
     expect(errJson.ok).toBe(true);
     expect(errJson.delivery).toEqual({
       delivered: false,
-      error: 'Meta Graph API upstream timeout',
+      error: 'WhatsApp rejected submission',
     });
 
     const botThrowDispatch = createWhatsAppBot({
@@ -726,7 +843,10 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
       delivery?: { delivered: boolean; error?: string };
     };
     expect(throwJson.ok).toBe(true);
-    expect(throwJson.delivery).toEqual({ delivered: false, error: 'network_reset' });
+    expect(throwJson.delivery).toEqual({
+      delivered: false,
+      error: 'WhatsApp submission unavailable',
+    });
   });
 
   test('routes unlinked users to Pasillo passkey onboarding CTA and uses mintPasskeyApprovalCard when configured', async () => {
@@ -902,9 +1022,10 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
       attachments: [],
       timestamp: new Date().toISOString(),
     });
-    expect(fallbackRes.reply.approvalUrls?.[0]).toStartWith(
-      'https://desk.example.com/approve/int_'
-    );
+    expect(fallbackRes.reply.approvalUrls).toBeUndefined();
+    expect(fallbackRes.reply.card).toBeUndefined();
+    expect(fallbackRes.reply.outcomeReaction).toBe('error');
+    expect(fallbackRes.reply.text).not.toContain('Prepared your transfer');
   });
 
   test('sendWhatsAppTextReceipt pushes pure-fiat settlement confirmations via Meta Graph API', async () => {
@@ -1138,9 +1259,9 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
   });
 });
 
-describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, audio, and bot', () => {
-  test('validates all 32 supported locales across templates, flows, and interactive menus', () => {
-    expect(SUPPORTED_LANGUAGE_CODES).toHaveLength(32);
+describe('4-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, audio, and bot', () => {
+  test('validates all 4 supported locales across templates, flows, and interactive menus', () => {
+    expect(SUPPORTED_LANGUAGE_CODES).toEqual(['en', 'es', 'pt', 'ar']);
     expect(validatePasilloWhatsAppCatalog()).toEqual([]);
 
     for (const tmpl of PASILLO_WHATSAPP_TEMPLATES) {
@@ -1157,7 +1278,7 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
       }
     }
 
-    for (const lang of ['es', 'en', 'ar', 'ko', 'pt', 'ja'] as const) {
+    for (const lang of ['en', 'es', 'pt', 'ar'] as const) {
       const menu = buildPasilloActionListMenu(lang);
       const expected = getMessages(lang).whatsapp.menu;
       expect(menu.header).toBe(expected.header);
@@ -1166,6 +1287,15 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
       expect(menu.buttonText).toBe(expected.buttonText);
       expect(menu.sections[0]?.title).toBe(expected.sectionWallet);
       expect(menu.sections[1]?.title).toBe(expected.sectionTransfers);
+      const actions = menu.sections.flatMap((section) => section.rows);
+      expect(new Set(actions.map((row) => row.id)).size).toBe(10);
+      expect(actions.map((action) => parsePasilloInteractiveAction(action.id)?.kind)).toEqual(
+        expect.arrayContaining(['settings', 'insights', 'request_money', 'merchant', 'moneygram'])
+      );
+      for (const action of actions) {
+        expect(action.title.length).toBeLessThanOrEqual(WHATSAPP_META_LIMITS.maxListRowTitleChars);
+        expect(action.description?.length).toBeLessThanOrEqual(72);
+      }
     }
   });
 
@@ -1174,9 +1304,8 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
     expect(formatFiatMinorUnits(20_000n, 'USD', 'es-EC')).toMatch(/200[.,]00/);
     expect(formatFiatMinorUnits(20_000n, 'USD', 'ar')).toMatch(/200\.00/);
     expect(formatFiatMinorUnits(20_000n, 'USD', 'ar-SA')).toMatch(/200\.00/);
-    expect(formatFiatMinorUnits(20_000n, 'USD', 'ko')).toMatch(/200\.00/);
     expect(formatFiatMinorUnits(20_000n, 'BRL', 'pt')).toMatch(/200,00/);
-    expect(formatFiatMinorUnits(20_000n, 'EUR', 'ja')).toMatch(/200\.00/);
+    expect(formatFiatMinorUnits(20_000n, 'EUR', 'pt-BR')).toMatch(/200,00/);
 
     const arQuote = buildRemittanceQuoteCard({
       locale: 'ar',
@@ -1208,7 +1337,7 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
       expect(arRendered.interactive.footer?.text).toBe(getMessages('ar').whatsapp.ctaFooter);
     }
 
-    for (const lang of ['ko', 'pt', 'ja'] as const) {
+    for (const lang of ['en', 'es', 'pt'] as const) {
       const receipt = buildSettlementReceiptCard({
         locale: lang,
         recipientName: 'Maria',
@@ -1247,21 +1376,9 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
         'https://approve.pasillo.app/approve/123'
       )
     ).toBe('تأكيد');
-    expect(
-      stripDuplicateCtaUrlFromText(
-        '확인 여기에서: https://approve.pasillo.app/approve/123',
-        'https://approve.pasillo.app/approve/123'
-      )
-    ).toBe('확인');
-    expect(
-      stripDuplicateCtaUrlFromText(
-        '確認はこちら: https://approve.pasillo.app/approve/123',
-        'https://approve.pasillo.app/approve/123'
-      )
-    ).toBe('確認は');
   });
 
-  test('localizes onboarding OTP prompts and approval intent cards across Arabic, Korean, Portuguese, and Japanese', async () => {
+  test('localizes onboarding OTP prompts and approval intent cards across English, Spanish, Portuguese, and Arabic', async () => {
     const store = createMemoryHarnessStore();
     const { user, workspace } = await store.seedDemoWorkspace();
     const onboarding = new ChannelOnboardingCore({
@@ -1269,11 +1386,11 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
       appBaseUrl: 'https://desk.example.com',
     });
 
-    const samples: ReadonlyArray<readonly [string, 'ar' | 'ko' | 'pt' | 'ja']> = [
-      ['مرحبا', 'ar'],
-      ['안녕하세요', 'ko'],
+    const samples: ReadonlyArray<readonly [string, 'en' | 'es' | 'pt' | 'ar']> = [
+      ['Hello, I need help', 'en'],
+      ['Hola, necesito ayuda', 'es'],
       ['Olá, preciso de ajuda', 'pt'],
-      ['こんにちは', 'ja'],
+      ['مرحبا', 'ar'],
     ];
 
     const outcomes = await Promise.all(
@@ -1303,14 +1420,14 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
     const approval = await store.stageApproval({
       workspaceId: workspace.id,
       createdByUserId: user.id,
-      actionType: 'whatsapp.execute_transfer',
-      summary: 'Send $50.00 USD',
-      amountCents: 5_000,
+      actionType: 'whatsapp.send_message',
+      summary: 'WhatsApp •••• 1111',
+      amountCents: 0,
       currency: 'USD',
-      payload: {},
+      payload: { channel: 'whatsapp', recipientWaId: '966500001111', body: 'Test' },
       sourceChannel: 'whatsapp',
     });
-    const mintedAr = await onboarding.createApprovalIntentCard({
+    const mintedAr = await onboarding.createMessageIntentCard({
       approval,
       userId: user.id,
       channel: 'whatsapp',
@@ -1321,7 +1438,8 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
     expect(mintedAr.card.actions?.[0]?.label).toBe(
       getMessages('ar').whatsapp.otp.approvalReviewAction
     );
-    expect(mintedAr.card.fields?.[0]?.value).toBe('\u206650.00 USD\u2069');
+    expect(mintedAr.card.fields?.[0]?.value).toBe(approval.id);
+    expect(mintedAr.approvalUrl).toContain('/message/');
   });
 
   test('routes multi-locale menu commands, guides, audio requests, and forwards active locale to Pasillo hooks', async () => {
@@ -1345,16 +1463,17 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
         },
         mintPasskeyApprovalCard: async ({ approval, locale }) => {
           capturedMintLocales.push(locale);
-          const approvalUrl = `https://approve.pasillo.app/approve/${approval.id}?token=tok`;
+          const intentId = `int_${approval.id}`;
+          const approvalUrl = `https://approve.pasillo.app/approve/${intentId}?token=tok`;
           return {
-            intentId: `int_${approval.id}`,
+            intentId,
             token: 'tok',
             approvalUrl,
             expiresAt: approval.expiresAt,
             card: buildRemittanceQuoteCard({
               locale,
-              recipientName: 'Minji',
-              destinationCountry: 'Seoul',
+              recipientName: 'Maria',
+              destinationCountry: 'Sao Paulo',
               sendAmountMinor: approval.amountCents,
               sendCurrency: 'USD',
               feeAmountMinor: 50,
@@ -1368,7 +1487,7 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
       },
       runTurn: async (input) => {
         capturedTurnMessages.push(input.message);
-        if (input.message.includes('송금')) {
+        if (input.message.includes('enviar dinheiro')) {
           const approval = await input.store.stageApproval({
             workspaceId: input.workspaceId,
             createdByUserId: input.actorId,
@@ -1382,21 +1501,21 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
           return {
             text: '',
             stagedApprovals: [approval],
-            personalProfile: { language: 'ko', locale: 'ko-KR' },
+            personalProfile: { language: 'pt', locale: 'pt-BR' },
           };
         }
         return {
           text: '',
-          personalProfile: { language: 'ja', locale: 'ja-JP' },
+          personalProfile: { language: 'ar', locale: 'ar-SA' },
         };
       },
     });
 
-    const menuCases: ReadonlyArray<readonly [string, 'ar' | 'ko' | 'pt' | 'ja']> = [
-      ['القائمة', 'ar'],
-      ['메뉴', 'ko'],
+    const menuCases: ReadonlyArray<readonly [string, 'en' | 'es' | 'pt' | 'ar']> = [
+      ['help', 'en'],
+      ['menú', 'es'],
       ['ajuda', 'pt'],
-      ['メニュー', 'ja'],
+      ['القائمة', 'ar'],
     ];
 
     const menuResults = await Promise.all(
@@ -1427,63 +1546,57 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
       }
     }
 
-    const koGuide = await bot.handleMessage({
+    const ptGuide = await bot.handleMessage({
       channel: 'whatsapp',
       externalUserId: '15550009999',
-      externalMessageId: 'wamid_guide_ko',
+      externalMessageId: 'wamid_guide_pt',
       threadId: '15550009999',
-      text: '송금하기',
+      text: 'Olá, quero enviar dinheiro',
       interactiveActionId: PASILLO_ACTION_IDS.sendGuide,
       attachments: [],
       timestamp: new Date().toISOString(),
     });
-    expect(koGuide.reply.locale).toBe('ko');
-    expect(koGuide.reply.text).toBe(getMessages('ko').whatsapp.bot.sendGuide);
+    expect(ptGuide.reply.locale).toBe('pt');
+    expect(ptGuide.reply.text).toBe(getMessages('pt').whatsapp.bot.sendGuide);
 
-    const koWalletQuery = await bot.handleMessage({
+    const ptWalletQuery = await bot.handleMessage({
       channel: 'whatsapp',
       externalUserId: '15550009999',
-      externalMessageId: 'wamid_wallet_ko',
+      externalMessageId: 'wamid_wallet_pt',
       threadId: '15550009999',
-      text: '입금 주소',
+      text: 'meu saldo e minha conta',
       interactiveActionId: PASILLO_ACTION_IDS.wallet,
       attachments: [],
       timestamp: new Date().toISOString(),
     });
-    expect(capturedTurnMessages[0]).toBe(getMessages('ko').whatsapp.bot.queryDeposit);
-    expect(koWalletQuery.reply.locale).toBe('ja');
-    expect(koWalletQuery.reply.text).toBe(getMessages('ja').whatsapp.bot.emptyFallback);
+    expect(capturedTurnMessages[0]).toBe(getMessages('pt').whatsapp.bot.queryDeposit);
+    expect(ptWalletQuery.reply.locale).toBe('ar');
+    expect(ptWalletQuery.reply.text).toBe(getMessages('ar').whatsapp.bot.emptyFallback);
 
-    const koTransfer = await bot.handleMessage({
+    const ptTransfer = await bot.handleMessage({
       channel: 'whatsapp',
       externalUserId: '15550009999',
-      externalMessageId: 'wamid_send_ko',
+      externalMessageId: 'wamid_send_pt',
       threadId: '15550009999',
-      text: '민지에게 100달러 송금해줘',
+      text: 'Olá, quero enviar dinheiro para Maria',
       attachments: [],
       timestamp: new Date().toISOString(),
     });
     expect(capturedOnboardLocales).toContain('ar');
-    expect(capturedMintLocales).toEqual(['ko']);
-    expect(koTransfer.reply.locale).toBe('ko');
-    expect(koTransfer.rendered.interactive?.type).toBe('cta_url');
-    if (koTransfer.rendered.interactive?.type === 'cta_url') {
-      expect(koTransfer.rendered.interactive.footer?.text).toBe(
-        getMessages('ko').whatsapp.ctaFooter
+    expect(capturedMintLocales).toEqual(['pt']);
+    expect(ptTransfer.reply.locale).toBe('pt');
+    expect(ptTransfer.rendered.interactive?.type).toBe('cta_url');
+    if (ptTransfer.rendered.interactive?.type === 'cta_url') {
+      expect(ptTransfer.rendered.interactive.footer?.text).toBe(
+        getMessages('pt').whatsapp.ctaFooter
       );
     }
 
     const audioPhrases = [
-      'أرسل لي رسالة صوتية',
-      '音声で返事してください',
-      '请语音回复我的余额',
-      'Réponds-moi par audio',
-      'Schick mir eine Sprachnachricht',
-      'Отправь голосовое сообщение',
-      'वॉयस नोट भेजें',
-      'Gửi tin nhắn thoại',
-      'Kirim pesan suara',
+      'Send me a voice note',
+      'Mándame un audio',
       'Manda mensagem de voz',
+      'أرسل لي رسالة صوتية',
     ];
     for (const phrase of audioPhrases) {
       expect(
@@ -1491,6 +1604,77 @@ describe('32-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, aud
         `expected voice reply for "${phrase}"`
       ).toBe(true);
     }
+  });
+
+  test('strips Authorization header on cross-host WhatsApp media redirects to CDN hosts (INV-31)', async () => {
+    const sample = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02]);
+    const calls: Array<{ url: string; auth: string | null }> = [];
+
+    const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({ url, auth: new Headers(init?.headers).get('authorization') });
+
+      if (url === 'https://graph.facebook.com/v25.0/media_inv31') {
+        return new Response(
+          JSON.stringify({
+            url: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=inv31',
+            mime_type: 'audio/ogg; codecs=opus',
+            file_size: sample.byteLength,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url === 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=inv31') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?hop=1' },
+        });
+      }
+      if (url === 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?hop=1') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://scontent.xx.fbcdn.net/v/t62/voice.ogg' },
+        });
+      }
+      if (url === 'https://scontent.xx.fbcdn.net/v/t62/voice.ogg') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?hop=3' },
+        });
+      }
+      if (url === 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?hop=3') {
+        return new Response(sample, {
+          status: 200,
+          headers: { 'content-type': 'audio/ogg; codecs=opus' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    const result = await downloadWhatsAppMedia({
+      mediaId: 'media_inv31',
+      accessToken: 'secret-meta-token',
+      fetchImpl: mockFetch,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual([
+      { url: 'https://graph.facebook.com/v25.0/media_inv31', auth: 'Bearer secret-meta-token' },
+      {
+        url: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=inv31',
+        auth: 'Bearer secret-meta-token',
+      },
+      {
+        url: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?hop=1',
+        auth: 'Bearer secret-meta-token',
+      },
+      { url: 'https://scontent.xx.fbcdn.net/v/t62/voice.ogg', auth: null },
+      {
+        url: 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?hop=3',
+        auth: null,
+      },
+    ]);
   });
 });
 
@@ -1592,7 +1776,7 @@ describe('Multi-turn WhatsApp history persistence and forwarding', () => {
 });
 
 describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and image receipts', () => {
-  test('builds Felix welcome, quick-amount, saved beneficiaries, delivery rail, confirm/edit quote, and receipt caption cards within Meta limits', async () => {
+  test('builds Felix welcome, quick-amount, wallet contacts, delivery rail, confirm/edit quote, and receipt caption cards within Meta limits', async () => {
     expect(validatePasilloWhatsAppCatalog()).toEqual([]);
 
     const welcomeEs = buildWelcomeMenuCard({
@@ -1603,49 +1787,41 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     expect(welcomeEs.actions?.map((a) => a.label)).toEqual([
       'Enviar dinero',
       'Cobrar / Pedir',
-      'Recomienda y gana',
+      'Invitar a alguien',
     ]);
     for (const action of welcomeEs.actions ?? []) {
       expect(action.label.length).toBeLessThanOrEqual(WHATSAPP_META_LIMITS.maxButtonLabelChars);
     }
 
+    const contact = { contactId: crypto.randomUUID(), name: 'Luz', last4: '1833' };
     const quickCard = buildQuickAmountButtonsCard({
       locale: 'es',
-      corridorLabel: 'Mamá · Produbanco (Quito, EC)',
-      liveRateLine: 'Tipo de cambio garantizado por 5 min',
+      contact,
+      amounts: [{ amountCents: 3379, currency: 'EUR' }],
     });
     expect(quickCard.actions).toEqual([
-      { kind: 'reply', id: 'pasillo::amount:5000', label: '$50 USD' },
-      { kind: 'reply', id: 'pasillo::amount:10000', label: '$100 USD' },
-      { kind: 'reply', id: 'pasillo::amount:20000', label: '$200 USD' },
+      {
+        kind: 'reply',
+        id: 'pasillo::amount:EUR:3379:' + contact.contactId,
+        label: expect.stringContaining('EUR'),
+      },
     ]);
+    expect(quickCard.actions?.[0]?.label).toMatch(/33[.,]79/);
+    expect(quickCard.body).toContain('recientes');
+    const custom = buildQuickAmountButtonsCard({ locale: 'es', contact, amounts: [] });
+    expect(custom.actions).toEqual([]);
+    expect(custom.body).not.toContain('recientes');
 
-    const store = createMemoryHarnessStore();
-    const { workspace } = await store.seedDemoWorkspace();
-    await Promise.all(
-      Array.from({ length: 11 }, (_, idx) => {
-        const i = idx + 1;
-        return store.upsertBeneficiary({
-          id: `ben_${i}`,
-          workspaceId: workspace.id,
-          customerId: 'cust_felix',
-          fullName: `Beneficiario Número Muy Largo ${i}`,
-          countryCode: 'EC',
-          city: 'Quito',
-          deliveryRail:
-            i % 3 === 0 ? 'cash_pickup' : i % 2 === 0 ? 'mobile_wallet' : 'bank_deposit',
-          bankName: i % 2 === 1 ? 'Banco Pichincha' : null,
-          walletProvider: i % 2 === 0 ? 'Deuna' : null,
-          pickupPartner: i % 3 === 0 ? 'Western Union' : null,
-        });
-      })
-    );
-    const saved = await store.listBeneficiaries('cust_felix', workspace.id);
-    const listMenu = buildSavedBeneficiariesListMenu({ locale: 'es', beneficiaries: saved });
+    const saved = Array.from({ length: 11 }, (_, i) => ({
+      contactId: crypto.randomUUID(),
+      name: 'Nombre de contacto muy largo ' + i,
+      last4: '2345',
+    }));
+    const listMenu = buildPaymentContactsListMenu({ locale: 'es', contacts: saved });
     expect(listMenu.buttonText).toBe('Opciones');
     expect(listMenu.sections[0]?.rows).toHaveLength(10);
-    expect(listMenu.sections[0]?.rows[0]?.id).toBe(PASILLO_ACTION_IDS.beneficiaryNew);
-    expect(listMenu.sections[0]?.rows[0]?.title).toBe('Nuevo beneficiario');
+    expect(listMenu.sections[0]?.rows[0]?.id).toBe(PASILLO_ACTION_IDS.contactNew);
+    expect(listMenu.sections[0]?.rows[0]?.title).toBe('Otro número');
     for (const row of listMenu.sections[0]?.rows ?? []) {
       expect(row.title.length).toBeLessThanOrEqual(WHATSAPP_META_LIMITS.maxListRowTitleChars);
       expect((row.description ?? '').length).toBeLessThanOrEqual(
@@ -1725,10 +1901,12 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
       receiveAmountFormatted: '$199.20 USD',
       bankName: 'Banco Pichincha',
     });
-    expect(caption).toContain('BP-2026-4411');
-    expect(caption).toContain('Te notificaremos cuando María reciba su dinero.');
-    expect(caption).toContain('~5 min');
-    expect(caption).toContain('PAS-MARIA25');
+    expect(caption).toContain('*BP-2026-4411*');
+    expect(caption).toContain('*$199.20 USD*');
+    expect(caption).toContain('Destinatario: *María*');
+    expect(caption).toContain('~*5* min');
+    expect(caption).toContain('*PAS-MARIA25*');
+    expect(caption).not.toContain('**');
     expect(caption.length).toBeLessThanOrEqual(WHATSAPP_META_LIMITS.maxBodyChars);
 
     expect(() =>
@@ -1742,6 +1920,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
 
   test('builds all 5 Meta templates, Flows v7.0 interactive payloads, and image/template/flow delivery helpers', async () => {
     const settled = buildPasilloTransferSettledTemplatePayload({
+      templateName: 'pasillo_transfer_settled_v1',
       to: '593991112233',
       recipientName: 'Mamá',
       amountDisplay: '$199.20 USD',
@@ -1796,7 +1975,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     expect(() =>
       buildPasilloFlowInteractivePayload({
         to: '593991112233',
-        flowKey: 'pasillo_send_money_v1',
+        flowKey: 'pasillo_send_money_v2',
         flowId: '   ',
         flowToken: 'tok_1',
       })
@@ -1804,7 +1983,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
 
     const flowPayload = buildPasilloFlowInteractivePayload({
       to: '593991112233',
-      flowKey: 'pasillo_send_money_v1',
+      flowKey: 'pasillo_send_money_v2',
       flowId: '123456789012345',
       flowToken: 'flow_tok_1',
       locale: 'es',
@@ -1903,7 +2082,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     const invalidFlowRes = await sendWhatsAppFlowMessage(
       {
         to: '593991112233',
-        flowKey: 'pasillo_send_money_v1',
+        flowKey: 'pasillo_send_money_v2',
         flowId: '',
         flowToken: 'tok',
       },
@@ -1917,7 +2096,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     expect(posted.length).toBe(6);
   });
 
-  test('routes Felix interactive actions in bot.ts: Flows, saved beneficiaries, quick amounts, referral code, delivery rail, and quote edit/confirm', async () => {
+  test('routes Felix interactive actions in bot.ts: Flows, wallet contacts, quick amounts, referral code, delivery rail, and quote edit/confirm', async () => {
     const store = createMemoryHarnessStore();
     const { workspace, user } = await store.seedDemoWorkspace();
     const customerId = 'cust_felix_bot';
@@ -1926,8 +2105,14 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
       history: ReadonlyArray<{ role: 'user' | 'assistant'; content: string }>;
     }> = [];
 
-    const makeBot = (flowIds?: { sendMoney?: string; fxConvert?: string }) =>
+    const contacts: Array<{ contactId: string; name: string; last4: string }> = [];
+    const makeBot = (flowIds?: { walletSend?: string; fxConvert?: string }) =>
       createWhatsAppBot({
+        paymentContacts: async () => contacts,
+        recentTransferAmounts: async () => [{ amountCents: 10_000, currency: 'USD' }],
+        swapPairs: async () => [
+          { fromCurrency: 'USD', toCurrency: 'EUR', issuer: 'AllUnity', toAsset: 'EURAU' },
+        ],
         store,
         ...(flowIds ? { flowIds } : {}),
         pasilloHooks: {
@@ -1945,7 +2130,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
         },
       });
 
-    const botWithFlows = makeBot({ sendMoney: 'flow_send_777', fxConvert: 'flow_fx_888' });
+    const botWithFlows = makeBot({ walletSend: 'flow_send_777', fxConvert: 'flow_fx_888' });
     const flowSendReply = await botWithFlows.handleMessage({
       channel: 'whatsapp',
       externalUserId: '593991112233',
@@ -1988,23 +2173,10 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
       attachments: [],
       timestamp: new Date().toISOString(),
     });
-    expect(quickAmountFallback.rendered.interactive?.type).toBe('button');
-    if (quickAmountFallback.rendered.interactive?.type === 'button') {
-      expect(
-        quickAmountFallback.rendered.interactive.action.buttons.map((b) => b.reply.title)
-      ).toEqual(['$50 USD', '$100 USD', '$200 USD']);
-    }
-
-    const savedBen = await store.upsertBeneficiary({
-      id: 'ben_mama_ec',
-      workspaceId: workspace.id,
-      customerId,
-      fullName: 'Mamá Rosa',
-      countryCode: 'EC',
-      city: 'Quito',
-      deliveryRail: 'bank_deposit',
-      bankName: 'Produbanco',
-    });
+    expect(quickAmountFallback.reply.text).toContain('WhatsApp');
+    expect(quickAmountFallback.rendered.interactive).toBeUndefined();
+    const contactId = crypto.randomUUID();
+    contacts.push({ contactId, name: 'Mamá Rosa', last4: '4444' });
 
     const beneficiariesReply = await botNoFlows.handleMessage({
       channel: 'whatsapp',
@@ -2019,8 +2191,8 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     expect(beneficiariesReply.rendered.interactive?.type).toBe('list');
     if (beneficiariesReply.rendered.interactive?.type === 'list') {
       const rows = beneficiariesReply.rendered.interactive.action.sections[0]?.rows ?? [];
-      expect(rows[0]?.id).toBe(PASILLO_ACTION_IDS.beneficiaryNew);
-      expect(rows[1]?.id).toBe(buildBeneficiaryActionId(savedBen.id));
+      expect(rows[0]?.id).toBe(PASILLO_ACTION_IDS.contactNew);
+      expect(rows[1]?.id).toBe(buildPaymentContactActionId(contactId));
       expect(rows[1]?.title).toBe('Mamá Rosa');
     }
 
@@ -2030,7 +2202,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
       externalMessageId: 'wamid.act.5',
       threadId: '593991112233',
       text: 'Mamá Rosa',
-      interactiveActionId: buildBeneficiaryActionId(savedBen.id),
+      interactiveActionId: buildPaymentContactActionId(contactId),
       attachments: [],
       timestamp: new Date().toISOString(),
     });
@@ -2043,12 +2215,13 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
       externalMessageId: 'wamid.act.6',
       threadId: '593991112233',
       text: '$100 USD',
-      interactiveActionId: buildQuickAmountActionId(10_000),
+      interactiveActionId: buildQuickAmountActionId(10_000, contactId, 'USD'),
       attachments: [],
       timestamp: new Date().toISOString(),
     });
     expect(amountReply.reply.text).toContain('$100.00 USD');
-    expect(turnInputs[0]?.history.some((h) => h.content.includes('Mamá Rosa'))).toBe(true);
+    expect(amountReply.reply.text).toContain('contactId=' + contactId);
+    expect(turnInputs[0]?.history).toEqual([]);
 
     const railReply = await botNoFlows.handleMessage({
       channel: 'whatsapp',
@@ -2080,7 +2253,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
       externalUserId: '593991112233',
       externalMessageId: 'wamid.act.9',
       threadId: '593991112233',
-      text: 'Recomienda y gana',
+      text: 'Invitar a alguien',
       interactiveActionId: PASILLO_ACTION_IDS.referral,
       attachments: [],
       timestamp: new Date().toISOString(),
@@ -2113,5 +2286,179 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
       timestamp: new Date().toISOString(),
     });
     expect(confirmQuoteReply.reply.text).toContain('qt_42');
+  });
+
+  test('extracts every message across multi-message batches, changes, and entries (INV-08) while preserving parseWebhook compatibility', async () => {
+    const secret = 'wa-batch-secret-test';
+    const nowSec = 1_760_005_000;
+    const batchPayload = {
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                statuses: [
+                  { id: 'wamid.status.only', status: 'delivered', timestamp: String(nowSec - 3) },
+                ],
+              },
+            },
+            {
+              value: {
+                contacts: [
+                  { wa_id: '15551110001', profile: { name: 'Ana' } },
+                  { wa_id: '15551110002', profile: { name: 'Luis' } },
+                ],
+                messages: [
+                  {
+                    id: 'wamid.batch.0',
+                    from: '15551110001',
+                    timestamp: String(nowSec - 5),
+                    type: 'text',
+                    text: { body: 'Hola, mi saldo' },
+                  },
+                  {
+                    id: 'wamid.batch.1',
+                    from: '15551110002',
+                    timestamp: String(nowSec - 2),
+                    type: 'interactive',
+                    interactive: {
+                      type: 'button_reply',
+                      button_reply: { id: 'pasillo:balance', title: 'Ver saldo' },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          changes: [
+            {
+              value: {
+                contacts: [{ wa_id: '15551110003', profile: { name: 'Sofía' } }],
+                messages: [
+                  {
+                    id: 'wamid.batch.2',
+                    from: '15551110003',
+                    timestamp: String(nowSec - 1),
+                    type: 'text',
+                    text: { body: 'Enviar $50 a Quito' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const rawBody = JSON.stringify(batchPayload);
+
+    const extracted = extractInboundMessages(batchPayload);
+    expect(extracted).toHaveLength(3);
+    expect(extracted.map((m) => m.externalMessageId)).toEqual([
+      'wamid.batch.0',
+      'wamid.batch.1',
+      'wamid.batch.2',
+    ]);
+    expect(extracted[0]).toMatchObject({
+      externalUserId: '15551110001',
+      displayName: 'Ana',
+      text: 'Hola, mi saldo',
+    });
+    expect(extracted[1]).toMatchObject({
+      externalUserId: '15551110002',
+      displayName: 'Luis',
+      text: 'Ver saldo',
+      interactiveActionId: 'pasillo:balance',
+    });
+    expect(extracted[2]).toMatchObject({
+      externalUserId: '15551110003',
+      displayName: 'Sofía',
+      text: 'Enviar $50 a Quito',
+    });
+
+    const parsedAll = parseAllInboundMessages(rawBody);
+    expect(parsedAll.ok).toBe(true);
+    if (parsedAll.ok) {
+      expect(parsedAll.messages).toHaveLength(3);
+    }
+
+    const sig = await signWhatsAppPayload(rawBody, secret);
+    const req = new Request('https://api.example/v1/channels/whatsapp/webhook', {
+      method: 'POST',
+      headers: { 'x-hub-signature-256': sig },
+      body: rawBody,
+    });
+    const verified = await whatsappAdapter.verifyRequest(req, rawBody, {
+      whatsappAppSecret: secret,
+      nowSeconds: nowSec,
+      replayToleranceSeconds: 300,
+    });
+    expect(verified.ok).toBe(true);
+
+    const parsedBatch = await whatsappAdapter.parseInboundMessages(req, rawBody, {
+      whatsappAppSecret: secret,
+    });
+    expect(parsedBatch.kind).toBe('messages');
+    if (parsedBatch.kind === 'messages') {
+      expect(parsedBatch.messages.map((m) => m.externalMessageId)).toEqual([
+        'wamid.batch.0',
+        'wamid.batch.1',
+        'wamid.batch.2',
+      ]);
+    }
+
+    const legacySingle = await whatsappAdapter.parseWebhook(req, rawBody, {
+      whatsappAppSecret: secret,
+    });
+    expect(legacySingle.kind).toBe('message');
+    if (legacySingle.kind === 'message') {
+      expect(legacySingle.message.externalMessageId).toBe('wamid.batch.0');
+    }
+
+    const staleSecondRaw = JSON.stringify({
+      entry: [
+        {
+          changes: [
+            {
+              value: {
+                messages: [
+                  {
+                    id: 'wamid.fresh.0',
+                    from: '15551110001',
+                    timestamp: String(nowSec - 5),
+                    type: 'text',
+                    text: { body: 'fresh' },
+                  },
+                  {
+                    id: 'wamid.stale.1',
+                    from: '15551110002',
+                    timestamp: String(nowSec - 600),
+                    type: 'text',
+                    text: { body: 'stale' },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const staleSecondSig = await signWhatsAppPayload(staleSecondRaw, secret);
+    const staleSecondReq = new Request('https://api.example/v1/channels/whatsapp/webhook', {
+      method: 'POST',
+      headers: { 'x-hub-signature-256': staleSecondSig },
+      body: staleSecondRaw,
+    });
+    const staleCheck = await whatsappAdapter.verifyRequest(staleSecondReq, staleSecondRaw, {
+      whatsappAppSecret: secret,
+      nowSeconds: nowSec,
+      replayToleranceSeconds: 300,
+    });
+    expect(staleCheck).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'stale_webhook_timestamp',
+    });
   });
 });

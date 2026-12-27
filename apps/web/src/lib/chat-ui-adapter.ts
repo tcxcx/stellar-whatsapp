@@ -1,4 +1,8 @@
-import type { OpsItemRecord, PendingApprovalRecord } from '@stellar-whatsapp/db';
+import {
+  paymentStepStatus,
+  settlementStatus,
+} from '@stellar-whatsapp/intelligence/transfer-status';
+import { approvalSummary, deskSnapshot } from '@/lib/desk-snapshot';
 import { formatLocaleTime } from '@stellar-whatsapp/i18n';
 import type { RecordedToolInvocation, UiRenderSpec } from '@stellar-whatsapp/intelligence';
 import {
@@ -6,9 +10,7 @@ import {
   isUiSpec,
   type QuoteCardBlock,
   type ReceiptCardBlock,
-  type ReceiptCardStatus,
   type TransferTimelineBlock,
-  type TransferTimelineStep,
   type UiBlock,
   type UiSpec,
 } from '@stellar-whatsapp/ui';
@@ -52,6 +54,8 @@ const ReceiptOutputSchema = z.object({
     receiveAmountCents: z.number().int().nonnegative(),
     receiveCurrency: z.string().min(1),
     createdAt: z.string().min(1),
+    settledAt: z.string().min(1).optional(),
+    updatedAt: z.string().min(1).optional(),
     shareableUrl: z.string().optional(),
     explorerUrl: z.string().optional(),
     referralCode: z.string().optional(),
@@ -64,7 +68,8 @@ const TransferStatusOutputSchema = z.object({
   found: z.literal(true),
   transferId: z.string().min(1).optional(),
   txHash: z.string().min(1).optional(),
-  status: z.enum(['staged', 'pending', 'processing', 'confirmed', 'paid', 'failed']),
+  status: z.string().min(1),
+  steps: z.unknown().optional(),
   stageLabel: z.string().min(1),
   confirmedAt: z.string().optional(),
   failureReason: z.string().optional(),
@@ -110,7 +115,7 @@ function buildQuoteCardBlock(
     quote.deliveryRail ??
     readOptionalString(args.payoutMethod) ??
     readOptionalString(args.deliveryRail) ??
-    'Stellar Corridor';
+    quote.corridor;
 
   return {
     type: 'QuoteCard',
@@ -130,26 +135,6 @@ function buildQuoteCardBlock(
     expiresAt: formatLocaleTime(quote.expiresAt, localeBundle.language),
     ...(quote.savingsNote ? { savingsNote: quote.savingsNote } : {}),
   };
-}
-
-function normalizeReceiptStatus(rawStatus: string): ReceiptCardStatus {
-  const lower = rawStatus.toLowerCase();
-  if (
-    lower === 'paid' ||
-    lower === 'confirmed' ||
-    lower === 'approved' ||
-    lower === 'executed' ||
-    lower === 'completed'
-  ) {
-    return 'paid';
-  }
-  if (lower === 'processing') {
-    return 'processing';
-  }
-  if (lower === 'failed' || lower === 'rejected' || lower === 'cancelled' || lower === 'expired') {
-    return 'failed';
-  }
-  return 'pending';
 }
 
 function computeFxRateDisplay(
@@ -173,10 +158,10 @@ function buildReceiptCardBlock(
   receipt: z.infer<typeof ReceiptOutputSchema>['receipt'],
   localeBundle: WebLocaleBundle
 ): ReceiptCardBlock {
+  const status = settlementStatus(receipt.status);
   return {
     type: 'ReceiptCard',
     referenceCode: receipt.referenceCode,
-    status: normalizeReceiptStatus(receipt.status),
     recipientName: receipt.recipientName,
     destinationDisplay: receipt.destinationDisplay ?? `${receipt.receiveCurrency} settlement`,
     sendDisplay: formatMoneyCents(
@@ -197,11 +182,23 @@ function buildReceiptCardBlock(
       receipt.receiveCurrency,
       localeBundle.locale
     ),
-    settledAt: formatLocaleTime(receipt.createdAt, localeBundle.language),
-    ...(receipt.referralCode ? { referralCode: receipt.referralCode } : {}),
-    ...(receipt.referralCta ? { referralCta: receipt.referralCta } : {}),
-    ...(receipt.explorerUrl ? { explorerUrl: receipt.explorerUrl } : {}),
-    ...(receipt.shareableUrl ? { receiptImageUrl: receipt.shareableUrl } : {}),
+    ...(status === 'paid'
+      ? {
+          status,
+          settledAt: receipt.settledAt
+            ? formatLocaleTime(receipt.settledAt, localeBundle.language)
+            : '…',
+          ...(receipt.referralCode ? { referralCode: receipt.referralCode } : {}),
+          ...(receipt.referralCta ? { referralCta: receipt.referralCta } : {}),
+          ...(receipt.explorerUrl ? { explorerUrl: receipt.explorerUrl } : {}),
+          ...(receipt.shareableUrl ? { receiptImageUrl: receipt.shareableUrl } : {}),
+        }
+      : {
+          status,
+          updatedAt: receipt.updatedAt
+            ? formatLocaleTime(receipt.updatedAt, localeBundle.language)
+            : '…',
+        }),
   };
 }
 
@@ -213,84 +210,34 @@ function buildTransferTimelineBlock(
   const confirmedLabel = transfer.confirmedAt
     ? formatLocaleTime(transfer.confirmedAt, localeBundle.language)
     : undefined;
-  const txDetail = transfer.txHash ? `Tx ${transfer.txHash.slice(0, 12)}...` : undefined;
-
-  let steps: TransferTimelineStep[];
-  switch (transfer.status) {
-    case 'staged':
-      steps = [
-        { id: 'staged', label: 'Approval staged', detail: transfer.stageLabel, status: 'active' },
-        { id: 'processing', label: 'Stellar settlement', status: 'pending' },
-        { id: 'settled', label: 'Recipient payout', status: 'pending' },
-      ];
-      break;
-    case 'pending':
-      steps = [
-        { id: 'staged', label: 'Approval staged', status: 'completed' },
-        {
-          id: 'processing',
-          label: 'Queued for settlement',
-          detail: transfer.stageLabel,
-          status: 'active',
-        },
-        { id: 'settled', label: 'Recipient payout', status: 'pending' },
-      ];
-      break;
-    case 'processing':
-      steps = [
-        { id: 'staged', label: 'Approval confirmed', status: 'completed' },
-        {
-          id: 'processing',
-          label: 'Corridor settlement in flight',
-          detail: txDetail ?? transfer.stageLabel,
-          status: 'active',
-        },
-        { id: 'settled', label: 'Recipient payout', status: 'pending' },
-      ];
-      break;
-    case 'confirmed':
-    case 'paid':
-      steps = [
-        { id: 'staged', label: 'Approval confirmed', status: 'completed' },
-        {
-          id: 'processing',
-          label: 'Stellar settlement confirmed',
-          ...(txDetail ? { detail: txDetail } : {}),
-          status: 'completed',
-        },
-        {
-          id: 'settled',
-          label: transfer.status === 'paid' ? 'Paid to recipient' : 'Transfer confirmed',
-          detail: transfer.stageLabel,
-          status: 'completed',
-          ...(confirmedLabel ? { timestamp: confirmedLabel } : {}),
-        },
-      ];
-      break;
-    case 'failed':
-      steps = [
-        { id: 'staged', label: 'Request submitted', status: 'completed' },
-        {
-          id: 'processing',
-          label: 'Settlement halted',
-          detail: transfer.failureReason ?? transfer.stageLabel,
-          status: 'failed',
-          ...(confirmedLabel ? { timestamp: confirmedLabel } : {}),
-        },
-        { id: 'settled', label: 'Recipient payout', status: 'pending' },
-      ];
-      break;
-    default: {
-      const exhaustive: never = transfer.status;
-      return exhaustive;
-    }
-  }
-
+  const outcome = paymentStepStatus(transfer.status);
+  const current = {
+    type: 'TransferTimeline' as const,
+    transferId,
+    title: transfer.stageLabel,
+    steps: transfer.steps,
+  };
+  if (
+    isUiBlock(current) &&
+    current.type === 'TransferTimeline' &&
+    current.steps.at(-1)?.status === outcome
+  )
+    return current;
   return {
     type: 'TransferTimeline',
     transferId,
     title: transfer.stageLabel,
-    steps,
+    steps: [
+      {
+        id: 'state',
+        label: transfer.stageLabel,
+        status: outcome,
+        ...(confirmedLabel && outcome === 'completed' ? { timestamp: confirmedLabel } : {}),
+        ...(transfer.failureReason && outcome === 'failed'
+          ? { detail: transfer.failureReason }
+          : {}),
+      },
+    ],
   };
 }
 
@@ -300,8 +247,12 @@ function adaptToolCallsToUiBlocks(
 ): UiBlock[] {
   const blocks: UiBlock[] = [];
   const seenQuotes = new Set<string>();
-  const seenReceipts = new Set<string>();
-  const seenTimelines = new Set<string>();
+  const latest = new Map<string, number>();
+  function showLatest(key: string, block: ReceiptCardBlock | TransferTimelineBlock) {
+    const index = latest.get(key) ?? blocks.length;
+    blocks[index] = block;
+    latest.set(key, index);
+  }
 
   for (const call of toolCalls) {
     if (!call.ok || call.output === undefined || call.output === null) {
@@ -351,10 +302,11 @@ function adaptToolCallsToUiBlocks(
 
     if (canonicalName === 'wallet.get_receipt') {
       const parsed = ReceiptOutputSchema.safeParse(call.output);
-      if (parsed.success && !seenReceipts.has(parsed.data.receipt.referenceCode)) {
-        seenReceipts.add(parsed.data.receipt.referenceCode);
-        blocks.push(buildReceiptCardBlock(parsed.data.receipt, localeBundle));
-      }
+      if (parsed.success)
+        showLatest(
+          'receipt:' + parsed.data.receipt.referenceCode,
+          buildReceiptCardBlock(parsed.data.receipt, localeBundle)
+        );
       continue;
     }
 
@@ -362,10 +314,7 @@ function adaptToolCallsToUiBlocks(
       const parsed = TransferStatusOutputSchema.safeParse(call.output);
       if (parsed.success) {
         const key = parsed.data.transferId ?? parsed.data.txHash ?? parsed.data.stageLabel;
-        if (!seenTimelines.has(key)) {
-          seenTimelines.add(key);
-          blocks.push(buildTransferTimelineBlock(parsed.data, localeBundle));
-        }
+        showLatest('timeline:' + key, buildTransferTimelineBlock(parsed.data, localeBundle));
       }
     }
   }
@@ -373,20 +322,42 @@ function adaptToolCallsToUiBlocks(
   return blocks;
 }
 
+const count = z.number().int().nonnegative().optional();
+const operations = z.object({
+  itemCount: count,
+  openCount: count,
+  draftCount: count,
+  pendingApprovalsCount: count,
+  formattedTotal: z.string().nullish(),
+  byCurrency: z
+    .array(
+      z.object({
+        currency: z.string().regex(/^[A-Z]{3}$/),
+        totalAmountCents: z.number().int(),
+      })
+    )
+    .optional(),
+  items: deskSnapshot.shape.opsItems.optional(),
+});
+const memoryEntries = z.array(
+  z.object({ id: z.string(), category: z.string(), content: z.string() })
+);
+
 export function adaptIntelligenceToUiSpec(
   specs: readonly UiRenderSpec[],
   options: {
     readonly injectionFlagged: boolean;
-    readonly stagedApprovals: readonly PendingApprovalRecord[];
+    readonly stagedApprovals: readonly z.infer<typeof approvalSummary>[];
     readonly toolCalls?: readonly RecordedToolInvocation[];
     readonly localeBundle: WebLocaleBundle;
     readonly defaultCurrency: string;
   }
 ): UiSpec | undefined {
   const blocks: UiBlock[] = [];
-  const { localeBundle, defaultCurrency } = options;
+  const { localeBundle } = options;
   const web = localeBundle.messages.web;
   const approvalMsgs = localeBundle.messages.approval;
+  const approvals = new Map(options.stagedApprovals.map((approval) => [approval.id, approval]));
   const recipientLabel = localeBundle.messages.whatsapp.approvalCards.fieldRecipient;
 
   if (options.injectionFlagged) {
@@ -399,7 +370,20 @@ export function adaptIntelligenceToUiSpec(
     });
   }
 
-  for (const spec of specs) {
+  const views = [...specs];
+  if (!views.some((spec) => spec.type === 'ops_summary')) {
+    let summary: unknown;
+    for (const call of options.toolCalls ?? []) {
+      if (call.ok && resolveCanonicalToolName(call) === 'whatsapp.get_summary')
+        summary = call.output;
+    }
+    if (summary) {
+      const result = operations.safeParse(summary);
+      if (result.success)
+        views.push({ type: 'ops_summary', title: web.ledgerTitle, props: result.data });
+    }
+  }
+  for (const spec of views) {
     const embeddedUiSpec = spec.props.uiSpec;
     if (isUiSpec(embeddedUiSpec)) {
       blocks.push(...embeddedUiSpec.blocks);
@@ -412,73 +396,47 @@ export function adaptIntelligenceToUiSpec(
     }
 
     switch (spec.type) {
-      case 'ops_summary': {
-        const props = spec.props as {
-          itemCount?: number;
-          openCount?: number;
-          draftCount?: number;
-          pendingApprovalsCount?: number;
-          formattedTotal?: string;
-          items?: OpsItemRecord[];
-        };
-        const items = Array.isArray(props.items) ? props.items : [];
-        const totalCents = items.reduce((sum, item) => sum + item.amountCents, 0);
-        const formattedTotal =
-          items.length > 0
-            ? formatMoneyCents(totalCents, defaultCurrency, localeBundle.locale)
-            : (props.formattedTotal ?? formatMoneyCents(0, defaultCurrency, localeBundle.locale));
-
-        blocks.push({
-          type: 'MetricGrid',
-          title: web.ledgerTitle,
-          items: [
-            {
+      case 'ops_summary':
+      case 'ops_table': {
+        const result = operations.safeParse(spec.props);
+        if (!result.success) break;
+        const {
+          items = [],
+          byCurrency,
+          formattedTotal,
+          itemCount,
+          openCount,
+          draftCount,
+          pendingApprovalsCount,
+        } = result.data;
+        if (spec.type === 'ops_summary') {
+          const amounts = new Map(byCurrency?.map((row) => [row.currency, row.totalAmountCents]));
+          if (!byCurrency)
+            for (const item of items)
+              amounts.set(item.currency, (amounts.get(item.currency) ?? 0) + item.amountCents);
+          const metrics: { label: string; value: string; delta?: string }[] = [];
+          if (formattedTotal && amounts.size === 0)
+            metrics.push({
               label: web.amountLabel,
               value: formattedTotal,
-              delta: String(props.itemCount ?? items.length),
-              tone: 'neutral',
-            },
-            {
-              label: web.uiStatusHeader,
-              value: `${props.openCount ?? 0} / ${props.draftCount ?? 0}`,
-              tone: 'positive',
-            },
-            {
-              label: web.pendingQueue,
-              value: String(props.pendingApprovalsCount ?? 0),
-              delta: web.oneTapBadge,
-              tone: (props.pendingApprovalsCount ?? 0) > 0 ? 'warning' : 'neutral',
-            },
-          ],
-        });
-        if (items.length > 0) {
-          blocks.push({
-            type: 'StatusTable',
-            title: web.ledgerTitle,
-            columns: [web.stagedPayloadLabel, recipientLabel, web.amountLabel],
-            rows: items.map((item) => ({
-              id: item.id,
-              cells: [
-                item.title,
-                item.counterparty ?? 'Internal',
-                formatMoneyCents(item.amountCents, item.currency, localeBundle.locale),
-              ],
-              status: item.status,
-              tone:
-                item.status === 'approved' || item.status === 'executed'
-                  ? 'positive'
-                  : item.status === 'rejected'
-                    ? 'danger'
-                    : 'neutral',
-            })),
-          });
+              ...(itemCount === undefined ? {} : { delta: String(itemCount) }),
+            });
+          else
+            for (const [currency, total] of amounts) {
+              if (Number.isSafeInteger(total))
+                metrics.push({
+                  label: currency,
+                  value: formatMoneyCents(total, currency, localeBundle.locale),
+                });
+            }
+          if (openCount !== undefined && draftCount !== undefined)
+            metrics.push({ label: web.uiStatusHeader, value: openCount + ' / ' + draftCount });
+          if (pendingApprovalsCount !== undefined)
+            metrics.push({ label: web.pendingQueue, value: String(pendingApprovalsCount) });
+          if (metrics.length)
+            blocks.push({ type: 'MetricGrid', title: web.ledgerTitle, items: metrics });
         }
-        break;
-      }
-
-      case 'ops_table': {
-        const items = (spec.props.items as OpsItemRecord[] | undefined) ?? [];
-        if (items.length > 0) {
+        if (items.length) {
           blocks.push({
             type: 'StatusTable',
             title: web.ledgerTitle,
@@ -488,70 +446,29 @@ export function adaptIntelligenceToUiSpec(
               cells: [
                 item.title,
                 item.kind,
-                item.counterparty ?? 'Internal',
+                item.counterparty ?? '-',
                 formatMoneyCents(item.amountCents, item.currency, localeBundle.locale),
               ],
               status: item.status,
-              tone: item.status === 'open' ? 'positive' : 'neutral',
             })),
           });
         }
         break;
       }
-
-      case 'approval_card': {
-        const props = spec.props as {
-          approvalId?: string;
-          actionType?: string;
-          summary?: string;
-          amountCents?: number;
-          currency?: string;
-          status?: PendingApprovalRecord['status'];
-          sourceChannel?: string;
-        };
-        if (props.approvalId) {
-          blocks.push({
-            type: 'ApprovalPreview',
-            approvalId: props.approvalId,
-            actionType: props.actionType ?? 'whatsapp.execute_transfer',
-            summary: props.summary ?? spec.title,
-            amountDisplay: formatMoneyCents(
-              props.amountCents ?? 0,
-              props.currency ?? defaultCurrency,
-              localeBundle.locale
-            ),
-            sourceChannel: props.sourceChannel ?? 'web',
-            status: props.status ?? 'pending',
-          });
-        }
+      case 'approval_card':
         break;
-      }
-
       case 'approval_queue': {
-        const list = (spec.props.approvals as PendingApprovalRecord[] | undefined) ?? [];
-        for (const approval of list) {
-          blocks.push({
-            type: 'ApprovalPreview',
-            approvalId: approval.id,
-            actionType: approval.actionType,
-            summary: approval.summary,
-            amountDisplay: formatMoneyCents(
-              approval.amountCents,
-              approval.currency,
-              localeBundle.locale
-            ),
-            sourceChannel: approval.sourceChannel,
-            status: approval.status,
-          });
-        }
+        const list = z.array(approvalSummary).safeParse(spec.props.approvals);
+        if (list.success)
+          for (const item of list.data) {
+            if (!approvals.has(item.id)) approvals.set(item.id, item);
+          }
         break;
       }
-
       case 'memory_list': {
-        const entries =
-          (spec.props.entries as
-            | Array<{ id: string; content: string; category: string }>
-            | undefined) ?? [];
+        const parsed = memoryEntries.safeParse(spec.props.entries);
+        if (!parsed.success) break;
+        const entries = parsed.data;
         blocks.push({
           type: 'StatusTable',
           title: spec.title,
@@ -572,7 +489,7 @@ export function adaptIntelligenceToUiSpec(
     blocks.push(...adaptToolCallsToUiBlocks(options.toolCalls, localeBundle));
   }
 
-  for (const approval of options.stagedApprovals) {
+  for (const approval of approvals.values()) {
     const alreadyPresent = blocks.some(
       (block) => block.type === 'ApprovalPreview' && block.approvalId === approval.id
     );

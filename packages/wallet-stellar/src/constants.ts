@@ -30,6 +30,7 @@ export const STELLAR_PINNED_CONTRACTS = {
     spendingLimitPolicyWasmHash: '9bc17db0a804d6c82231a268c43bac1413650ea92cac0022e0d0a3b66ddc8189',
     usdcSac: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
     usdcClassicIssuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+    eurcSac: 'CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ',
     eurcClassicIssuer: 'GB3Q6QDZYTHWT7E5PVS3W7FUT5GVAFC5KSZFFLPU25GO7VTC3NM2ZTVO',
     xlmSac: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
     cctpDomain: 27,
@@ -49,6 +50,7 @@ export const STELLAR_PINNED_CONTRACTS = {
     spendingLimitPolicy: 'CDB2CVES2QMAL73US4EEAM43B4V3MBEP4K6I2UM7XZ25O4GGQE5CY3UG',
     usdcSac: 'CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75',
     usdcClassicIssuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+    eurcSac: 'CDTKPWPLOURQA2SGTKTUQOWRCBZEORB4BWBOMJ3D3ZTQQSGE5F6JBQLV',
     eurcClassicIssuer: 'GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2',
     xlmSac: 'CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA',
     soroswapRouter: 'CA4HEQTL2WPEUYKYKCDOHCDNIV4QHNJ7EL4J4NQ6VADP7SYHVRYZ7AW2',
@@ -76,6 +78,13 @@ export const ALLOWED_SAC_ASSETS = {
       issuer: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
       native: false as const,
     },
+    EURC: {
+      asset: 'EURC',
+      contractId: STELLAR_PINNED_CONTRACTS.testnet.eurcSac,
+      decimals: STELLAR_USDC_DECIMALS,
+      issuer: STELLAR_PINNED_CONTRACTS.testnet.eurcClassicIssuer,
+      native: false,
+    },
     XLM: {
       asset: 'XLM' as const,
       contractId: STELLAR_PINNED_CONTRACTS.testnet.xlmSac,
@@ -91,6 +100,13 @@ export const ALLOWED_SAC_ASSETS = {
       issuer: STELLAR_PINNED_CONTRACTS.mainnet.usdcClassicIssuer,
       native: false as const,
     },
+    EURC: {
+      asset: 'EURC',
+      contractId: STELLAR_PINNED_CONTRACTS.mainnet.eurcSac,
+      decimals: STELLAR_USDC_DECIMALS,
+      issuer: STELLAR_PINNED_CONTRACTS.mainnet.eurcClassicIssuer,
+      native: false,
+    },
     XLM: {
       asset: 'XLM' as const,
       contractId: STELLAR_PINNED_CONTRACTS.mainnet.xlmSac,
@@ -100,16 +116,14 @@ export const ALLOWED_SAC_ASSETS = {
   },
 } as const;
 
-export const ALLOWED_TOKEN_CONTRACT_IDS = {
-  'stellar-testnet': [
-    STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
-    STELLAR_PINNED_CONTRACTS.testnet.xlmSac,
-  ] as const,
-  'stellar-mainnet': [
-    STELLAR_PINNED_CONTRACTS.mainnet.usdcSac,
-    STELLAR_PINNED_CONTRACTS.mainnet.xlmSac,
-  ] as const,
-} as const;
+export const ALLOWED_TOKEN_CONTRACT_IDS: Readonly<Record<StellarNetwork, readonly string[]>> = {
+  'stellar-testnet': Object.values(ALLOWED_SAC_ASSETS['stellar-testnet']).map(
+    (token) => token.contractId
+  ),
+  'stellar-mainnet': Object.values(ALLOWED_SAC_ASSETS['stellar-mainnet']).map(
+    (token) => token.contractId
+  ),
+};
 
 export const STELLAR_PINNED_ANCHORS = {
   testnet: {
@@ -118,7 +132,7 @@ export const STELLAR_PINNED_ANCHORS = {
     tomlUrl: 'https://testanchor.stellar.org/.well-known/stellar.toml',
   },
   mainnet: {
-    moneygram: 'stellar.moneygram.com',
+    moneygram: 'mgxanchor.moneygram.com',
     mykobo: 'mykobo.co',
     anclap: 'anclap.com',
     clpx: 'clpx.finance',
@@ -166,7 +180,10 @@ export type StellarYieldVaultProtocol = 'defindex' | 'blend';
 export type StellarYieldVaultAction = 'deposit' | 'withdraw';
 export type StellarYieldVaultMethod = 'deposit' | 'withdraw' | 'submit';
 export type StellarYieldVaultAbiKind = 'defindex_vault' | 'blend_v2_pool';
-export type StellarContractVerificationTag = 'testnet' | 'raven-verified-mainnet';
+export type StellarContractVerificationTag =
+  | 'testnet'
+  | 'raven-verified-mainnet'
+  | 'defindex-published';
 
 export interface StellarYieldVaultDescriptor {
   readonly id: string;
@@ -177,7 +194,6 @@ export interface StellarYieldVaultDescriptor {
   readonly asset: 'USDC' | 'XLM';
   readonly assetContractId: string;
   readonly decimals: 7;
-  readonly apyBpsEstimate: number;
   readonly allowedMethods: readonly StellarYieldVaultMethod[];
   readonly abiKind: StellarYieldVaultAbiKind;
   readonly verificationTag: StellarContractVerificationTag;
@@ -190,13 +206,12 @@ export const STELLAR_YIELD_VAULTS: Readonly<
     {
       id: 'defindex-usdc-testnet',
       protocol: 'defindex',
-      name: 'DeFindex USDC Vault (Testnet)',
+      name: 'DeFindex',
       network: 'stellar-testnet',
       contractId: 'CBMVK2JK6NTOT2O4HNQAIQFJY232BHKGLIMXDVQVHIIZKDACXDFZDWHN',
       asset: 'USDC',
       assetContractId: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
       decimals: 7,
-      apyBpsEstimate: 480,
       allowedMethods: ['deposit', 'withdraw'],
       abiKind: 'defindex_vault',
       verificationTag: 'testnet',
@@ -204,13 +219,12 @@ export const STELLAR_YIELD_VAULTS: Readonly<
     {
       id: 'blend-usdc-testnet',
       protocol: 'blend',
-      name: 'Blend v2 USDC Pool (Testnet)',
+      name: 'Blend',
       network: 'stellar-testnet',
       contractId: 'CCEBVDYM32YNYCVNRXQKDFFPISJJCV557CDZEIRBEE4NCV4KHPQ44HGF',
       asset: 'USDC',
       assetContractId: 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU',
       decimals: 7,
-      apyBpsEstimate: 520,
       allowedMethods: ['submit'],
       abiKind: 'blend_v2_pool',
       verificationTag: 'testnet',
@@ -218,29 +232,27 @@ export const STELLAR_YIELD_VAULTS: Readonly<
   ],
   'stellar-mainnet': [
     {
-      id: 'defindex-usdc-mainnet',
+      id: 'defindex-soroswap-usdc-mainnet',
       protocol: 'defindex',
-      name: 'DeFindex USDC Vault (Mainnet)',
+      name: 'Soroswap Earn',
       network: 'stellar-mainnet',
-      contractId: 'CDKFHFJIET3A73A2YN4KV7NSV32S6YGQMUFH3DNJXLBWL4SKEGVRNFKI',
+      contractId: 'CA2FIPJ7U6BG3N7EOZFI74XPJZOEOD4TYWXFVCIO5VDCHTVAGS6F4UKK',
       asset: 'USDC',
       assetContractId: STELLAR_PINNED_CONTRACTS.mainnet.usdcSac,
       decimals: 7,
-      apyBpsEstimate: 540,
       allowedMethods: ['deposit', 'withdraw'],
       abiKind: 'defindex_vault',
-      verificationTag: 'raven-verified-mainnet',
+      verificationTag: 'defindex-published',
     },
     {
       id: 'blend-usdc-mainnet',
       protocol: 'blend',
-      name: 'Blend v2 USDC Pool (Mainnet)',
+      name: 'Blend',
       network: 'stellar-mainnet',
       contractId: 'CCCCIQSDILITHMM7PBSLVDT5MISSY7R26MNZXCX4H7J5JQ5FPIYOGYFS',
       asset: 'USDC',
       assetContractId: STELLAR_PINNED_CONTRACTS.mainnet.usdcSac,
       decimals: 7,
-      apyBpsEstimate: 495,
       allowedMethods: ['submit'],
       abiKind: 'blend_v2_pool',
       verificationTag: 'raven-verified-mainnet',

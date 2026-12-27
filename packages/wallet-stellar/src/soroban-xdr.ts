@@ -1365,7 +1365,7 @@ export function buildUnsignedYieldVaultAuthEntry(
   }
 
   let subInvocations: xdr.SorobanAuthorizedInvocation[] = [];
-  if (vault.abiKind === 'blend_v2_pool' && input.action === 'deposit') {
+  if (input.action === 'deposit') {
     const transferHostFn = buildUsdcSacTransferHostFunction({
       tokenContract: vault.assetContractId,
       fromAddress: input.fromAddress,
@@ -1373,7 +1373,7 @@ export function buildUnsignedYieldVaultAuthEntry(
       amountStroops: input.amountStroops,
     });
     if (transferHostFn.type !== 'hostFunctionTypeInvokeContract') {
-      throw new Error('Expected invokeContract host function for Blend v2 supply transfer.');
+      throw new Error('Expected invokeContract host function for vault deposit.');
     }
     subInvocations = [
       new xdr.SorobanAuthorizedInvocation({

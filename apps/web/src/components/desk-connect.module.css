@@ -1,0 +1,190 @@
+@font-face {
+  font-family: Manrope;
+  src: url('/brand/manrope.woff2') format('woff2');
+  font-weight: 400 800;
+  font-display: swap;
+}
+.page {
+  min-height: 100svh;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  padding: clamp(8px, 2.2vw, 32px) clamp(20px, 5vw, 80px) max(56px, 9svh);
+  color-scheme: dark;
+  color: #faf8ff;
+  font:
+    500 16px/1.55 Manrope,
+    system-ui,
+    sans-serif;
+  background:
+    radial-gradient(ellipse at 14% 24%, #6129cc45, transparent 53%),
+    #05030d url('/brand/landscape.webp') center / cover;
+  letter-spacing: -0.02em;
+}
+.page :focus-visible {
+  outline: 3px solid #c6a8ff;
+  outline-offset: 4px;
+}
+.bar,
+.lang,
+.headline,
+.submit,
+.whatsapp {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.bar {
+  justify-content: space-between;
+  gap: 20px;
+}
+.lang {
+  font-size: 14px;
+  gap: 7px;
+}
+.lang select {
+  cursor: pointer;
+  background-color: transparent;
+  max-width: 130px;
+}
+.lang option {
+  background: #100b21;
+  color: white;
+}
+.panel {
+  place-self: center;
+  width: min(100%, 438px);
+  padding: clamp(24px, 4vw, 38px);
+  border-radius: 34px;
+  border: 1px solid #d9c7ff3d;
+  background:
+    radial-gradient(ellipse at 30% -20%, #7952cf54, transparent 50%),
+    linear-gradient(160deg, #211838db, #0b0819f5 63%, #1d123deb);
+  box-shadow:
+    0 20px 80px #03001273,
+    inset 0 1px 0 #ffffff0f;
+  backdrop-filter: blur(28px);
+  margin-top: 24px;
+}
+.headline {
+  color: #d2b9ff;
+  font-size: 14px;
+  font-weight: 700;
+  gap: 7px;
+}
+.panel h1 {
+  font-size: clamp(25px, 3.2vw, 31px);
+  font-weight: 660;
+  line-height: 1.18;
+  letter-spacing: -0.045em;
+  margin: 16px 0 12px;
+  text-wrap: balance;
+}
+.panel p {
+  font-size: 15px;
+  color: #c5bed5;
+  text-wrap: pretty;
+}
+.panel .hint,
+.panel .error {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.panel .hint {
+  color: #b5aacb;
+}
+.panel .error {
+  color: #ffbcc8;
+  margin-top: 8px;
+}
+.submit,
+.whatsapp {
+  justify-content: center;
+  width: 100%;
+  margin-top: 24px;
+  min-height: 52px;
+  font-size: 16px;
+  font-weight: 730;
+  border-radius: 26px;
+  cursor: pointer;
+  transition:
+    opacity 0.16s ease,
+    transform 0.16s ease,
+    background-color 0.16s ease;
+}
+.whatsapp {
+  background: #f4edff;
+  color: #180e2b;
+}
+.submit {
+  border: 1px solid #cab1ff66;
+  background: #7041da;
+  color: white;
+}
+.submit:disabled {
+  background: #422e6a;
+  color: #d7c9f1;
+  cursor: default;
+}
+.form {
+  padding-top: 24px;
+  margin-top: 26px;
+  border-top: 1px solid #c6a8ff2b;
+}
+.form label {
+  font-size: 14px;
+  font-weight: 680;
+}
+.code {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #c6a8ff57;
+  border-radius: 14px;
+  background: #08051363;
+  margin: 10px 0;
+  color: white;
+  text-align: center;
+  caret-color: #c6a8ff;
+  font:
+    580 clamp(15px, 4vw, 21px)/1.45 ui-monospace,
+    monospace;
+  letter-spacing: 0.08em;
+  padding: 12px 4px;
+}
+.spinner {
+  animation: spin 0.85s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (hover: hover) {
+  .whatsapp:hover {
+    background: #dfcfff;
+  }
+  .submit:enabled:hover {
+    background: #8152ef;
+  }
+}
+@media (max-width: 640px) {
+  .page {
+    background-image:
+      radial-gradient(ellipse at 5% 25%, #6129cc59, transparent 64%), url('/brand/portrait.webp');
+  }
+  .bar img {
+    width: 130px;
+  }
+  .panel {
+    border-radius: 26px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+  .submit,
+  .whatsapp {
+    transition: none;
+  }
+}

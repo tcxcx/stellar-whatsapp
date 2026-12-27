@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./privacy": "./src/privacy.ts",
     "./schema": "./src/schema.ts",
     "./memory": "./src/memory-store.ts",
     "./sqlite": "./src/sqlite-store.ts",

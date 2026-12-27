@@ -1,7 +1,50 @@
 export const KNOWN_TOOLSETS = ['whatsapp', 'wallet', 'approvals', 'memory', 'session'] as const;
 export type KnownToolset = (typeof KNOWN_TOOLSETS)[number];
 
+const TREASURY_CHAIN_ENUM = [
+  'stellar-testnet',
+  'stellar-mainnet',
+  'arc-testnet',
+  'arc-mainnet',
+  'avalanche-fuji',
+  'avalanche-mainnet',
+  'ethereum-sepolia',
+  'ethereum-mainnet',
+  'base-sepolia',
+  'base-mainnet',
+  'arbitrum-sepolia',
+  'arbitrum-mainnet',
+  'polygon-mainnet',
+] as const;
+
+const TREASURY_ASSET_ENUM = ['USDC', 'USDT0', 'XLM', 'EURC', 'ITS_TOKEN'] as const;
+const TREASURY_RAIL_ENUM = ['cctp', 'layerzero', 'axelar'] as const;
+const TREASURY_PREFERRED_RAIL_ENUM = ['auto', 'cctp', 'layerzero', 'axelar'] as const;
+const TREASURY_MODE_ENUM = ['token_transfer', 'its_transfer', 'gmp_contract_call'] as const;
+const TREASURY_FINALITY_ENUM = ['fast', 'standard'] as const;
+const TREASURY_TRANSFER_STATUS_ENUM = [
+  'quoted',
+  'staged_approval',
+  'approved',
+  'source_submitted',
+  'awaiting_l1_finality',
+  'attesting_or_verifying',
+  'destination_pending_relay',
+  'completed',
+  'failed',
+  'failed_stranded',
+  'cancelled',
+  'expired',
+] as const;
+
 const KNOWN_TOOLSET_SET: ReadonlySet<string> = new Set(KNOWN_TOOLSETS);
+const KNOWN_TOOLSET_BIT: Readonly<Record<string, number>> = {
+  whatsapp: 1 << 0,
+  wallet: 1 << 1,
+  approvals: 1 << 2,
+  memory: 1 << 3,
+  session: 1 << 4,
+};
 
 export function isKnownToolset(value: string): value is KnownToolset {
   return KNOWN_TOOLSET_SET.has(value);
@@ -53,6 +96,7 @@ export const CANONICAL_LANGUAGE_CODES = [
 export interface StrictJsonSchemaProperty {
   readonly type: 'string' | 'number' | 'integer' | 'boolean' | 'array';
   readonly description: string;
+  readonly nullable?: boolean;
   readonly enum?: readonly string[];
   readonly minimum?: number;
   readonly maximum?: number;
@@ -78,107 +122,82 @@ export interface CanonicalToolDescriptor {
   readonly uiResourceUri?: string;
 }
 
+export const WALLET_SECTIONS = [
+  'home',
+  'activity',
+  'balances',
+  'send',
+  'receive',
+  'swap',
+  'request',
+  'links',
+  'contacts',
+  'approvals',
+  'permissions',
+  'limits',
+  'security',
+  'savings',
+  'weekly',
+  'rate',
+  'alerts',
+  'cash',
+  'merchant',
+  'reports',
+  'webhooks',
+  'charge',
+  'code',
+] as const;
+
 export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
-  {
-    name: 'whatsapp.list_threads',
-    toolset: 'whatsapp',
-    description:
-      'List linked WhatsApp threads and verified identities for the workspace with optional pagination.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        fields: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional field subset to return per thread.',
-        },
-        cursor: { type: 'string', description: 'Pagination offset cursor.' },
-        limit: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 100,
-          description: 'Max threads (default 25).',
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'whatsapp.list_threads(args?: { fields?: string[]; cursor?: string; limit?: number }): Promise<{ threads: Array<{ id: string; workspaceId: string; userId: string; channel: "whatsapp"; externalUserId: string; displayName: string | null; isActiveWorkspace: boolean; createdAt: string }>; count: number; total: number; nextCursor: string | null }>',
-    intentTags: [
-      'whatsapp',
-      'threads',
-      'chats',
-      'conversaciones',
-      'conversas',
-      'identities',
-      'contacts',
-    ],
-  },
-  {
-    name: 'whatsapp.list_items',
-    toolset: 'whatsapp',
-    description:
-      'List workspace WhatsApp payment requests and message drafts with optional status filter and cursor.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        status: {
-          type: 'string',
-          enum: ['draft', 'open', 'approved', 'executed', 'rejected'],
-          description: 'Optional status filter.',
-        },
-        fields: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional field subset to return per record.',
-        },
-        cursor: { type: 'string', description: 'Pagination offset cursor.' },
-        limit: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 100,
-          description: 'Max items (default 25).',
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'whatsapp.list_items(args?: { status?: "draft" | "open" | "approved" | "executed" | "rejected"; fields?: string[]; cursor?: string; limit?: number }): Promise<{ items: Array<{ id: string; title: string; kind: string; counterparty: string | null; amountCents: number; currency: string; status: string; createdAt: string }>; count: number; total: number; nextCursor: string | null }>',
-    intentTags: ['whatsapp', 'items', 'drafts', 'borradores', 'rascunhos', 'queue', 'requests'],
-  },
   {
     name: 'whatsapp.get_summary',
     toolset: 'whatsapp',
     description:
-      'Return aggregate counts and totals for linked WhatsApp identities, items, and pending approvals.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'whatsapp.get_summary(): Promise<{ workspaceId: string; workspaceName: string; currency: string; linkedWhatsAppCount: number; itemCount: number; openCount: number; draftCount: number; pendingApprovalsCount: number; totalAmountCents: number }>',
-    intentTags: ['whatsapp', 'summary', 'resumen', 'resumo', 'overview', 'totals', 'dashboard'],
-  },
-  {
-    name: 'whatsapp.get_wallet',
-    toolset: 'whatsapp',
-    description:
-      'Get customer Pasillo wallet account details, Stellar smart account deposit address (C...), Arc address (0x...), explorer URLs, deployment status, and funding info.',
+      'Count linked WhatsApp identities, items and pending approvals within the active scope. Report each byCurrency amount separately. Mixed currencies have no combined total or exchange rate.',
     readOnly: true,
     destructive: false,
     inputSchema: {
       type: 'object',
       properties: {
+        locale: {
+          type: 'string',
+          description: 'Optional language or locale for the summary card.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'whatsapp.get_summary(args?: { locale?: string }): Promise<{ workspaceId: string; workspaceName: string; workspaceCurrency: string; mixedCurrencies: boolean; byCurrency: Array<{ currency: string; count: number; totalAmountCents: number }>; currency: string | null; linkedWhatsAppCount: number; itemCount: number; openCount: number; draftCount: number; pendingApprovalsCount: number; totalAmountCents: number | null; formattedTotal: string | null; locale: string; uiSpec: { version: "1.0"; blocks: Array<{ type: "MetricGrid"; title: string; items: Array<{ label: string; value: string }> }> } }>',
+    uiResourceUri: 'ui://pasillo/app',
+    intentTags: ['whatsapp', 'summary', 'resumen', 'resumo', 'overview', 'totals', 'dashboard'],
+  },
+  {
+    name: 'whatsapp.get_wallet',
+    uiResourceUri: 'ui://pasillo/app',
+    toolset: 'whatsapp',
+    description:
+      'Get customer Pasillo wallet account details, Stellar smart account deposit address (C...), Arc address (0x...), explorer URLs, deployment status, and funding info. Use view tools for supported swapPairs and alertPairs, limits, alerts and recent outcomes, paymentLinks, requests and savings vaults. Spending limits cover the last 24 hours in USD.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        view: {
+          type: 'string',
+          enum: ['overview', 'tools', 'contacts', 'open'],
+          description: 'Overview, tools, contacts, or a private link to open a wallet section.',
+        },
+        section: {
+          type: 'string',
+          enum: WALLET_SECTIONS,
+          description:
+            'Required with view open. The owner signs in and reviews changes in Pasillo.',
+        },
+        query: {
+          type: 'string',
+          description: 'Contacts only. Filter by part of a name or the final four digits.',
+        },
         network: {
           type: 'string',
           enum: ['stellar-testnet', 'stellar-mainnet'],
@@ -189,8 +208,12 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.get_wallet(args?: { network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{ available: boolean; wallet: { customerId: string; stellarAddress: string; arcAddress?: string; deployed: boolean; network: string } | null; balances: Array<{ currency: string; availableCents: number }>; totalDisplayUsdCents: number }>',
+      'whatsapp.get_wallet(args?: {view:"open";section:string}|{view:"contacts";query?:string}|{ view?: "overview" | "tools"; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{view:"open";section:string;userAction:"wallet"}|{view:"contacts";contacts:Array<{contactId:string;name:string;last4:string}>;more:boolean}|{ available: boolean; wallet: { customerId: string; stellarAddress: string; arcAddress?: string; arcDeployed?:true; deployed: boolean; network: string } | null; balances: Array<{ currency: string; availableCents: number }>; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; savingsBalanceCents: number | null; unquotedCurrencies: string[]; totalDisplayUsdCents: number | null } | {swapPairs:Array<{fromCurrency:string;toCurrency:string;toAsset:string;issuer:string}>;vaults:Array<{id:string;name:string;currency:string;balanceCents:number}>;unavailableSavings:string[];alertPairs:Array<{fromCurrency:string;toCurrency:string}>;alerts:Array<{id:string;fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number;status:"active"|"unavailable"|"triggered"|"delivery_failed"|"delivery_unconfirmed";observedRateMicros:number|null;lastTriggeredAt:string|null}>;requests:Array<{id:string;amountCents:number;currency:string;expiresAt:string}>;paymentLinks:Array<{id:string;amountCents:number;currency:string;expiresAt:string;status:string}>;limits?:{dailyLimitCents:number;singleTxLimitCents:number;currency:"USD";spentLast24hCents:number|null;maximumSingleCents:number;maximumDailyCents:number}}>',
     intentTags: [
+      'contacts',
+      'contactos',
+      'contatos',
+      'agenda',
       'wallet',
       'deposit',
       'address',
@@ -206,176 +229,99 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     ],
   },
   {
-    name: 'whatsapp.get_balance',
-    toolset: 'whatsapp',
-    description:
-      'Read customer multicurrency wallet balances (USD, EUR, etc.) and portfolio summary.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        currency: {
-          type: 'string',
-          description: 'Optional preferred 3-letter display currency (e.g. USD, EUR).',
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'whatsapp.get_balance(args?: { currency?: string }): Promise<{ available: boolean; totalDisplayUsdCents: number; balances: Array<{ currency: string; availableCents: number; assetCode?: string }> }>',
-    intentTags: [
-      'balance',
-      'saldo',
-      'funds',
-      'fondos',
-      'portfolio',
-      'disponible',
-      'cuanto tengo',
-      'quanto tenho',
-    ],
-  },
-  {
-    name: 'whatsapp.parse_media_document',
-    toolset: 'whatsapp',
-    description:
-      'Download and parse a WhatsApp image or PDF document (bank slip, utility bill, receipt, or ID) into structured fields.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        mediaId: {
-          type: 'string',
-          description: 'Meta WhatsApp media identifier for an image or PDF document.',
-        },
-        documentHint: {
-          type: 'string',
-          enum: ['bank_slip', 'utility_bill', 'id_document', 'receipt', 'general'],
-          description: 'Optional expected document type hint.',
-        },
-        languageHint: {
-          type: 'string',
-          description: 'Optional ISO language hint (e.g. es, en, pt).',
-        },
-      },
-      required: ['mediaId'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'whatsapp.parse_media_document(args: { mediaId: string; documentHint?: "bank_slip" | "utility_bill" | "id_document" | "receipt" | "general"; languageHint?: string }): Promise<{ mediaId: string; mimeType: string; documentType: string; extractedFields: Record<string, string>; summary: string }>',
-    intentTags: [
-      'media',
-      'document',
-      'ocr',
-      'parse',
-      'photo',
-      'image',
-      'pdf',
-      'scan',
-      'foto',
-      'imagen',
-      'imagem',
-      'documento',
-      'escanear',
-      'boleta',
-    ],
-  },
-  {
-    name: 'whatsapp.draft_message',
-    toolset: 'whatsapp',
-    description: 'Create a non-sending WhatsApp message draft item in the workspace.',
-    readOnly: false,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: 'Short draft title.' },
-        body: { type: 'string', description: 'Optional WhatsApp message draft body.' },
-        recipientWaId: {
-          type: 'string',
-          description: 'Optional recipient WhatsApp ID (E.164 digits).',
-        },
-        counterparty: { type: 'string', description: 'Optional contact or counterparty name.' },
-        amountCents: {
-          type: 'integer',
-          minimum: 0,
-          description: 'Optional amount in integer cents.',
-        },
-        currency: { type: 'string', description: '3-letter currency code (default USD).' },
-      },
-      required: ['title'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'whatsapp.draft_message(args: { title: string; body?: string; recipientWaId?: string; counterparty?: string; amountCents?: number; currency?: string }): Promise<{ item: { id: string; title: string; kind: "whatsapp_draft"; counterparty: string | null; amountCents: number; currency: string; status: string } }>',
-    intentTags: ['draft', 'message', 'borrador', 'mensaje', 'rascunho', 'mensagem', 'whatsapp'],
-  },
-  {
     name: 'whatsapp.stage_transfer',
     toolset: 'whatsapp',
     description:
-      'Stage a Stellar USDC/XLM payment or remittance over WhatsApp as a pending HITL approval using canonical counterparty; never executes funds.',
+      'Stage a passkey payment. Send to one WhatsApp phone with country code, saved contact, handle or wallet. Link sends a claimable payment. Request asks for money. Pay an existing request or merchant by ID or payment code. Use amountCents for open charges only. Deposit into savings or withdraw by vaultId. Cancel an open outgoing request by requestId.',
     readOnly: false,
     destructive: true,
     uiResourceUri: 'ui://pasillo/approval-preview',
     inputSchema: {
       type: 'object',
       properties: {
+        action: {
+          type: 'string',
+          enum: [
+            'send',
+            'link',
+            'request',
+            'pay_request',
+            'pay_charge',
+            'cancel_request',
+            'deposit',
+            'withdraw',
+          ],
+          description: 'Default send.',
+        },
+        delegationId: {
+          type: 'string',
+          description:
+            'Active USD draft limit for send or link. Never omit a limit the owner requested.',
+        },
         counterparty: {
           type: 'string',
-          description: 'Canonical recipient contact, handle, or merchant display name.',
+          description: 'Exact saved name, phone, wallet address or handle.',
         },
-        amountCents: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Transfer amount in integer cents.',
+        amountCents: { type: 'integer', minimum: 1, description: 'Amount in integer cents.' },
+        currency: {
+          type: 'string',
+          enum: ['USD', 'EUR'],
+          description: 'Send, link or request currency.',
         },
-        currency: { type: 'string', description: '3-letter currency code (default USD).' },
         asset: {
           type: 'string',
-          enum: ['USDC', 'XLM'],
-          description: 'Stellar asset code (default USDC).',
+          enum: ['USDC', 'EURC'],
+          description: 'Optional asset matching the currency.',
         },
         network: {
           type: 'string',
           enum: ['stellar-testnet', 'stellar-mainnet'],
-          description: 'Stellar network target (default stellar-testnet).',
+          description: 'Must match the active wallet.',
         },
-        destinationAddress: { type: 'string', description: 'Optional Stellar G/C address.' },
-        recipientWaId: { type: 'string', description: 'Optional recipient WhatsApp ID.' },
-        recipientDisplayName: {
+        destinationAddress: { type: 'string', description: 'Recipient Stellar address.' },
+        contactId: {
           type: 'string',
-          description: 'Optional display name alias matching canonical counterparty.',
+          description:
+            'One saved WhatsApp contact from get_wallet view contacts for send, request or link. Omit other recipient fields.',
         },
-        bankDisplayName: {
-          type: 'string',
-          description: 'Optional destination bank name for bank remittances.',
-        },
-        destinationCity: {
-          type: 'string',
-          description: 'Optional destination city or country.',
-        },
-        handle: {
-          type: 'string',
-          description: 'Optional Stellar federation handle or .xlm domain.',
-        },
+        recipientWaId: { type: 'string', description: 'WhatsApp number including country code.' },
+        recipientDisplayName: { type: 'string', description: 'Optional recipient label.' },
+        handle: { type: 'string', description: 'Stellar federation handle or .xlm domain.' },
         kind: {
           type: 'string',
-          enum: ['whatsapp_stellar_transfer', 'remittance_send_usd'],
-          description: 'Optional transfer flow kind.',
+          enum: ['whatsapp_stellar_transfer'],
+          description: 'Direct payment.',
         },
-        memo: { type: 'string', description: 'Optional Stellar transaction memo.' },
-        summary: { type: 'string', description: 'Human-readable summary shown to approvers.' },
-        reference: { type: 'string', description: 'Optional remittance reference.' },
+        memo: { type: 'string', description: 'Optional payment note.' },
+        requestId: { type: 'string', description: 'Existing payment request.' },
+        chargeId: { type: 'string', description: 'Merchant charge ID.' },
+        paymentCode: { type: 'string', description: 'Six digits, including any leading zeroes.' },
+        vaultId: {
+          type: 'string',
+          description: 'Savings vault ID from whatsapp.get_wallet view tools.',
+        },
       },
-      required: ['counterparty', 'amountCents'],
+      required: [],
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.stage_transfer(args: { counterparty: string; amountCents: number; currency?: string; asset?: "USDC" | "XLM"; network?: "stellar-testnet" | "stellar-mainnet"; destinationAddress?: string; recipientWaId?: string; recipientDisplayName?: string; bankDisplayName?: string; destinationCity?: string; handle?: string; kind?: "whatsapp_stellar_transfer" | "remittance_send_usd"; memo?: string; summary?: string; reference?: string }): Promise<{ approval: { id: string; actionType: "whatsapp.execute_transfer"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
+      'whatsapp.stage_transfer(args: { action?: "send"; delegationId?:string; amountCents: number; currency?: "USD" | "EUR"; counterparty?: string; contactId?:string; recipientWaId?: string; destinationAddress?: string; handle?: string; recipientDisplayName?: string; asset?: "USDC" | "EURC"; network?: "stellar-testnet" | "stellar-mainnet"; kind?: "whatsapp_stellar_transfer"; memo?: string } | { action: "request" | "link"; delegationId?:string; amountCents: number; currency?: "USD" | "EUR"; memo?: string; contactId?:string; recipientWaId?: string } | { action: "pay_request" | "cancel_request"; requestId: string } | { action: "pay_charge"; chargeId?: string; paymentCode?: string; amountCents?: number } | { action: "deposit" | "withdraw"; vaultId: string; amountCents: number }): Promise<{ approval?: { id: string; actionType: string; status: string }; blocked?: boolean; request?: {id:string; status:string} }>',
     intentTags: [
+      'payment request',
+      'cobrar',
+      'solicitar',
+      'pagar',
+      'payment code',
+      'codigo de pago',
+      'claimable link',
+      'enlace',
+      'savings',
+      'deposit',
+      'withdraw',
+      'ahorros',
+      'ahorrar',
+      'retirar',
+      'poupanca',
       'transfer',
       'remittance',
       'send',
@@ -398,57 +344,53 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     ],
   },
   {
-    name: 'whatsapp.stage_outbound',
-    toolset: 'whatsapp',
-    description:
-      'Stage an outbound WhatsApp Cloud API message as a pending HITL approval; never sends unapproved messages.',
-    readOnly: false,
-    destructive: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        recipientWaId: { type: 'string', description: 'Recipient WhatsApp ID (E.164 digits).' },
-        body: { type: 'string', description: 'Message text to deliver after human approval.' },
-        summary: { type: 'string', description: 'Optional human-readable approval summary.' },
-      },
-      required: ['recipientWaId', 'body'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'whatsapp.stage_outbound(args: { recipientWaId: string; body: string; summary?: string }): Promise<{ approval: { id: string; actionType: "whatsapp.send_message"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
-    intentTags: ['outbound', 'message', 'notify', 'whatsapp', 'mensaje', 'enviar mensaje', 'aviso'],
-  },
-  {
     name: 'whatsapp.stage_fx_convert',
     toolset: 'whatsapp',
     description:
-      'Stage a multicurrency FX conversion (e.g. USD to EUR/MXN) as a pending HITL approval; never executes funds autonomously.',
+      'Stage an available USD conversion for passkey approval. Offer an owner-confirmed one-time WhatsApp alert for an exact alertPairs entry from whatsapp.get_wallet view tools, or cancel by ID. A draft requires wallet confirmation.',
     readOnly: false,
     destructive: true,
+    uiResourceUri: 'ui://pasillo/approval-preview',
     inputSchema: {
       type: 'object',
       properties: {
-        amountCents: {
+        action: {
+          type: 'string',
+          enum: ['swap', 'alert', 'cancel_alert'],
+          description: 'Default swap.',
+        },
+        delegationId: { type: 'string', description: 'Active USD exchange draft limit.' },
+        amountCents: { type: 'integer', minimum: 1, description: 'Swap amount in cents.' },
+        fromCurrency: { type: 'string', description: 'Three-letter currency code. USD for swaps.' },
+        toCurrency: { type: 'string', description: 'Three-letter target currency code.' },
+        toAsset: {
+          type: 'string',
+          description:
+            'Use the toAsset value from get_wallet view tools when the customer selects an issuer. Swaps only.',
+        },
+        rateMicros: {
           type: 'integer',
           minimum: 1,
-          description: 'Conversion amount in integer cents.',
+          description: 'Trigger rate in millionths of the quote currency per base unit.',
         },
-        fromCurrency: {
+        direction: {
           type: 'string',
-          description: 'Source 3-letter currency code (default USD).',
+          enum: ['above', 'below'],
+          description:
+            'Includes the target rate. Above means at or above. Below means at or below.',
         },
-        toCurrency: {
-          type: 'string',
-          description: 'Target 3-letter currency code (e.g. EUR, MXN).',
-        },
-        summary: { type: 'string', description: 'Optional human-readable approval summary.' },
+        id: { type: 'string', description: 'Active or unavailable alert ID to cancel.' },
       },
-      required: ['amountCents', 'toCurrency'],
+      required: [],
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.stage_fx_convert(args: { amountCents: number; fromCurrency?: string; toCurrency: string; summary?: string }): Promise<{ approval: { id: string; actionType: "multicurrency_fx_convert"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
+      'whatsapp.stage_fx_convert(args: { action?: "swap"; delegationId?:string; amountCents: number; fromCurrency?: "USD"; toCurrency: string; toAsset?:string } | { action: "alert"; fromCurrency: string; toCurrency: string; rateMicros: number; direction: "above" | "below" } | { action: "cancel_alert"; id: string }): Promise<{approval?: {id:string; actionType:"multicurrency_fx_convert"; status:string}; alert?: {id:string; status:"cancelled"} | {status:"confirmation_required";fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number}}>',
     intentTags: [
+      'rate alert',
+      'alerta de cambio',
+      'tasa',
+      'avísame',
       'fx',
       'convert',
       'exchange',
@@ -464,393 +406,32 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     ],
   },
   {
-    name: 'whatsapp.transcribe_audio',
+    name: 'whatsapp.stage_outbound',
+    uiResourceUri: 'ui://pasillo/app',
     toolset: 'whatsapp',
     description:
-      'Download a Meta WhatsApp audio/voice note by mediaId (SSRF-checked, 4 MB cap) and transcribe it to text.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        mediaId: { type: 'string', description: 'Meta WhatsApp media identifier.' },
-        languageHint: {
-          type: 'string',
-          description: 'Optional ISO language hint (e.g. es, en, ko, pt).',
-        },
-      },
-      required: ['mediaId'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'whatsapp.transcribe_audio(args: { mediaId: string; languageHint?: string }): Promise<{ mediaId: string; transcript: string; provider: string; mimeType: string; sizeBytes: number }>',
-    intentTags: [
-      'audio',
-      'voice',
-      'transcribe',
-      'speech',
-      'voz',
-      'nota de voz',
-      'transcribir',
-      'transcrever',
-    ],
-  },
-  {
-    name: 'whatsapp.stage_voice_reply',
-    toolset: 'whatsapp',
-    description:
-      'Stage an outbound WhatsApp native OGG/Opus PTT voice note reply as a pending HITL approval; never sends unapproved voice notes.',
+      'Stage an outbound WhatsApp Cloud API message as a pending HITL approval; never sends unapproved messages.',
     readOnly: false,
     destructive: true,
     inputSchema: {
       type: 'object',
       properties: {
         recipientWaId: { type: 'string', description: 'Recipient WhatsApp ID (E.164 digits).' },
-        text: {
-          type: 'string',
-          description: 'Spoken text to synthesize as an OGG/Opus voice note.',
-        },
-        locale: {
-          type: 'string',
-          description:
-            'Optional voice synthesis language or BCP-47 locale (e.g. es-EC, pt-BR, ko-KR, en-US, fr-FR).',
-        },
-        summary: { type: 'string', description: 'Optional human-readable approval summary.' },
+        body: { type: 'string', description: 'Message text to deliver after human approval.' },
       },
-      required: ['recipientWaId', 'text'],
+      required: ['recipientWaId', 'body'],
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.stage_voice_reply(args: { recipientWaId: string; text: string; locale?: string; summary?: string }): Promise<{ approval: { id: string; actionType: "whatsapp.send_voice_note"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
-    intentTags: ['voice', 'audio', 'reply', 'tts', 'voz', 'nota de voz', 'responder audio'],
-  },
-  {
-    name: 'wallet.get_preferences',
-    toolset: 'memory',
-    description:
-      'Read the user personal agent wallet profile (language, locale, reply mode, tone, familiar contacts, and adversary guardrails) from Rust memory.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.get_preferences(): Promise<{ profile: { userId: string; language?: string; locale?: string; responseMode: string; responseStyle: string; displayCurrency?: string; activeMemoryCount: number } }>',
-    intentTags: [
-      'preferences',
-      'settings',
-      'profile',
-      'language',
-      'locale',
-      'preferencias',
-      'configuracion',
-      'idioma',
-      'perfil',
-    ],
-  },
-  {
-    name: 'wallet.set_preference',
-    toolset: 'memory',
-    description:
-      'Update personal agent wallet preferences in Rust memory with owner-correction superseding so settings evolve cleanly over time.',
-    readOnly: false,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        language: {
-          type: 'string',
-          enum: [...CANONICAL_LANGUAGE_CODES],
-          description: 'Preferred conversation language (full 32-language ISO catalog).',
-        },
-        locale: {
-          type: 'string',
-          description: 'BCP-47 regional locale (e.g. es-EC, pt-BR, en-GB, ko-KR, ja-JP, fr-FR).',
-        },
-        voiceId: {
-          type: 'string',
-          description: 'Optional custom ElevenLabs voice ID override.',
-        },
-        responseMode: {
-          type: 'string',
-          enum: ['mirror', 'text', 'audio', 'both'],
-          description: 'Preferred reply format (voice note, text, both, or mirror).',
-        },
-        responseStyle: {
-          type: 'string',
-          enum: ['concise', 'detailed', 'casual', 'formal'],
-          description: 'Preferred response style and tone.',
-        },
-        displayCurrency: {
-          type: 'string',
-          description: 'Preferred 3-letter fiat display currency (e.g. USD, EUR, KRW).',
-        },
-        warnOnUnfamiliarAddress: {
-          type: 'boolean',
-          description: 'Whether to warn before staging transfers to unfamiliar recipients.',
-        },
-        requireExplicitConfirmAboveCents: {
-          type: 'integer',
-          minimum: 100,
-          description: 'Soft personal warning threshold in integer cents.',
-        },
-        communicationNote: {
-          type: 'string',
-          description: 'Custom communication instruction saved in personal memory.',
-        },
-        guardrailLabel: {
-          type: 'string',
-          description: 'Short label for a personal security guardrail.',
-        },
-        guardrailRule: {
-          type: 'string',
-          description: 'Personal adversary or security guardrail rule.',
-        },
-        blockTermOrAddress: {
-          type: 'string',
-          description: 'Adversary term or address to block in personal policy.',
-        },
-        unblockTermOrAddress: {
-          type: 'string',
-          description: 'Previously blocked term or address to unblock.',
-        },
-        removeSlotKey: {
-          type: 'string',
-          description: 'Optional active preference slot key to delete.',
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.set_preference(args: { language?: string; locale?: string; voiceId?: string; responseMode?: "mirror" | "text" | "audio" | "both"; responseStyle?: "concise" | "detailed" | "casual" | "formal"; displayCurrency?: string; warnOnUnfamiliarAddress?: boolean; requireExplicitConfirmAboveCents?: number; communicationNote?: string; guardrailLabel?: string; guardrailRule?: string; blockTermOrAddress?: string; unblockTermOrAddress?: string; removeSlotKey?: string }): Promise<{ updatedSlots: string[]; supersededIds: string[]; profile: { userId: string; language?: string; locale?: string; responseMode: string } }>',
-    intentTags: [
-      'preference',
-      'settings',
-      'language',
-      'tone',
-      'guardrail',
-      'idioma',
-      'preferencia',
-      'configurar',
-      'bloquear',
-    ],
-  },
-  {
-    name: 'wallet.save_contact',
-    toolset: 'memory',
-    description:
-      'Save or update a familiar recipient alias, address, or watched/blocked counterparty in Rust memory and entity graph.',
-    readOnly: false,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        alias: { type: 'string', description: 'Short familiar alias (e.g. Mama, Cold Vault).' },
-        displayName: { type: 'string', description: 'Full display name of recipient or entity.' },
-        trust: {
-          type: 'string',
-          enum: ['trusted', 'watch', 'blocked'],
-          description: 'Personal trust tier (default trusted).',
-        },
-        bankDisplayName: { type: 'string', description: 'Optional bank name.' },
-        destinationCity: { type: 'string', description: 'Optional destination city or country.' },
-        stellarAddress: { type: 'string', description: 'Optional Stellar G/C address.' },
-        arcAddress: { type: 'string', description: 'Optional Arc EVM 0x address.' },
-        federationHandle: {
-          type: 'string',
-          description: 'Optional SEP-2 federation handle (name*domain).',
-        },
-        sorobanDomain: {
-          type: 'string',
-          description: 'Optional Soroban .xlm domain name.',
-        },
-        notes: { type: 'string', description: 'Optional personal note.' },
-      },
-      required: ['alias'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.save_contact(args: { alias: string; displayName?: string; trust?: "trusted" | "watch" | "blocked"; bankDisplayName?: string; destinationCity?: string; stellarAddress?: string; arcAddress?: string; federationHandle?: string; sorobanDomain?: string; notes?: string }): Promise<{ contact: { slug: string; alias: string; displayName: string; trust: string }; supersededId: string | null }>',
-    intentTags: [
-      'contact',
-      'alias',
-      'address book',
-      'contacto',
-      'guardar contacto',
-      'contato',
-      'trust',
-      'whitelist',
-      'blocklist',
-    ],
-  },
-  {
-    name: 'approvals.list_pending',
-    toolset: 'approvals',
-    description:
-      'List workspace approvals filtered by status (defaults to pending) with cursor pagination.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        status: {
-          type: 'string',
-          enum: ['pending', 'approved', 'rejected', 'expired', 'cancelled'],
-          description: 'Approval status filter (default pending).',
-        },
-        fields: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional field subset to return per approval.',
-        },
-        cursor: { type: 'string', description: 'Pagination offset cursor.' },
-        limit: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 100,
-          description: 'Max items (default 25).',
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'approvals.list_pending(args?: { status?: "pending" | "approved" | "rejected" | "expired" | "cancelled"; fields?: string[]; cursor?: string; limit?: number }): Promise<{ approvals: Array<{ id: string; actionType: string; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }>; count: number; total: number; nextCursor: string | null }>',
-    intentTags: [
-      'approvals',
-      'pending',
-      'hitl',
-      'review',
-      'aprobaciones',
-      'pendientes',
-      'aprovacoes',
-      'pendentes',
-    ],
-  },
-  {
-    name: 'approvals.get_status',
-    toolset: 'approvals',
-    description: 'Fetch the current status and metadata of one workspace approval by ID.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        approvalId: { type: 'string', description: 'Approval record identifier (apr_*).' },
-      },
-      required: ['approvalId'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'approvals.get_status(args: { approvalId: string }): Promise<{ found: boolean; approval: { id: string; status: string; summary: string; amountCents: number; currency: string; expiresAt: string } | null }>',
-    intentTags: ['approval', 'status', 'estado aprobacion', 'aprovacao'],
-  },
-  {
-    name: 'approvals.cancel_own',
-    toolset: 'approvals',
-    description: 'Cancel a non-expired pending approval created by the current actor.',
-    readOnly: false,
-    destructive: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        approvalId: { type: 'string', description: 'Approval ID created by the current actor.' },
-      },
-      required: ['approvalId'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'approvals.cancel_own(args: { approvalId: string }): Promise<{ cancelled: boolean; approval: { id: string; status: string } }>',
-    intentTags: ['cancel', 'approval', 'abort', 'cancelar', 'anular', 'aprobacion'],
-  },
-  {
-    name: 'memory.recall',
-    toolset: 'memory',
-    description:
-      'Search stored memories strictly inside the caller active scope (personal or workspace).',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', description: 'Search query text.' },
-        limit: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 20,
-          description: 'Max memories (default 5).',
-        },
-      },
-      required: ['query'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'memory.recall(args: { query: string; limit?: number }): Promise<{ scope: "personal" | "workspace"; entries: Array<{ id: string; content: string; category: string; tags: string[]; createdAt: string }>; count: number }>',
-    intentTags: ['memory', 'recall', 'remember', 'history', 'memoria', 'recordar', 'lembrar'],
-  },
-  {
-    name: 'memory.remember',
-    toolset: 'memory',
-    description: 'Persist a durable note or preference inside the caller active scope.',
-    readOnly: false,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        content: { type: 'string', description: 'Memory text to persist.' },
-        category: { type: 'string', description: 'Optional category label.' },
-        tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
-      },
-      required: ['content'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'memory.remember(args: { content: string; category?: string; tags?: string[] }): Promise<{ scope: "personal" | "workspace"; entry: { id: string; content: string; category: string; tags: string[]; createdAt: string } }>',
-    intentTags: ['memory', 'remember', 'note', 'save note', 'recordar', 'guardar nota', 'anotar'],
-  },
-  {
-    name: 'session.context',
-    toolset: 'session',
-    description:
-      'Return active workspace, actor, memory scope, and read-only capability in one call.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'session.context(): Promise<{ workspaceId: string; workspaceName: string; actorId: string; scope: "personal" | "workspace"; channel: string; readOnly: boolean }>',
-    intentTags: ['session', 'context', 'whoami', 'workspace', 'actor', 'sesion', 'contexto'],
-  },
-  {
-    name: 'session.self_test',
-    toolset: 'session',
-    description:
-      'Run a zero-side-effect health check verifying read-only isolation and store access.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'session.self_test(): Promise<{ ok: boolean; sideEffects: "none"; readOnly: boolean; workspaceReachable: boolean }>',
-    intentTags: ['health', 'ping', 'selftest', 'diagnostics', 'diagnostico', 'salud'],
+      'whatsapp.stage_outbound(args: { recipientWaId: string; body: string }): Promise<{ approval: { id: string; actionType: "whatsapp.send_message"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
+    intentTags: ['outbound', 'message', 'notify', 'whatsapp', 'mensaje', 'enviar mensaje', 'aviso'],
   },
   {
     name: 'wallet.get_fiat_balance',
     toolset: 'wallet',
+    uiResourceUri: 'ui://pasillo/app',
     description:
-      'Return customer fiat balance summary (USD, EUR) without exposing raw blockchain addresses or gas.',
+      'Return balances by account and currency. Only the main account funds sends, swaps, savings deposits and cash withdrawals.',
     readOnly: true,
     destructive: false,
     inputSchema: {
@@ -858,22 +439,22 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       properties: {
         primaryCurrency: {
           type: 'string',
-          enum: ['USD', 'EUR'],
-          description: 'Customer display currency (default USD).',
+          description:
+            'Supported uppercase currency code. Defaults to the first funded currency, or USD for an empty wallet.',
         },
       },
       required: [],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.get_fiat_balance(args?: { primaryCurrency?: "USD" | "EUR" }): Promise<{ primaryCurrency: "USD" | "EUR"; totalAvailableCents: number; currencies: Array<{ currency: "USD" | "EUR"; availableCents: number }> }>',
+      'wallet.get_fiat_balance(args?: { primaryCurrency?: string }): Promise<{ walletLinked: boolean; primaryCurrency: string; totalAvailableCents: number; mainAccountAvailableCents: number; savingsBalanceCents: number | null; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; currencies: Array<{ currency: string; availableCents: number }> }>',
     intentTags: ['fiat', 'balance', 'saldo', 'usd', 'eur', 'available', 'fondos', 'dinero'],
   },
   {
     name: 'wallet.quote_remittance',
     toolset: 'wallet',
     description:
-      'Quote an international remittance (Ecuador, Mexico, Colombia, LATAM corridors) in pure fiat showing send amount, fee, FX rate, and receive amount.',
+      'Estimate a cash withdrawal from the customer’s wallet using published MoneyGram fees in configured countries. This estimate cannot be used for a payment or bank transfer.',
     readOnly: true,
     destructive: false,
     uiResourceUri: 'ui://pasillo/quote-card',
@@ -893,23 +474,24 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         },
         corridor: {
           type: 'string',
-          description: 'Optional remittance corridor code (e.g. US-EC, EU-EC, US-MX, US-CO).',
+          description:
+            'Optional cash corridor matching the source currency and destination, e.g. US-EC or EU-EC.',
         },
         receiveCountry: {
           type: 'string',
-          description: 'Optional 2-letter ISO destination country code (default EC).',
+          description: 'Two-letter destination country. Required unless the corridor supplies it.',
         },
         payoutMethod: {
           type: 'string',
-          enum: ['bank_deposit', 'cash_pickup', 'mobile_wallet', 'stellar_wallet'],
-          description: 'Optional payout delivery method (default bank_deposit).',
+          enum: ['cash_pickup'],
+          description: 'Only cash pickup is supported.',
         },
       },
       required: ['sendAmountCents'],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.quote_remittance(args: { sendAmountCents: number; sendCurrency?: "USD" | "EUR"; corridor?: string; receiveCountry?: string; payoutMethod?: "bank_deposit" | "cash_pickup" | "mobile_wallet" | "stellar_wallet" }): Promise<{ quoteId: string; corridor: string; sendCurrency: "USD" | "EUR"; receiveCurrency: string; sendAmountCents: number; feeCents: number; receiveAmountCents: number; expiresAt: string }>',
+      'wallet.quote_remittance(args: { sendAmountCents: number; sendCurrency?: "USD" | "EUR"; corridor?: string; receiveCountry?: string; payoutMethod?: "cash_pickup" }): Promise<{ mode: "estimate"; executable: false; feeCurrency: "USD"; quoteId: string; corridor: string; sendCurrency: "USD" | "EUR"; receiveCurrency: string; sendAmountCents: number; feeCents: number; receiveAmountCents: number; expiresAt: string }>',
     intentTags: [
       'quote',
       'remittance',
@@ -931,56 +513,33 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     name: 'wallet.prepare_remittance',
     toolset: 'wallet',
     description:
-      'Stage a policy-checked remittance (Ecuador or supported LATAM corridor via Stellar/SEP-24) for WebAuthn passkey approval; never moves funds autonomously.',
+      'Prepare a passkey withdrawal from the customer’s own wallet. Requires an existing provider-confirmed cash withdrawal session. External bank transfers and payments to a third party are unavailable through this tool.',
     readOnly: false,
     destructive: true,
     uiResourceUri: 'ui://pasillo/approval-preview',
     inputSchema: {
       type: 'object',
       properties: {
-        recipientName: { type: 'string', description: 'Recipient full name or contact alias.' },
-        bankName: {
+        anchorSessionId: {
           type: 'string',
-          description: 'Destination payout partner or SEP-24 anchor name.',
-        },
-        destinationCity: {
-          type: 'string',
-          description: 'Destination city (default Quito, Ecuador).',
+          description: 'Session returned by a withdrawal ready to fund.',
         },
         sendAmountCents: {
           type: 'integer',
-          minimum: 100,
-          maximum: 500_000,
-          description: 'Amount to send in integer cents.',
+          minimum: 1,
+          description: 'Must match the confirmed amount.',
         },
         sendCurrency: {
           type: 'string',
           enum: ['USD', 'EUR'],
-          description: 'Source fiat currency (default USD).',
-        },
-        corridor: {
-          type: 'string',
-          description: 'Optional remittance corridor code (e.g. US-EC, EU-EC, US-MX).',
-        },
-        beneficiaryId: {
-          type: 'string',
-          description: 'Optional saved beneficiary identifier.',
-        },
-        payoutMethod: {
-          type: 'string',
-          enum: ['bank_deposit', 'cash_pickup', 'mobile_wallet', 'stellar_wallet'],
-          description: 'Optional payout delivery method (default bank_deposit).',
-        },
-        locale: {
-          type: 'string',
-          description: 'Optional customer locale for the approval preview (default es).',
+          description: 'Must match the confirmed currency.',
         },
       },
-      required: ['recipientName', 'bankName', 'sendAmountCents'],
+      required: ['anchorSessionId'],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.prepare_remittance(args: { recipientName: string; bankName: string; destinationCity?: string; sendAmountCents: number; sendCurrency?: "USD" | "EUR"; corridor?: string; beneficiaryId?: string; payoutMethod?: "bank_deposit" | "cash_pickup" | "mobile_wallet" | "stellar_wallet"; locale?: string }): Promise<{ approval: { id: string; status: string; summary: string; amountCents: number; currency: string; expiresAt: string }; quote: { quoteId: string; feeCents: number; receiveAmountCents: number }; requiresPasskey: true }>',
+      'wallet.prepare_remittance(args: { anchorSessionId: string; sendAmountCents?: number; sendCurrency?: "USD" | "EUR" }): Promise<{ approval: { id: string; status: string; summary: string; amountCents: number; currency: string; expiresAt: string }; requiresPasskey: true }>',
     intentTags: [
       'remittance',
       'send money',
@@ -1004,83 +563,48 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     ],
   },
   {
-    name: 'wallet.simulate_remittance',
-    toolset: 'wallet',
-    description:
-      'Simulate policy checks, FX quote, compliance screening, and settlement route for a remittance without staging or moving funds.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        sendAmountCents: {
-          type: 'integer',
-          minimum: 100,
-          maximum: 500_000,
-          description: 'Amount to send in integer cents.',
-        },
-        sendCurrency: {
-          type: 'string',
-          description: 'Source 3-letter fiat currency code (default USD).',
-        },
-        corridor: {
-          type: 'string',
-          description: 'Optional remittance corridor code (e.g. US-EC, US-MX, EU-EC).',
-        },
-        receiveCountry: {
-          type: 'string',
-          description: 'Optional 2-letter destination ISO country code.',
-        },
-        payoutMethod: {
-          type: 'string',
-          enum: ['bank_deposit', 'cash_pickup', 'mobile_wallet', 'stellar_wallet'],
-          description: 'Optional payout delivery method.',
-        },
-        recipientName: { type: 'string', description: 'Optional recipient display name.' },
-        bankName: { type: 'string', description: 'Optional destination bank or payout partner.' },
-        beneficiaryId: { type: 'string', description: 'Optional saved beneficiary ID.' },
-      },
-      required: ['sendAmountCents'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.simulate_remittance(args: { sendAmountCents: number; sendCurrency?: string; corridor?: string; receiveCountry?: string; payoutMethod?: "bank_deposit" | "cash_pickup" | "mobile_wallet" | "stellar_wallet"; recipientName?: string; bankName?: string; beneficiaryId?: string }): Promise<{ ok: boolean; corridor: string; sendAmountCents: number; feeCents: number; receiveAmountCents: number; receiveCurrency: string; policyAllowed: boolean; kycRequired: boolean; estimatedEtaMinutes: number; warnings: string[] }>',
-    intentTags: [
-      'simulate',
-      'dry run',
-      'preview',
-      'remittance',
-      'simular',
-      'remesa',
-      'remessa',
-      'check limits',
-    ],
-  },
-  {
     name: 'wallet.get_transfer_status',
     toolset: 'wallet',
     description:
-      'Check live settlement status, delivery milestones, and payout tracking for a customer transfer or remittance.',
+      'Read a payment, claim, return or reversal. Use view activity for account history, cash for deposits and withdrawals. Use an outgoing referenceCode as wallet.get_receipt receiptId. Read one withdrawal with anchorSessionId. Only show a pickup action in the wallet.',
     readOnly: true,
     destructive: false,
     uiResourceUri: 'ui://pasillo/transfer-tracker',
     inputSchema: {
       type: 'object',
       properties: {
+        view: {
+          type: 'string',
+          enum: ['transfer', 'activity', 'cash'],
+          description: 'Transfer lookup (default), wallet activity or cash history.',
+        },
+        direction: {
+          type: 'string',
+          enum: ['inflow', 'outflow'],
+          description: 'Activity only. Keep the same direction when loading older entries.',
+        },
+        anchorSessionId: {
+          type: 'string',
+          description: 'Exact ID from cash history. Omit cursor.',
+        },
+        cursor: {
+          type: 'string',
+          description: 'nextCursor from this view. Omit for the first page.',
+        },
         transferId: { type: 'string', description: 'Optional Pasillo remittance or transfer ID.' },
         txHash: { type: 'string', description: 'Optional settlement transaction hash.' },
         approvalId: { type: 'string', description: 'Optional staged approval ID (apr_*).' },
         rail: {
           type: 'string',
-          enum: ['stellar-testnet', 'stellar-mainnet', 'arc-testnet', 'avalanche-fuji'],
-          description: 'Optional internal settlement rail (default stellar-testnet).',
+          enum: ['stellar-testnet', 'stellar-mainnet', 'arc-testnet', 'arc-mainnet'],
+          description: 'Optional settlement rail. Defaults to the connected wallet network.',
         },
       },
       required: [],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.get_transfer_status(args?: { transferId?: string; txHash?: string; approvalId?: string; rail?: "stellar-testnet" | "stellar-mainnet" | "arc-testnet" | "avalanche-fuji" }): Promise<{ found: boolean; transferId?: string; txHash?: string; status: "staged" | "pending" | "processing" | "confirmed" | "paid" | "failed"; stageLabel: string; confirmedAt?: string; failureReason?: string }>',
+      'wallet.get_transfer_status(args?: {view:"activity";direction?:"inflow"|"outflow";cursor?:string}|{view:"cash";cursor?:string}|{view?:"cash";anchorSessionId:string}|{view?:"transfer";transferId?: string; txHash?: string; approvalId?: string; rail?: "stellar-testnet" | "stellar-mainnet" | "arc-testnet" | "arc-mainnet" }): Promise<{view:"cash"|"activity";cash?:object[];activity?:object[];nextCursor:string|null}|{view:"cash";found:boolean;status?:string;pickupAvailable?:boolean;anchorSessionId?:string}|{ found: boolean; transferId?: string; txHash?: string; status: "staged" | "pending" | "submitted" | "processing" | "confirmed" | "paid" | "failed" | "cancelled" | "rejected" | "expired" | "open" | "funded" | "redeeming" | "claimed" | "paying" | "returning" | "returned" | "reversed" | "return_reversed" | "funding_reversed" | "reauthorization_required" | "unconfirmed"; stageLabel: string; confirmedAt?: string; expiresAt?: string; lookup?: { transferId?: string; approvalId?: string; txHash?: string; rail?: string } }>',
     intentTags: [
       'transfer status',
       'track',
@@ -1095,47 +619,45 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     ],
   },
   {
-    name: 'wallet.list_corridors',
+    name: 'wallet.get_receipt',
     toolset: 'wallet',
     description:
-      'List supported remittance corridors, payout countries, delivery rails (bank deposit, cash pickup, mobile wallet), fees, and transfer limits.',
+      'Fetch a shareable payment or remittance receipt (comprobante) with reference code, fees, FX rate, and settlement timestamp.',
     readOnly: true,
     destructive: false,
+    uiResourceUri: 'ui://pasillo/receipt',
     inputSchema: {
       type: 'object',
       properties: {
-        sourceCountry: {
+        receiptId: {
           type: 'string',
-          description: 'Optional 2-letter ISO source country filter (e.g. US, ES).',
+          description:
+            'Receipt ID or exact referenceCode from activity. Omit only for the most recent receipt.',
         },
-        destinationCountry: {
-          type: 'string',
-          description: 'Optional 2-letter ISO destination country filter (e.g. EC, MX, CO).',
-        },
-        payoutMethod: {
-          type: 'string',
-          enum: ['bank_deposit', 'cash_pickup', 'mobile_wallet', 'stellar_wallet'],
-          description: 'Optional payout method filter.',
-        },
+        transferId: { type: 'string', description: 'Optional transfer or remittance ID.' },
+        approvalId: { type: 'string', description: 'Optional approval identifier (apr_*).' },
+        txHash: { type: 'string', description: 'Optional settlement transaction hash.' },
+        locale: { type: 'string', description: 'Optional receipt language or BCP-47 locale.' },
       },
       required: [],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.list_corridors(args?: { sourceCountry?: string; destinationCountry?: string; payoutMethod?: "bank_deposit" | "cash_pickup" | "mobile_wallet" | "stellar_wallet" }): Promise<{ corridors: Array<{ code: string; sourceCountry: string; destinationCountry: string; sendCurrency: string; receiveCurrency: string; feeBps: number; minAmountCents: number; maxAmountCents: number; payoutMethods: string[] }>; count: number }>',
+      'wallet.get_receipt(args?: { receiptId?: string; transferId?: string; approvalId?: string; txHash?: string; locale?: string }): Promise<{ found: boolean; receipt: { receiptId: string; referenceCode: string; status: string; recipientName: string; sendAmountCents: number; sendCurrency: string; feeCents: number; receiveAmountCents: number; receiveCurrency: string; createdAt: string; shareableUrl?: string } | null }>',
     intentTags: [
-      'corridors',
-      'countries',
-      'routes',
-      'corredores',
-      'paises',
-      'destinos',
-      'where can i send',
-      'a donde enviar',
+      'receipt',
+      'voucher',
+      'proof of payment',
+      'comprobante',
+      'comprovante',
+      'constancia',
+      'justificante',
+      'resguardo',
     ],
   },
   {
     name: 'wallet.list_beneficiaries',
+    uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
     description:
       'List saved remittance beneficiaries and payout destinations (bank accounts, cash pickup, mobile wallets) for the customer.',
@@ -1175,6 +697,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
   },
   {
     name: 'wallet.save_beneficiary',
+    uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
     description:
       'Save or update a remittance beneficiary with bank account, cash pickup, or mobile wallet payout details.',
@@ -1228,34 +751,10 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     ],
   },
   {
-    name: 'wallet.delete_beneficiary',
-    toolset: 'wallet',
-    description: 'Delete a saved remittance beneficiary belonging to the customer.',
-    readOnly: false,
-    destructive: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        beneficiaryId: { type: 'string', description: 'Beneficiary identifier to remove.' },
-      },
-      required: ['beneficiaryId'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.delete_beneficiary(args: { beneficiaryId: string }): Promise<{ deleted: boolean; beneficiaryId: string }>',
-    intentTags: [
-      'delete beneficiary',
-      'remove recipient',
-      'eliminar beneficiario',
-      'borrar destinatario',
-      'excluir favorecido',
-    ],
-  },
-  {
     name: 'wallet.get_kyc_status',
+    uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
-    description:
-      'Read the customer identity verification (KYC) status, Didit compliance tier, and daily transfer limits.',
+    description: 'Read the customer verification status and any configured daily transfer limit.',
     readOnly: true,
     destructive: false,
     inputSchema: {
@@ -1265,7 +764,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.get_kyc_status(): Promise<{ customerId: string; kycStatus: "not_started" | "in_progress" | "in_review" | "approved" | "declined" | "expired"; tier: string; dailyLimitCents: number; countryCode?: string; updatedAt?: string }>',
+      'wallet.get_kyc_status(): Promise<{ customerId: string; kycStatus: "not_started" | "in_progress" | "in_review" | "approved" | "declined" | "expired"; dailyLimitCents?: number; countryCode?: string; updatedAt?: string }>',
     intentTags: [
       'kyc',
       'identity',
@@ -1284,6 +783,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
   },
   {
     name: 'wallet.start_kyc',
+    uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
     description:
       'Start or resume a Didit identity verification (KYC) session and return a hosted verification URL.',
@@ -1309,7 +809,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.start_kyc(args?: { countryCode?: string; locale?: string; callbackUrl?: string }): Promise<{ sessionId: string; verificationUrl: string; status: "not_started" | "in_progress" | "in_review" | "approved" | "declined" | "expired" }>',
+      'wallet.start_kyc(args?: { countryCode?: string; locale?: string; callbackUrl?: string }): Promise<{ userAction?: "verification"; status: "not_started" | "in_progress" | "in_review" | "approved" | "declined" | "expired" }>',
     intentTags: [
       'kyc',
       'start kyc',
@@ -1327,533 +827,10 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     ],
   },
   {
-    name: 'wallet.stage_payment_request',
-    toolset: 'wallet',
-    description:
-      'Stage a peer-to-peer payment request (cobro) to collect funds from a contact over WhatsApp or shareable link for HITL approval.',
-    readOnly: false,
-    destructive: true,
-    uiResourceUri: 'ui://pasillo/approval-preview',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        amountCents: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Requested amount in integer cents.',
-        },
-        currency: {
-          type: 'string',
-          description: '3-letter fiat currency code (default USD).',
-        },
-        payerName: {
-          type: 'string',
-          description: 'Optional name or alias of the person being requested to pay.',
-        },
-        payerWaId: {
-          type: 'string',
-          description: 'Optional payer WhatsApp ID (E.164 digits).',
-        },
-        memo: {
-          type: 'string',
-          description: 'Optional note describing what the payment request is for.',
-        },
-        expiresInHours: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 720,
-          description: 'Optional expiry window in hours (default 72).',
-        },
-      },
-      required: ['amountCents'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.stage_payment_request(args: { amountCents: number; currency?: string; payerName?: string; payerWaId?: string; memo?: string; expiresInHours?: number }): Promise<{ approval: { id: string; actionType: "wallet.payment_request"; summary: string; amountCents: number; currency: string; status: string }; requestId: string }>',
-    intentTags: [
-      'payment_request',
-      'payment request',
-      'request money',
-      'collect',
-      'cobrar',
-      'cobro',
-      'pedir dinero',
-      'pedir plata',
-      'solicitar pago',
-      'cobranca',
-    ],
-  },
-  {
-    name: 'wallet.get_receipt',
-    toolset: 'wallet',
-    description:
-      'Fetch a shareable payment or remittance receipt (comprobante) with reference code, fees, FX rate, and settlement timestamp.',
-    readOnly: true,
-    destructive: false,
-    uiResourceUri: 'ui://pasillo/receipt',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        receiptId: { type: 'string', description: 'Optional receipt identifier.' },
-        transferId: { type: 'string', description: 'Optional transfer or remittance ID.' },
-        approvalId: { type: 'string', description: 'Optional approval identifier (apr_*).' },
-        txHash: { type: 'string', description: 'Optional settlement transaction hash.' },
-        locale: { type: 'string', description: 'Optional receipt language or BCP-47 locale.' },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.get_receipt(args?: { receiptId?: string; transferId?: string; approvalId?: string; txHash?: string; locale?: string }): Promise<{ found: boolean; receipt: { receiptId: string; referenceCode: string; status: string; recipientName: string; sendAmountCents: number; sendCurrency: string; feeCents: number; receiveAmountCents: number; receiveCurrency: string; createdAt: string; shareableUrl?: string } | null }>',
-    intentTags: [
-      'receipt',
-      'voucher',
-      'proof of payment',
-      'comprobante',
-      'comprovante',
-      'constancia',
-      'justificante',
-      'resguardo',
-    ],
-  },
-  {
-    name: 'wallet.get_referral_summary',
-    toolset: 'wallet',
-    description:
-      'Read the customer referral invite code, shareable link, invited friends count, and fee-free reward credits.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.get_referral_summary(): Promise<{ customerId: string; referralCode: string; shareUrl: string; invitedCount: number; qualifiedCount: number; rewardCreditCents: number; currency: string }>',
-    intentTags: [
-      'referral',
-      'referrals',
-      'invite',
-      'reward',
-      'bonus',
-      'referido',
-      'referidos',
-      'invitar',
-      'invitacion',
-      'indicacao',
-      'recompensa',
-    ],
-  },
-  {
-    name: 'wallet.stage_session_delegation',
-    toolset: 'wallet',
-    description:
-      'Stage a scoped Soroban session key delegation with per-tx cap, daily cap, allowed actions, and expiry for passkey HITL approval.',
-    readOnly: false,
-    destructive: true,
-    uiResourceUri: 'ui://pasillo/approval-preview',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        delegateLabel: {
-          type: 'string',
-          description: 'Human-readable label for the delegated session or recurring rule.',
-        },
-        maxPerTxCents: {
-          type: 'integer',
-          minimum: 100,
-          description: 'Per-transaction spending cap in integer cents.',
-        },
-        maxDailyCents: {
-          type: 'integer',
-          minimum: 100,
-          description: 'Daily aggregate spending cap in integer cents.',
-        },
-        currency: {
-          type: 'string',
-          description: '3-letter currency code (default USD).',
-        },
-        expiresInHours: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 720,
-          description: 'Delegation expiry in hours (default 168).',
-        },
-        allowedActions: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional allowlist of permitted action scopes.',
-        },
-        allowedRecipients: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional allowlist of beneficiary IDs or addresses.',
-        },
-        recurrence: {
-          type: 'string',
-          enum: ['one_time', 'daily', 'weekly', 'monthly'],
-          description: 'Optional recurring cadence.',
-        },
-      },
-      required: ['delegateLabel', 'maxPerTxCents', 'maxDailyCents'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.stage_session_delegation(args: { delegateLabel: string; maxPerTxCents: number; maxDailyCents: number; currency?: string; expiresInHours?: number; allowedActions?: string[]; allowedRecipients?: string[]; recurrence?: "one_time" | "daily" | "weekly" | "monthly" }): Promise<{ approval: { id: string; actionType: "wallet.session_delegation"; summary: string; amountCents: number; currency: string; status: string }; delegationId: string; expiresAt: string }>',
-    intentTags: [
-      'session_delegation',
-      'session key',
-      'delegation',
-      'delegate',
-      'recurring',
-      'autopay',
-      'permission',
-      'allowance',
-      'delegar',
-      'delegacion',
-      'delegacao',
-      'permiso',
-      'permissao',
-      'recurrente',
-      'recorrente',
-      'pago recurrente',
-    ],
-  },
-  {
-    name: 'wallet.list_session_delegations',
-    toolset: 'wallet',
-    description:
-      'List active, pending, expired, or revoked Soroban session key delegations and recurring spending permissions.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        status: {
-          type: 'string',
-          enum: ['pending', 'active', 'expired', 'revoked'],
-          description: 'Optional delegation status filter.',
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.list_session_delegations(args?: { status?: "pending" | "active" | "expired" | "revoked" }): Promise<{ delegations: Array<{ id: string; delegateLabel: string; maxPerTxCents: number; maxDailyCents: number; currency: string; status: string; expiresAt: string }>; count: number }>',
-    intentTags: [
-      'session_delegation',
-      'session key',
-      'delegation',
-      'delegations',
-      'permissions',
-      'recurring',
-      'delegaciones',
-      'permisos',
-      'permissoes',
-      'recurrente',
-    ],
-  },
-  {
-    name: 'wallet.revoke_session_delegation',
-    toolset: 'wallet',
-    description:
-      'Revoke an active or pending Soroban session key delegation immediately so delegated spending stops.',
-    readOnly: false,
-    destructive: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        delegationId: { type: 'string', description: 'Session delegation identifier to revoke.' },
-        reason: { type: 'string', description: 'Optional reason for revocation.' },
-      },
-      required: ['delegationId'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.revoke_session_delegation(args: { delegationId: string; reason?: string }): Promise<{ revoked: boolean; delegationId: string; status: "revoked" }>',
-    intentTags: [
-      'session_delegation',
-      'session key',
-      'revoke',
-      'delegation',
-      'cancel permission',
-      'revocar',
-      'revogar',
-      'quitar permiso',
-      'cancelar recurrente',
-    ],
-  },
-  {
-    name: 'wallet.screen_counterparty',
-    toolset: 'wallet',
-    description:
-      'Screen a Stellar address, handle, or recipient against personal policy, saved handles, and Stellar Raven risk intelligence.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        address: { type: 'string', description: 'Optional Stellar G/C or EVM 0x address.' },
-        handle: {
-          type: 'string',
-          description: 'Optional SEP-2 federation handle or .xlm domain.',
-        },
-        counterparty: { type: 'string', description: 'Optional counterparty name or alias.' },
-        amountCents: {
-          type: 'integer',
-          minimum: 0,
-          description: 'Optional transfer amount in integer cents.',
-        },
-        currency: { type: 'string', description: 'Optional 3-letter currency code.' },
-        memo: { type: 'string', description: 'Optional transaction memo.' },
-        network: {
-          type: 'string',
-          enum: ['stellar-testnet', 'stellar-mainnet'],
-          description: 'Optional Stellar network target.',
-        },
-        locale: { type: 'string', description: 'Optional response language or BCP-47 locale.' },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.screen_counterparty(args?: { address?: string; handle?: string; counterparty?: string; amountCents?: number; currency?: string; memo?: string; network?: "stellar-testnet" | "stellar-mainnet"; locale?: string }): Promise<{ blocked: boolean; riskLevel: "low" | "medium" | "high"; resolvedAddress?: string; handle?: string; securityWarnings: string[] }>',
-    intentTags: [
-      'screen',
-      'risk',
-      'fraud',
-      'scam',
-      'security',
-      'raven',
-      'counterparty',
-      'riesgo',
-      'estafa',
-      'seguridad',
-      'golpe',
-    ],
-  },
-  {
-    name: 'wallet.explain_activity',
-    toolset: 'wallet',
-    description:
-      'Look up a Stellar transaction hash and return a localized plain-language explanation with zero crypto jargon.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        txHash: { type: 'string', description: '64-character Stellar transaction hash.' },
-        accountAddress: {
-          type: 'string',
-          description: 'Optional viewer Stellar G/C account address.',
-        },
-        network: {
-          type: 'string',
-          enum: ['stellar-testnet', 'stellar-mainnet'],
-          description: 'Optional Stellar network target.',
-        },
-        locale: { type: 'string', description: 'Optional response language or BCP-47 locale.' },
-      },
-      required: ['txHash'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.explain_activity(args: { txHash: string; accountAddress?: string; network?: "stellar-testnet" | "stellar-mainnet"; locale?: string }): Promise<{ found: boolean; title: string; explanation: string; transaction: { found: boolean; txHash: string; network: string; status: string; kind: string; explorerUrl: string } }>',
-    intentTags: [
-      'explain',
-      'activity',
-      'transaction',
-      'txhash',
-      'explicar',
-      'movimiento',
-      'transaccion',
-      'transacao',
-    ],
-  },
-  {
-    name: 'wallet.resolve_handle',
-    toolset: 'wallet',
-    description:
-      'Resolve a Stellar SEP-2 federation handle (name*domain) or Soroban .xlm domain and flag destination changes.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        handle: { type: 'string', description: 'Federation handle or .xlm domain.' },
-        network: {
-          type: 'string',
-          enum: ['stellar-testnet', 'stellar-mainnet'],
-          description: 'Optional Stellar network target.',
-        },
-        locale: { type: 'string', description: 'Optional response language or BCP-47 locale.' },
-      },
-      required: ['handle'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.resolve_handle(args: { handle: string; network?: "stellar-testnet" | "stellar-mainnet"; locale?: string }): Promise<{ ok: boolean; handle: string; accountId?: string; warnings: string[]; summary?: string }>',
-    intentTags: ['handle', 'federation', 'domain', 'xlm', 'resolver', 'dominio', 'sep2'],
-  },
-  {
-    name: 'wallet.discover_anchors',
-    toolset: 'wallet',
-    description:
-      'List verified Stellar SEP-24 cash-in/cash-out anchors and optionally inspect a live anchor stellar.toml.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        network: {
-          type: 'string',
-          enum: ['stellar-testnet', 'stellar-mainnet'],
-          description: 'Optional Stellar network filter.',
-        },
-        domain: {
-          type: 'string',
-          description: 'Optional public anchor hostname to inspect via stellar.toml.',
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.discover_anchors(args?: { network?: "stellar-testnet" | "stellar-mainnet"; domain?: string }): Promise<{ network: string; anchors: Array<{ id: string; name: string; domain: string; network: string; region: string; assets: string[] }>; count: number }>',
-    intentTags: [
-      'anchor',
-      'anchors',
-      'cash',
-      'cashout',
-      'sep24',
-      'efectivo',
-      'tienda',
-      'retiro',
-      'retirar',
-      'saque',
-      'ventanilla',
-    ],
-  },
-  {
-    name: 'wallet.list_savings_vaults',
-    toolset: 'wallet',
-    description:
-      'List pinned Stellar savings vaults (DeFindex, Blend) with estimated APY and active customer positions.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        network: {
-          type: 'string',
-          enum: ['stellar-testnet', 'stellar-mainnet'],
-          description: 'Optional Stellar network filter.',
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.list_savings_vaults(args?: { network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{ network: string; vaults: Array<{ id: string; protocol: string; name: string; contractId: string; asset: string; apyBpsEstimate: number }>; positions: Array<{ id: string; protocol: string; vaultAddress: string; usdEquivalentCents: number; apyBps: number }>; count: number }>',
-    intentTags: [
-      'savings',
-      'vault',
-      'yield',
-      'apy',
-      'defindex',
-      'blend',
-      'ahorro',
-      'ahorros',
-      'poupanca',
-      'rendimiento',
-    ],
-  },
-  {
-    name: 'wallet.get_spending_policy',
-    toolset: 'wallet',
-    description:
-      'Read the customer on-chain spending limit policy and personal memory security policy.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.get_spending_policy(): Promise<{ customerId: string; walletFound: boolean; onchainPolicy: Record<string, string | number | boolean | null>; personalSecurity: { warnOnUnfamiliarAddress: boolean; requireExplicitConfirmAboveCents?: number } | null }>',
-    intentTags: ['spending', 'limit', 'policy', 'cap', 'limite', 'tope', 'gasto', 'politica'],
-  },
-  {
-    name: 'wallet.list_guardians',
-    toolset: 'wallet',
-    description: 'List configured social recovery guardians for the customer passkey wallet.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {},
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.list_guardians(): Promise<{ customerId: string; guardians: Array<{ id: string; guardianLabel: string; signerKey: string; policyType: string; weight: number; status: string }>; count: number }>',
-    intentTags: ['guardians', 'recovery', 'social recovery', 'guardianes', 'guardioes', 'respaldo'],
-  },
-  {
-    name: 'wallet.list_payment_links',
-    toolset: 'wallet',
-    description: 'List claimable payment links and payment requests created by the customer.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        limit: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 50,
-          description: 'Max links to return (default 20).',
-        },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.list_payment_links(args?: { limit?: number }): Promise<{ customerId: string; links: Array<{ id: string; kind: string; amountCents: number; currency: string; status: string; expiresAt: string }>; count: number }>',
-    intentTags: ['payment links', 'claimable', 'links', 'enlaces de pago', 'links de pagamento'],
-  },
-  {
-    name: 'wallet.list_rate_alerts',
-    toolset: 'wallet',
-    description: 'List FX rate alerts configured for the customer.',
-    readOnly: true,
-    destructive: false,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        status: {
-          type: 'string',
-          enum: ['active', 'triggered', 'paused', 'cancelled'],
-          description: 'Optional status filter.',
-        },
-        baseCurrency: { type: 'string', description: 'Optional 3-letter base currency filter.' },
-        quoteCurrency: { type: 'string', description: 'Optional 3-letter quote currency filter.' },
-      },
-      required: [],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.list_rate_alerts(args?: { status?: "active" | "triggered" | "paused" | "cancelled"; baseCurrency?: string; quoteCurrency?: string }): Promise<{ customerId: string; alerts: Array<{ id: string; baseCurrency: string; quoteCurrency: string; direction: "above" | "below"; targetRateMicros: number; status: string }>; count: number }>',
-    intentTags: ['rate alerts', 'fx alert', 'alertas', 'tipo de cambio', 'tasa', 'cotacao'],
-  },
-  {
     name: 'wallet.quote_stellar_fx',
     toolset: 'wallet',
     description:
-      'Quote a live Stellar-native DEX path payment for supported Stellar pairs (USDC, XLM, EURC).',
+      'Quote a live Stellar path between supported assets. Provide exactly one of sourceAmount or amountCents.',
     readOnly: true,
     destructive: false,
     uiResourceUri: 'ui://pasillo/quote-card',
@@ -1902,167 +879,93 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     ],
   },
   {
-    name: 'wallet.stage_payment_link',
+    name: 'wallet.discover_anchors',
+    uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
     description:
-      'Stage a claimable payment link or payment request for Face ID approval; never moves funds autonomously.',
-    readOnly: false,
-    destructive: true,
+      'Use view configured for the connected wallet’s supported cash providers, countries and live limits. Empty modes mean unavailable. The public directory is reference only.',
+    readOnly: true,
+    destructive: false,
     inputSchema: {
       type: 'object',
       properties: {
-        kind: {
+        view: {
           type: 'string',
-          enum: ['claimable_link', 'payment_request'],
-          description: 'Link kind (default claimable_link).',
+          enum: ['directory', 'configured'],
+          description:
+            'Configured uses only your linked wallet. Directory allows optional network and domain filters.',
         },
-        amountCents: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Payment amount in integer cents.',
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Directory network.',
         },
-        currency: { type: 'string', description: '3-letter currency code (default USD).' },
-        recipientName: { type: 'string', description: 'Optional recipient display hint.' },
-        expiresInHours: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 720,
-          description: 'Link expiry in hours (default 72).',
+        domain: {
+          type: 'string',
+          description: 'Inspect an exact hostname from this network directory.',
         },
       },
-      required: ['amountCents'],
+      required: [],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.stage_payment_link(args: { kind?: "claimable_link" | "payment_request"; amountCents: number; currency?: string; recipientName?: string; expiresInHours?: number }): Promise<{ approval: { id: string; actionType: "wallet.claimable_payment_link"; summary: string; amountCents: number; currency: string; status: string }; paymentLink: { id: string; kind: string; amountCents: number; currency: string; status: string; expiresAt: string } }>',
+      'wallet.discover_anchors(args?: {view:"configured"}|{view?:"directory";network?:"stellar-testnet"|"stellar-mainnet";domain?:string}): Promise<{view:"configured";network:string;count:number;providers:Array<{id:string;name:string;currency:string;modes:string[];requiresPasskey?:boolean;countries?:{deposit:string[];withdraw:string[]};terms:{deposit:object|null;withdraw:object|null;estimates:boolean}|null}>}|{view:"directory";referenceOnly:true;network:string;anchors:Array<{domain:string;assets:string[]}>;count:number}>',
     intentTags: [
-      'payment link',
-      'claimable link',
-      'share link',
-      'enlace de pago',
-      'link de pagamento',
+      'anchor',
+      'anchors',
+      'cash',
+      'cashout',
+      'sep24',
+      'efectivo',
+      'tienda',
+      'retiro',
+      'retirar',
+      'saque',
+      'ventanilla',
     ],
   },
   {
-    name: 'wallet.stage_spending_limit',
-    toolset: 'wallet',
-    description:
-      'Stage an on-chain spending policy update for Face ID approval; never updates on-chain rules autonomously.',
-    readOnly: false,
-    destructive: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        dailyLimitCents: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Daily spending cap in integer cents.',
-        },
-        singleTxLimitCents: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional per-transaction cap in integer cents.',
-        },
-        currency: { type: 'string', description: '3-letter currency code (default USD).' },
-      },
-      required: ['dailyLimitCents'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.stage_spending_limit(args: { dailyLimitCents: number; singleTxLimitCents?: number; currency?: string }): Promise<{ approval: { id: string; actionType: "wallet.update_spending_policy"; summary: string; amountCents: number; currency: string; status: string } }>',
-    intentTags: ['spending limit', 'daily limit', 'cap', 'limite diario', 'tope de gasto'],
-  },
-  {
-    name: 'wallet.stage_guardian',
-    toolset: 'wallet',
-    description:
-      'Stage adding a social recovery guardian for Face ID approval; never alters wallet signers autonomously.',
-    readOnly: false,
-    destructive: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        guardianLabel: { type: 'string', description: 'Human-readable guardian name.' },
-        guardianWaId: { type: 'string', description: 'Optional guardian WhatsApp ID.' },
-        signerKey: { type: 'string', description: 'Guardian Stellar G/C signer address.' },
-        threshold: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 15,
-          description: 'Optional recovery signer threshold (default 1).',
-        },
-        weight: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 100,
-          description: 'Optional guardian voting weight (default 1).',
-        },
-      },
-      required: ['guardianLabel', 'signerKey'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.stage_guardian(args: { guardianLabel: string; guardianWaId?: string; signerKey: string; threshold?: number; weight?: number }): Promise<{ approval: { id: string; actionType: "wallet.add_guardian"; summary: string; status: string }; guardian: { id: string; guardianLabel: string; signerKey: string; status: string } }>',
-    intentTags: ['guardian', 'add guardian', 'social recovery', 'agregar guardian', 'guardiao'],
-  },
-  {
-    name: 'wallet.stage_recovery_request',
-    toolset: 'wallet',
-    description:
-      'Stage a timelocked passkey wallet recovery request (timelockSeconds >= 86400) for HITL approval.',
-    readOnly: false,
-    destructive: true,
-    inputSchema: {
-      type: 'object',
-      properties: {
-        reason: { type: 'string', description: 'Reason for initiating wallet recovery.' },
-        guardianApprovals: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Optional list of guardian approval references.',
-        },
-        timelockSeconds: {
-          type: 'integer',
-          minimum: 86_400,
-          description: 'Timelock delay in seconds (minimum 86400).',
-        },
-      },
-      required: ['reason'],
-      additionalProperties: false,
-    },
-    tsSignature:
-      'wallet.stage_recovery_request(args: { reason: string; guardianApprovals?: string[]; timelockSeconds?: number }): Promise<{ approval: { id: string; actionType: "wallet.initiate_recovery"; summary: string; status: string } }>',
-    intentTags: ['recovery', 'lost phone', 'passkey recovery', 'recuperar cuenta', 'recuperacao'],
-  },
-  {
     name: 'wallet.stage_anchor_cashout',
+    uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
     description:
-      'Stage a Stellar SEP-24 anchor cash-out session for Face ID approval; never moves funds autonomously.',
+      'Open a configured SEP-24 deposit or withdrawal with anchorDomain and amountCents. Supply only anchorSessionId after the provider returns pending_user_transfer_start to request passkey approval for a withdrawal.',
     readOnly: false,
     destructive: true,
     inputSchema: {
       type: 'object',
       properties: {
+        anchorSessionId: {
+          type: 'string',
+          description: 'Owned withdrawal session ID returned by the ramp.',
+        },
         anchorDomain: { type: 'string', description: 'Verified public anchor domain.' },
         amountCents: {
           type: 'integer',
           minimum: 1,
           description: 'Cash-out amount in integer cents.',
         },
-        currency: { type: 'string', description: '3-letter currency code (default USD).' },
-        destinationCity: { type: 'string', description: 'Optional destination city or country.' },
+        currency: {
+          type: 'string',
+          enum: ['USD', 'EUR'],
+          description: 'Currency for new sessions. Defaults to USD.',
+        },
+        destinationCity: {
+          type: 'string',
+          description:
+            'Optional display label for an existing provider withdrawal. Never changes the provider destination.',
+        },
         kind: {
           type: 'string',
           enum: ['withdraw', 'deposit'],
           description: 'SEP-24 flow kind (default withdraw).',
         },
       },
-      required: ['anchorDomain', 'amountCents'],
+      required: [],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.stage_anchor_cashout(args: { anchorDomain: string; amountCents: number; currency?: string; destinationCity?: string; kind?: "withdraw" | "deposit" }): Promise<{ approval: { id: string; actionType: "wallet.anchor_cashout"; summary: string; amountCents: number; currency: string; status: string }; anchorSession: { id: string; anchorDomain: string; kind: string; amountCents: number; status: string } }>',
+      'wallet.stage_anchor_cashout(args: { anchorSessionId: string; destinationCity?:string } | { anchorDomain: string; amountCents: number; currency?: "USD" | "EUR"; kind?: "withdraw" | "deposit" }): Promise<{mode:"login";status:"authentication_required";userAction:"ramp"}|{ approval?: { id: string; actionType: "wallet.anchor_cashout"; summary: string; amountCents: number; currency: string; status: string }; userAction?: "passkey" | "ramp"; anchorSession: { id: string; anchorDomain: string; kind: string; amountCents: number; status: string } }>',
     intentTags: [
       'cashout',
       'cash',
@@ -2078,118 +981,1033 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     ],
   },
   {
-    name: 'wallet.stage_savings_deposit',
+    name: 'wallet.list_session_delegations',
+    uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
     description:
-      'Stage a deposit into a pinned Stellar savings vault (DeFindex or Blend) for Face ID approval.',
-    readOnly: false,
-    destructive: true,
+      'List owner-authorized draft limits, status and USD usage. These limits cannot release funds.',
+    readOnly: true,
+    destructive: false,
     inputSchema: {
       type: 'object',
       properties: {
-        vaultId: {
+        status: {
           type: 'string',
-          description: 'Pinned vault ID, protocol name (defindex/blend), or contract address.',
-        },
-        amountCents: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Deposit amount in integer cents.',
-        },
-        currency: { type: 'string', description: 'Optional 3-letter currency code (default USD).' },
-        network: {
-          type: 'string',
-          enum: ['stellar-testnet', 'stellar-mainnet'],
-          description: 'Optional Stellar network target.',
+          enum: ['pending', 'active', 'used', 'waiting', 'unavailable', 'expired', 'revoked'],
+          description: 'Only active limits allow new drafts.',
         },
       },
-      required: ['vaultId', 'amountCents'],
+      required: [],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.stage_savings_deposit(args: { vaultId: string; amountCents: number; currency?: string; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{ approval: { id: string; actionType: "wallet.yield_deposit"; summary: string; amountCents: number; currency: string; status: string }; vault: { id: string; protocol: string; name: string; contractId: string; apyBpsEstimate: number } }>',
+      'wallet.list_session_delegations(args?: { status?: "pending" | "active" | "waiting" | "used" | "unavailable" | "expired" | "revoked" }): Promise<{ delegations: Array<{ id: string; delegateLabel: string; maxPerTxCents: number; maxDailyCents: number; availableCents: number; resetsAt?: string; currency: string; status: string; expiresAt: string }>; count: number }>',
     intentTags: [
-      'savings',
-      'deposit',
-      'yield',
-      'vault',
-      'earn',
-      'ahorrar',
-      'ahorro',
-      'poupanca',
-      'depositar ahorro',
+      'session_delegation',
+      'session key',
+      'delegation',
+      'delegations',
+      'permissions',
+      'recurring',
+      'delegaciones',
+      'permisos',
+      'permissoes',
+      'recurrente',
     ],
   },
   {
-    name: 'wallet.stage_savings_withdraw',
+    name: 'wallet.stage_session_delegation',
     toolset: 'wallet',
     description:
-      'Stage a withdrawal from a pinned Stellar savings vault for Face ID approval; never moves funds autonomously.',
+      'Stage spending limits or an owner-bound preparation scope with caps and expiry for passkey approval. A preparation scope cannot sign or execute payments. Revoke an existing scope by ID.',
     readOnly: false,
     destructive: true,
+    uiResourceUri: 'ui://pasillo/approval-preview',
     inputSchema: {
       type: 'object',
       properties: {
-        vaultId: {
+        action: {
           type: 'string',
-          description: 'Pinned vault ID, protocol name (defindex/blend), or contract address.',
+          enum: ['delegate', 'revoke', 'policy'],
+          description: 'Default delegate.',
         },
-        amountCents: {
+        id: { type: 'string', description: 'Existing scope ID to revoke.' },
+        dailyLimitCents: {
           type: 'integer',
           minimum: 1,
-          description: 'Withdrawal amount in integer cents.',
+          description: 'Rolling 24-hour USD limit in cents.',
         },
-        currency: { type: 'string', description: 'Optional 3-letter currency code (default USD).' },
+        singleTxLimitCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Per-payment limit in cents.',
+        },
+        delegateLabel: {
+          type: 'string',
+          description: 'Label for the preparation scope.',
+        },
+        maxPerTxCents: {
+          type: 'integer',
+          minimum: 100,
+          description: 'Per-transaction spending cap in integer cents.',
+        },
+        maxDailyCents: {
+          type: 'integer',
+          minimum: 100,
+          description: 'Daily aggregate spending cap in integer cents.',
+        },
+        currency: {
+          type: 'string',
+          description: '3-letter currency code (default USD).',
+        },
+        expiresInHours: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 720,
+          description: 'Delegation expiry in hours (default 168).',
+        },
+        allowedActions: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'One preparation scope, remittance (default) or fx_convert.',
+        },
+        allowedRecipients: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Optional transfer recipients. Use full WhatsApp numbers with country codes or valid Stellar addresses.',
+        },
+        recurrence: {
+          type: 'string',
+          enum: ['one_time', 'daily', 'weekly', 'monthly'],
+          description:
+            'One draft, daily aggregate, or one draft per ISO week or calendar month in UTC. Does not schedule payments.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.stage_session_delegation(args: { action?: "delegate"; delegateLabel: string; maxPerTxCents: number; maxDailyCents: number; currency?: "USD"; expiresInHours?: number; allowedActions?: string[]; allowedRecipients?: string[]; recurrence?: "one_time" | "daily" | "weekly" | "monthly" } | { action: "revoke"; id: string } | { action: "policy"; dailyLimitCents: number; singleTxLimitCents: number }): Promise<{ approval?: {id: string; status:string}; delegationId?: string; expiresAt?: string; status?:string }>',
+    intentTags: [
+      'session_delegation',
+      'session key',
+      'delegation',
+      'delegate',
+      'recurring',
+      'spending limits',
+      'límites',
+      'limites',
+      'permission',
+      'allowance',
+      'delegar',
+      'delegacion',
+      'delegacao',
+      'permiso',
+      'permissao',
+      'recurrente',
+      'recorrente',
+      'pago recurrente',
+    ],
+  },
+  {
+    name: 'wallet.screen_counterparty',
+    uiResourceUri: 'ui://pasillo/app',
+    toolset: 'wallet',
+    description:
+      'Screen a Stellar address, handle, or recipient against personal policy, saved handles, and Stellar Raven risk intelligence.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        address: { type: 'string', description: 'Optional Stellar G/C or EVM 0x address.' },
+        handle: {
+          type: 'string',
+          description: 'Optional SEP-2 federation handle or .xlm domain.',
+        },
+        counterparty: { type: 'string', description: 'Optional counterparty name or alias.' },
+        amountCents: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional transfer amount in integer cents.',
+        },
+        currency: { type: 'string', description: 'Optional 3-letter currency code.' },
+        memo: { type: 'string', description: 'Optional transaction memo.' },
         network: {
           type: 'string',
           enum: ['stellar-testnet', 'stellar-mainnet'],
           description: 'Optional Stellar network target.',
         },
+        locale: { type: 'string', description: 'Optional response language or BCP-47 locale.' },
       },
-      required: ['vaultId', 'amountCents'],
+      required: [],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.stage_savings_withdraw(args: { vaultId: string; amountCents: number; currency?: string; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{ approval: { id: string; actionType: "wallet.yield_withdraw"; summary: string; amountCents: number; currency: string; status: string }; vault: { id: string; protocol: string; name: string; contractId: string; apyBpsEstimate: number } }>',
-    intentTags: ['savings', 'withdraw', 'yield', 'vault', 'retirar ahorro', 'resgatar poupanca'],
+      'wallet.screen_counterparty(args?: { address?: string; handle?: string; counterparty?: string; amountCents?: number; currency?: string; memo?: string; network?: "stellar-testnet" | "stellar-mainnet"; locale?: string }): Promise<{ blocked: boolean; riskLevel: "low" | "medium" | "high"; resolvedAddress?: string; handle?: string; securityWarnings: string[] }>',
+    intentTags: [
+      'screen',
+      'risk',
+      'fraud',
+      'scam',
+      'security',
+      'raven',
+      'counterparty',
+      'riesgo',
+      'estafa',
+      'seguridad',
+      'golpe',
+    ],
   },
   {
-    name: 'wallet.set_rate_alert',
+    name: 'wallet.create_merchant_charge',
+    uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
     description:
-      'Save an FX rate alert in the store and persist a summary note in personal wallet memory.',
+      'Create a Deuna-style merchant POS charge (dynamic QR, static open-amount QR, link de cobro, or 3-minute fixed-amount single-use 6-digit payment code) with SEP-0007 Stellar URI and QR SVG URL.',
     readOnly: false,
     destructive: false,
     inputSchema: {
       type: 'object',
       properties: {
-        baseCurrency: { type: 'string', description: 'Base 3-letter currency code (e.g. USD).' },
-        quoteCurrency: { type: 'string', description: 'Quote 3-letter currency code (e.g. EUR).' },
-        direction: {
+        mode: {
           type: 'string',
-          enum: ['above', 'below'],
-          description: 'Trigger direction relative to target rate.',
+          enum: ['dynamic_qr', 'payment_link', 'payment_code', 'static_qr'],
+          description:
+            'Charge mode: dynamic_qr, payment_link (link de cobro), payment_code (3-minute 6-digit code), or static_qr (open-amount counter QR).',
         },
-        targetRate: { type: 'number', description: 'Target decimal exchange rate (e.g. 0.92).' },
-        targetRateMicros: {
+        amountCents: {
           type: 'integer',
+          nullable: true,
           minimum: 1,
-          description: 'Alternative target rate in millionths (rate * 1,000,000).',
+          description:
+            'Fixed charge amount in integer cents (required and positive for non-static modes; omitted or null for static_qr).',
+        },
+        currency: {
+          type: 'string',
+          enum: ['USD', 'EUR'],
+          description: 'Charge display currency (default USD).',
+        },
+        concept: {
+          type: 'string',
+          description: 'Merchant charge concept shown to the customer (e.g. Almuerzo, Cafe).',
+        },
+        detail: {
+          type: 'string',
+          description: 'Optional extra order, table, or receipt detail.',
+        },
+        branchId: {
+          type: 'string',
+          description: 'Optional branch identifier (sucursal).',
+        },
+        registerId: {
+          type: 'string',
+          description: 'Optional register or POS terminal identifier (caja).',
         },
       },
-      required: ['baseCurrency', 'quoteCurrency', 'direction'],
+      required: ['mode', 'concept'],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.set_rate_alert(args: { baseCurrency: string; quoteCurrency: string; direction: "above" | "below"; targetRate?: number; targetRateMicros?: number }): Promise<{ alert: { id: string; baseCurrency: string; quoteCurrency: string; direction: "above" | "below"; targetRateMicros: number; status: string }; summary: string }>',
+      'wallet.create_merchant_charge(args: { mode: "dynamic_qr" | "payment_link" | "payment_code" | "static_qr"; amountCents?: number | null; currency?: "USD" | "EUR"; concept: string; detail?: string; branchId?: string; registerId?: string }): Promise<{ charge: { id: string; mode: "dynamic_qr" | "payment_link" | "payment_code" | "static_qr"; status: string; amountCents: number | null; fixedAmount: boolean; currency: string; concept: string; detail: string | null; branchId: string | null; registerId: string | null; paymentCode: string | null; paymentCodeExpiresAt: string | null; stellarUri: string; payUrl: string }; paymentCode: string | null; paymentCodeExpiresAt: string | null; stellarUri: string; payUrl: string; qrSvgUrl: string }>',
     intentTags: [
-      'rate alert',
-      'fx alert',
-      'notify rate',
-      'alerta cambio',
-      'avisar tasa',
-      'alerta cotacao',
+      'deuna',
+      'pos',
+      'merchant',
+      'charge',
+      'cobrar',
+      'cobro',
+      'cobranca',
+      'qr',
+      'dynamic qr',
+      'qr dinamico',
+      'static qr',
+      'qr estatico',
+      'open amount',
+      'payment link',
+      'link de cobro',
+      'link de pagamento',
+      'payment code',
+      'codigo unico',
+      '6 digitos',
+      'sucursal',
+      'caja',
+      'sep7',
     ],
+  },
+  {
+    name: 'wallet.get_merchant_charge',
+    uiResourceUri: 'ui://pasillo/app',
+    toolset: 'wallet',
+    description:
+      'Look up a merchant POS charge by chargeId or 6-digit paymentCode. Omit both to browse your own charges newest first, optionally with search, filter and cursor. Keep the same search and filter when paging.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        chargeId: {
+          type: 'string',
+          description: 'Optional merchant charge ID (mchg_*).',
+        },
+        paymentCode: {
+          type: 'string',
+          description: 'Optional 6-digit single-use payment code.',
+        },
+        search: {
+          type: 'string',
+          description: 'Find charges containing this text in the concept or charge ID.',
+        },
+        filter: {
+          type: 'string',
+          enum: ['reusable', 'paid'],
+          description: 'Show open reusable QR codes or paid charges.',
+        },
+        cursor: {
+          type: 'string',
+          description: 'Use nextCursor to request older charges.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.get_merchant_charge(args?: { chargeId: string } | { paymentCode: string } | { search?: string; filter?: "reusable" | "paid"; cursor?: string }): Promise<{ found: boolean; charges?: Array<{ chargeId: string; mode: string; concept: string; status: string; receiptDelivery?: string; currency: string; amountCents: number | null; createdAt: string }>; nextCursor?: string | null; chargeId?: string; mode?: string; status?: string; receiptDelivery?: string; branchId?: string | null; registerId?: string | null; concept?: string; detail?: string | null; currency?: string; amountCents?: number | null; paidAmountCents?: number | null; paymentCode?: string | null; paymentCodeExpiresAt?: string | null; remainingTtlSeconds?: number | null; txHash?: string | null; stellarUri?: string; payUrl?: string; qrSvgUrl?: string }>',
+    intentTags: [
+      'deuna',
+      'pos',
+      'merchant',
+      'charge status',
+      'charge history',
+      'historial de cobros',
+      'histórico de cobranças',
+      'سجل التحصيل',
+      'estado cobro',
+      'consultar cobro',
+      'verificar cobro',
+      'codigo unico',
+      '6 digitos',
+      'payment code',
+      'sucursal',
+      'caja',
+    ],
+  },
+  {
+    name: 'wallet.cancel_or_refund_charge',
+    toolset: 'wallet',
+    description:
+      'Atomically cancel an open merchant POS charge, or stage a HITL passkey refund approval in pending_approvals for a paid charge (never sends refund funds unapproved).',
+    readOnly: false,
+    destructive: true,
+    uiResourceUri: 'ui://pasillo/approval-preview',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['cancel', 'refund'],
+          description:
+            'Action to execute: cancel an open charge or stage a HITL refund for a paid charge.',
+        },
+        chargeId: {
+          type: 'string',
+          description: 'Merchant charge ID (mchg_*).',
+        },
+        reason: {
+          type: 'string',
+          description: 'Optional cancellation or refund reason for approvers and audit logs.',
+        },
+      },
+      required: ['action', 'chargeId'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.cancel_or_refund_charge(args: { action: "cancel" | "refund"; chargeId: string; reason?: string }): Promise<{ action: "cancel" | "refund"; charge: { id: string; status: string; refundApprovalId: string | null }; approval?: { id: string; actionType: "wallet.merchant_refund"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; requiresPasskey?: true }>',
+    intentTags: [
+      'deuna',
+      'pos',
+      'merchant',
+      'cancel',
+      'cancelar',
+      'anular',
+      'refund',
+      'devolucion',
+      'reembolso',
+      'estorno',
+      'revertir',
+      'charge',
+    ],
+  },
+  {
+    name: 'wallet.merchant_sales_report',
+    uiResourceUri: 'ui://pasillo/app',
+    toolset: 'wallet',
+    description:
+      'Aggregate paid merchant POS sales overall or filtered by sucursal (branchId), caja (registerId), and ISO date range, plus daily UTC payout totals by settlementDayIso. Use view delivery alone to read your WhatsApp report schedule and open its private settings.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        view: {
+          type: 'string',
+          enum: ['delivery'],
+          description: 'Use alone for the signed-in owner’s report schedule.',
+        },
+        branchId: {
+          type: 'string',
+          description: 'Optional branch filter (sucursal).',
+        },
+        registerId: {
+          type: 'string',
+          description: 'Optional register filter (caja).',
+        },
+        fromIso: {
+          type: 'string',
+          description: 'Optional inclusive lower bound ISO-8601 timestamp.',
+        },
+        toIso: {
+          type: 'string',
+          description: 'Optional inclusive upper bound ISO-8601 timestamp.',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.merchant_sales_report(args?: {view:"delivery"}|{ branchId?: string; registerId?: string; fromIso?: string; toIso?: string }): Promise<{ filters: { branchId: string | null; registerId: string | null; fromIso: string | null; toIso: string | null }; sales: { totalCount: number; totalAmountCents: number; byCurrency: Array<{ currency: string; count: number; totalAmountCents: number }>; byBranch: Array<{ branchId: string; count: number; totalAmountCents: number; byCurrency: Record<string, number> }>; byRegister: Array<{ branchId: string; registerId: string; count: number; totalAmountCents: number; byCurrency: Record<string, number> }> }; payouts: Array<{ settlementDayIso: string; currency: string; chargeCount: number; grossAmountCents: number; refundedCount: number; refundedAmountCents: number; netPayoutCents: number; totalAmountCents: number; chargeIds: string[] }> }|{action:"report_status"; section:"reports"; available:boolean; schedule:{active:boolean; cadence:string; nextAt:string|null; lastSentAt:string|null; lastError:string|null}|null; userAction?:"wallet"}>',
+    intentTags: [
+      'deuna',
+      'pos',
+      'merchant',
+      'sales report',
+      'reporte de ventas',
+      'relatorio de vendas',
+      'payout report',
+      'reporte de pagos',
+      'liquidacion',
+      'cierre de caja',
+      'sucursal',
+      'caja',
+      'ventas',
+      'vendas',
+      'payouts',
+      'consolidated',
+    ],
+  },
+  {
+    name: 'wallet.manage_merchant_automation',
+    uiResourceUri: 'ui://pasillo/app',
+    toolset: 'wallet',
+    description:
+      'Check active and paused webhook counts and open private merchant settings. The signed-in owner must confirm registration, key rotation, pause, resume or revocation with a passkey. Never ask for a webhook URL or signing key in chat. Use report_status for WhatsApp delivery settings. The owner chooses the schedule in the wallet.',
+    readOnly: false,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['open_settings', 'report_status'],
+          description:
+            'Open webhook settings or check the WhatsApp report schedule for the signed-in owner.',
+        },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.manage_merchant_automation(args: {action:"open_settings"|"report_status"}): Promise<{action:"open_settings";section:"webhooks";active:number;paused:number;userAction:"wallet"}|{action:"report_status";section:"reports";available:boolean;schedule:{active:boolean;cadence:string;nextAt:string|null;lastSentAt:string|null;lastError:string|null}|null;userAction?:"wallet"}>',
+    intentTags: [
+      'deuna',
+      'pos',
+      'merchant',
+      'webhook',
+      'webhooks',
+      'scheduled reports',
+      'reportes programados',
+      'relatorios agendados',
+      'جدول التقارير',
+      'automation',
+      'automatizacion',
+      'notificaciones',
+    ],
+  },
+  {
+    name: 'wallet.start_moneygram_ramp',
+    uiResourceUri: 'ui://pasillo/app',
+    toolset: 'wallet',
+    description:
+      'Request MoneyGram cash-in or cash-out with a positive USD amount. The owner may need to sign in before session creation. Use wallet.get_transfer_status view cash for read-only status. Stage a ready withdrawal separately with wallet.stage_anchor_cashout.',
+    readOnly: false,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: {
+          type: 'string',
+          enum: ['deposit', 'withdraw'],
+          description: 'Cash-in or cash-out.',
+        },
+        amount: {
+          type: 'string',
+          description: 'USD amount to two decimal places for a new session.',
+        },
+        network: {
+          type: 'string',
+          enum: ['stellar-testnet', 'stellar-mainnet'],
+          description: 'Must match the linked wallet.',
+        },
+        transactionId: {
+          type: 'string',
+          description: 'Existing MoneyGram transaction ID. Omit amount when reading a receipt.',
+        },
+      },
+      required: ['kind'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.start_moneygram_ramp(args: { kind:"deposit" | "withdraw"; network?: "stellar-testnet" | "stellar-mainnet"; amount?: string; transactionId?:string }): Promise<{mode:"login";status:"authentication_required";amountCents:number;userAction:"ramp"}|{mode:"session" | "status"; status:string; transactionId:string; userAction?:"ramp"; anchorSession: {id:string; amountCents:number; kind:string; status:string}}>',
+    intentTags: [
+      'moneygram',
+      'moneygram ramps',
+      'ramp',
+      'ramps',
+      'cash in',
+      'cash out',
+      'deposito efectivo',
+      'retiro efectivo',
+      'deposito en efectivo',
+      'retiro en efectivo',
+      'deposit',
+      'withdraw',
+      'sep10',
+      'sep24',
+      'usdc',
+    ],
+  },
+  {
+    name: 'wallet.get_spending_and_savings',
+    toolset: 'wallet',
+    description:
+      'Return live on-chain weekly spending, daily spending patterns, category breakdown, savings rate, 4-week trend, and total wallet balance (available plus savings) in pure fiat.',
+    readOnly: true,
+    destructive: false,
+    uiResourceUri: 'ui://pasillo/wallet-insights',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tzOffsetMinutes: {
+          type: 'integer',
+          minimum: -840,
+          maximum: 840,
+          description: 'Optional caller UTC timezone offset in minutes (-840 to 840, default 0).',
+        },
+        focus: {
+          type: 'string',
+          enum: ['overview', 'spending', 'savings'],
+          description: 'Optional focus view: overview, spending, or savings (default overview).',
+        },
+        locale: {
+          type: 'string',
+          description: 'Optional response language or BCP-47 locale.',
+        },
+        strictUsd: {
+          type: 'boolean',
+          description:
+            'Optional flag to fail closed instead of excluding unquoted non-USD assets (default false).',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.get_spending_and_savings(args?: { tzOffsetMinutes?: number; focus?: "overview" | "spending" | "savings"; locale?: string; strictUsd?: boolean }): Promise<{ walletLinked: boolean; balanceStatus: "live" | "unlinked" | "unavailable"; focus: "overview" | "spending" | "savings"; periodLabel: string; netWorthCents: number | null; liquidBalanceCents: number | null; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; currencies: Array<{ currency: string; availableCents: number }>; savingsBalanceCents: number | null; weeklySpendingCents: number; spendingDeltaPct: number | null; savingsRatePct: number | null; savingsDeltaPct: number | null; dailySpending: Array<{ day: string; spentCents: number; dotHeight: number; isPeak: boolean }>; categories: Array<{ category: string; spentCents: number; sharePct: number }>; weeklyTrend: Array<{ label: string; spentCents: number; savingsRatePct: number | null }>; whatsappCard: string }>',
+    intentTags: [
+      'spending',
+      'weekly spending',
+      'savings',
+      'savings rate',
+      'budget',
+      'cashflow',
+      'patterns',
+      'insights',
+      'gastos',
+      'gasto semanal',
+      'ahorro',
+      'tasa de ahorro',
+      'patrones',
+      'resumen financiero',
+      'despesas',
+      'poupanca',
+      'taxa de poupanca',
+    ],
+  },
+  {
+    name: 'wallet.treasury_read',
+    toolset: 'wallet',
+    description:
+      'Read cross-chain treasury spending policy, UTC daily and weekly remaining caps, rail readiness, live quotes across CCTP V2, LayerZero V2 (USDT0 OFT), and Axelar (ITS or GMP), or live transfer tracking across Iris v2, LayerZero Scan, and Axelarscan without side effects.',
+    readOnly: true,
+    destructive: false,
+    uiResourceUri: 'ui://pasillo/treasury-plan',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['status', 'quote', 'track'],
+          description: 'Read mode: status (default), quote a live route, or track a transfer.',
+        },
+        transferId: {
+          type: 'string',
+          description: 'Treasury transfer ID to live-track.',
+        },
+        sourceTxHash: {
+          type: 'string',
+          description: 'Source-chain transaction hash to live-track.',
+        },
+        sourceChain: {
+          type: 'string',
+          enum: TREASURY_CHAIN_ENUM,
+          description: 'Source blockchain network for quote.',
+        },
+        destinationChain: {
+          type: 'string',
+          enum: TREASURY_CHAIN_ENUM,
+          description: 'Destination blockchain network for quote.',
+        },
+        asset: {
+          type: 'string',
+          enum: TREASURY_ASSET_ENUM,
+          description: 'Treasury asset for quote.',
+        },
+        amountMinor: {
+          type: 'string',
+          description: 'Exact positive integer source-chain minor units for quote.',
+        },
+        amountUsdCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Optional USD notional in cents for quote.',
+        },
+        destinationAddress: {
+          type: 'string',
+          description: 'Destination Stellar G.../C... strkey or 0x EVM address for quote.',
+        },
+        preferredRail: {
+          type: 'string',
+          enum: TREASURY_PREFERRED_RAIL_ENUM,
+          description: 'Preferred bridge rail (default auto).',
+        },
+        mode: {
+          type: 'string',
+          enum: TREASURY_MODE_ENUM,
+          description: 'Bridge mode (token_transfer, its_transfer, or gmp_contract_call).',
+        },
+        itsTokenId: {
+          type: 'string',
+          description: 'Canonical 32-byte 0x hex Axelar ITS token_id.',
+        },
+        finalityPreference: {
+          type: 'string',
+          enum: TREASURY_FINALITY_ENUM,
+          description: 'CCTP finality preference (fast or standard).',
+        },
+        rail: {
+          type: 'string',
+          enum: TREASURY_RAIL_ENUM,
+          description: 'Optional rail filter for status list.',
+        },
+        status: {
+          type: 'string',
+          enum: TREASURY_TRANSFER_STATUS_ENUM,
+          description: 'Optional status filter for status list.',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 50,
+          description: 'Maximum recent transfers to return (default 10).',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.treasury_read(args?: { action?: "status" | "quote" | "track"; transferId?: string; sourceTxHash?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; mode?: "token_transfer" | "its_transfer" | "gmp_contract_call"; itsTokenId?: string; finalityPreference?: "fast" | "standard"; rail?: "cctp" | "layerzero" | "axelar"; status?: "quoted" | "staged_approval" | "approved" | "source_submitted" | "awaiting_l1_finality" | "attesting_or_verifying" | "destination_pending_relay" | "completed" | "failed" | "failed_stranded" | "cancelled" | "expired"; limit?: number }): Promise<{ action: "status" | "quote" | "track"; policy?: { environment: "testnet" | "mainnet"; enabled: boolean; killSwitchEngaged: boolean; allowedRails: string[]; allowedChains: string[]; allowedAssets: string[]; maxSingleTransferUsdCents: number; maxDailyVolumeUsdCents: number; maxWeeklyVolumeUsdCents: number; minLayerZeroDvnCount: number }; usage?: { dailySpentUsdCents: number; dailyRemainingUsdCents: number; weeklySpentUsdCents: number; weeklyRemainingUsdCents: number }; railReadiness?: Array<{ rail: "cctp" | "layerzero" | "axelar"; ready: boolean; reason?: string }>; quote?: { quoteId: string; selectedRail: "cctp" | "layerzero" | "axelar"; mode: "token_transfer" | "its_transfer" | "gmp_contract_call"; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents: number; bridgeFeeUsdCents: number; nativeGasFeeStroopsOrWei: string; estimatedSeconds: number; policyDecision: { allowed: boolean; reasons: string[] }; expiresAt: string }; transfer?: { id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; sourceTxHash?: string | null; destinationTxHash?: string | null; explorerUrl?: string | null }; recentTransfers?: Array<{ id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents?: number | null; createdAt: string }> }>',
+    intentTags: [
+      'treasury',
+      'treasury status',
+      'treasury policy',
+      'quote treasury',
+      'cross chain',
+      'cross-chain',
+      'spending policy',
+      'spending cap',
+      'spending limit',
+      'rail readiness',
+      'bridge',
+      'rebalance',
+      'rebalancear',
+      'cctp',
+      'cctp v2',
+      'layerzero',
+      'usdt0',
+      'oft',
+      'axelar',
+      'its',
+      'gmp',
+      'evm',
+      'base',
+      'arbitrum',
+      'avalanche',
+      'ethereum',
+      'polygon',
+      'arc',
+      'iris',
+      'layerzeroscan',
+      'axelarscan',
+      'kill switch',
+      'tesoreria',
+      'tesouraria',
+      'politica tesoreria',
+      'politica tesouraria',
+      'limite gasto',
+      'limite de gastos',
+      'estado tesoreria',
+      'puente',
+      'ponte',
+      'cotizar puente',
+      'cotar ponte',
+      'rastrear puente',
+    ],
+  },
+  {
+    name: 'wallet.stage_treasury',
+    toolset: 'wallet',
+    description:
+      'Stage a policy-checked cross-chain treasury transfer over CCTP V2, LayerZero V2, or Axelar into pending_approvals for passkey sign-off, stage a human-set treasury spending policy update, or engage the emergency kill switch immediately.',
+    readOnly: false,
+    destructive: true,
+    uiResourceUri: 'ui://pasillo/approval-preview',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['transfer', 'policy', 'kill_switch'],
+          description:
+            'Operation: stage a cross-chain transfer, stage a spending policy update, or engage emergency kill switch.',
+        },
+        idempotencyKey: {
+          type: 'string',
+          description: 'Unique idempotency key for transfer staging.',
+        },
+        sourceChain: {
+          type: 'string',
+          enum: TREASURY_CHAIN_ENUM,
+          description: 'Source blockchain network.',
+        },
+        destinationChain: {
+          type: 'string',
+          enum: TREASURY_CHAIN_ENUM,
+          description: 'Destination blockchain network.',
+        },
+        asset: {
+          type: 'string',
+          enum: TREASURY_ASSET_ENUM,
+          description: 'Treasury asset to bridge.',
+        },
+        amountMinor: {
+          type: 'string',
+          description: 'Exact positive integer source-chain minor units.',
+        },
+        amountUsdCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Optional USD notional in cents.',
+        },
+        destinationAddress: {
+          type: 'string',
+          description: 'Destination Stellar G.../C... strkey or 0x EVM address.',
+        },
+        preferredRail: {
+          type: 'string',
+          enum: TREASURY_PREFERRED_RAIL_ENUM,
+          description: 'Preferred bridge rail (default auto).',
+        },
+        mode: {
+          type: 'string',
+          enum: TREASURY_MODE_ENUM,
+          description: 'Bridge mode.',
+        },
+        itsTokenId: {
+          type: 'string',
+          description: 'Canonical 32-byte 0x hex Axelar ITS token_id.',
+        },
+        finalityPreference: {
+          type: 'string',
+          enum: TREASURY_FINALITY_ENUM,
+          description: 'CCTP finality preference.',
+        },
+        summary: {
+          type: 'string',
+          description: 'Optional operator memo.',
+        },
+        locale: {
+          type: 'string',
+          description: 'Optional BCP-47 locale.',
+        },
+        environment: {
+          type: 'string',
+          enum: ['testnet', 'mainnet'],
+          description: 'Policy target environment.',
+        },
+        enabled: {
+          type: 'boolean',
+          description: 'Enable or disable cross-chain treasury execution.',
+        },
+        killSwitchEngaged: {
+          type: 'boolean',
+          description: 'Emergency freeze switch.',
+        },
+        allowedRails: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Allowed bridge rails: cctp, layerzero, axelar.',
+        },
+        allowedChains: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Allowed source and destination chain IDs.',
+        },
+        allowedAssets: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Allowed treasury asset symbols.',
+        },
+        allowedDestinationAddresses: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Allowlisted destination addresses.',
+        },
+        requireOwnTreasuryDestination: {
+          type: 'boolean',
+          description: 'Restrict destinations to workspace-owned addresses.',
+        },
+        maxSingleTransferUsdCents: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Single-move USD cap in cents.',
+        },
+        maxDailyVolumeUsdCents: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Rolling UTC daily USD cap in cents.',
+        },
+        maxWeeklyVolumeUsdCents: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Rolling UTC ISO-week USD cap in cents.',
+        },
+        maxSlippageBps: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 1000,
+          description: 'Maximum slippage in basis points.',
+        },
+        maxBridgeFeeUsdCents: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Maximum bridge token fee in USD cents.',
+        },
+        maxNativeGasStroops: {
+          type: 'string',
+          description: 'Maximum native gas payment in stroops or wei.',
+        },
+        minLayerZeroDvnCount: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 10,
+          description: 'Minimum active non-deprecated LayerZero DVNs.',
+        },
+        requiredLayerZeroDvns: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional pinned 32-byte 0x LayerZero DVN IDs.',
+        },
+        allowedAxelarItsTokenIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Allowlisted 32-byte 0x Axelar ITS token IDs.',
+        },
+        cooldownSeconds: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Minimum cooldown seconds between moves.',
+        },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'wallet.stage_treasury(args: { action: "transfer" | "policy" | "kill_switch"; idempotencyKey?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; mode?: "token_transfer" | "its_transfer" | "gmp_contract_call"; itsTokenId?: string; finalityPreference?: "fast" | "standard"; summary?: string; locale?: string; environment?: "testnet" | "mainnet"; enabled?: boolean; killSwitchEngaged?: boolean; allowedRails?: string[]; allowedChains?: string[]; allowedAssets?: string[]; allowedDestinationAddresses?: string[]; requireOwnTreasuryDestination?: boolean; maxSingleTransferUsdCents?: number; maxDailyVolumeUsdCents?: number; maxWeeklyVolumeUsdCents?: number; maxSlippageBps?: number; maxBridgeFeeUsdCents?: number; maxNativeGasStroops?: string; minLayerZeroDvnCount?: number; requiredLayerZeroDvns?: string[]; allowedAxelarItsTokenIds?: string[]; cooldownSeconds?: number }): Promise<{ action: "transfer"; transferId: string; idempotencyKey: string; approval: { id: string; actionType: "wallet.execute_treasury_transfer"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; rail: "cctp" | "layerzero" | "axelar"; requiresPasskey: true } | { action: "policy" | "kill_switch"; mode: "kill_switch_engaged" | "approval_staged"; killSwitchEngaged: boolean; approval?: { id: string; actionType: "wallet.update_treasury_policy"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; requiresPasskey?: true }>',
+    intentTags: [
+      'treasury',
+      'stage treasury',
+      'treasury policy',
+      'cross chain',
+      'cross-chain',
+      'bridge',
+      'rebalance',
+      'rebalancear',
+      'move funds',
+      'cctp',
+      'cctp v2',
+      'layerzero',
+      'usdt0',
+      'oft',
+      'axelar',
+      'its',
+      'gmp',
+      'evm',
+      'base',
+      'arbitrum',
+      'avalanche',
+      'ethereum',
+      'polygon',
+      'arc',
+      'spending policy',
+      'spending limit',
+      'spending cap',
+      'policy',
+      'allowlist',
+      'dvn',
+      'quorum',
+      'kill switch',
+      'emergency freeze',
+      'puente',
+      'ponte',
+      'tesoreria',
+      'tesouraria',
+      'mover tesoreria',
+      'transferir tesoreria',
+      'politica',
+      'politica tesoreria',
+      'politica tesouraria',
+      'limite gasto',
+      'limite de gasto',
+      'limite de gastos',
+      'tope diario',
+      'interruptor emergencia',
+      'congelar tesoreria',
+    ],
+  },
+  {
+    name: 'approvals.list_pending',
+    uiResourceUri: 'ui://pasillo/app',
+    toolset: 'approvals',
+    description:
+      'List workspace approvals filtered by status (defaults to pending) with cursor pagination.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: {
+          type: 'string',
+          enum: ['pending', 'approved', 'rejected', 'expired', 'cancelled'],
+          description: 'Approval status filter (default pending).',
+        },
+        fields: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional field subset to return per approval.',
+        },
+        cursor: { type: 'string', description: 'Pagination offset cursor.' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 100,
+          description: 'Max items (default 25).',
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'approvals.list_pending(args?: { status?: "pending" | "approved" | "rejected" | "expired" | "cancelled"; fields?: string[]; cursor?: string; limit?: number }): Promise<{ approvals: Array<{ id: string; actionType: string; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }>; count: number; total: number; nextCursor: string | null }>',
+    intentTags: [
+      'approvals',
+      'pending',
+      'hitl',
+      'review',
+      'aprobaciones',
+      'pendientes',
+      'aprovacoes',
+      'pendentes',
+    ],
+  },
+  {
+    name: 'memory.recall',
+    toolset: 'memory',
+    description:
+      'Search stored memories in the active personal or workspace scope. An unavailable service raises an error. Only a successful search can return zero matches.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query text.' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 20,
+          description: 'Max memories (default 5).',
+        },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'memory.recall(args: { query: string; limit?: number }): Promise<{ scope: "personal" | "workspace"; entries: Array<{ id: string; content: string; category: string; tags: string[]; createdAt: string }>; count: number }>',
+    intentTags: ['memory', 'recall', 'remember', 'history', 'memoria', 'recordar', 'lembrar'],
+  },
+  {
+    name: 'session.context',
+    toolset: 'session',
+    description:
+      'Return active workspace, actor, memory scope, and read-only capability in one call.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'session.context(): Promise<{ workspaceId: string; workspaceName: string; actorId: string; scope: "personal" | "workspace"; channel: string; readOnly: boolean }>',
+    intentTags: ['session', 'context', 'whoami', 'workspace', 'actor', 'sesion', 'contexto'],
+  },
+  {
+    name: 'session.self_test',
+    toolset: 'session',
+    description:
+      'Run a zero-side-effect health check verifying read-only isolation and store access.',
+    readOnly: true,
+    destructive: false,
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      required: [],
+      additionalProperties: false,
+    },
+    tsSignature:
+      'session.self_test(): Promise<{ ok: boolean; sideEffects: "none"; readOnly: boolean; workspaceReachable: boolean }>',
+    intentTags: ['health', 'ping', 'selftest', 'diagnostics', 'diagnostico', 'salud'],
   },
 ] as const;
 
@@ -2208,8 +2026,7 @@ export function filterCanonicalCatalog<T extends CanonicalToolDescriptor>(
     readonly readOnly?: boolean;
   }
 ): T[] {
-  const allowedToolsets =
-    options.toolsets && options.toolsets.length > 0 ? new Set<string>(options.toolsets) : null;
+  const allowedToolsets = options.toolsets ? new Set(options.toolsets) : null;
   return catalog.filter((tool) => {
     if (options.readOnly && !tool.readOnly) return false;
     if (allowedToolsets && !allowedToolsets.has(tool.toolset)) return false;
@@ -2290,12 +2107,56 @@ const PHRASE_SYNONYMS: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['verificar identidad', ['kyc', 'identity', 'verification']],
   ['verificar identidade', ['kyc', 'identity', 'verification']],
   ['verify identity', ['kyc', 'identity', 'verification']],
-  ['pedir dinero', ['payment_request', 'collect']],
-  ['pedir plata', ['payment_request', 'collect']],
-  ['request money', ['payment_request', 'collect']],
   ['agregar fondos', ['deposit', 'wallet', 'anchor']],
   ['add money', ['deposit', 'wallet', 'anchor']],
-  ['nota de voz', ['voice', 'audio']],
+  ['codigo unico', ['deuna', 'payment_code', 'create_merchant_charge', 'merchant', 'charge']],
+  ['6 digitos', ['deuna', 'payment_code', 'create_merchant_charge', 'merchant', 'charge']],
+  ['seis digitos', ['deuna', 'payment_code', 'create_merchant_charge', 'merchant', 'charge']],
+  ['qr estatico', ['deuna', 'static_qr', 'create_merchant_charge', 'merchant', 'charge']],
+  ['qr dinamico', ['deuna', 'dynamic_qr', 'create_merchant_charge', 'merchant', 'charge']],
+  ['link de cobro', ['deuna', 'payment_link', 'create_merchant_charge', 'merchant', 'charge']],
+  ['link de pagamento', ['deuna', 'payment_link', 'create_merchant_charge', 'merchant', 'charge']],
+  ['reporte de ventas', ['merchant_sales_report', 'sales', 'merchant', 'report']],
+  ['reporte de pagos', ['merchant_sales_report', 'payouts', 'merchant', 'report']],
+  ['relatorio de vendas', ['merchant_sales_report', 'sales', 'merchant', 'report']],
+  ['cierre de caja', ['merchant_sales_report', 'sales', 'register', 'branch']],
+  ['programar reporte', ['merchant_sales_report', 'report']],
+  ['agendar relatorio', ['merchant_sales_report', 'report']],
+  ['registrar webhook', ['manage_merchant_automation', 'webhook']],
+  ['cash in', ['moneygram', 'start_moneygram_ramp', 'deposit', 'ramp']],
+  ['cash out', ['moneygram', 'start_moneygram_ramp', 'withdraw', 'ramp']],
+  ['deposito efectivo', ['moneygram', 'start_moneygram_ramp', 'deposit', 'ramp']],
+  ['deposito en efectivo', ['moneygram', 'start_moneygram_ramp', 'deposit', 'ramp']],
+  ['retiro efectivo', ['moneygram', 'start_moneygram_ramp', 'withdraw', 'ramp']],
+  ['retiro en efectivo', ['moneygram', 'start_moneygram_ramp', 'withdraw', 'ramp']],
+  ['weekly spending', ['get_spending_and_savings', 'spending', 'patterns', 'insights']],
+  ['savings rate', ['get_spending_and_savings', 'savings', 'patterns', 'insights']],
+  ['gasto semanal', ['get_spending_and_savings', 'spending', 'gastos', 'insights']],
+  ['tasa de ahorro', ['get_spending_and_savings', 'savings', 'ahorro', 'insights']],
+  ['resumen financiero', ['get_spending_and_savings', 'spending', 'savings', 'insights']],
+  ['taxa de poupanca', ['get_spending_and_savings', 'savings', 'poupanca', 'insights']],
+  ['despesas semanais', ['get_spending_and_savings', 'spending', 'despesas', 'insights']],
+  ['cross chain', ['treasury', 'treasury_read', 'stage_treasury']],
+  ['treasury policy', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['spending policy', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['spending limit', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['kill switch', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['emergency freeze', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['politica de tesoreria', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['politica tesoreria', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['politica de tesouraria', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['politica tesouraria', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['limite gasto', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['limite de gasto', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['limite de gastos', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['interruptor emergencia', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['congelar tesoreria', ['stage_treasury', 'treasury_read', 'treasury', 'policy']],
+  ['rebalancear tesoreria', ['treasury_read', 'stage_treasury', 'treasury', 'bridge']],
+  ['rebalancear tesouraria', ['treasury_read', 'stage_treasury', 'treasury', 'bridge']],
+  ['axelar its', ['axelar', 'treasury_read', 'stage_treasury', 'treasury']],
+  ['axelar gmp', ['axelar', 'treasury_read', 'stage_treasury', 'treasury']],
+  ['layerzero scan', ['treasury_read', 'layerzeroscan', 'layerzero', 'treasury']],
+  ['iris v2', ['treasury_read', 'cctp', 'treasury']],
 ];
 
 const TOKEN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
@@ -2337,10 +2198,6 @@ const TOKEN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   verify: ['kyc', 'verification'],
   cedula: ['kyc', 'identity'],
   pasaporte: ['kyc', 'identity'],
-  cobrar: ['payment_request', 'collect'],
-  cobro: ['payment_request', 'collect'],
-  cobranca: ['payment_request', 'collect'],
-  pedir: ['payment_request', 'request'],
   delegar: ['session_delegation', 'delegation'],
   delegacion: ['session_delegation', 'delegation'],
   delegacao: ['session_delegation', 'delegation'],
@@ -2355,17 +2212,7 @@ const TOKEN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   beneficiarios: ['beneficiary', 'beneficiaries'],
   destinatario: ['beneficiary'],
   favorecido: ['beneficiary'],
-  corredor: ['corridor', 'corridors'],
-  corredores: ['corridor', 'corridors'],
-  paises: ['corridors'],
   fondear: ['deposit', 'wallet', 'anchor'],
-  referido: ['referral'],
-  referidos: ['referral'],
-  invitar: ['referral', 'invite'],
-  indicacao: ['referral', 'invite'],
-  ahorro: ['savings', 'vault', 'yield'],
-  ahorros: ['savings', 'vault', 'yield'],
-  poupanca: ['savings', 'vault', 'yield'],
   cambio: ['fx', 'quote', 'convert'],
   divisa: ['fx', 'convert'],
   rastrear: ['status', 'tracking'],
@@ -2374,29 +2221,109 @@ const TOKEN_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   aprobaciones: ['approvals', 'approval'],
   pendiente: ['pending', 'approvals'],
   pendientes: ['pending', 'approvals'],
-  voz: ['voice', 'audio'],
-  transcribir: ['transcribe', 'audio'],
-  foto: ['media', 'document', 'ocr'],
-  imagen: ['media', 'document', 'ocr'],
-  documento: ['media', 'document', 'kyc'],
+  documento: ['kyc', 'identity'],
   estafa: ['risk', 'screen', 'scam'],
   riesgo: ['risk', 'screen'],
   billetera: ['wallet'],
   carteira: ['wallet'],
   direccion: ['address', 'wallet'],
   endereco: ['address', 'wallet'],
+  deuna: ['merchant', 'charge', 'pos'],
+  cobrar: ['create_merchant_charge', 'merchant', 'charge'],
+  cobro: ['merchant', 'charge'],
+  cobranca: ['merchant', 'charge'],
+  sucursal: ['branch', 'merchant', 'charge'],
+  caja: ['register', 'merchant', 'charge'],
+  devolucion: ['refund', 'cancel_or_refund_charge', 'merchant'],
+  reembolso: ['refund', 'cancel_or_refund_charge', 'merchant'],
+  estorno: ['refund', 'cancel_or_refund_charge', 'merchant'],
+  anular: ['cancel', 'cancel_or_refund_charge', 'merchant'],
+  cancelar: ['cancel', 'cancel_or_refund_charge', 'merchant'],
+  ventas: ['sales', 'merchant_sales_report', 'report'],
+  vendas: ['sales', 'merchant_sales_report', 'report'],
+  liquidacion: ['payouts', 'merchant_sales_report'],
+  webhook: ['manage_merchant_automation', 'automation'],
+  webhooks: ['manage_merchant_automation', 'automation'],
+  moneygram: ['start_moneygram_ramp', 'ramp', 'sep24'],
+  spending: ['get_spending_and_savings', 'cashflow', 'insights'],
+  spend: ['get_spending_and_savings', 'spending'],
+  spent: ['get_spending_and_savings', 'spending'],
+  savings: ['get_spending_and_savings', 'insights'],
+  budget: ['get_spending_and_savings', 'spending', 'savings'],
+  cashflow: ['get_spending_and_savings', 'spending', 'savings'],
+  gastos: ['get_spending_and_savings', 'spending'],
+  gasto: ['get_spending_and_savings', 'spending'],
+  gaste: ['get_spending_and_savings', 'spending'],
+  gastei: ['get_spending_and_savings', 'spending'],
+  ahorro: ['get_spending_and_savings', 'savings'],
+  ahorros: ['get_spending_and_savings', 'savings'],
+  ahorre: ['get_spending_and_savings', 'savings'],
+  despesas: ['get_spending_and_savings', 'spending'],
+  poupanca: ['get_spending_and_savings', 'savings'],
+  presupuesto: ['get_spending_and_savings', 'budget', 'spending'],
+  orcamento: ['get_spending_and_savings', 'budget', 'spending'],
+  patrones: ['get_spending_and_savings', 'patterns', 'insights'],
+  padroes: ['get_spending_and_savings', 'patterns', 'insights'],
+  treasury: ['treasury_read', 'stage_treasury'],
+  tesoreria: ['treasury', 'treasury_read', 'stage_treasury'],
+  tesouraria: ['treasury', 'treasury_read', 'stage_treasury'],
+  bridge: ['treasury_read', 'stage_treasury', 'treasury'],
+  puente: ['bridge', 'treasury_read', 'stage_treasury', 'treasury'],
+  ponte: ['bridge', 'treasury_read', 'stage_treasury', 'treasury'],
+  rebalance: ['treasury_read', 'stage_treasury', 'treasury'],
+  rebalancear: ['rebalance', 'treasury_read', 'stage_treasury', 'treasury'],
+  cctp: ['treasury', 'treasury_read', 'stage_treasury'],
+  layerzero: ['treasury', 'treasury_read', 'stage_treasury'],
+  usdt0: ['layerzero', 'oft', 'treasury_read', 'stage_treasury'],
+  oft: ['layerzero', 'usdt0', 'treasury_read', 'stage_treasury'],
+  axelar: ['treasury', 'treasury_read', 'stage_treasury'],
+  gmp: ['axelar', 'treasury_read', 'stage_treasury'],
+  axelarscan: ['treasury_read', 'axelar', 'treasury'],
+  layerzeroscan: ['treasury_read', 'layerzero', 'treasury'],
+  dvn: ['stage_treasury', 'treasury_read', 'layerzero', 'treasury'],
+  dvns: ['stage_treasury', 'treasury_read', 'layerzero', 'treasury'],
+  policy: ['stage_treasury', 'treasury_read', 'treasury'],
+  politica: ['policy', 'stage_treasury', 'treasury_read'],
+  limite: ['policy', 'cap', 'stage_treasury', 'treasury_read'],
+  limites: ['policy', 'cap', 'stage_treasury', 'treasury_read'],
+  tope: ['policy', 'cap', 'stage_treasury', 'treasury_read'],
+  allowlist: ['stage_treasury', 'treasury_read', 'policy'],
+  congelar: ['stage_treasury', 'kill', 'treasury'],
 };
 
 function normalizeSearchText(raw: string): string {
-  return raw
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) > 127) {
+      return raw
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+    }
+  }
+  return raw.toLowerCase();
 }
 
 function tokenizeNormalized(normalized: string, keepUnderscoreTokens = false): string[] {
-  const splitPattern = keepUnderscoreTokens ? /[^a-z0-9_]+/ : /[^a-z0-9]+/;
-  return normalized.split(splitPattern).filter((token) => token.length > 0);
+  const tokens: string[] = [];
+  let start = -1;
+  const len = normalized.length;
+  for (let i = 0; i < len; i += 1) {
+    const code = normalized.charCodeAt(i);
+    const isWord =
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57) ||
+      (keepUnderscoreTokens && code === 95);
+    if (isWord) {
+      if (start === -1) start = i;
+    } else if (start !== -1) {
+      tokens.push(normalized.slice(start, i));
+      start = -1;
+    }
+  }
+  if (start !== -1) {
+    tokens.push(normalized.slice(start));
+  }
+  return tokens;
 }
 
 interface WeightedQueryTerm {
@@ -2404,116 +2331,315 @@ interface WeightedQueryTerm {
   readonly weight: number;
 }
 
+interface PrecompiledPhraseEntry {
+  readonly phrase: string;
+  readonly weightedTerms: readonly WeightedQueryTerm[];
+}
+
+const PRECOMPILED_TOKEN_SYNONYMS: ReadonlyMap<string, readonly WeightedQueryTerm[]> = (() => {
+  const map = new Map<string, readonly WeightedQueryTerm[]>();
+  for (const [token, synonyms] of Object.entries(TOKEN_SYNONYMS)) {
+    const weights = new Map<string, number>();
+    for (const synonym of synonyms) {
+      if ((weights.get(synonym) ?? 0) < 0.7) weights.set(synonym, 0.7);
+      for (const sub of tokenizeNormalized(synonym, false)) {
+        if ((weights.get(sub) ?? 0) < 0.55) weights.set(sub, 0.55);
+      }
+    }
+    map.set(
+      token,
+      [...weights.entries()].map(([term, weight]) => ({ term, weight }))
+    );
+  }
+  return map;
+})();
+
+const PHRASES_BY_FIRST_TOKEN: ReadonlyMap<string, readonly PrecompiledPhraseEntry[]> = (() => {
+  const byFirst = new Map<string, PrecompiledPhraseEntry[]>();
+  for (const [phrase, expansions] of PHRASE_SYNONYMS) {
+    const firstToken = tokenizeNormalized(phrase, false)[0];
+    if (!firstToken) continue;
+    const weights = new Map<string, number>();
+    for (const expansion of expansions) {
+      if ((weights.get(expansion) ?? 0) < 0.95) weights.set(expansion, 0.95);
+      for (const sub of tokenizeNormalized(expansion, false)) {
+        if ((weights.get(sub) ?? 0) < 0.7) weights.set(sub, 0.7);
+      }
+    }
+    const entry: PrecompiledPhraseEntry = {
+      phrase,
+      weightedTerms: [...weights.entries()].map(([term, weight]) => ({ term, weight })),
+    };
+    const bucket = byFirst.get(firstToken);
+    if (bucket) {
+      bucket.push(entry);
+    } else {
+      byFirst.set(firstToken, [entry]);
+    }
+  }
+  return byFirst;
+})();
+
 function buildExpandedQueryTerms(normalizedQuery: string): {
   readonly terms: readonly WeightedQueryTerm[];
   readonly matchedPhrases: readonly string[];
 } {
   const rawTokens = tokenizeNormalized(normalizedQuery, false);
-  const nonStop = rawTokens.filter((token) => !MULTILINGUAL_STOPWORDS.has(token));
+  const nonStop: string[] = [];
+  for (let i = 0; i < rawTokens.length; i += 1) {
+    const token = rawTokens[i]!;
+    if (!MULTILINGUAL_STOPWORDS.has(token)) {
+      nonStop.push(token);
+    }
+  }
   const coreTokens = nonStop.length > 0 ? nonStop : rawTokens;
 
   const weightByTerm = new Map<string, number>();
   const addTerm = (term: string, weight: number) => {
-    const existing = weightByTerm.get(term) ?? 0;
-    if (weight > existing) {
+    const existing = weightByTerm.get(term);
+    if (existing === undefined || weight > existing) {
       weightByTerm.set(term, weight);
     }
   };
 
-  for (const token of coreTokens) {
+  for (let i = 0; i < coreTokens.length; i += 1) {
+    const token = coreTokens[i]!;
     addTerm(token, 1.0);
-    const expanded = TOKEN_SYNONYMS[token];
+    const expanded = PRECOMPILED_TOKEN_SYNONYMS.get(token);
     if (expanded) {
-      for (const synonym of expanded) {
-        addTerm(synonym, 0.7);
-        for (const sub of tokenizeNormalized(synonym, false)) {
-          addTerm(sub, 0.55);
-        }
+      for (let j = 0; j < expanded.length; j += 1) {
+        const entry = expanded[j]!;
+        addTerm(entry.term, entry.weight);
       }
     }
   }
 
-  for (const rawWithUnderscore of tokenizeNormalized(normalizedQuery, true)) {
-    if (rawWithUnderscore.includes('_')) {
-      addTerm(rawWithUnderscore, 1.15);
+  if (normalizedQuery.includes('_')) {
+    const underscoreTokens = tokenizeNormalized(normalizedQuery, true);
+    for (let i = 0; i < underscoreTokens.length; i += 1) {
+      const tok = underscoreTokens[i]!;
+      if (tok.includes('_')) {
+        addTerm(tok, 1.15);
+      }
     }
   }
 
   const matchedPhrases: string[] = [];
-  for (const [phrase, expansions] of PHRASE_SYNONYMS) {
-    if (normalizedQuery.includes(phrase)) {
-      matchedPhrases.push(phrase);
-      for (const expansion of expansions) {
-        addTerm(expansion, 0.95);
-        for (const sub of tokenizeNormalized(expansion, false)) {
-          addTerm(sub, 0.7);
+  if (rawTokens.length >= 2) {
+    let seenPhrases: Set<string> | null = null;
+    for (let i = 0; i < rawTokens.length; i += 1) {
+      const candidates = PHRASES_BY_FIRST_TOKEN.get(rawTokens[i]!);
+      if (!candidates) continue;
+      for (let j = 0; j < candidates.length; j += 1) {
+        const candidate = candidates[j]!;
+        if (seenPhrases?.has(candidate.phrase)) continue;
+        if (normalizedQuery.includes(candidate.phrase)) {
+          if (!seenPhrases) seenPhrases = new Set<string>();
+          seenPhrases.add(candidate.phrase);
+          matchedPhrases.push(candidate.phrase);
+          for (let k = 0; k < candidate.weightedTerms.length; k += 1) {
+            const wt = candidate.weightedTerms[k]!;
+            addTerm(wt.term, wt.weight);
+          }
         }
       }
     }
   }
 
-  return {
-    terms: [...weightByTerm.entries()].map(([term, weight]) => ({ term, weight })),
-    matchedPhrases,
-  };
+  const terms: WeightedQueryTerm[] = [];
+  for (const [term, weight] of weightByTerm) {
+    terms.push({ term, weight });
+  }
+  return { terms, matchedPhrases };
 }
 
-interface IndexedToolDoc {
+const BM25_K1 = 1.5;
+const BM25_B = 0.75;
+
+interface PrecomputedToolDoc {
+  readonly docIdx: number;
+  readonly toolset: KnownToolset;
+  readonly toolsetBit: number;
+  readonly readOnly: boolean;
   readonly normalizedName: string;
   readonly shortName: string;
-  readonly normalizedTags: readonly string[];
-  readonly tf: ReadonlyMap<string, number>;
   readonly weightedLength: number;
 }
 
-function indexToolDescriptor(tool: CanonicalToolDescriptor): IndexedToolDoc {
-  const tf = new Map<string, number>();
-  let weightedLength = 0;
+interface PostingsEntry {
+  readonly docIdx: number;
+  readonly tf: number;
+  readonly bm25Component: number;
+}
 
-  const addTokens = (tokens: readonly string[], fieldWeight: number) => {
-    for (const token of tokens) {
-      tf.set(token, (tf.get(token) ?? 0) + fieldWeight);
-      weightedLength += fieldWeight;
+interface PrecomputedCatalogIndex {
+  readonly docCount: number;
+  readonly avgDocLen: number;
+  readonly docs: readonly PrecomputedToolDoc[];
+  readonly postings: ReadonlyMap<string, readonly PostingsEntry[]>;
+  readonly docFreq: ReadonlyMap<string, number>;
+  readonly idfByTerm: ReadonlyMap<string, number>;
+  readonly byNormalizedName: ReadonlyMap<string, readonly number[]>;
+  readonly byShortName: ReadonlyMap<string, readonly number[]>;
+  readonly byNormalizedTag: ReadonlyMap<string, readonly number[]>;
+}
+
+const CATALOG_INDEX_CACHE = new WeakMap<
+  readonly CanonicalToolDescriptor[],
+  PrecomputedCatalogIndex
+>();
+
+function pushIndexList(map: Map<string, number[]>, key: string, docIdx: number): void {
+  const existing = map.get(key);
+  if (existing) {
+    if (existing[existing.length - 1] !== docIdx) {
+      existing.push(docIdx);
     }
-  };
-
-  const normalizedName = normalizeSearchText(tool.name);
-  const dotIdx = normalizedName.indexOf('.');
-  const shortName = dotIdx >= 0 ? normalizedName.slice(dotIdx + 1) : normalizedName;
-
-  addTokens(tokenizeNormalized(normalizedName, false), 3.0);
-  if (shortName.includes('_')) {
-    addTokens([shortName], 3.5);
+  } else {
+    map.set(key, [docIdx]);
   }
-  addTokens(tokenizeNormalized(normalizeSearchText(tool.toolset), false), 1.5);
+}
 
-  const normalizedTags: string[] = [];
-  for (const tag of tool.intentTags) {
-    const normTag = normalizeSearchText(tag);
-    normalizedTags.push(normTag);
-    if (normTag.includes('_')) {
-      addTokens([normTag], 2.6);
+function buildPrecomputedCatalogIndex(
+  catalog: readonly CanonicalToolDescriptor[]
+): PrecomputedCatalogIndex {
+  const docCount = catalog.length;
+  const docs: PrecomputedToolDoc[] = [];
+  const rawPostings = new Map<string, Array<{ readonly docIdx: number; readonly tf: number }>>();
+  const byNormalizedName = new Map<string, number[]>();
+  const byShortName = new Map<string, number[]>();
+  const byNormalizedTag = new Map<string, number[]>();
+  let totalWeightedLength = 0;
+
+  for (let i = 0; i < docCount; i += 1) {
+    const tool = catalog[i]!;
+    const tf = new Map<string, number>();
+    let weightedLength = 0;
+
+    const addTokens = (tokens: readonly string[], fieldWeight: number) => {
+      for (let t = 0; t < tokens.length; t += 1) {
+        const token = tokens[t]!;
+        tf.set(token, (tf.get(token) ?? 0) + fieldWeight);
+        weightedLength += fieldWeight;
+      }
+    };
+
+    const normalizedName = normalizeSearchText(tool.name);
+    const dotIdx = normalizedName.indexOf('.');
+    const shortName = dotIdx >= 0 ? normalizedName.slice(dotIdx + 1) : normalizedName;
+
+    pushIndexList(byNormalizedName, normalizedName, i);
+    pushIndexList(byShortName, shortName, i);
+
+    addTokens(tokenizeNormalized(normalizedName, false), 3.0);
+    if (shortName.includes('_')) {
+      addTokens([shortName], 3.5);
     }
-    addTokens(tokenizeNormalized(normTag, false), 2.2);
+    addTokens(tokenizeNormalized(normalizeSearchText(tool.toolset), false), 1.5);
+
+    for (let j = 0; j < tool.intentTags.length; j += 1) {
+      const normTag = normalizeSearchText(tool.intentTags[j]!);
+      pushIndexList(byNormalizedTag, normTag, i);
+      if (normTag.includes('_')) {
+        addTokens([normTag], 2.6);
+      }
+      addTokens(tokenizeNormalized(normTag, false), 2.2);
+    }
+
+    const descTokens = tokenizeNormalized(normalizeSearchText(tool.description), false);
+    for (let j = 0; j < descTokens.length; j += 1) {
+      const token = descTokens[j]!;
+      if (!MULTILINGUAL_STOPWORDS.has(token)) {
+        tf.set(token, (tf.get(token) ?? 0) + 1.0);
+        weightedLength += 1.0;
+      }
+    }
+
+    for (const propKey of Object.keys(tool.inputSchema.properties)) {
+      const camelSplit = propKey.replace(/([a-z])([A-Z])/g, '$1 $2');
+      addTokens(tokenizeNormalized(normalizeSearchText(camelSplit), false), 0.75);
+    }
+
+    const clampedLen = Math.max(1, weightedLength);
+    totalWeightedLength += clampedLen;
+    docs.push({
+      docIdx: i,
+      toolset: tool.toolset,
+      toolsetBit: KNOWN_TOOLSET_BIT[tool.toolset] ?? 0,
+      readOnly: tool.readOnly,
+      normalizedName,
+      shortName,
+      weightedLength: clampedLen,
+    });
+
+    for (const [term, termTf] of tf) {
+      const list = rawPostings.get(term);
+      if (list) {
+        list.push({ docIdx: i, tf: termTf });
+      } else {
+        rawPostings.set(term, [{ docIdx: i, tf: termTf }]);
+      }
+    }
   }
 
-  const descTokens = tokenizeNormalized(normalizeSearchText(tool.description), false).filter(
-    (t) => !MULTILINGUAL_STOPWORDS.has(t)
-  );
-  addTokens(descTokens, 1.0);
+  const avgDocLen = totalWeightedLength / Math.max(1, docCount);
+  const postings = new Map<string, readonly PostingsEntry[]>();
+  const docFreq = new Map<string, number>();
+  const idfByTerm = new Map<string, number>();
 
-  for (const propKey of Object.keys(tool.inputSchema.properties)) {
-    const camelSplit = propKey.replace(/([a-z])([A-Z])/g, '$1 $2');
-    addTokens(tokenizeNormalized(normalizeSearchText(camelSplit), false), 0.75);
+  for (const [term, entries] of rawPostings) {
+    const df = entries.length;
+    const idf = Math.log(1 + (docCount - df + 0.5) / (df + 0.5));
+    docFreq.set(term, df);
+    idfByTerm.set(term, idf);
+
+    const compiled: PostingsEntry[] = [];
+    for (let i = 0; i < df; i += 1) {
+      const entry = entries[i]!;
+      const doc = docs[entry.docIdx]!;
+      const denom = entry.tf + BM25_K1 * (1 - BM25_B + BM25_B * (doc.weightedLength / avgDocLen));
+      compiled.push({
+        docIdx: entry.docIdx,
+        tf: entry.tf,
+        bm25Component: idf * ((entry.tf * (BM25_K1 + 1)) / denom),
+      });
+    }
+    postings.set(term, compiled);
   }
 
   return {
-    normalizedName,
-    shortName,
-    normalizedTags,
-    tf,
-    weightedLength: Math.max(1, weightedLength),
+    docCount,
+    avgDocLen,
+    docs,
+    postings,
+    docFreq,
+    idfByTerm,
+    byNormalizedName,
+    byShortName,
+    byNormalizedTag,
   };
+}
+
+function getOrBuildCatalogIndex(
+  catalog: readonly CanonicalToolDescriptor[]
+): PrecomputedCatalogIndex {
+  let cached = CATALOG_INDEX_CACHE.get(catalog);
+  if (!cached) {
+    cached = buildPrecomputedCatalogIndex(catalog);
+    CATALOG_INDEX_CACHE.set(catalog, cached);
+  }
+  return cached;
+}
+
+let scratchScores = new Float64Array(64);
+let scratchTouched = new Int32Array(64);
+
+function ensureScratchCapacity(size: number): void {
+  if (size > scratchScores.length) {
+    const nextCap = Math.max(size, scratchScores.length * 2);
+    scratchScores = new Float64Array(nextCap);
+    scratchTouched = new Int32Array(nextCap);
+  }
 }
 
 export interface SearchCanonicalCatalogOptions {
@@ -2523,19 +2649,32 @@ export interface SearchCanonicalCatalogOptions {
   readonly limit?: number;
 }
 
-const BM25_K1 = 1.5;
-const BM25_B = 0.75;
-
 export function searchCanonicalCatalog<T extends CanonicalToolDescriptor>(
   catalog: readonly T[],
   options: SearchCanonicalCatalogOptions
 ): Array<T & { score: number }> {
-  const scoped = filterCanonicalCatalog(catalog, {
-    toolsets: options.toolsets,
-    readOnly: options.readOnly,
-  });
+  if (catalog.length === 0 || options.toolsets?.length === 0) {
+    return [];
+  }
 
-  const maxLimit = Math.max(100, scoped.length);
+  const readOnly = Boolean(options.readOnly);
+  const requestedToolsets = options.toolsets;
+  let allowedToolsetMask = 0;
+  let customToolsetFilter: ReadonlySet<string> | null = null;
+  if (requestedToolsets) {
+    for (let i = 0; i < requestedToolsets.length; i += 1) {
+      const ts = requestedToolsets[i]!;
+      const bit = KNOWN_TOOLSET_BIT[ts];
+      if (bit !== undefined) {
+        allowedToolsetMask |= bit;
+      } else {
+        customToolsetFilter = new Set<string>(requestedToolsets);
+        break;
+      }
+    }
+  }
+
+  const maxLimit = Math.max(100, catalog.length);
   const limit =
     typeof options.limit === 'number' && Number.isFinite(options.limit)
       ? Math.min(maxLimit, Math.max(1, Math.floor(options.limit)))
@@ -2544,84 +2683,140 @@ export function searchCanonicalCatalog<T extends CanonicalToolDescriptor>(
   const trimmedQuery = options.query.trim();
   if (!trimmedQuery || trimmedQuery === '*') {
     const out: Array<T & { score: number }> = [];
-    const count = Math.min(limit, scoped.length);
-    for (let i = 0; i < count; i += 1) {
-      out.push(Object.assign({}, scoped[i]!, { score: 1 }));
+    for (let i = 0; i < catalog.length && out.length < limit; i += 1) {
+      const tool = catalog[i]!;
+      if (readOnly && !tool.readOnly) continue;
+      if (customToolsetFilter) {
+        if (!customToolsetFilter.has(tool.toolset)) continue;
+      } else if (allowedToolsetMask !== 0) {
+        if (((KNOWN_TOOLSET_BIT[tool.toolset] ?? 0) & allowedToolsetMask) === 0) continue;
+      }
+      out.push(Object.assign({}, tool, { score: 1 }));
     }
     return out;
   }
 
-  if (scoped.length === 0) {
-    return [];
-  }
-
+  const index = getOrBuildCatalogIndex(catalog);
   const normalizedQuery = normalizeSearchText(trimmedQuery);
   const { terms, matchedPhrases } = buildExpandedQueryTerms(normalizedQuery);
-  const docs = scoped.map((tool) => indexToolDescriptor(tool));
 
-  const docCount = docs.length;
-  const avgDocLen = docs.reduce((sum, doc) => sum + doc.weightedLength, 0) / Math.max(1, docCount);
+  const isAllowed = (doc: PrecomputedToolDoc): boolean => {
+    if (readOnly && !doc.readOnly) return false;
+    if (customToolsetFilter) return customToolsetFilter.has(doc.toolset);
+    if (allowedToolsetMask !== 0) return (doc.toolsetBit & allowedToolsetMask) !== 0;
+    return true;
+  };
 
-  const docFreq = new Map<string, number>();
-  for (const { term } of terms) {
-    let df = 0;
-    for (const doc of docs) {
-      if (doc.tf.has(term)) {
-        df += 1;
-      }
+  ensureScratchCapacity(index.docCount);
+  const scores = scratchScores;
+  const touched = scratchTouched;
+  let touchedCount = 0;
+
+  const addScore = (docIdx: number, delta: number) => {
+    if (delta <= 0) return;
+    if (scores[docIdx] === 0) {
+      touched[touchedCount] = docIdx;
+      touchedCount += 1;
     }
-    docFreq.set(term, df);
-  }
+    scores[docIdx] = scores[docIdx]! + delta;
+  };
 
-  const scored: Array<{ readonly tool: T; readonly score: number; readonly index: number }> = [];
-
-  for (let i = 0; i < scoped.length; i += 1) {
-    const tool = scoped[i]!;
-    const doc = docs[i]!;
-    let score = 0;
-
-    for (const { term, weight } of terms) {
-      const tf = doc.tf.get(term) ?? 0;
-      if (tf <= 0) continue;
-      const df = docFreq.get(term) ?? 0;
-      const idf = Math.log(1 + (docCount - df + 0.5) / (df + 0.5));
-      const denom = tf + BM25_K1 * (1 - BM25_B + BM25_B * (doc.weightedLength / avgDocLen));
-      score += weight * idf * ((tf * (BM25_K1 + 1)) / denom);
-    }
-
-    if (doc.normalizedName === normalizedQuery) {
-      score += 25;
-    } else if (doc.shortName === normalizedQuery) {
-      score += 15;
-    } else if (normalizedQuery.length >= 3 && doc.normalizedName.includes(normalizedQuery)) {
-      score += 4;
-    }
-
-    for (const tag of doc.normalizedTags) {
-      if (tag === normalizedQuery) {
-        score += 6;
-        break;
+  try {
+    for (let i = 0; i < terms.length; i += 1) {
+      const termEntry = terms[i]!;
+      const postings = index.postings.get(termEntry.term);
+      if (!postings) continue;
+      const weight = termEntry.weight;
+      for (let j = 0; j < postings.length; j += 1) {
+        const posting = postings[j]!;
+        const doc = index.docs[posting.docIdx]!;
+        if (isAllowed(doc)) {
+          addScore(posting.docIdx, weight * posting.bm25Component);
+        }
       }
     }
 
-    for (const phrase of matchedPhrases) {
-      if (doc.normalizedTags.includes(phrase)) {
-        score += 4;
+    const exactNameMatches = index.byNormalizedName.get(normalizedQuery);
+    if (exactNameMatches) {
+      for (let i = 0; i < exactNameMatches.length; i += 1) {
+        const docIdx = exactNameMatches[i]!;
+        if (isAllowed(index.docs[docIdx]!)) {
+          addScore(docIdx, 25);
+        }
       }
     }
 
-    if (score > 0) {
-      scored.push({ tool, score: Math.round(score * 10_000) / 10_000, index: i });
+    const shortNameMatches = index.byShortName.get(normalizedQuery);
+    if (shortNameMatches) {
+      for (let i = 0; i < shortNameMatches.length; i += 1) {
+        const docIdx = shortNameMatches[i]!;
+        const doc = index.docs[docIdx]!;
+        if (doc.normalizedName !== normalizedQuery && isAllowed(doc)) {
+          addScore(docIdx, 15);
+        }
+      }
+    }
+
+    if (normalizedQuery.length >= 3) {
+      for (let i = 0; i < index.docCount; i += 1) {
+        const doc = index.docs[i]!;
+        if (
+          doc.normalizedName !== normalizedQuery &&
+          doc.shortName !== normalizedQuery &&
+          doc.normalizedName.includes(normalizedQuery) &&
+          isAllowed(doc)
+        ) {
+          addScore(i, 4);
+        }
+      }
+    }
+
+    const exactTagMatches = index.byNormalizedTag.get(normalizedQuery);
+    if (exactTagMatches) {
+      for (let i = 0; i < exactTagMatches.length; i += 1) {
+        const docIdx = exactTagMatches[i]!;
+        if (isAllowed(index.docs[docIdx]!)) {
+          addScore(docIdx, 6);
+        }
+      }
+    }
+
+    for (let p = 0; p < matchedPhrases.length; p += 1) {
+      const phraseMatches = index.byNormalizedTag.get(matchedPhrases[p]!);
+      if (!phraseMatches) continue;
+      for (let i = 0; i < phraseMatches.length; i += 1) {
+        const docIdx = phraseMatches[i]!;
+        if (isAllowed(index.docs[docIdx]!)) {
+          addScore(docIdx, 4);
+        }
+      }
+    }
+
+    if (touchedCount === 0) {
+      return [];
+    }
+
+    const scored: Array<{ readonly index: number; readonly score: number }> = [];
+    for (let i = 0; i < touchedCount; i += 1) {
+      const docIdx = touched[i]!;
+      scored.push({
+        index: docIdx,
+        score: Math.round(scores[docIdx]! * 10_000) / 10_000,
+      });
+    }
+
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+
+    const count = Math.min(limit, scored.length);
+    const out: Array<T & { score: number }> = [];
+    for (let i = 0; i < count; i += 1) {
+      const entry = scored[i]!;
+      out.push(Object.assign({}, catalog[entry.index]!, { score: entry.score }));
+    }
+    return out;
+  } finally {
+    for (let i = 0; i < touchedCount; i += 1) {
+      scores[touched[i]!] = 0;
     }
   }
-
-  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
-
-  const out: Array<T & { score: number }> = [];
-  const count = Math.min(limit, scored.length);
-  for (let i = 0; i < count; i += 1) {
-    const entry = scored[i]!;
-    out.push(Object.assign({}, entry.tool, { score: entry.score }));
-  }
-  return out;
 }

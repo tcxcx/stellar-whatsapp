@@ -23,7 +23,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: '1.3.0'
+          bun-version: '1.4.4'
 
       - name: Setup Rust with wasm32 target
         uses: dtolnay/rust-toolchain@stable
@@ -38,7 +38,7 @@ jobs:
             apps/memory/crates/memory-core -> target
 
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
       - name: Check formatting
         run: bun run format:check
@@ -61,18 +61,14 @@ jobs:
       - name: Run offline harness regression gate
         run: bun run harness:gate
 
-      - name: Verify Hono API worker (zero-server)
+      - name: Verify unified Hono API and MCP routes (zero-server)
         run: bun run hono:agent verify api
-
-      - name: Verify Hono MCP worker (zero-server)
-        run: bun run hono:agent verify mcp
 
       - name: Verify Cloudflare Workers bundles (dry-run)
         run: bun run cf:dry-run
 
       - name: Build Next.js web desk
         env:
-          AI_PROVIDER: mock
           NEXT_PUBLIC_APP_URL: http://localhost:3000
-          NEXT_PUBLIC_MCP_URL: http://localhost:8788/mcp
+          NEXT_PUBLIC_MCP_URL: http://localhost:8787/mcp
         run: bun --filter @stellar-whatsapp/web build

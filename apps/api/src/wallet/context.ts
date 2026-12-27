@@ -1,0 +1,42 @@
+import type { CustomerWalletRecord, D1DatabaseLike, HarnessStore } from '@stellar-whatsapp/db';
+import type { ToolExecutorCapabilities } from '@stellar-whatsapp/intelligence';
+import type { PasilloChannelHooks } from '@stellar-whatsapp/whatsapp';
+import type { StellarNetwork, StellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
+import type { ApiWorkerEnv } from '../app';
+import type { walletSwapRuntime } from './swap';
+import { WalletFailure } from './operations';
+
+export interface WalletContext {
+  store: HarnessStore;
+  db: D1DatabaseLike;
+  env: ApiWorkerEnv;
+  wallet: CustomerWalletRecord;
+  network: StellarNetwork;
+  sessionHash: string;
+  expiresAt: string;
+  origin: string;
+  approvalOrigin: string;
+  passkeyMatchesSite: boolean;
+  secret?: string;
+  hooks?: PasilloChannelHooks;
+  liveRpc?: boolean;
+  stellarAdapter: StellarWalletAdapter;
+  fetchImpl?: typeof fetch;
+  tools: ToolExecutorCapabilities;
+  now: Date;
+  changed(customerId?: string): void;
+  reject(intentId: string, token: string): Promise<Response>;
+  canSubmit: boolean;
+  canFundClaim: boolean;
+  swaps(): ReturnType<typeof walletSwapRuntime>;
+}
+
+export function walletNetwork(wallet: CustomerWalletRecord) {
+  if (
+    !wallet.stellarDeployed ||
+    !wallet.stellarAddress ||
+    (wallet.stellarNetwork !== 'stellar-mainnet' && wallet.stellarNetwork !== 'stellar-testnet')
+  )
+    throw new WalletFailure('WALLET_UNAVAILABLE', 503);
+  return wallet.stellarNetwork;
+}

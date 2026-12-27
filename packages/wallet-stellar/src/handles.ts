@@ -15,6 +15,7 @@ import {
 } from './constants';
 import {
   assertSafeStellarHttpsUrl,
+  fetchSafeStellarHttps,
   normalizeSafeAnchorDomain,
   parseStellarToml,
 } from './sep-anchor';
@@ -303,17 +304,23 @@ async function resolveSep2FederationHandle(
   const tomlUrl = `https://${safeDomain}/.well-known/stellar.toml`;
   let tomlRes: Response;
   try {
-    tomlRes = await fetchFn(tomlUrl, {
-      method: 'GET',
-      headers: { accept: 'text/plain, */*' },
-      signal: AbortSignal.timeout(HANDLE_FETCH_TIMEOUT_MS),
-    });
-  } catch {
+    tomlRes = await fetchSafeStellarHttps(
+      fetchFn,
+      tomlUrl,
+      {
+        method: 'GET',
+        headers: { accept: 'text/plain, */*' },
+        signal: AbortSignal.timeout(HANDLE_FETCH_TIMEOUT_MS),
+      },
+      'SEP-2 stellar.toml'
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
     return {
       ok: false,
       kind: 'sep2_federation',
       handle: parsed.normalized,
-      reason: 'stellar_toml_unreachable',
+      reason: message.startsWith('SECURITY_BLOCK:') ? message : 'stellar_toml_unreachable',
     };
   }
 
@@ -354,17 +361,23 @@ async function resolveSep2FederationHandle(
 
   let fedRes: Response;
   try {
-    fedRes = await fetchFn(queryUrl.toString(), {
-      method: 'GET',
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(HANDLE_FETCH_TIMEOUT_MS),
-    });
-  } catch {
+    fedRes = await fetchSafeStellarHttps(
+      fetchFn,
+      queryUrl.toString(),
+      {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(HANDLE_FETCH_TIMEOUT_MS),
+      },
+      'FEDERATION_SERVER'
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
     return {
       ok: false,
       kind: 'sep2_federation',
       handle: parsed.normalized,
-      reason: 'federation_server_unreachable',
+      reason: message.startsWith('SECURITY_BLOCK:') ? message : 'federation_server_unreachable',
     };
   }
 

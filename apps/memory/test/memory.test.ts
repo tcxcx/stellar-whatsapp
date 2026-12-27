@@ -590,6 +590,35 @@ describe('memory-core compiled WASM and Cloudflare Worker host', () => {
     const statusJson = (await statusRes.json()) as WasmDispatchResponse<Record<string, unknown>>;
     expect(statusJson.ok).toBe(true);
     expect(statusJson.data.active_memories).toBe(1);
+    const changes = () => brainDb.query('SELECT total_changes() AS writes').get();
+    const read = async (brain: MemoryBrainDO, reinforce?: boolean) => {
+      const response = await brain.fetch(
+        new Request('https://memory.internal/dispatch', {
+          method: 'POST',
+          body: JSON.stringify({
+            method: 'POST',
+            path: '/v1/memories/query',
+            body: {
+              scope: { kind: 'workspace', workspace_id: 'ws_durable' },
+              viewer: { user_id: 'usr_reader', workspace_id: 'ws_durable', role: 'member' },
+              query: 'hibernation',
+              reinforce,
+            },
+            now_secs: BASE_TS + 11,
+          }),
+        })
+      );
+      expect(response.status).toBe(200);
+      const result = (await response.json()) as WasmDispatchResponse<{
+        hits: [{ memory: { recall_count: number } }];
+      }>;
+      return result.data.hits[0].memory.recall_count;
+    };
+    const before = changes();
+    expect(await read(brainDo2, false)).toBe(0);
+    expect(changes()).toEqual(before);
+    expect(await read(brainDo2)).toBe(1);
+    expect(await read(new MemoryBrainDO(brainCtx, TEST_ENV), false)).toBe(1);
     brainDb.close();
 
     const vaultDb = new Database(':memory:');

@@ -1,4 +1,20 @@
 const MAX_EXECUTION_STEPS = 20_000;
+const MAX_PARSE_DEPTH = 64;
+const MAX_CALL_DEPTH = 64;
+const MAX_STRING_LENGTH = 262_144;
+const MAX_COLLECTION_LENGTH = 10_000;
+const AST_CACHE_MAX_ENTRIES = 256;
+const AST_CACHE_MAX_SOURCE_CHARS = 65_536;
+
+export class CodeModeSandboxError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code = 'CODE_MODE_SANDBOX_ERROR') {
+    super(message);
+    this.name = 'CodeModeSandboxError';
+    this.code = code;
+  }
+}
 
 const FORBIDDEN_PROPERTIES = new Set([
   '__proto__',
@@ -478,8 +494,26 @@ type Expr =
 
 class Parser {
   private index = 0;
+  private depth = 0;
+  private readonly failedArrowStarts = new Set<number>();
 
   constructor(private readonly tokens: readonly Token[]) {}
+
+  private withDepth<T>(fn: () => T): T {
+    this.depth += 1;
+    if (this.depth > MAX_PARSE_DEPTH) {
+      this.depth -= 1;
+      throw new CodeModeSandboxError(
+        `Code Mode snippet exceeded maximum parse depth of ${MAX_PARSE_DEPTH}.`,
+        'MAX_PARSE_DEPTH_EXCEEDED'
+      );
+    }
+    try {
+      return fn();
+    } finally {
+      this.depth -= 1;
+    }
+  }
 
   private peek(offset = 0): Token {
     return this.tokens[this.index + offset] ?? this.tokens[this.tokens.length - 1]!;
@@ -539,75 +573,77 @@ class Parser {
   }
 
   private parseStmt(): Stmt {
-    if (this.matchPunct(';')) {
-      return { type: 'EmptyStmt' };
-    }
-    if (this.peek().kind === 'punct' && this.peek().value === '{') {
-      return { type: 'BlockStmt', body: this.parseBlock() };
-    }
-    if (this.peek().kind === 'ident') {
-      const kw = this.peek().value;
-      if (kw === 'const' || kw === 'let' || kw === 'var') {
-        return this.parseVarDecl(true);
+    return this.withDepth(() => {
+      if (this.matchPunct(';')) {
+        return { type: 'EmptyStmt' };
       }
-      if (kw === 'return') {
-        this.next();
-        const nextTok = this.peek();
-        if (
-          nextTok.kind === 'eof' ||
-          (nextTok.kind === 'punct' && (nextTok.value === ';' || nextTok.value === '}'))
-        ) {
-          this.matchPunct(';');
-          return { type: 'ReturnStmt' };
+      if (this.peek().kind === 'punct' && this.peek().value === '{') {
+        return { type: 'BlockStmt', body: this.parseBlock() };
+      }
+      if (this.peek().kind === 'ident') {
+        const kw = this.peek().value;
+        if (kw === 'const' || kw === 'let' || kw === 'var') {
+          return this.parseVarDecl(true);
         }
-        const argument = this.parseExpr();
-        this.matchPunct(';');
-        return { type: 'ReturnStmt', argument };
+        if (kw === 'return') {
+          this.next();
+          const nextTok = this.peek();
+          if (
+            nextTok.kind === 'eof' ||
+            (nextTok.kind === 'punct' && (nextTok.value === ';' || nextTok.value === '}'))
+          ) {
+            this.matchPunct(';');
+            return { type: 'ReturnStmt' };
+          }
+          const argument = this.parseExpr();
+          this.matchPunct(';');
+          return { type: 'ReturnStmt', argument };
+        }
+        if (kw === 'if') {
+          this.next();
+          this.expectPunct('(');
+          const test = this.parseExpr();
+          this.expectPunct(')');
+          const consequent = this.parseStmt();
+          const alternate = this.matchKeyword('else') ? this.parseStmt() : undefined;
+          return { type: 'IfStmt', test, consequent, ...(alternate ? { alternate } : {}) };
+        }
+        if (kw === 'for') {
+          return this.parseForStmt();
+        }
+        if (kw === 'while') {
+          this.next();
+          this.expectPunct('(');
+          const test = this.parseExpr();
+          this.expectPunct(')');
+          const body = this.parseStmt();
+          return { type: 'WhileStmt', test, body };
+        }
+        if (kw === 'break') {
+          this.next();
+          this.matchPunct(';');
+          return { type: 'BreakStmt' };
+        }
+        if (kw === 'continue') {
+          this.next();
+          this.matchPunct(';');
+          return { type: 'ContinueStmt' };
+        }
+        if (kw === 'throw') {
+          this.next();
+          const argument = this.parseExpr();
+          this.matchPunct(';');
+          return { type: 'ThrowStmt', argument };
+        }
+        if (kw === 'try') {
+          return this.parseTryStmt();
+        }
       }
-      if (kw === 'if') {
-        this.next();
-        this.expectPunct('(');
-        const test = this.parseExpr();
-        this.expectPunct(')');
-        const consequent = this.parseStmt();
-        const alternate = this.matchKeyword('else') ? this.parseStmt() : undefined;
-        return { type: 'IfStmt', test, consequent, ...(alternate ? { alternate } : {}) };
-      }
-      if (kw === 'for') {
-        return this.parseForStmt();
-      }
-      if (kw === 'while') {
-        this.next();
-        this.expectPunct('(');
-        const test = this.parseExpr();
-        this.expectPunct(')');
-        const body = this.parseStmt();
-        return { type: 'WhileStmt', test, body };
-      }
-      if (kw === 'break') {
-        this.next();
-        this.matchPunct(';');
-        return { type: 'BreakStmt' };
-      }
-      if (kw === 'continue') {
-        this.next();
-        this.matchPunct(';');
-        return { type: 'ContinueStmt' };
-      }
-      if (kw === 'throw') {
-        this.next();
-        const argument = this.parseExpr();
-        this.matchPunct(';');
-        return { type: 'ThrowStmt', argument };
-      }
-      if (kw === 'try') {
-        return this.parseTryStmt();
-      }
-    }
 
-    const expression = this.parseExpr();
-    this.matchPunct(';');
-    return { type: 'ExprStmt', expression };
+      const expression = this.parseExpr();
+      this.matchPunct(';');
+      return { type: 'ExprStmt', expression };
+    });
   }
 
   private parseBlock(): Stmt[] {
@@ -725,53 +761,57 @@ class Parser {
   private parsePattern(allowDefault: boolean): Pattern {
     let base: Pattern;
     if (this.matchPunct('[')) {
-      const elements: (Pattern | null)[] = [];
-      let rest: string | undefined;
-      while (!(this.peek().kind === 'punct' && this.peek().value === ']')) {
-        if (this.matchPunct(',')) {
-          elements.push(null);
-          continue;
+      base = this.withDepth(() => {
+        const elements: (Pattern | null)[] = [];
+        let rest: string | undefined;
+        while (!(this.peek().kind === 'punct' && this.peek().value === ']')) {
+          if (this.matchPunct(',')) {
+            elements.push(null);
+            continue;
+          }
+          if (this.matchPunct('...')) {
+            rest = this.expectIdent();
+            this.matchPunct(',');
+            break;
+          }
+          elements.push(this.parsePattern(true));
+          if (!this.matchPunct(',')) break;
         }
-        if (this.matchPunct('...')) {
-          rest = this.expectIdent();
-          this.matchPunct(',');
-          break;
-        }
-        elements.push(this.parsePattern(true));
-        if (!this.matchPunct(',')) break;
-      }
-      this.expectPunct(']');
-      base = { type: 'ArrayPattern', elements, ...(rest ? { rest } : {}) };
+        this.expectPunct(']');
+        return { type: 'ArrayPattern', elements, ...(rest ? { rest } : {}) } as const;
+      });
     } else if (this.matchPunct('{')) {
-      const properties: {
-        readonly key: string;
-        readonly target: Pattern;
-        readonly defaultValue?: Expr;
-      }[] = [];
-      let rest: string | undefined;
-      while (!(this.peek().kind === 'punct' && this.peek().value === '}')) {
-        if (this.matchPunct('...')) {
-          rest = this.expectIdent();
-          this.matchPunct(',');
-          break;
+      base = this.withDepth(() => {
+        const properties: {
+          readonly key: string;
+          readonly target: Pattern;
+          readonly defaultValue?: Expr;
+        }[] = [];
+        let rest: string | undefined;
+        while (!(this.peek().kind === 'punct' && this.peek().value === '}')) {
+          if (this.matchPunct('...')) {
+            rest = this.expectIdent();
+            this.matchPunct(',');
+            break;
+          }
+          const keyTok = this.next();
+          if (keyTok.kind !== 'ident' && keyTok.kind !== 'string') {
+            throw new Error(`Expected property name in object pattern at position ${keyTok.pos}.`);
+          }
+          const key = keyTok.value;
+          let target: Pattern = { type: 'IdentPattern', name: key };
+          let defaultValue: Expr | undefined;
+          if (this.matchPunct(':')) {
+            target = this.parsePattern(true);
+          } else if (this.matchPunct('=')) {
+            defaultValue = this.parseExpr();
+          }
+          properties.push({ key, target, ...(defaultValue ? { defaultValue } : {}) });
+          if (!this.matchPunct(',')) break;
         }
-        const keyTok = this.next();
-        if (keyTok.kind !== 'ident' && keyTok.kind !== 'string') {
-          throw new Error(`Expected property name in object pattern at position ${keyTok.pos}.`);
-        }
-        const key = keyTok.value;
-        let target: Pattern = { type: 'IdentPattern', name: key };
-        let defaultValue: Expr | undefined;
-        if (this.matchPunct(':')) {
-          target = this.parsePattern(true);
-        } else if (this.matchPunct('=')) {
-          defaultValue = this.parseExpr();
-        }
-        properties.push({ key, target, ...(defaultValue ? { defaultValue } : {}) });
-        if (!this.matchPunct(',')) break;
-      }
-      this.expectPunct('}');
-      base = { type: 'ObjectPattern', properties, ...(rest ? { rest } : {}) };
+        this.expectPunct('}');
+        return { type: 'ObjectPattern', properties, ...(rest ? { rest } : {}) } as const;
+      });
     } else {
       base = { type: 'IdentPattern', name: this.expectIdent() };
     }
@@ -783,11 +823,14 @@ class Parser {
   }
 
   private parseExpr(): Expr {
-    return this.parseAssignmentOrArrow();
+    return this.withDepth(() => this.parseAssignmentOrArrow());
   }
 
   private tryParseArrowFunction(): Expr | null {
     const saved = this.index;
+    if (this.failedArrowStarts.has(saved)) {
+      return null;
+    }
     const isAsync = this.matchKeyword('async');
 
     if (
@@ -826,7 +869,10 @@ class Parser {
         if (!this.matchPunct(')') || !this.matchPunct('=>')) {
           valid = false;
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof CodeModeSandboxError) {
+          throw err;
+        }
         valid = false;
       }
       if (valid) {
@@ -844,6 +890,7 @@ class Parser {
       }
     }
 
+    this.failedArrowStarts.add(saved);
     this.index = saved;
     return null;
   }
@@ -856,7 +903,7 @@ class Parser {
     const tok = this.peek();
     if (tok.kind === 'punct' && (tok.value === '=' || tok.value === '+=' || tok.value === '-=')) {
       this.next();
-      const right = this.parseAssignmentOrArrow();
+      const right = this.withDepth(() => this.parseAssignmentOrArrow());
       return { type: 'AssignExpr', operator: tok.value, left, right };
     }
     return left;
@@ -961,18 +1008,30 @@ class Parser {
 
   private parseUnary(): Expr {
     if (this.matchKeyword('await')) {
-      return { type: 'AwaitExpr', argument: this.parseUnary() };
+      return { type: 'AwaitExpr', argument: this.withDepth(() => this.parseUnary()) };
     }
     if (this.matchKeyword('typeof')) {
-      return { type: 'UnaryExpr', operator: 'typeof', argument: this.parseUnary() };
+      return {
+        type: 'UnaryExpr',
+        operator: 'typeof',
+        argument: this.withDepth(() => this.parseUnary()),
+      };
     }
     if (this.matchKeyword('void')) {
-      return { type: 'UnaryExpr', operator: 'void', argument: this.parseUnary() };
+      return {
+        type: 'UnaryExpr',
+        operator: 'void',
+        argument: this.withDepth(() => this.parseUnary()),
+      };
     }
     const tok = this.peek();
     if (tok.kind === 'punct' && (tok.value === '!' || tok.value === '-' || tok.value === '+')) {
       this.next();
-      return { type: 'UnaryExpr', operator: tok.value, argument: this.parseUnary() };
+      return {
+        type: 'UnaryExpr',
+        operator: tok.value,
+        argument: this.withDepth(() => this.parseUnary()),
+      };
     }
     return this.parsePostfix();
   }
@@ -1235,12 +1294,485 @@ class Env {
   }
 }
 
-const SAFE_CONSTRUCTORS = new Set<unknown>([Error, Date, URL, URLSearchParams, Map, Set]);
+const NATIVE_OBJECT_KEYS = Object.keys;
+const NATIVE_OBJECT_VALUES = Object.values;
+const NATIVE_OBJECT_ENTRIES = Object.entries;
+const NATIVE_OBJECT_FREEZE = Object.freeze;
+const NATIVE_OBJECT_GET_PROTOTYPE_OF = Object.getPrototypeOf;
+const NATIVE_OBJECT_IS_FROZEN = Object.isFrozen;
+const NATIVE_OBJECT_IS_EXTENSIBLE = Object.isExtensible;
+const NATIVE_OBJECT_PROTOTYPE = Object.prototype;
+
+const NATIVE_ARRAY_IS_ARRAY = Array.isArray;
+const NATIVE_ARRAY_JOIN = Array.prototype.join;
+const NATIVE_ARRAY_CONCAT = Array.prototype.concat;
+const NATIVE_ARRAY_PUSH = Array.prototype.push;
+const NATIVE_ARRAY_UNSHIFT = Array.prototype.unshift;
+const NATIVE_ARRAY_SPLICE = Array.prototype.splice;
+
+const NATIVE_STRING = String;
+const NATIVE_STRING_FROM_CHAR_CODE = String.fromCharCode;
+const NATIVE_STRING_FROM_CODE_POINT = String.fromCodePoint;
+const NATIVE_STRING_REPEAT = String.prototype.repeat;
+const NATIVE_STRING_PAD_START = String.prototype.padStart;
+const NATIVE_STRING_PAD_END = String.prototype.padEnd;
+
+const NATIVE_NUMBER = Number;
+const NATIVE_NUMBER_IS_FINITE = Number.isFinite;
+const NATIVE_NUMBER_IS_INTEGER = Number.isInteger;
+const NATIVE_NUMBER_IS_NAN = Number.isNaN;
+const NATIVE_NUMBER_IS_SAFE_INTEGER = Number.isSafeInteger;
+const NATIVE_NUMBER_PARSE_INT = Number.parseInt;
+const NATIVE_NUMBER_PARSE_FLOAT = Number.parseFloat;
+
+const NATIVE_BOOLEAN = Boolean;
+const NATIVE_DATE = Date;
+const NATIVE_DATE_NOW = Date.now;
+const NATIVE_DATE_PARSE = Date.parse;
+const NATIVE_DATE_UTC = Date.UTC;
+const NATIVE_ERROR = Error;
+const NATIVE_URL = URL;
+const NATIVE_URL_SEARCH_PARAMS = URLSearchParams;
+const NATIVE_MAP = Map;
+const NATIVE_SET = Set;
+const NATIVE_JSON_PARSE = JSON.parse;
+const NATIVE_JSON_STRINGIFY = JSON.stringify;
+const NATIVE_PROMISE_ALL = Promise.all.bind(Promise);
+const NATIVE_PROMISE_ALL_SETTLED = Promise.allSettled.bind(Promise);
+const NATIVE_PROMISE_RACE = Promise.race.bind(Promise);
+const NATIVE_PROMISE_RESOLVE = Promise.resolve.bind(Promise);
+const NATIVE_PROMISE_REJECT = Promise.reject.bind(Promise);
+const NATIVE_ENCODE_URI_COMPONENT = encodeURIComponent;
+const NATIVE_DECODE_URI_COMPONENT = decodeURIComponent;
+const NATIVE_FUNCTION_CALL = Function.prototype.call;
+const NATIVE_FUNCTION_APPLY = Function.prototype.apply;
+const NATIVE_FUNCTION_BIND = Function.prototype.bind;
+const NATIVE_REFLECT_CONSTRUCT = Reflect.construct;
+
+const BOUNDED_NATIVE_METHODS = new Set<unknown>([
+  NATIVE_STRING_REPEAT,
+  NATIVE_STRING_PAD_START,
+  NATIVE_STRING_PAD_END,
+  NATIVE_ARRAY_JOIN,
+  NATIVE_ARRAY_CONCAT,
+  NATIVE_ARRAY_PUSH,
+  NATIVE_ARRAY_UNSHIFT,
+  NATIVE_ARRAY_SPLICE,
+]);
+
+function guardBoundedNativeCall(
+  fn: unknown,
+  receiver: unknown,
+  callArgs: readonly unknown[]
+): void {
+  if (fn === NATIVE_FUNCTION_CALL) {
+    guardBoundedNativeCall(receiver, callArgs[0], callArgs.slice(1));
+    return;
+  }
+  if (fn === NATIVE_FUNCTION_APPLY) {
+    const appliedArgs = NATIVE_ARRAY_IS_ARRAY(callArgs[1]) ? (callArgs[1] as unknown[]) : [];
+    guardBoundedNativeCall(receiver, callArgs[0], appliedArgs);
+    return;
+  }
+  if (fn === NATIVE_FUNCTION_BIND && BOUNDED_NATIVE_METHODS.has(receiver)) {
+    throw new CodeModeSandboxError(
+      'Binding memory-bounded native methods is forbidden in Code Mode sandbox.',
+      'MEMORY_LIMIT_EXCEEDED'
+    );
+  }
+
+  if (typeof receiver === 'string') {
+    if (fn === NATIVE_STRING_REPEAT) {
+      const rawCount = NATIVE_NUMBER(callArgs[0] ?? 0);
+      if (!NATIVE_NUMBER_IS_FINITE(rawCount) || rawCount < 0) {
+        throw new CodeModeSandboxError(
+          'String.prototype.repeat count must be a finite non-negative number.',
+          'MEMORY_LIMIT_EXCEEDED'
+        );
+      }
+      const count = Math.floor(rawCount);
+      assertStringLength(receiver.length * count, 'String.prototype.repeat');
+    } else if (fn === NATIVE_STRING_PAD_START || fn === NATIVE_STRING_PAD_END) {
+      const targetLen = NATIVE_NUMBER(callArgs[0] ?? 0);
+      assertStringLength(targetLen, 'String.prototype.pad');
+    }
+  } else if (NATIVE_ARRAY_IS_ARRAY(receiver)) {
+    if (fn === NATIVE_ARRAY_JOIN) {
+      const sepLen = callArgs[0] === undefined ? 1 : NATIVE_STRING(callArgs[0]).length;
+      let estLen = receiver.length > 1 ? (receiver.length - 1) * sepLen : 0;
+      assertStringLength(estLen, 'Array.prototype.join');
+      for (let i = 0; i < receiver.length; i += 1) {
+        const el = receiver[i];
+        if (el !== null && el !== undefined) {
+          estLen += typeof el === 'string' ? el.length : 1;
+        }
+        if (estLen > MAX_STRING_LENGTH) {
+          assertStringLength(estLen, 'Array.prototype.join');
+        }
+      }
+    } else if (fn === NATIVE_ARRAY_CONCAT) {
+      let nextLen = receiver.length;
+      for (let i = 0; i < callArgs.length; i += 1) {
+        const item = callArgs[i];
+        nextLen += NATIVE_ARRAY_IS_ARRAY(item) ? item.length : 1;
+      }
+      assertCollectionLength(nextLen, 'Array.prototype.concat');
+    } else if (fn === NATIVE_ARRAY_PUSH || fn === NATIVE_ARRAY_UNSHIFT) {
+      assertCollectionLength(receiver.length + callArgs.length, 'Array mutation');
+    } else if (fn === NATIVE_ARRAY_SPLICE) {
+      const added = Math.max(0, callArgs.length - 2);
+      assertCollectionLength(receiver.length + added, 'Array.prototype.splice');
+    }
+  }
+}
+
+function assertStringLength(len: number, context: string): void {
+  if (!NATIVE_NUMBER_IS_FINITE(len) || len > MAX_STRING_LENGTH) {
+    throw new CodeModeSandboxError(
+      `${context} exceeds maximum string length of ${MAX_STRING_LENGTH} characters.`,
+      'MEMORY_LIMIT_EXCEEDED'
+    );
+  }
+}
+
+function assertCollectionLength(len: number, context: string): void {
+  if (!NATIVE_NUMBER_IS_FINITE(len) || len > MAX_COLLECTION_LENGTH) {
+    throw new CodeModeSandboxError(
+      `${context} exceeds maximum collection length of ${MAX_COLLECTION_LENGTH} elements.`,
+      'MEMORY_LIMIT_EXCEEDED'
+    );
+  }
+}
+
+function collectBoundedIterable(iterable: Iterable<unknown>, context: string): unknown[] {
+  if (typeof iterable === 'string') {
+    assertCollectionLength(iterable.length, context);
+  } else if (
+    typeof iterable === 'object' &&
+    iterable !== null &&
+    'length' in (iterable as object)
+  ) {
+    const rawLen = NATIVE_NUMBER((iterable as unknown as { length: unknown }).length);
+    if (NATIVE_NUMBER_IS_FINITE(rawLen) && rawLen > MAX_COLLECTION_LENGTH) {
+      assertCollectionLength(rawLen, context);
+    }
+  } else if (iterable instanceof NATIVE_MAP || iterable instanceof NATIVE_SET) {
+    assertCollectionLength(iterable.size, context);
+  }
+
+  const out: unknown[] = [];
+  for (const item of iterable) {
+    if (out.length >= MAX_COLLECTION_LENGTH) {
+      assertCollectionLength(out.length + 1, context);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function safeAdd(leftVal: unknown, rightVal: unknown): unknown {
+  if (typeof leftVal === 'string' || typeof rightVal === 'string') {
+    const leftStr = typeof leftVal === 'string' ? leftVal : NATIVE_STRING(leftVal);
+    const rightStr = typeof rightVal === 'string' ? rightVal : NATIVE_STRING(rightVal);
+    assertStringLength(leftStr.length + rightStr.length, 'String concatenation');
+    return leftStr + rightStr;
+  }
+  return (leftVal as number) + (rightVal as number);
+}
+
+function safeObjectAssign(target: unknown, ...sources: unknown[]): Record<string, unknown> {
+  if (target === null || target === undefined || typeof target !== 'object') {
+    throw new CodeModeSandboxError(
+      'Object.assign target must be a mutable plain object in Code Mode sandbox.',
+      'ISOLATE_MUTATION_FORBIDDEN'
+    );
+  }
+  const proto = NATIVE_OBJECT_GET_PROTOTYPE_OF(target);
+  if (proto !== NATIVE_OBJECT_PROTOTYPE && proto !== null) {
+    throw new CodeModeSandboxError(
+      'Object.assign target must be a plain object in Code Mode sandbox.',
+      'ISOLATE_MUTATION_FORBIDDEN'
+    );
+  }
+  if (NATIVE_OBJECT_IS_FROZEN(target) || !NATIVE_OBJECT_IS_EXTENSIBLE(target)) {
+    throw new CodeModeSandboxError(
+      'Object.assign target is frozen or non-extensible in Code Mode sandbox.',
+      'ISOLATE_MUTATION_FORBIDDEN'
+    );
+  }
+
+  const out = target as Record<string, unknown>;
+  for (let i = 0; i < sources.length; i += 1) {
+    const source = sources[i];
+    if (source === null || source === undefined || typeof source !== 'object') {
+      continue;
+    }
+    const keys = NATIVE_OBJECT_KEYS(source);
+    for (let k = 0; k < keys.length; k += 1) {
+      const key = keys[k]!;
+      if (FORBIDDEN_PROPERTIES.has(key)) {
+        continue;
+      }
+      out[key] = (source as Record<string, unknown>)[key];
+    }
+  }
+  return out;
+}
+
+function safeObjectFromEntries(entries: unknown): Record<string, unknown> {
+  if (
+    entries === null ||
+    entries === undefined ||
+    typeof (entries as Iterable<unknown>)[Symbol.iterator] !== 'function'
+  ) {
+    throw new CodeModeSandboxError('TypeError: Object.fromEntries requires an iterable.');
+  }
+  const out: Record<string, unknown> = {};
+  let count = 0;
+  for (const entry of entries as Iterable<unknown>) {
+    count += 1;
+    assertCollectionLength(count, 'Object.fromEntries');
+    if (entry === null || entry === undefined || typeof entry !== 'object') {
+      throw new CodeModeSandboxError('TypeError: Iterator value is not an entry object.');
+    }
+    const pair = entry as readonly [unknown, unknown];
+    const key = NATIVE_STRING(pair[0]);
+    if (!FORBIDDEN_PROPERTIES.has(key)) {
+      out[key] = pair[1];
+    }
+  }
+  return out;
+}
+
+function safeArrayFrom(
+  arrayLike: unknown,
+  mapFn?: (value: unknown, index: number) => unknown,
+  thisArg?: unknown
+): unknown[] {
+  if (arrayLike === null || arrayLike === undefined) {
+    throw new CodeModeSandboxError('TypeError: Cannot convert undefined or null to object.');
+  }
+  if (mapFn !== undefined && typeof mapFn !== 'function') {
+    throw new CodeModeSandboxError('TypeError: Array.from mapFn must be a function.');
+  }
+
+  let items: unknown[];
+  const iteratorMethod = (arrayLike as Record<symbol, unknown>)[Symbol.iterator];
+  if (typeof iteratorMethod === 'function') {
+    items = collectBoundedIterable(arrayLike as Iterable<unknown>, 'Array.from');
+  } else {
+    const rawLen = NATIVE_NUMBER((arrayLike as { length?: unknown }).length);
+    const len = NATIVE_NUMBER_IS_NAN(rawLen) || rawLen <= 0 ? 0 : Math.floor(rawLen);
+    assertCollectionLength(len, 'Array.from');
+    items = [];
+    const record = arrayLike as Record<number, unknown>;
+    for (let i = 0; i < len; i += 1) {
+      items.push(record[i]);
+    }
+  }
+
+  if (!mapFn) {
+    return items;
+  }
+  const mapped: unknown[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    mapped.push(mapFn.call(thisArg, items[i], i));
+  }
+  return mapped;
+}
+
+function safeArrayOf(...items: unknown[]): unknown[] {
+  assertCollectionLength(items.length, 'Array.of');
+  return items;
+}
+
+function safeJsonStringify(
+  value: unknown,
+  replacer?: (this: unknown, key: string, value: unknown) => unknown,
+  space?: string | number
+): string | undefined {
+  const out = NATIVE_JSON_STRINGIFY(value, replacer as never, space);
+  if (typeof out === 'string') {
+    assertStringLength(out.length, 'JSON.stringify');
+  }
+  return out;
+}
+
+const SAFE_MATH = NATIVE_OBJECT_FREEZE(
+  (() => {
+    const bag: Record<string, unknown> = Object.create(null);
+    for (const key of Object.getOwnPropertyNames(Math)) {
+      bag[key] = (Math as unknown as Record<string, unknown>)[key];
+    }
+    return bag;
+  })()
+);
+
+const SAFE_NUMBER = (() => {
+  function SafeNumber(value?: unknown): number {
+    return arguments.length === 0 ? 0 : NATIVE_NUMBER(value);
+  }
+  Object.assign(SafeNumber, {
+    isFinite: NATIVE_NUMBER_IS_FINITE,
+    isInteger: NATIVE_NUMBER_IS_INTEGER,
+    isNaN: NATIVE_NUMBER_IS_NAN,
+    isSafeInteger: NATIVE_NUMBER_IS_SAFE_INTEGER,
+    parseFloat: NATIVE_NUMBER_PARSE_FLOAT,
+    parseInt: NATIVE_NUMBER_PARSE_INT,
+    EPSILON: Number.EPSILON,
+    MAX_SAFE_INTEGER: Number.MAX_SAFE_INTEGER,
+    MIN_SAFE_INTEGER: Number.MIN_SAFE_INTEGER,
+    MAX_VALUE: Number.MAX_VALUE,
+    MIN_VALUE: Number.MIN_VALUE,
+    NaN: Number.NaN,
+    NEGATIVE_INFINITY: Number.NEGATIVE_INFINITY,
+    POSITIVE_INFINITY: Number.POSITIVE_INFINITY,
+  });
+  return NATIVE_OBJECT_FREEZE(SafeNumber);
+})();
+
+const SAFE_STRING = (() => {
+  function SafeString(value?: unknown): string {
+    return arguments.length === 0 ? '' : NATIVE_STRING(value);
+  }
+  Object.assign(SafeString, {
+    fromCharCode: NATIVE_STRING_FROM_CHAR_CODE,
+    fromCodePoint: NATIVE_STRING_FROM_CODE_POINT,
+  });
+  return NATIVE_OBJECT_FREEZE(SafeString);
+})();
+
+const SAFE_BOOLEAN = (() => {
+  function SafeBoolean(value?: unknown): boolean {
+    return NATIVE_BOOLEAN(value);
+  }
+  return NATIVE_OBJECT_FREEZE(SafeBoolean);
+})();
+
+const SAFE_DATE = (() => {
+  function SafeDate(): string {
+    return NATIVE_DATE();
+  }
+  Object.assign(SafeDate, {
+    now: NATIVE_DATE_NOW,
+    parse: NATIVE_DATE_PARSE,
+    UTC: NATIVE_DATE_UTC,
+  });
+  return NATIVE_OBJECT_FREEZE(SafeDate);
+})();
+
+const SAFE_ERROR = (() => {
+  function SafeError(message?: unknown): Error {
+    return message === undefined ? new NATIVE_ERROR() : new NATIVE_ERROR(NATIVE_STRING(message));
+  }
+  return NATIVE_OBJECT_FREEZE(SafeError);
+})();
+
+const SAFE_URL = (() => {
+  function SafeURL(): never {
+    throw new CodeModeSandboxError(
+      "TypeError: Class constructor URL cannot be invoked without 'new'."
+    );
+  }
+  if (typeof NATIVE_URL.canParse === 'function') {
+    Object.assign(SafeURL, { canParse: NATIVE_URL.canParse.bind(NATIVE_URL) });
+  }
+  return NATIVE_OBJECT_FREEZE(SafeURL);
+})();
+
+const SAFE_URL_SEARCH_PARAMS = (() => {
+  function SafeURLSearchParams(): never {
+    throw new CodeModeSandboxError(
+      "TypeError: Class constructor URLSearchParams cannot be invoked without 'new'."
+    );
+  }
+  return NATIVE_OBJECT_FREEZE(SafeURLSearchParams);
+})();
+
+const SAFE_MAP = (() => {
+  function SafeMap(): never {
+    throw new CodeModeSandboxError("TypeError: Constructor Map requires 'new'.");
+  }
+  return NATIVE_OBJECT_FREEZE(SafeMap);
+})();
+
+const SAFE_SET = (() => {
+  function SafeSet(): never {
+    throw new CodeModeSandboxError("TypeError: Constructor Set requires 'new'.");
+  }
+  return NATIVE_OBJECT_FREEZE(SafeSet);
+})();
+
+const SAFE_PROMISE = NATIVE_OBJECT_FREEZE({
+  all: NATIVE_PROMISE_ALL,
+  allSettled: NATIVE_PROMISE_ALL_SETTLED,
+  race: NATIVE_PROMISE_RACE,
+  resolve: NATIVE_PROMISE_RESOLVE,
+  reject: NATIVE_PROMISE_REJECT,
+});
+
+const SAFE_OBJECT = NATIVE_OBJECT_FREEZE({
+  keys: NATIVE_OBJECT_KEYS,
+  values: NATIVE_OBJECT_VALUES,
+  entries: NATIVE_OBJECT_ENTRIES,
+  fromEntries: safeObjectFromEntries,
+  assign: safeObjectAssign,
+  freeze: NATIVE_OBJECT_FREEZE,
+});
+
+const SAFE_ARRAY = NATIVE_OBJECT_FREEZE({
+  isArray: NATIVE_ARRAY_IS_ARRAY,
+  from: safeArrayFrom,
+  of: safeArrayOf,
+});
+
+const SAFE_JSON = NATIVE_OBJECT_FREEZE({
+  parse: NATIVE_JSON_PARSE,
+  stringify: safeJsonStringify,
+});
+
+const SAFE_CONSTRUCTOR_MAP = new Map<unknown, new (...args: unknown[]) => unknown>([
+  [SAFE_ERROR, NATIVE_ERROR as unknown as new (...args: unknown[]) => unknown],
+  [SAFE_DATE, NATIVE_DATE as unknown as new (...args: unknown[]) => unknown],
+  [SAFE_URL, NATIVE_URL as unknown as new (...args: unknown[]) => unknown],
+  [
+    SAFE_URL_SEARCH_PARAMS,
+    NATIVE_URL_SEARCH_PARAMS as unknown as new (...args: unknown[]) => unknown,
+  ],
+  [SAFE_MAP, NATIVE_MAP as unknown as new (...args: unknown[]) => unknown],
+  [SAFE_SET, NATIVE_SET as unknown as new (...args: unknown[]) => unknown],
+]);
+
+const BASE_SAFE_BUILTINS: Readonly<Record<string, unknown>> = NATIVE_OBJECT_FREEZE({
+  Promise: SAFE_PROMISE,
+  Object: SAFE_OBJECT,
+  Array: SAFE_ARRAY,
+  JSON: SAFE_JSON,
+  Math: SAFE_MATH,
+  Number: SAFE_NUMBER,
+  String: SAFE_STRING,
+  Boolean: SAFE_BOOLEAN,
+  Date: SAFE_DATE,
+  Error: SAFE_ERROR,
+  URL: SAFE_URL,
+  URLSearchParams: SAFE_URL_SEARCH_PARAMS,
+  Map: SAFE_MAP,
+  Set: SAFE_SET,
+  encodeURIComponent: NATIVE_ENCODE_URI_COMPONENT,
+  decodeURIComponent: NATIVE_DECODE_URI_COMPONENT,
+  parseInt: NATIVE_NUMBER_PARSE_INT,
+  parseFloat: NATIVE_NUMBER_PARSE_FLOAT,
+  isNaN: NATIVE_NUMBER_IS_NAN,
+  isFinite: NATIVE_NUMBER_IS_FINITE,
+});
 
 function assertSafePropertyName(key: unknown): string | number | symbol {
-  const str = String(key);
+  const str = NATIVE_STRING(key);
   if (FORBIDDEN_PROPERTIES.has(str)) {
-    throw new Error(`Property access to "${str}" is forbidden in Code Mode sandbox.`);
+    throw new CodeModeSandboxError(
+      `Property access to "${str}" is forbidden in Code Mode sandbox.`,
+      'FORBIDDEN_PROPERTY'
+    );
   }
   return typeof key === 'number' || typeof key === 'symbol' ? key : str;
 }
@@ -1248,7 +1780,7 @@ function assertSafePropertyName(key: unknown): string | number | symbol {
 function readSafeProperty(target: unknown, key: unknown): unknown {
   if (target === null || target === undefined) {
     throw new Error(
-      `TypeError: Cannot read properties of ${String(target)} (reading '${String(key)}').`
+      `TypeError: Cannot read properties of ${NATIVE_STRING(target)} (reading '${NATIVE_STRING(key)}').`
     );
   }
   const safeKey = assertSafePropertyName(key);
@@ -1257,7 +1789,16 @@ function readSafeProperty(target: unknown, key: unknown): unknown {
 
 function writeSafeProperty(target: unknown, key: unknown, value: unknown): unknown {
   if (target === null || target === undefined || typeof target !== 'object') {
-    throw new Error(`TypeError: Cannot set properties of ${String(target)}.`);
+    throw new CodeModeSandboxError(
+      `TypeError: Cannot set properties of ${NATIVE_STRING(target)}.`,
+      'ISOLATE_MUTATION_FORBIDDEN'
+    );
+  }
+  if (NATIVE_OBJECT_IS_FROZEN(target)) {
+    throw new CodeModeSandboxError(
+      `TypeError: Cannot assign to read only property '${NATIVE_STRING(key)}' of frozen object.`,
+      'ISOLATE_MUTATION_FORBIDDEN'
+    );
   }
   const safeKey = assertSafePropertyName(key);
   (target as Record<string | number | symbol, unknown>)[safeKey] = value;
@@ -1266,50 +1807,10 @@ function writeSafeProperty(target: unknown, key: unknown, value: unknown): unkno
 
 function createSafeGlobals(bindings: Record<string, unknown>): Env {
   const root = new Env(null);
-  const builtins: Record<string, unknown> = {
-    Promise: Object.freeze({
-      all: Promise.all.bind(Promise),
-      allSettled: Promise.allSettled.bind(Promise),
-      race: Promise.race.bind(Promise),
-      resolve: Promise.resolve.bind(Promise),
-      reject: Promise.reject.bind(Promise),
-    }),
-    Object: Object.freeze({
-      keys: Object.keys,
-      values: Object.values,
-      entries: Object.entries,
-      fromEntries: Object.fromEntries,
-      assign: Object.assign,
-      freeze: Object.freeze,
-    }),
-    Array: Object.freeze({
-      isArray: Array.isArray,
-      from: Array.from,
-      of: Array.of,
-    }),
-    JSON: Object.freeze({
-      parse: JSON.parse,
-      stringify: JSON.stringify,
-    }),
-    Math,
-    Number,
-    String,
-    Boolean,
-    Date,
-    Error,
-    URL,
-    URLSearchParams,
-    Map,
-    Set,
-    encodeURIComponent,
-    decodeURIComponent,
-    parseInt: Number.parseInt,
-    parseFloat: Number.parseFloat,
-    isNaN: Number.isNaN,
-    isFinite: Number.isFinite,
-    ...bindings,
-  };
-  for (const [key, value] of Object.entries(builtins)) {
+  for (const [key, value] of NATIVE_OBJECT_ENTRIES(BASE_SAFE_BUILTINS)) {
+    root.declare(key, value, true);
+  }
+  for (const [key, value] of NATIVE_OBJECT_ENTRIES(bindings)) {
     root.declare(key, value, true);
   }
   return root;
@@ -1317,13 +1818,17 @@ function createSafeGlobals(bindings: Record<string, unknown>): Env {
 
 class Evaluator {
   private steps = 0;
+  private callDepth = 0;
 
   constructor(private readonly maxSteps = MAX_EXECUTION_STEPS) {}
 
   private tick(): void {
     this.steps += 1;
     if (this.steps > this.maxSteps) {
-      throw new Error('Code Mode sandbox exceeded maximum execution step limit.');
+      throw new CodeModeSandboxError(
+        'Code Mode sandbox exceeded maximum execution step limit.',
+        'MAX_EXECUTION_STEPS_EXCEEDED'
+      );
     }
   }
 
@@ -1420,7 +1925,7 @@ class Evaluator {
         ) {
           throw new Error('TypeError: Value is not iterable in array destructuring.');
         }
-        const items = Array.from(value as Iterable<unknown>);
+        const items = collectBoundedIterable(value as Iterable<unknown>, 'Array destructuring');
         const bindAt = (idx: number): EvalStep => {
           while (idx < pattern.elements.length) {
             const elem = pattern.elements[idx];
@@ -1526,7 +2031,7 @@ class Evaluator {
           ) {
             throw new Error('TypeError: Target of for...of is not iterable.');
           }
-          const items = Array.from(iterVal as Iterable<unknown>);
+          const items = collectBoundedIterable(iterVal as Iterable<unknown>, 'for...of loop');
           const constant = stmt.kind === 'const';
           const loopAt = (idx: number): EvalStep => {
             while (idx < items.length) {
@@ -1732,9 +2237,15 @@ class Evaluator {
               throw new Error('TypeError: Spread argument is not iterable.');
             }
             for (const item of val as Iterable<unknown>) {
+              if (out.length >= MAX_COLLECTION_LENGTH) {
+                assertCollectionLength(out.length + 1, 'Spread expression');
+              }
               out.push(item);
             }
           } else {
+            if (out.length >= MAX_COLLECTION_LENGTH) {
+              assertCollectionLength(out.length + 1, 'Array or argument list');
+            }
             out.push(val);
           }
         };
@@ -1758,6 +2269,15 @@ class Evaluator {
     closureEnv: Env
   ): (...args: unknown[]) => unknown {
     const invokeBody = (callArgs: unknown[]): EvalStep => {
+      this.callDepth += 1;
+      if (this.callDepth > MAX_CALL_DEPTH) {
+        this.callDepth -= 1;
+        throw new CodeModeSandboxError(
+          `Code Mode sandbox exceeded maximum call depth of ${MAX_CALL_DEPTH}.`,
+          'MAX_CALL_DEPTH_EXCEEDED'
+        );
+      }
+
       const fnEnv = new Env(closureEnv);
       const bindParams = (idx: number): EvalStep => {
         while (idx < node.params.length) {
@@ -1780,7 +2300,22 @@ class Evaluator {
         }
         return this.evalExpr(node.body as Expr, fnEnv);
       };
-      return bindParams(0);
+
+      try {
+        const result = bindParams(0);
+        if (result instanceof PendingEval) {
+          return new PendingEval(
+            result.promise.finally(() => {
+              this.callDepth -= 1;
+            })
+          );
+        }
+        this.callDepth -= 1;
+        return result;
+      } catch (err) {
+        this.callDepth -= 1;
+        throw err;
+      }
     };
 
     if (node.isAsync) {
@@ -1814,6 +2349,7 @@ class Evaluator {
 
       case 'TemplateLiteral': {
         let out = expr.quasis[0] ?? '';
+        assertStringLength(out.length, 'Template literal');
         const runAt = (idx: number): EvalStep => {
           while (idx < expr.expressions.length) {
             const sub = this.evalExpr(expr.expressions[idx]!, env);
@@ -1822,12 +2358,16 @@ class Evaluator {
             if (sub instanceof PendingEval) {
               return new PendingEval(
                 sub.promise.then((val) => {
-                  out += String(val) + quasi;
+                  const piece = NATIVE_STRING(val);
+                  assertStringLength(out.length + piece.length + quasi.length, 'Template literal');
+                  out += piece + quasi;
                   return unwrapPending(runAt(idx));
                 })
               );
             }
-            out += String(sub) + quasi;
+            const piece = NATIVE_STRING(sub);
+            assertStringLength(out.length + piece.length + quasi.length, 'Template literal');
+            out += piece + quasi;
           }
           return out;
         };
@@ -1915,7 +2455,7 @@ class Evaluator {
           thenEval(this.evalExpr(expr.right, env), (rightVal) => {
             switch (expr.operator) {
               case '+':
-                return (leftVal as number) + (rightVal as number);
+                return safeAdd(leftVal, rightVal);
               case '-':
                 return Number(leftVal) - Number(rightVal);
               case '*':
@@ -1971,7 +2511,7 @@ class Evaluator {
         return thenEval(this.evalExpr(expr.right, env), (rhs) => {
           const applyOp = (cur: unknown) => {
             if (expr.operator === '=') return rhs;
-            if (expr.operator === '+=') return (cur as number) + (rhs as number);
+            if (expr.operator === '+=') return safeAdd(cur, rhs);
             return Number(cur) - Number(rhs);
           };
           if (expr.left.type === 'Identifier') {
@@ -2021,9 +2561,17 @@ class Evaluator {
                   'Direct Function/eval invocation is forbidden in Code Mode sandbox.'
                 );
               }
-              return thenEval(this.evalArgList(expr.args, env), (args) =>
-                (fn as (...a: unknown[]) => unknown).apply(receiver, args as unknown[])
-              );
+              return thenEval(this.evalArgList(expr.args, env), (args) => {
+                const callArgs = args as unknown[];
+                guardBoundedNativeCall(fn, receiver, callArgs);
+                const result = (fn as (...a: unknown[]) => unknown).apply(receiver, callArgs);
+                if (typeof result === 'string' && result.length > MAX_STRING_LENGTH) {
+                  assertStringLength(result.length, 'Method result');
+                } else if (NATIVE_ARRAY_IS_ARRAY(result) && result.length > MAX_COLLECTION_LENGTH) {
+                  assertCollectionLength(result.length, 'Method result');
+                }
+                return result;
+              });
             });
           });
         }
@@ -2046,15 +2594,55 @@ class Evaluator {
 
       case 'NewExpr':
         return thenEval(this.evalExpr(expr.callee, env), (ctor) => {
-          if (typeof ctor !== 'function' || !SAFE_CONSTRUCTORS.has(ctor)) {
-            throw new Error('Constructor is not allowed in Code Mode sandbox.');
+          const nativeCtor = SAFE_CONSTRUCTOR_MAP.get(ctor);
+          if (!nativeCtor) {
+            throw new CodeModeSandboxError('Constructor is not allowed in Code Mode sandbox.');
           }
-          return thenEval(this.evalArgList(expr.args, env), (args) =>
-            Reflect.construct(ctor as new (...a: unknown[]) => unknown, args as unknown[])
-          );
+          return thenEval(this.evalArgList(expr.args, env), (args) => {
+            const ctorArgs = args as unknown[];
+            if (
+              (nativeCtor === (NATIVE_MAP as unknown) || nativeCtor === (NATIVE_SET as unknown)) &&
+              ctorArgs[0] !== undefined &&
+              ctorArgs[0] !== null &&
+              typeof (ctorArgs[0] as Iterable<unknown>)[Symbol.iterator] === 'function'
+            ) {
+              const bounded = collectBoundedIterable(
+                ctorArgs[0] as Iterable<unknown>,
+                nativeCtor === (NATIVE_MAP as unknown) ? 'new Map' : 'new Set'
+              );
+              return NATIVE_REFLECT_CONSTRUCT(nativeCtor, [bounded]);
+            }
+            return NATIVE_REFLECT_CONSTRUCT(nativeCtor, ctorArgs);
+          });
         });
     }
   }
+}
+
+const AST_CACHE = new Map<string, readonly Stmt[]>();
+
+function parseCodeModeProgram(code: string): readonly Stmt[] {
+  const cached = AST_CACHE.get(code);
+  if (cached !== undefined) {
+    AST_CACHE.delete(code);
+    AST_CACHE.set(code, cached);
+    return cached;
+  }
+
+  const tokens = tokenize(code);
+  const parser = new Parser(tokens);
+  const program = parser.parseProgram();
+
+  if (code.length <= AST_CACHE_MAX_SOURCE_CHARS) {
+    if (AST_CACHE.size >= AST_CACHE_MAX_ENTRIES) {
+      const oldestKey = AST_CACHE.keys().next().value;
+      if (oldestKey !== undefined) {
+        AST_CACHE.delete(oldestKey);
+      }
+    }
+    AST_CACHE.set(code, program);
+  }
+  return program;
 }
 
 export async function evaluateCodeModeSnippet(input: {
@@ -2062,9 +2650,7 @@ export async function evaluateCodeModeSnippet(input: {
   readonly bindings: Record<string, unknown>;
   readonly maxSteps?: number;
 }): Promise<unknown> {
-  const tokens = tokenize(input.code);
-  const parser = new Parser(tokens);
-  const program = parser.parseProgram();
+  const program = parseCodeModeProgram(input.code);
   const env = createSafeGlobals(input.bindings);
   const evaluator = new Evaluator(input.maxSteps ?? MAX_EXECUTION_STEPS);
   return evaluator.evalProgram(program, env);

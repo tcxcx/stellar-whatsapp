@@ -155,7 +155,9 @@ describe('downloadWhatsAppMedia', () => {
       expect(Array.from(result.bytes)).toEqual(Array.from(oggSample));
     }
     expect(calls).toHaveLength(3);
-    expect(calls.every((call) => call.auth === 'Bearer secret-wa-token')).toBe(true);
+    expect(calls[0]?.auth).toBe('Bearer secret-wa-token');
+    expect(calls[1]?.auth).toBe('Bearer secret-wa-token');
+    expect(calls[2]?.auth).toBeNull();
   });
 
   test('blocks redirect to disallowed host before leaking Bearer token', async () => {
@@ -810,11 +812,13 @@ function buildReadyPasilloHooks() {
       };
     },
     async mintPasskeyApprovalCard(input: { readonly approval: PendingApprovalRecord }) {
+      const intentId = `intent_${input.approval.id}`;
+      const approvalUrl = `https://approve.pasillo.app/approve/${intentId}?token=tok_1`;
       return {
-        intentId: `intent_${input.approval.id}`,
+        intentId,
         token: 'tok_1',
         expiresAt: new Date(Date.now() + 300_000).toISOString(),
-        approvalUrl: `https://approve.pasillo.app/approve/${input.approval.id}?token=tok_1`,
+        approvalUrl,
         card: {
           title: 'Confirmar cambio de divisa',
           body: 'Cambiar $5.00 USD a €4.60 EUR.',
@@ -822,7 +826,7 @@ function buildReadyPasilloHooks() {
             {
               kind: 'url' as const,
               label: 'Confirmar Face ID',
-              url: `https://approve.pasillo.app/approve/${input.approval.id}?token=tok_1`,
+              url: approvalUrl,
             },
           ],
         },
@@ -911,22 +915,16 @@ describe('createWhatsAppBot inbound audio and outbound voice note E2E', () => {
       pasilloHooks: buildReadyPasilloHooks(),
       async runTurn(input) {
         turnReceivedMessage = input.message;
-        const approval: PendingApprovalRecord = {
-          id: 'appr_fx_1',
+        const approval = await input.store.stageApproval({
           workspaceId: input.workspaceId,
           createdByUserId: input.actorId,
-          actionType: 'fx.convert',
+          actionType: 'multicurrency_fx_convert',
           summary: 'Convertir $5 USD a EUR',
           amountCents: 500,
           currency: 'USD',
-          payload: { amountUsd: 5, targetCurrency: 'EUR' },
-          status: 'pending',
+          payload: { amountCents: 500, fromCurrency: 'USD', toCurrency: 'EUR' },
           sourceChannel: 'whatsapp',
-          decidedByUserId: null,
-          decidedAt: null,
-          expiresAt: new Date(Date.now() + 300_000).toISOString(),
-          createdAt: new Date().toISOString(),
-        };
+        });
         return {
           text: 'Preparé el cambio de 5 dólares a 4.60 euros. Confirma con Face ID.',
           stagedApprovals: [approval],
@@ -1340,7 +1338,7 @@ describe('createWhatsAppBot inbound audio and outbound voice note E2E', () => {
     expect(json.delivery?.voiceDelivered).toBe(true);
   });
 
-  test('selects native ElevenLabs regional voice IDs and language_code across pt-BR, ko-KR, en-GB, and es-AR', async () => {
+  test('selects native ElevenLabs regional voice IDs and language_code across pt-BR, ar-SA, en-GB, and es-AR', async () => {
     const oggOut = new Uint8Array([0x4f, 0x67, 0x67, 0x53, 0xde]);
     const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
     const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -1363,14 +1361,14 @@ describe('createWhatsAppBot inbound audio and outbound voice note E2E', () => {
     expect(calls[0]?.url).toContain('/8EY2gK6oUxZCDZAlvUpZ?output_format=opus_48000_64');
     expect(calls[0]?.body['language_code']).toBe('pt');
 
-    const koRes = await synthesizeWhatsAppVoiceNote({
-      text: '현재 잔액은 20달러입니다.',
-      language: 'ko',
-      locale: 'ko-KR',
+    const arRes = await synthesizeWhatsAppVoiceNote({
+      text: 'رصيدك الحالي هو 20 دولاراً.',
+      language: 'ar',
+      locale: 'ar-SA',
       config: { elevenLabsApiKey: 'el-key', fetchImpl: mockFetch },
     });
-    expect(koRes?.voiceId).toBe('2Jg786yPJ6zSdiI0EAAH');
-    expect(calls[1]?.body['language_code']).toBe('ko');
+    expect(arRes?.voiceId).toBe('mZ8K1MPRiT5wDQaasg3i');
+    expect(calls[1]?.body['language_code']).toBe('ar');
 
     const gbRes = await synthesizeWhatsAppVoiceNote({
       text: 'Your balance is 20 dollars.',

@@ -2,12 +2,14 @@ import { describe, expect, test } from 'bun:test';
 import {
   detectMessageLocale,
   formatLocaleMoney,
+  formatQuoteAmount,
   getLocaleBundle,
   getMessages,
   getTextDirection,
   isolateLtr,
   LOCALE_CATALOG,
   MESSAGES_BY_LANGUAGE,
+  normalizeSupportedLocale,
   parseAcceptLanguageHeader,
   SUPPORTED_LANGUAGE_CODES,
   t,
@@ -31,8 +33,8 @@ function flattenStrings(obj: unknown, prefix = ''): Array<[string, string]> {
 }
 
 describe('@stellar-whatsapp/i18n', () => {
-  test('covers all 32 supported languages with complete non-empty message keys', () => {
-    expect(SUPPORTED_LANGUAGE_CODES.length).toBe(32);
+  test('covers all 4 core languages (en, es, pt, ar) with complete non-empty message keys', () => {
+    expect(SUPPORTED_LANGUAGE_CODES).toEqual(['en', 'es', 'pt', 'ar']);
     const englishEntries = flattenStrings(MESSAGES_BY_LANGUAGE.en);
     const englishKeys = englishEntries.map(([k]) => k).sort();
 
@@ -57,7 +59,7 @@ describe('@stellar-whatsapp/i18n', () => {
     }
   });
 
-  test('obeys Meta WhatsApp character limits across all 32 languages', () => {
+  test('obeys Meta WhatsApp character limits across all 4 core languages', () => {
     for (const code of SUPPORTED_LANGUAGE_CODES) {
       const m = getMessages(code);
       const max20: Array<[string, string]> = [
@@ -122,7 +124,7 @@ describe('@stellar-whatsapp/i18n', () => {
     }
   });
 
-  test('keeps customer-facing WhatsApp and approval copy free of crypto jargon across all 32 languages', () => {
+  test('keeps customer-facing WhatsApp and approval copy free of crypto jargon across all 4 core languages', () => {
     for (const code of SUPPORTED_LANGUAGE_CODES) {
       const m = getMessages(code);
       const customerTexts: Array<[string, string]> = [
@@ -144,24 +146,40 @@ describe('@stellar-whatsapp/i18n', () => {
     }
   });
 
-  test('supports Arabic RTL direction, BiDi isolation, Accept-Language, money formatting, and script detection', () => {
+  test('supports Arabic RTL direction, BiDi isolation, regional locales, Accept-Language, money formatting, and script detection', () => {
     expect(getTextDirection('ar')).toBe('rtl');
     expect(getTextDirection('ar-SA')).toBe('rtl');
     expect(getTextDirection('es-EC')).toBe('ltr');
+    expect(getTextDirection('pt-BR')).toBe('ltr');
     expect(getLocaleBundle('ar-SA').dir).toBe('rtl');
+    expect(normalizeSupportedLocale('en-US')).toBe('en-US');
+    expect(normalizeSupportedLocale('es-EC')).toBe('es-EC');
+    expect(normalizeSupportedLocale('es-MX')).toBe('es-MX');
+    expect(normalizeSupportedLocale('es-AR')).toBe('es-AR');
+    expect(normalizeSupportedLocale('pt-BR')).toBe('pt-BR');
+    expect(normalizeSupportedLocale('ar-SA')).toBe('ar-SA');
     expect(isolateLtr('+$50.00 USD', 'ar')).toBe('\u2066+$50.00 USD\u2069');
     expect(isolateLtr('+$50.00 USD', 'en')).toBe('+$50.00 USD');
-    expect(parseAcceptLanguageHeader('fr-CA,fr;q=0.9,en;q=0.8')).toBe('fr');
+    expect(parseAcceptLanguageHeader('pt-BR,pt;q=0.9,en;q=0.8')).toBe('pt');
+    expect(parseAcceptLanguageHeader('fr-CA,fr;q=0.9,en;q=0.8')).toBe('en');
     expect(parseAcceptLanguageHeader('ar-EG,ar;q=0.9')).toBe('ar');
-    expect(detectMessageLocale('안녕하세요 잔액 알려줘')).toBe('ko');
+    expect(parseAcceptLanguageHeader('fr-CA,fr;q=0.9')).toBeUndefined();
     expect(detectMessageLocale('مرحبا كم رصيدي')).toBe('ar');
-    expect(detectMessageLocale('こんにちは 残高')).toBe('ja');
     expect(detectMessageLocale('Olá, qual é o meu saldo?')).toBe('pt');
     expect(detectMessageLocale('Olá')).toBe('pt');
     expect(detectMessageLocale('Cambia 5 dólares a euros')).toBe('es');
     expect(detectMessageLocale('Dime mi saldo en audio')).toBe('es');
     expect(detectMessageLocale('send $50 to mom')).toBe('en');
+    expect(detectMessageLocale('12345', 'en')).toBe('en');
     expect(formatLocaleMoney(20000, 'USD', 'ar-SA')).toMatch(/200/);
     expect(t('Hello {name}', { name: 'Ana' })).toBe('Hello Ana');
   });
+});
+
+test('wallet, chat and passkey review keep every significant decimal of a quoted amount', () => {
+  expect(formatQuoteAmount('22.967154000000001111', 'es')).toEqual('22,967154000000001111');
+  expect(formatQuoteAmount('0.000000000000000001', 'en')).toEqual('0.000000000000000001');
+  expect(formatQuoteAmount('0.010000', 'pt')).toEqual('0,01');
+  expect(formatQuoteAmount('10', 'en')).toEqual('10.00');
+  expect(formatLocaleMoney(10001, 'JPY', 'en')).toContain('100.01');
 });

@@ -16,13 +16,10 @@ import {
   sanitizeMemoryIdentifier,
 } from './rust-memory-client';
 import { resolveScopedStellarEndpoints, screenStellarCounterparty } from './stellar-tools';
-import {
-  clearInMemoryTurnMemories,
-  runAgentTurn,
-  type WalletPortfolioSummary,
-} from './turn-runner';
+import { runAgentTurn, type WalletPortfolioSummary } from './turn-runner';
 import {
   createInMemoryPersonalWalletStore,
+  clearInMemoryPersonalWalletProfiles,
   createRustPersonalWalletStore,
   evaluateTransferAgainstPersonalSecurity,
   formatPersonalProfileForPrompt,
@@ -115,7 +112,7 @@ async function samplePortfolio(): Promise<WalletPortfolioSummary> {
 
 describe('Rust WASM memory-backed personal agent wallet preferences', () => {
   beforeEach(() => {
-    clearInMemoryTurnMemories();
+    clearInMemoryPersonalWalletProfiles();
   });
 
   test('stores, evolves, and supersedes personal preferences over time in compiled Rust WASM memory', async () => {
@@ -154,7 +151,7 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
     expect(modeIdV1).toBeTruthy();
 
     const evolved = await updatePersonalWalletPreferences(walletStore, {
-      language: 'ko',
+      language: 'pt',
       responseMode: 'audio',
       displayCurrency: 'EUR',
       blockTermOrAddress: 'evil-phishing-collector',
@@ -162,8 +159,8 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
 
     expect(evolved.supersededIds).toContain(langIdV1!);
     expect(evolved.supersededIds).toContain(modeIdV1!);
-    expect(evolved.profile.language).toBe('ko');
-    expect(evolved.profile.locale).toBe('ko-KR');
+    expect(evolved.profile.language).toBe('pt');
+    expect(evolved.profile.locale).toBe('pt-BR');
     expect(evolved.profile.responseMode).toBe('audio');
     expect(evolved.profile.displayCurrency).toBe('EUR');
     expect(evolved.profile.security.blockedTermsOrAddresses).toContain('evil-phishing-collector');
@@ -256,7 +253,7 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
     expect(blockedEval.blocked).toBe(true);
   });
 
-  test('end-to-end turn runner persists Korean + audio preferences in Rust WASM memory, resolves contacts, blocks adversaries, and keeps byte-0 prompt prefix static', async () => {
+  test('end-to-end turn runner applies Portuguese + audio preferences from Rust WASM memory, resolves contacts, blocks adversaries, and keeps byte-0 prompt prefix static', async () => {
     const store = createMemoryHarnessStore();
     const { workspace } = await store.seedDemoWorkspace();
     const { client } = createLocalRustClient();
@@ -280,33 +277,14 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       destinationCity: 'Quito, Ecuador',
     });
 
-    const setLangAndAudio = await runAgentTurn({
-      message: 'Talk to me in Korean and always reply with voice notes',
-      store,
-      workspaceId: workspace.id,
-      actorId: userId,
-      customerId: userId,
-      channel: 'whatsapp',
-      scope: 'personal',
-      modelConfig: {
-        customModel: createToolStepModel(
-          'wallet.set_preference',
-          { language: 'ko', locale: 'ko-KR', responseMode: 'audio' },
-          '개인 지갑 설정이 업데이트되었습니다.'
-        ),
-      },
-      memoryBackend: rustTurnMemory,
-      personalWalletStore,
-      walletPortfolioProvider: samplePortfolio,
+    await updatePersonalWalletPreferences(personalWalletStore, {
+      language: 'pt',
+      locale: 'pt-BR',
+      responseMode: 'audio',
     });
-    expect(setLangAndAudio.reactionOutcome).toBe('completed');
-    expect(setLangAndAudio.personalProfile?.language).toBe('ko');
-    expect(setLangAndAudio.personalProfile?.locale).toBe('ko-KR');
-    expect(setLangAndAudio.personalProfile?.responseMode).toBe('audio');
-    expect(setLangAndAudio.text).toContain('개인 지갑 설정');
 
     const nextBalanceTurn = await runAgentTurn({
-      message: 'balance',
+      message: 'saldo',
       store,
       workspaceId: workspace.id,
       actorId: userId,
@@ -314,17 +292,23 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       channel: 'whatsapp',
       scope: 'personal',
       modelConfig: {
-        customModel: createToolStepModel('whatsapp.get_balance', {}, '총 잔액: $20.00'),
+        customModel: createToolStepModel('wallet.get_fiat_balance', {}, 'Saldo total: $20.00'),
       },
       memoryBackend: rustTurnMemory,
       personalWalletStore,
       walletPortfolioProvider: samplePortfolio,
     });
-    expect(nextBalanceTurn.personalProfile?.language).toBe('ko');
+    expect(nextBalanceTurn.personalProfile?.language).toBe('pt');
+    expect(nextBalanceTurn.personalProfile?.locale).toBe('pt-BR');
     expect(nextBalanceTurn.personalProfile?.responseMode).toBe('audio');
-    expect(nextBalanceTurn.text).toContain('총 잔액');
+    expect(nextBalanceTurn.text).toContain('Saldo total');
     expect(nextBalanceTurn.text).toContain('$20.00');
+    expect(
+      (nextBalanceTurn.toolCalls[0]?.output as { totalAvailableCents?: number } | undefined)
+        ?.totalAvailableCents
+    ).toBe(2_000);
 
+    const priorApprovals = await store.listPendingApprovals(workspace.id, 'pending');
     const enrichedRemittance = await runAgentTurn({
       message: 'send $50 to mamá',
       store,
@@ -337,22 +321,15 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
         customModel: createToolStepModel(
           'whatsapp.stage_transfer',
           { counterparty: 'Mamá', amountCents: 5_000, currency: 'USD' },
-          '승인 대기 중입니다.'
+          'Aguardando aprovação.'
         ),
       },
       memoryBackend: rustTurnMemory,
       personalWalletStore,
     });
-    expect(enrichedRemittance.reactionOutcome).toBe('approval_staged');
-    expect(enrichedRemittance.stagedApprovals[0]?.payload['recipientDisplayName']).toBe(
-      'María Cordero'
-    );
-    expect(enrichedRemittance.stagedApprovals[0]?.payload['bankDisplayName']).toBe(
-      'MoneyGram Access'
-    );
-    expect(enrichedRemittance.stagedApprovals[0]?.payload['destinationCity']).toBe(
-      'Quito, Ecuador'
-    );
+    expect(enrichedRemittance.stagedApprovals).toHaveLength(0);
+    expect(enrichedRemittance.toolCalls[0]?.ok).toBe(false);
+    expect(await store.listPendingApprovals(workspace.id, 'pending')).toEqual(priorApprovals);
 
     await updatePersonalWalletPreferences(personalWalletStore, {
       blockTermOrAddress: 'BadActorCorp',
@@ -387,7 +364,7 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       actorId: userId,
       channel: 'whatsapp',
       scope: 'personal',
-      locale: 'ko-KR',
+      locale: 'pt-BR',
       extraTurnContext: formatPersonalProfileForPrompt(
         await loadPersonalWalletProfile(personalWalletStore)
       ),
@@ -405,8 +382,8 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
     expect(sanitizeMemoryIdentifier('user|with spaces')).toBe('user_with_spaces');
   });
 
-  test('covers full 32-language locale catalogue and picks native regional ElevenLabs voices for pt-BR, es-EC, es-AR, en-GB, ko-KR, ja-JP, and fr-FR', () => {
-    expect(SUPPORTED_LANGUAGE_CODES).toHaveLength(32);
+  test('covers the 4-language locale catalogue (en, es, pt, ar) and picks native regional ElevenLabs voices', () => {
+    expect(SUPPORTED_LANGUAGE_CODES).toEqual(['en', 'es', 'pt', 'ar']);
     for (const code of SUPPORTED_LANGUAGE_CODES) {
       const entry = LOCALE_CATALOG[code];
       expect(entry.language).toBe(code);
@@ -423,26 +400,23 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
     const ecVoice = resolveVoiceLocaleSpec({ language: 'es', locale: 'es-EC' });
     expect(ecVoice.elevenLabsVoiceId).toBe('qoHnXuIkkICzacInt72I');
 
-    const arVoice = resolveVoiceLocaleSpec({ language: 'es', locale: 'es-AR' });
-    expect(arVoice.elevenLabsVoiceId).toBe('arMlPrYpUo1XH5F2zM6R');
+    const arEsVoice = resolveVoiceLocaleSpec({ language: 'es', locale: 'es-AR' });
+    expect(arEsVoice.elevenLabsVoiceId).toBe('arMlPrYpUo1XH5F2zM6R');
 
     const gbVoice = resolveVoiceLocaleSpec({ language: 'en', locale: 'en-GB' });
     expect(gbVoice.elevenLabsVoiceId).toBe('Xb7hH8MSUJpSbSDYk0k2');
 
-    const koVoice = resolveVoiceLocaleSpec({ language: 'ko', locale: 'ko-KR' });
-    expect(koVoice.elevenLabsVoiceId).toBe('2Jg786yPJ6zSdiI0EAAH');
+    const arabicVoice = resolveVoiceLocaleSpec({ language: 'ar', locale: 'ar-SA' });
+    expect(arabicVoice.language).toBe('ar');
+    expect(arabicVoice.locale).toBe('ar-SA');
+    expect(arabicVoice.elevenLabsVoiceId).toBe('mZ8K1MPRiT5wDQaasg3i');
 
-    const jaVoice = resolveVoiceLocaleSpec({ language: 'ja' });
-    expect(jaVoice.locale).toBe('ja-JP');
-    expect(jaVoice.elevenLabsVoiceId).toBe('ngvNHfiCrXLPAHcTrZK1');
-
-    const frVoice = resolveVoiceLocaleSpec({ locale: 'fr_fr' });
-    expect(frVoice.language).toBe('fr');
-    expect(frVoice.locale).toBe('fr-FR');
     expect(normalizeSupportedLocale('pt_br')).toBe('pt-BR');
+    expect(normalizeSupportedLanguage('ko')).toBeUndefined();
+    expect(normalizeSupportedLanguage('ja')).toBeUndefined();
   });
 
-  test('supports multi-locale preference switching, localized security warnings, and Stellar handle contacts for Arabic, Portuguese, Korean, and Japanese', async () => {
+  test('supports multi-locale preference parsing, localized security warnings, and Stellar handle contacts for en, es, pt, and ar', async () => {
     const store = createMemoryHarnessStore();
     const { workspace } = await store.seedDemoWorkspace();
 
@@ -478,35 +452,18 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
     expect(arEval.unfamiliarRecipient).toBe(true);
     expect(arEval.warnings[0]).toMatch(/[\u0600-\u06ff]/);
 
-    const jaEval = evaluateTransferAgainstPersonalSecurity(
+    const ptEval = evaluateTransferAgainstPersonalSecurity(
       loaded,
       { recipientName: 'Stranger', amountCents: 10_000 },
-      'ja'
+      'pt'
     );
-    expect(jaEval.warnings[0]).toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/);
+    expect(ptEval.unfamiliarRecipient).toBe(true);
+    expect(ptEval.warnings[0]?.length).toBeGreaterThan(0);
 
-    const switchToArabic = await runAgentTurn({
-      message: 'تكلم معي بالعربية',
-      store,
-      workspaceId: workspace.id,
-      actorId: 'wa_multi_locale',
-      customerId: 'wa_multi_locale',
-      channel: 'whatsapp',
-      scope: 'personal',
-      modelConfig: {
-        customModel: createToolStepModel(
-          'wallet.set_preference',
-          { language: 'ar', locale: 'ar-SA' },
-          'تم تحديث اللغة إلى العربية.'
-        ),
-      },
-      personalWalletStore: walletStore,
-      walletPortfolioProvider: samplePortfolio,
+    await updatePersonalWalletPreferences(walletStore, {
+      language: 'ar',
+      locale: 'ar-SA',
     });
-    expect(switchToArabic.personalProfile?.language).toBe('ar');
-    expect(switchToArabic.personalProfile?.locale).toBe('ar-SA');
-    expect(switchToArabic.text).toContain('العربية');
-
     const arabicBalance = await runAgentTurn({
       message: 'رصيدي',
       store,
@@ -516,59 +473,17 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
       channel: 'whatsapp',
       scope: 'personal',
       modelConfig: {
-        customModel: createToolStepModel('whatsapp.get_balance', {}, 'رصيدك الإجمالي: $20.00'),
+        customModel: createToolStepModel('wallet.get_fiat_balance', {}, 'رصيدك الإجمالي: $20.00'),
       },
       personalWalletStore: walletStore,
       walletPortfolioProvider: samplePortfolio,
     });
+    expect(arabicBalance.personalProfile?.language).toBe('ar');
+    expect(arabicBalance.personalProfile?.locale).toBe('ar-SA');
     expect(arabicBalance.text).toMatch(/[\u0600-\u06ff]/);
     expect(arabicBalance.text).toContain('$20.00');
 
-    const switchToPortuguese = await runAgentTurn({
-      message: 'Fale comigo em português',
-      store,
-      workspaceId: workspace.id,
-      actorId: 'wa_multi_locale',
-      customerId: 'wa_multi_locale',
-      channel: 'whatsapp',
-      scope: 'personal',
-      modelConfig: {
-        customModel: createToolStepModel(
-          'wallet.set_preference',
-          { language: 'pt', locale: 'pt-BR' },
-          'Idioma atualizado para Português.'
-        ),
-      },
-      personalWalletStore: walletStore,
-      walletPortfolioProvider: samplePortfolio,
-    });
-    expect(switchToPortuguese.personalProfile?.language).toBe('pt');
-    expect(switchToPortuguese.personalProfile?.locale).toBe('pt-BR');
-    expect(switchToPortuguese.text).toContain('Português');
-
-    const switchToJapanese = await runAgentTurn({
-      message: '日本語で話して',
-      store,
-      workspaceId: workspace.id,
-      actorId: 'wa_multi_locale',
-      customerId: 'wa_multi_locale',
-      channel: 'whatsapp',
-      scope: 'personal',
-      modelConfig: {
-        customModel: createToolStepModel(
-          'wallet.set_preference',
-          { language: 'ja', locale: 'ja-JP' },
-          '言語を日本語に更新しました。'
-        ),
-      },
-      personalWalletStore: walletStore,
-      walletPortfolioProvider: samplePortfolio,
-    });
-    expect(switchToJapanese.personalProfile?.language).toBe('ja');
-    expect(switchToJapanese.personalProfile?.locale).toBe('ja-JP');
-    expect(switchToJapanese.text).toContain('日本語');
-
-    const jaPortfolio = formatPortfolioReply(
+    const ptPortfolio = formatPortfolioReply(
       {
         totalDisplayUsdCents: 31_500,
         balances: [
@@ -577,16 +492,15 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
         ],
       },
       false,
-      'ja'
+      'pt'
     );
-    expect(jaPortfolio).toContain('マイウォレット');
-    expect(jaPortfolio).toContain('$315.00');
+    expect(ptPortfolio).toContain('315');
 
-    const koProfile = formatProfileSummaryReply(
-      { ...(await loadPersonalWalletProfile(walletStore)), language: 'ko', locale: 'ko-KR' },
-      'ko'
+    const arProfile = formatProfileSummaryReply(
+      { ...(await loadPersonalWalletProfile(walletStore)), language: 'ar', locale: 'ar-SA' },
+      'ar'
     );
-    expect(koProfile).toContain('개인 지갑 설정');
+    expect(arProfile).toContain('العربية');
   });
 
   test('screenStellarCounterparty promotes G/C/0x addresses from counterparty and resolveScopedStellarEndpoints isolates mainnet from testnet overrides', async () => {

@@ -305,12 +305,7 @@ function trimLeadingZeroAndPad32(intBytes: Uint8Array): Uint8Array | null {
   return out;
 }
 
-export function normalizeEcdsaP256SignatureToRaw(sig: Uint8Array): Uint8Array<ArrayBuffer> | null {
-  if (sig.length === 64) {
-    const copy = new Uint8Array(new ArrayBuffer(64));
-    copy.set(sig);
-    return copy;
-  }
+function parseDerEcdsaP256ToRaw(sig: Uint8Array): Uint8Array<ArrayBuffer> | null {
   if (sig.length < 8 || sig[0] !== 0x30) return null;
   const seqLen = sig[1] ?? 0;
   if (seqLen >= 0x80 || seqLen !== sig.length - 2) return null;
@@ -332,14 +327,35 @@ export function normalizeEcdsaP256SignatureToRaw(sig: Uint8Array): Uint8Array<Ar
   return raw;
 }
 
+export function normalizeEcdsaP256SignatureToRaw(sig: Uint8Array): Uint8Array<ArrayBuffer> | null {
+  if (sig.length >= 8 && sig[0] === 0x30) {
+    const der = parseDerEcdsaP256ToRaw(sig);
+    if (der) return der;
+  }
+  if (sig.length === 64) {
+    const copy = new Uint8Array(new ArrayBuffer(64));
+    copy.set(sig);
+    return copy;
+  }
+  return null;
+}
+
 export async function verifyPasskeyAssertionForIntent(input: {
   readonly proof: PasskeyAssertionProof;
   readonly expectedIntentHash: string;
   readonly expectedChallengeBase64Url?: string;
+  readonly expectedCredentialId?: string;
   readonly publicKeySpkiBase64Url: string;
   readonly previousCounter: number;
 }): Promise<PasskeyVerificationResult> {
   try {
+    if (
+      input.expectedCredentialId !== undefined &&
+      input.proof.credentialId !== input.expectedCredentialId
+    ) {
+      return { ok: false, reason: 'credential_id_mismatch' };
+    }
+
     const clientDataBytes = base64UrlToBytes(input.proof.clientDataJSONBase64Url);
     const clientDataText = new TextDecoder().decode(clientDataBytes);
     const clientData = JSON.parse(clientDataText) as {

@@ -1,11 +1,18 @@
+import {
+  encodeRawP256SignatureToDer,
+  generatePasskeyFixture,
+  signWebAuthnChallenge,
+} from './testing/passkeys';
 import { describe, expect, test } from 'bun:test';
 import {
   Address,
+  Asset,
   hash,
   Keypair,
   nativeToScVal,
   scValToNative,
   StrKey,
+  Transaction,
   xdr,
 } from '@stellar/stellar-sdk';
 import { bytesToBase64Url, type CanonicalTransferIntent } from '@stellar-whatsapp/wallet-core';
@@ -45,87 +52,11 @@ import {
 const SECP256R1_ORDER = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
 const SECP256R1_HALF_ORDER = SECP256R1_ORDER >> 1n;
 
-function encodeDerInteger(bytes: Uint8Array): Uint8Array {
-  let start = 0;
-  while (start < bytes.length - 1 && bytes[start] === 0x00) {
-    start += 1;
-  }
-  const trimmed = bytes.subarray(start);
-  const needsLeadingZero = ((trimmed[0] ?? 0) & 0x80) !== 0;
-  const out = new Uint8Array(2 + (needsLeadingZero ? 1 : 0) + trimmed.length);
-  out[0] = 0x02;
-  out[1] = (needsLeadingZero ? 1 : 0) + trimmed.length;
-  if (needsLeadingZero) {
-    out[2] = 0x00;
-    out.set(trimmed, 3);
-  } else {
-    out.set(trimmed, 2);
-  }
-  return out;
-}
-
-function encodeRawP256SignatureToDer(raw64: Uint8Array): Uint8Array {
-  const rDer = encodeDerInteger(raw64.subarray(0, 32));
-  const sDer = encodeDerInteger(raw64.subarray(32, 64));
-  const seq = new Uint8Array(2 + rDer.length + sDer.length);
-  seq[0] = 0x30;
-  seq[1] = rDer.length + sDer.length;
-  seq.set(rDer, 2);
-  seq.set(sDer, 2 + rDer.length);
-  return seq;
-}
-
-async function generatePasskeyFixture() {
-  const keyPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-    'sign',
-    'verify',
-  ]);
-  const spki = new Uint8Array(await crypto.subtle.exportKey('spki', keyPair.publicKey));
-  return { keyPair, spkiBase64Url: bytesToBase64Url(spki) };
-}
-
-async function signWebAuthnChallenge(input: {
-  readonly privateKey: CryptoKey;
-  readonly challengeBase64Url: string;
-  readonly rpId: string;
-  readonly origin: string;
-  readonly signCount?: number;
-  readonly asDer?: boolean;
-}) {
-  const clientDataBytes = new TextEncoder().encode(
-    JSON.stringify({
-      type: 'webauthn.get',
-      challenge: input.challengeBase64Url,
-      origin: input.origin,
-    })
-  );
-  const rpHash = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input.rpId))
-  );
-  const authData = new Uint8Array(37);
-  authData.set(rpHash, 0);
-  authData[32] = 0x05;
-  authData[36] = input.signCount ?? 1;
-  const clientDataHash = new Uint8Array(await crypto.subtle.digest('SHA-256', clientDataBytes));
-  const signedData = new Uint8Array(authData.length + clientDataHash.length);
-  signedData.set(authData, 0);
-  signedData.set(clientDataHash, authData.length);
-  const rawSig = new Uint8Array(
-    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, input.privateKey, signedData)
-  );
-  const sig = input.asDer ? encodeRawP256SignatureToDer(rawSig) : rawSig;
-  return {
-    clientDataBytes,
-    authData,
-    sig,
-    rawSig,
-  };
-}
-
 const DEFAULT_TEST_SOROBAN_FETCH: typeof fetch = (async (
   _input: RequestInfo | URL,
   init?: RequestInit
 ) => {
+  if (String(_input).includes('/transactions/')) return new Response(null, { status: 404 });
   const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
   if (body.method === 'getLatestLedger') {
     return new Response(
@@ -141,7 +72,11 @@ const DEFAULT_TEST_SOROBAN_FETCH: typeof fetch = (async (
       JSON.stringify({
         jsonrpc: '2.0',
         id: 1,
-        result: { latestLedger: 6_500_000, minResourceFee: '145000', results: [] },
+        result: {
+          latestLedger: 6_499_900,
+          minResourceFee: '145000',
+          results: [{ xdr: 'AAAAAQ==' }],
+        },
       }),
       { status: 200, headers: { 'content-type': 'application/json' } }
     );
@@ -519,11 +454,12 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
       estimatedResourceFeeStroops: 250_000n,
     });
     expect(deployRes.txHash).toBe('a'.repeat(64));
-    expect(deployRes.ledger).toBe(6_423_900);
+    expect(deployRes.status).toBe('confirmed');
+    expect(deployRes.ledger).toBeUndefined();
     expect(fetchCalls).toBe(1);
     expect(authHeaders[0]).toBe('Bearer test_channels_key');
     expect(lastRequestBody).toEqual({
-      params: { func: validCreate.hostFunctionXdrBase64, auth: [] },
+      params: { func: validCreate.hostFunctionXdrBase64, auth: [], skipWait: true },
     });
 
     const transferFn = buildUsdcSacTransferHostFunction({
@@ -710,195 +646,242 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     ).toBe('invoke_contract');
   });
 
-  test('executes full vertical slice with real Soroban XDR, preimage-v1 signing, RPC balance read, and relayer submission', async () => {
-    const relayedPayloads: Array<{
-      funcXdr?: string;
-      authXdrs?: readonly string[];
-      estimatedResourceFeeStroops?: bigint;
-    }> = [];
-    const relayerProxy = createOpenZeppelinChannelsRelayerProxy({
-      channelsClient: {
-        async submitSorobanTransaction(request) {
-          relayedPayloads.push({
-            funcXdr: request.func,
-            authXdrs: request.auth,
-          });
-          return {
-            transactionId: 'tx_oz_slice_1',
-            hash: 'b'.repeat(64),
-            status: 'confirmed',
-            latestLedger: 6_423_950,
-          };
+  test.each([
+    ['confirmed', 'confirmed', 'USDC'],
+    ['confirmed', 'confirmed', 'EURC'],
+    ['pending', 'submitted', 'EURC'],
+    ['failed', 'submitted', 'USDC'],
+  ] as const)(
+    'passkey transfer %s yields %s for %s',
+    async (relayStatus, expectedStatus, asset) => {
+      const relayedPayloads: Array<{
+        funcXdr?: string;
+        authXdrs?: readonly string[];
+        estimatedResourceFeeStroops?: bigint;
+      }> = [];
+      const relayerProxy = createOpenZeppelinChannelsRelayerProxy({
+        channelsClient: {
+          async submitSorobanTransaction(request) {
+            relayedPayloads.push({
+              funcXdr: request.func,
+              authXdrs: request.auth,
+            });
+            return {
+              transactionId: 'tx_oz_slice_1',
+              hash: 'b'.repeat(64),
+              status: relayStatus,
+              latestLedger: 6_423_950,
+            };
+          },
         },
-      },
-    });
+      });
 
-    const adapter = createStellarWalletAdapter({
-      defaultSignatureExpirationLedger: 6_500_000,
-      fetchImpl: DEFAULT_TEST_SOROBAN_FETCH,
-      relayerProxy,
-    });
-    const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
+      const adapter = createStellarWalletAdapter({
+        defaultSignatureExpirationLedger: 6_500_000,
+        fetchImpl: DEFAULT_TEST_SOROBAN_FETCH,
+        relayerProxy,
+      });
+      const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
 
-    const account = await adapter.createAccount({
-      customerId: 'cust_ana',
-      network: 'stellar-testnet',
-      passkey: {
-        credentialId: 'cred_stellar_1',
-        publicKeySpkiBase64Url: spkiBase64Url,
-        rpId: 'approve.pasillo.app',
-        counter: 0,
-        createdAt: '2026-12-24T20:00:00.000Z',
-      },
-      recoveryGuardianIds: ['guardian_backup_1'],
-    });
-    expect(account.address).toMatch(/^C[A-Z2-7]{55}$/);
-    expect(StrKey.isValidContract(account.address)).toBe(true);
-    expect(account.codeHashOrWasmHash).toBe(STELLAR_PINNED_CONTRACTS.accountWasmHashV080);
-
-    const deploymentArtifact = adapter.getDeploymentArtifact(account.address);
-    expect(deploymentArtifact?.contractAddress).toBe(account.address);
-    expect(deploymentArtifact?.hostFunctionXdrBase64.length).toBeGreaterThan(32);
-
-    const intent: CanonicalTransferIntent = {
-      intentId: 'wint_stellar_200',
-      customerId: 'cust_ana',
-      lane: 'customer_self_custody',
-      actionKind: 'fiat_remittance_payout',
-      family: 'stellar',
-      network: 'stellar-testnet',
-      walletAddress: account.address,
-      asset: 'USDC',
-      assetDecimals: 7,
-      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
-      recipientMemo: '200991',
-      beneficiaryId: 'ben_mama_quito',
-      amountMinor: '2000000000',
-      feeMinor: '8000000',
-      displayCurrency: 'USD',
-      displayAmountCents: 20_000,
-      displayFeeCents: 80,
-      nonce: 'stellar_nonce_1',
-      expiresAt: '2026-12-25T20:00:00.000Z',
-      createdAt: '2026-12-24T20:00:00.000Z',
-    };
-
-    const prepared = await adapter.prepareTransaction({ account, intent });
-    const parsedEnvelope = JSON.parse(prepared.unsignedPayload) as {
-      scheme: string;
-      hostFunctionXdr: string;
-      authEntryXdr: string;
-      authDigestPreimageXdr: string;
-      authDigestBase64Url: string;
-      contextRuleIds: number[];
-    };
-    expect(parsedEnvelope.scheme).toBe('preimage-v1');
-    expect(parsedEnvelope.contextRuleIds).toEqual([0]);
-    expect(xdr.HostFunction.fromXdr(parsedEnvelope.hostFunctionXdr, 'base64').type).toBe(
-      'hostFunctionTypeInvokeContract'
-    );
-    expect(
-      xdr.SorobanAuthorizationEntry.fromXdr(parsedEnvelope.authEntryXdr, 'base64').credentials.type
-    ).toBe('sorobanCredentialsAddress');
-
-    const sim = await adapter.simulateTransaction({ prepared });
-    expect(sim.ok).toBe(true);
-    expect(sim.sponsorAbsorbsGas).toBe(true);
-
-    const signed = await signWebAuthnChallenge({
-      privateKey: keyPair.privateKey,
-      challengeBase64Url: parsedEnvelope.authDigestBase64Url,
-      rpId: 'approve.pasillo.app',
-      origin: 'https://approve.pasillo.app',
-      asDer: true,
-    });
-
-    const submitted = await adapter.submitTransaction({
-      prepared,
-      simulation: sim,
-      authorization: {
-        method: 'passkey_webauthn',
-        proof: {
+      const account = await adapter.createAccount({
+        customerId: 'cust_ana',
+        network: 'stellar-testnet',
+        passkey: {
           credentialId: 'cred_stellar_1',
-          clientDataJSONBase64Url: bytesToBase64Url(signed.clientDataBytes),
-          authenticatorDataBase64Url: bytesToBase64Url(signed.authData),
-          signatureBase64Url: bytesToBase64Url(signed.sig),
-          expectedOrigin: 'https://approve.pasillo.app',
-          expectedRpId: 'approve.pasillo.app',
+          publicKeySpkiBase64Url: spkiBase64Url,
+          rpId: 'approve.pasillo.app',
+          counter: 0,
+          createdAt: '2026-12-24T20:00:00.000Z',
         },
-      },
-    });
-    expect(submitted.status).toBe('confirmed');
-    expect(submitted.txHash).toBe('b'.repeat(64));
-    expect(submitted.explorerUrl).toContain('stellar.expert/explorer/testnet/tx/');
-    expect(relayedPayloads.length).toBe(1);
-    expect(relayedPayloads[0]?.funcXdr).toBe(parsedEnvelope.hostFunctionXdr);
-    expect(relayedPayloads[0]?.authXdrs?.length).toBe(1);
+      });
+      expect(account.recoveryGuardianIds).toEqual([]);
+      expect(account.address).toMatch(/^C[A-Z2-7]{55}$/);
+      expect(StrKey.isValidContract(account.address)).toBe(true);
+      expect(account.codeHashOrWasmHash).toBe(STELLAR_PINNED_CONTRACTS.accountWasmHashV080);
 
-    const relayedSignedEntry = xdr.SorobanAuthorizationEntry.fromXdr(
-      relayedPayloads[0]?.authXdrs?.[0] ?? '',
-      'base64'
-    );
-    expect(
-      relayedSignedEntry.credentials.type === 'sorobanCredentialsAddress'
-        ? relayedSignedEntry.credentials.address.signature.type
-        : ''
-    ).toBe('scvMap');
+      const deploymentArtifact = adapter.getDeploymentArtifact(account.address);
+      expect(deploymentArtifact?.contractAddress).toBe(account.address);
+      expect(deploymentArtifact?.hostFunctionXdrBase64.length).toBeGreaterThan(32);
 
-    const status = await adapter.getTransactionStatus({
-      network: 'stellar-testnet',
-      txHash: submitted.txHash,
-    });
-    expect(status.status).toBe('confirmed');
+      const intent: CanonicalTransferIntent = {
+        intentId: 'wint_stellar_200',
+        customerId: 'cust_ana',
+        lane: 'customer_self_custody',
+        actionKind: 'fiat_remittance_payout',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        walletAddress: account.address,
+        asset,
+        assetDecimals: 7,
+        recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+        beneficiaryId: 'ben_mama_quito',
+        amountMinor: '2000000000',
+        feeMinor: '8000000',
+        displayCurrency: asset === 'EURC' ? 'EUR' : 'USD',
+        displayAmountCents: 20_000,
+        displayFeeCents: 80,
+        nonce: 'stellar_nonce_1',
+        expiresAt: '2026-12-25T20:00:00.000Z',
+        createdAt: '2026-12-24T20:00:00.000Z',
+      };
 
-    const rpcBalanceAdapter = createStellarWalletAdapter({
-      fetchImpl: (async (_url, init) => {
-        const req = JSON.parse(String(init?.body)) as { method: string };
-        expect(req.method).toBe('simulateTransaction');
-        const retvalXdr = nativeToScVal(123_450_000n, { type: 'i128' }).toXdr('base64');
-        expect(scValToNative(xdr.ScVal.fromXdr(retvalXdr, 'base64'))).toBe(123_450_000n);
-        return new Response(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: 1,
-            result: {
-              latestLedger: 6_423_960,
-              minResourceFee: '100000',
-              results: [{ xdr: retvalXdr, auth: [] }],
-            },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        );
-      }) as typeof fetch,
-    });
-    const rpcBalances = await rpcBalanceAdapter.getBalances({ account });
-    expect(rpcBalances).toEqual([
-      {
-        asset: 'USDC',
-        decimals: 7,
-        rawAmount: '123450000',
-        displayCurrency: 'USD',
-        displayAmountCents: 1_234,
-      },
-    ]);
+      await expect(
+        adapter.prepareTransaction({
+          account,
+          intent: { ...intent, network: 'stellar-mainnet' },
+        })
+      ).rejects.toThrow('account');
+      await expect(
+        adapter.prepareTransaction({
+          account,
+          intent: { ...intent, walletAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcSac },
+        })
+      ).rejects.toThrow('account');
 
-    const recovery = await adapter.initiateRecovery({
-      customerId: 'cust_ana',
-      accountAddress: account.address,
-      network: 'stellar-testnet',
-      newPasskey: {
-        credentialId: 'cred_new_device',
-        publicKeySpkiBase64Url: spkiBase64Url,
+      await expect(
+        adapter.prepareTransaction({ account, intent: { ...intent, recipientMemo: '200991' } })
+      ).rejects.toThrow('MEMO_UNSUPPORTED');
+      const recipientAddress = encodeMuxedAccountAddress(intent.recipientAddress, '200991');
+      await expect(
+        adapter.prepareTransaction({
+          account,
+          intent: { ...intent, recipientAddress, recipientMemo: '123' },
+        })
+      ).rejects.toThrow('MEMO_UNSUPPORTED');
+      await expect(
+        adapter.prepareTransaction({
+          account,
+          intent: { ...intent, recipientAddress, recipientMemo: '200991' },
+        })
+      ).resolves.toBeDefined();
+      const prepared = await adapter.prepareTransaction({ account, intent });
+      const parsedEnvelope = JSON.parse(prepared.unsignedPayload) as {
+        scheme: string;
+        hostFunctionXdr: string;
+        authEntryXdr: string;
+        authDigestPreimageXdr: string;
+        authDigestBase64Url: string;
+        contextRuleIds: number[];
+      };
+      expect(parsedEnvelope.scheme).toBe('preimage-v1');
+      expect(parsedEnvelope.contextRuleIds).toEqual([0]);
+      const net = STELLAR_PINNED_CONTRACTS.testnet;
+      const tokenContract = new Asset(
+        asset,
+        asset === 'EURC' ? net.eurcClassicIssuer : net.usdcClassicIssuer
+      ).contractId(net.networkPassphrase);
+      const transfer = xdr.HostFunction.fromXdr(parsedEnvelope.hostFunctionXdr, 'base64');
+      if (transfer.type !== 'hostFunctionTypeInvokeContract')
+        throw new Error('Expected a transfer');
+      expect(Address.fromScAddress(transfer.invokeContract.contractAddress).toString()).toBe(
+        tokenContract
+      );
+      const signedTransfer = xdr.SorobanAuthorizationEntry.fromXdr(
+        parsedEnvelope.authEntryXdr,
+        'base64'
+      ).rootInvocation.function;
+      if (signedTransfer.type !== 'sorobanAuthorizedFunctionTypeContractFn')
+        throw new Error('Expected an authorized transfer');
+      expect(signedTransfer.contractFn.toXdr('base64')).toBe(
+        transfer.invokeContract.toXdr('base64')
+      );
+      expect(xdr.HostFunction.fromXdr(parsedEnvelope.hostFunctionXdr, 'base64').type).toBe(
+        'hostFunctionTypeInvokeContract'
+      );
+      expect(
+        xdr.SorobanAuthorizationEntry.fromXdr(parsedEnvelope.authEntryXdr, 'base64').credentials
+          .type
+      ).toBe('sorobanCredentialsAddress');
+
+      const sim = await adapter.simulateTransaction({ prepared });
+      expect(sim.ok).toBe(true);
+      expect(sim.sponsorAbsorbsGas).toBe(true);
+
+      const signed = await signWebAuthnChallenge({
+        privateKey: keyPair.privateKey,
+        challengeBase64Url: parsedEnvelope.authDigestBase64Url,
         rpId: 'approve.pasillo.app',
-        counter: 0,
-        createdAt: '2026-12-24T20:10:00.000Z',
-      },
-      guardianApprovals: ['guardian_backup_1'],
-      timelockSeconds: 86_400,
-      reason: 'lost_device',
-    });
-    expect(recovery.status).toBe('timelocked');
-  });
+        origin: 'https://approve.pasillo.app',
+        asDer: true,
+      });
+
+      const submitted = await adapter.submitTransaction({
+        prepared,
+        simulation: sim,
+        authorization: {
+          method: 'passkey_webauthn',
+          proof: {
+            credentialId: 'cred_stellar_1',
+            clientDataJSONBase64Url: bytesToBase64Url(signed.clientDataBytes),
+            authenticatorDataBase64Url: bytesToBase64Url(signed.authData),
+            signatureBase64Url: bytesToBase64Url(signed.sig),
+            expectedOrigin: 'https://approve.pasillo.app',
+            expectedRpId: 'approve.pasillo.app',
+          },
+        },
+      });
+      expect(submitted.status).toBe(expectedStatus);
+      expect(submitted.txHash).toBe('b'.repeat(64));
+      expect(submitted.explorerUrl).toContain('stellar.expert/explorer/testnet/tx/');
+      expect(relayedPayloads.length).toBe(1);
+      expect(relayedPayloads[0]?.funcXdr).toBe(parsedEnvelope.hostFunctionXdr);
+      expect(relayedPayloads[0]?.authXdrs?.length).toBe(1);
+
+      const relayedSignedEntry = xdr.SorobanAuthorizationEntry.fromXdr(
+        relayedPayloads[0]?.authXdrs?.[0] ?? '',
+        'base64'
+      );
+      expect(
+        relayedSignedEntry.credentials.type === 'sorobanCredentialsAddress'
+          ? relayedSignedEntry.credentials.address.signature.type
+          : ''
+      ).toBe('scvMap');
+
+      const status = await adapter.getTransactionStatus({
+        network: 'stellar-testnet',
+        txHash: submitted.txHash,
+      });
+      expect(status.status).toBe(expectedStatus === 'submitted' ? 'pending' : expectedStatus);
+
+      const rpcBalanceAdapter = createStellarWalletAdapter({
+        fetchImpl: (async (_url, init) => {
+          const req = JSON.parse(String(init?.body)) as { method: string };
+          expect(req.method).toBe('simulateTransaction');
+          const retvalXdr = nativeToScVal(123_450_000n, { type: 'i128' }).toXdr('base64');
+          expect(scValToNative(xdr.ScVal.fromXdr(retvalXdr, 'base64'))).toBe(123_450_000n);
+          return new Response(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: 1,
+              result: {
+                latestLedger: 6_423_960,
+                minResourceFee: '100000',
+                results: [{ xdr: retvalXdr, auth: [] }],
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }) as typeof fetch,
+      });
+      const rpcBalances = await rpcBalanceAdapter.getBalances({ account });
+      expect(rpcBalances).toEqual([
+        {
+          asset: 'USDC',
+          decimals: 7,
+          rawAmount: '123450000',
+          displayCurrency: 'USD',
+          displayAmountCents: 1_234,
+        },
+        {
+          asset: 'EURC',
+          decimals: 7,
+          rawAmount: '123450000',
+          displayCurrency: 'EUR',
+          displayAmountCents: 1_234,
+        },
+      ]);
+    }
+  );
 
   test('encodes EVM addresses to bytes32 and builds passkey-signed USDC_SAC.approve and CCTP deposit_for_burn XDR', async () => {
     const evmRecipient = '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01';
@@ -1349,16 +1332,27 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
 
     const submittedFuncs: string[] = [];
     let ledgerEntryExists = false;
+    let providerStatus = 'CONFIRMED';
     let simulateAlreadyExistsError = false;
 
     const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+      if (body.method === 'simulateTransaction')
+        return Response.json({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            latestLedger: 6300000,
+            minResourceFee: '210000',
+            results: [{ xdr: 'AAAAAQ==' }],
+          },
+        });
       if (body.method === 'getLedgerEntries') {
         return new Response(
           JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
-            result: { entries: ledgerEntryExists ? [{ key: 'existing' }] : [] },
+            result: { entries: ledgerEntryExists ? [{ xdr: 'AAAA' }] : [] },
           }),
           { status: 200, headers: { 'content-type': 'application/json' } }
         );
@@ -1379,7 +1373,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
           return {
             hash: 'a'.repeat(64),
             latestLedger: 6_500_010,
-            status: 'CONFIRMED',
+            status: providerStatus,
             transactionId: 'tx_deploy_1',
           };
         },
@@ -1398,7 +1392,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     expect(deployed).toEqual({
       deployed: true,
       txHash: 'a'.repeat(64),
-      ledger: 6_500_010,
+      status: 'confirmed',
       alreadyDeployed: false,
     });
     expect(submittedFuncs).toHaveLength(1);
@@ -1406,19 +1400,28 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     expect(decodedDeployFn.type).toBe('hostFunctionTypeCreateContractV2');
 
     ledgerEntryExists = true;
-    const alreadyDeployedViaRpc = await restartedAdapter.deployAccount({ account, passkey });
-    expect(alreadyDeployedViaRpc).toEqual({
-      deployed: true,
-      alreadyDeployed: true,
-    });
+    await expect(restartedAdapter.deployAccount({ account, passkey })).rejects.toThrow(
+      'contract instance'
+    );
     expect(submittedFuncs).toHaveLength(1);
 
     ledgerEntryExists = false;
     simulateAlreadyExistsError = true;
-    const alreadyDeployedViaError = await restartedAdapter.deployAccount({ account, passkey });
-    expect(alreadyDeployedViaError).toEqual({
-      deployed: true,
-      alreadyDeployed: true,
+    await expect(restartedAdapter.deployAccount({ account, passkey })).rejects.toThrow(
+      'Unable to verify the Channels transaction hash.'
+    );
+    simulateAlreadyExistsError = false;
+    providerStatus = 'PENDING';
+    expect(await restartedAdapter.deployAccount({ account, passkey })).toMatchObject({
+      deployed: false,
+      status: 'submitted',
+      txHash: 'a'.repeat(64),
+    });
+    providerStatus = 'FAILED';
+    expect(await restartedAdapter.deployAccount({ account, passkey })).toMatchObject({
+      deployed: false,
+      status: 'submitted',
+      txHash: 'a'.repeat(64),
     });
 
     const intent: CanonicalTransferIntent = {
@@ -1453,7 +1456,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
       asDer: true,
     });
 
-    simulateAlreadyExistsError = false;
+    providerStatus = 'CONFIRMED';
     const submitted = await restartedAdapter.submitTransaction({
       prepared,
       simulation: {
@@ -1501,14 +1504,39 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
           return {
             hash: `${idx}`.repeat(64),
             latestLedger: 6_500_200 + idx,
-            status: 'CONFIRMED',
+            status: idx === 1 ? 'CONFIRMED' : 'PENDING',
             transactionId: `cctp_tx_${idx}`,
           };
         },
       },
     });
 
+    const invocations: { xdr: string; auth: number; mode: string }[] = [];
     const adapter = createStellarWalletAdapter({
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        if (body.method !== 'simulateTransaction') throw new Error('Expected simulation');
+        const transaction = new Transaction(
+          body.params.transaction,
+          STELLAR_PINNED_CONTRACTS.testnet.networkPassphrase
+        );
+        const op = transaction.operations[0];
+        if (op?.type !== 'invokeHostFunction') throw new Error('No invocation');
+        invocations.push({
+          xdr: op.func.toXdr('base64'),
+          auth: op.auth?.length ?? 0,
+          mode: body.params.authMode,
+        });
+        return Response.json({
+          jsonrpc: '2.0',
+          id: body.id,
+          result: {
+            latestLedger: 6_499_950,
+            minResourceFee: '202345',
+            results: [{ xdr: xdr.ScVal.scvVoid().toXdr('base64') }],
+          },
+        });
+      },
       defaultSignatureExpirationLedger: 6_500_000,
       relayerProxy,
     });
@@ -1551,6 +1579,37 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     expect(bundle.sponsorMode).toBe('oz-channels');
     expect(bundle.steps).toHaveLength(2);
     const [approveStep, burnStep] = bundle.steps;
+    expect(await adapter.simulateTransaction({ prepared: bundle })).toMatchObject({
+      ok: true,
+      coverage: 'first_step',
+      expectedBalanceDeltaMinor: '0',
+      estimatedFeeStroopsOrWei: '202345',
+    });
+    expect(invocations).toEqual([{ xdr: approveStep.hostFunctionXdr, auth: 0, mode: 'record' }]);
+    for (const result of [
+      {},
+      { latestLedger: 5 },
+      { latestLedger: 6, minResourceFee: '1000', results: [] },
+      { latestLedger: 5, minResourceFee: '1000', results: [{ xdr: 'not xdr' }] },
+      { latestLedger: 5, minResourceFee: '-1', results: [{ xdr: 'AAAAAQ==' }] },
+      { latestLedger: 5, minResourceFee: '1000001', results: [{ xdr: 'AAAAAQ==' }] },
+      {
+        latestLedger: 5,
+        minResourceFee: '12',
+        results: [{ xdr: 'AAAAAQ==' }],
+        restorePreamble: {},
+      },
+      { error: 'unavailable' },
+      { latestLedger: 6500001, minResourceFee: '245', results: [{ xdr: 'AAAAAQ==' }] },
+    ]) {
+      const broken = createStellarWalletAdapter({
+        fetchImpl: async () => Response.json({ jsonrpc: '2.0', id: 1, result }),
+      });
+      expect((await broken.simulateTransaction({ prepared: bundle })).ok).toBeFalse();
+    }
+    expect(
+      (await adapter.simulateTransaction({ prepared: { ...bundle, unsignedPayload: '{}' } })).ok
+    ).toBeFalse();
     expect(approveStep.kind).toBe('usdc_approve');
     expect(approveStep.functionName).toBe('approve');
     expect(approveStep.contractAddress).toBe(STELLAR_PINNED_CONTRACTS.testnet.usdcSac);
@@ -1598,6 +1657,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
       estimatedResourceFeeStroops: '180000',
     });
     expect(approveRes.txHash).toBe('1'.repeat(64));
+    expect(approveRes.status).toBe('confirmed');
     expect(approveRes.kind).toBe('usdc_approve');
 
     const burnAssertion = await signWebAuthnChallenge({
@@ -1624,6 +1684,11 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
       },
     });
     expect(burnRes.txHash).toBe('2'.repeat(64));
+    expect(invocations.slice(1)).toEqual([
+      { xdr: approveStep.hostFunctionXdr, auth: 1, mode: 'enforce' },
+      { xdr: burnStep.hostFunctionXdr, auth: 1, mode: 'enforce' },
+    ]);
+    expect(burnRes.status).toBe('submitted');
     expect(burnRes.kind).toBe('cctp_deposit_for_burn');
     expect(relayedCalls).toHaveLength(2);
     expect(relayedCalls[0]?.auth).toHaveLength(1);
@@ -1786,13 +1851,14 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
       allowedSmartAccountAddress: smartAccountAddress,
     });
     expect(res.txHash).toBe('d'.repeat(64));
-    expect(res.ledger).toBe(7_000_099);
+    expect(res.status).toBe('confirmed');
+    expect(res.ledger).toBeUndefined();
     expect(DEFAULT_OZ_CHANNELS_TESTNET_URL).toBe('https://channels.openzeppelin.com/testnet');
     expect(requests).toHaveLength(1);
     expect(requests[0]).toEqual({
       url: 'https://channels.openzeppelin.com/testnet/',
       authorization: 'Bearer test-key',
-      body: { params: { func: transferXdr, auth: [] } },
+      body: { params: { func: transferXdr, auth: [], skipWait: true } },
     });
 
     const ozPrecedence = createStellarRelayerFromEnv(
@@ -1827,6 +1893,16 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
 
     const mockFetch = (async (_url: unknown, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+      if (body.method === 'simulateTransaction')
+        return Response.json({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            latestLedger: 6300000,
+            minResourceFee: '210000',
+            results: [{ xdr: 'AAAAAQ==' }],
+          },
+        });
       if (body.method === 'getLedgerEntries') {
         return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { entries: [] } }), {
           status: 200,
@@ -1851,7 +1927,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
         },
         async submitHostFunction(input) {
           submitted.push({ funcXdr: input.funcXdr, authXdrs: input.authXdrs });
-          return { txHash: 'e'.repeat(64), ledger: 6_400_001 };
+          return { txHash: 'e'.repeat(64), ledger: 6_400_001, status: 'confirmed' };
         },
       },
     });
@@ -1865,6 +1941,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
 
     expect(deployed).toEqual({
       deployed: true,
+      status: 'confirmed',
       txHash: 'e'.repeat(64),
       ledger: 6_400_001,
       alreadyDeployed: false,
@@ -1884,5 +1961,83 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     expect(parsedAuth.rootInvocation.function.type).toBe(
       'sorobanAuthorizedFunctionTypeCreateContractV2HostFn'
     );
+  });
+
+  test('INV-26: submitTransaction rejects WebAuthn assertion with mismatched credentialId', async () => {
+    let relayerCalls = 0;
+    const adapter = createStellarWalletAdapter({
+      defaultSignatureExpirationLedger: 6_500_000,
+      fetchImpl: DEFAULT_TEST_SOROBAN_FETCH,
+      relayerProxy: {
+        async submitSorobanAuth() {
+          relayerCalls += 1;
+          return { txHash: 'f'.repeat(64), ledger: 6_500_001 };
+        },
+      },
+    });
+    const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
+    const account = await adapter.createAccount({
+      customerId: 'cust_inv26',
+      network: 'stellar-testnet',
+      passkey: {
+        credentialId: 'cred_registered_expected',
+        publicKeySpkiBase64Url: spkiBase64Url,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+        createdAt: '2026-12-26T00:00:00.000Z',
+      },
+    });
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_inv26',
+      customerId: 'cust_inv26',
+      lane: 'customer_self_custody',
+      actionKind: 'fiat_remittance_payout',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: account.address,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      beneficiaryId: 'ben_inv26',
+      amountMinor: '100000000',
+      feeMinor: '100000',
+      displayCurrency: 'USD',
+      displayAmountCents: 1_000,
+      displayFeeCents: 1,
+      nonce: 'nonce_inv26',
+      expiresAt: '2026-12-27T00:00:00.000Z',
+      createdAt: '2026-12-26T00:00:00.000Z',
+    };
+    const prepared = await adapter.prepareTransaction({ account, intent });
+    const simulation = await adapter.simulateTransaction({ prepared });
+    expect(simulation.ok).toBe(true);
+
+    const parsedEnvelope = JSON.parse(prepared.unsignedPayload) as { authDigestBase64Url: string };
+    const signed = await signWebAuthnChallenge({
+      privateKey: keyPair.privateKey,
+      challengeBase64Url: parsedEnvelope.authDigestBase64Url,
+      rpId: 'approve.pasillo.app',
+      origin: 'https://approve.pasillo.app',
+      signCount: 1,
+    });
+
+    await expect(
+      adapter.submitTransaction({
+        prepared,
+        simulation,
+        authorization: {
+          method: 'passkey_webauthn',
+          proof: {
+            credentialId: 'cred_spoofed_mismatch',
+            clientDataJSONBase64Url: bytesToBase64Url(signed.clientDataBytes),
+            authenticatorDataBase64Url: bytesToBase64Url(signed.authData),
+            signatureBase64Url: bytesToBase64Url(signed.sig),
+            expectedOrigin: 'https://approve.pasillo.app',
+            expectedRpId: 'approve.pasillo.app',
+          },
+        },
+      })
+    ).rejects.toThrow('credential_id_mismatch');
+    expect(relayerCalls).toBe(0);
   });
 });

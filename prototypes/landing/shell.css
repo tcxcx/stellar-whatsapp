@@ -1,0 +1,103 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  color-scheme: dark;
+  --out: cubic-bezier(0.23, 1, 0.32, 1);
+  font:
+    500 15px/1.32 Manrope,
+    sans-serif;
+  background: #070611;
+  color: white;
+  -webkit-font-smoothing: antialiased;
+}
+body {
+  margin: 0;
+  min-height: 100svh;
+  position: relative;
+  isolation: isolate;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0;
+  border: none;
+  color: inherit;
+  background: none;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+h1,
+h2,
+p {
+  margin: 0;
+}
+.fledgling {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.sr {
+  position: absolute;
+  overflow: hidden;
+  white-space: nowrap;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+[hidden] {
+  display: none !important;
+}
+:focus-visible {
+  outline: 3px solid #a2ffed;
+  outline-offset: 4px;
+}
+.network {
+  display: inline-block;
+  white-space: nowrap;
+  color: inherit;
+  direction: ltr;
+}
+.network svg,
+.network img {
+  width: 0.89em;
+  height: 0.89em;
+  vertical-align: -0.086em;
+  margin-right: 0.17em;
+  display: inline-block;
+}
+.network img {
+  border-radius: 100%;
+  background: white;
+}
+p .network svg,
+button .network svg,
+a .network svg,
+summary .network svg {
+  width: 1.08em;
+  height: 1.08em;
+  vertical-align: -0.17em;
+  margin-right: 0.22em;
+}
+
+body:has(.static-intro) {
+  height:auto;
+  overflow:auto;
+}
+body:has(.static-intro) :is(#tour,#vista) {display:none}
+.static-intro { max-width:42rem; padding:clamp(1.25rem,5vw,3rem); margin:auto; color:#f5f2ff; line-height:1.55; }
+.static-intro h1 {font-size:clamp(2.2rem,6vw,3.8rem);line-height:1.06;text-wrap:balance}
+.static-intro h2 { margin-block-start:2.25rem }
+.static-intro ol { padding-inline-start:1.35rem; }
+.static-intro li {margin:1rem 0}
+.static-intro p {margin-block:.6rem 1.2rem;color:#d8d1ed}
+.static-intro a {display:inline-flex;align-items:center;gap:.55rem;color:#ece5ff;padding:.8rem;text-decoration:underline}
+.static-intro>a {padding:.85rem 1.3rem;border-radius:2rem;background:#6135d7;text-decoration:none}

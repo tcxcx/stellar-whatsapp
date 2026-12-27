@@ -1,0 +1,309 @@
+import { useState } from 'react';
+import { parseMinor, toWalletUrl } from './api';
+import { paymentSource, PaymentSource } from './payments';
+import {
+  useWallet,
+  useLocale,
+  useExpired,
+  Action,
+  Amount,
+  Avatar,
+  Blank,
+  BrandText,
+  Chat,
+  Form,
+  Group,
+  Icon,
+  Metrics,
+  Money,
+  Row,
+  Status,
+  money,
+} from './ui';
+
+export function Tools() {
+  const { go, view, logout } = useWallet();
+  const { t, auth } = useLocale();
+  const { capabilities, profile } = view;
+  return (
+    <>
+      <Group>
+        <Row
+          title={profile.name || t('account')}
+          detail={<bdi dir="ltr">{profile.phone}</bdi>}
+          leading={<Avatar person={profile} />}
+          open={() => go({ name: 'security' })}
+        />
+      </Group>
+      <Group>
+        {!!capabilities.sendCurrencies.length && (
+          <Row
+            title={t('code')}
+            leading={<Icon name="merchant" />}
+            open={() => go({ name: 'code' })}
+          />
+        )}
+        <Row
+          title={t('contacts')}
+          leading={<Icon name="chat" />}
+          open={() => go({ name: 'contacts' })}
+        />
+        <Row
+          title={t('links')}
+          leading={<Icon name="forward" />}
+          open={() => go({ name: 'links' })}
+        />
+        <Row
+          title={t('addresses')}
+          leading={<Icon name="wallet" />}
+          open={() => go({ name: 'addresses' })}
+        />
+      </Group>
+      <Group>
+        <Row
+          title={t('approvals')}
+          leading={<Icon name="activity" />}
+          open={() => go({ name: 'approvals' })}
+        />
+        {(capabilities.alertPairs.length > 0 || view.alerts.length > 0) && (
+          <Row
+            title={t('alerts')}
+            leading={<Icon name="timer" />}
+            open={() => go({ name: 'alerts' })}
+          />
+        )}
+        {!!capabilities.vaults.length && (
+          <Row
+            title={t('savings')}
+            leading={<Icon name="savings" />}
+            open={() => go({ name: 'savings' })}
+          />
+        )}
+        <Row
+          title={t('security')}
+          leading={<Icon name="shield" />}
+          open={() => go({ name: 'security' })}
+        />
+      </Group>
+      <Chat />
+      <Action subtle onClick={logout}>
+        {auth.logout}
+      </Action>
+    </>
+  );
+}
+
+export function Security() {
+  const { view, go, logout, submit, busy } = useWallet();
+  const { t, auth } = useLocale();
+  const { profile, capabilities, verification } = view;
+  const expired = useExpired(verification.expiresAt);
+  const status = expired ? 'expired' : verification.status;
+  const url = ['not_started', 'in_progress'].includes(status) && toWalletUrl(verification.url);
+  const canStart = ['not_started', 'in_progress', 'declined', 'expired'].includes(status);
+  return (
+    <>
+      <Group>
+        <Row
+          title={profile.name || t('account')}
+          detail={<bdi dir="ltr">{profile.phone}</bdi>}
+          leading={<Avatar person={profile} />}
+        />
+        <p className="w-inset">
+          <BrandText text={t('avatar')} />
+        </p>
+      </Group>
+      <Group>
+        <Row
+          title={t('limits')}
+          leading={<Icon name="shield" />}
+          open={() => go({ name: 'limits' })}
+        />
+        {(capabilities.permissions || view.permissions.length > 0) && (
+          <Row
+            title={t('permissions')}
+            leading={<Icon name="timer" />}
+            open={() => go({ name: 'permissions' })}
+          />
+        )}
+        {capabilities.verification && (
+          <Row
+            title={t('verify')}
+            leading={<Icon name="check" />}
+            side={<Status value={status} />}
+          />
+        )}
+      </Group>
+      {capabilities.verification &&
+        canStart &&
+        (url ? (
+          <a className="w-submit" href={url} rel="noopener noreferrer">
+            {t('continue')}
+          </a>
+        ) : (
+          <Action onClick={() => submit({ kind: 'kyc' })}>{t('startVerification')}</Action>
+        ))}
+      {typeof profile.receiptOptIn === 'boolean' && (
+        <Group>
+          <button
+            type="button"
+            className="w-row w-notice-preference"
+            role="switch"
+            aria-checked={profile.receiptOptIn}
+            aria-describedby="w-receipt-help"
+            aria-label={t('receiptsOnChat')}
+            disabled={busy}
+            onClick={() => submit({ kind: 'receipt_preference', enabled: !profile.receiptOptIn })}
+          >
+            <span className="w-row-label">
+              <BrandText text={t('receiptsOnChat')} />
+              <small id="w-receipt-help">{t('receiptChoice')}</small>
+            </span>
+            <span aria-hidden="true" className="w-switch" />
+          </button>
+        </Group>
+      )}
+      <Group title={t('accountAccess')}>
+        <p className="w-inset">
+          <BrandText text={t(view.access?.passkeyMatchesSite ? 'syncedPasskey' : 'passkeySite')} />
+        </p>
+        <p className="w-inset">
+          <BrandText text={t('recoveryUnavailable')} />
+        </p>
+        {view.access?.priorGuardian && <p className="w-inset w-caution">{t('priorGuardian')}</p>}
+      </Group>
+      <Action subtle onClick={logout}>
+        {auth.logout}
+      </Action>
+    </>
+  );
+}
+
+export function Limits() {
+  const {
+    view: { limits, capabilities },
+    submit,
+    alert,
+  } = useWallet();
+  const { t, lang } = useLocale();
+  const fields = ['dailyLimit', 'singleLimit'] as const;
+  if (!limits.maximumDailyCents) return <Blank>{t('limitUnavailable')}</Blank>;
+  return (
+    <>
+      <Metrics
+        items={[
+          [t('limit24h'), money(lang, limits.dailyLimitCents)],
+          [t('singleLimit'), money(lang, limits.singleTxLimitCents)],
+          [
+            t('spentLastDay'),
+            limits.spentLast24hCents === null
+              ? t('unavailableStatus')
+              : money(lang, limits.spentLast24hCents),
+          ],
+        ]}
+      />
+      <p>{t(limits.spentLast24hCents === null ? 'limitUnavailable' : 'rollingLimit')}</p>
+      {capabilities.policy && (
+        <Form
+          submit={(form) => {
+            const dailyLimitCents = parseMinor(String(form.get('dailyLimit')));
+            const singleTxLimitCents = parseMinor(String(form.get('singleLimit')));
+            if (!dailyLimitCents || !singleTxLimitCents) return alert(t('invalidAmount'));
+            if (singleTxLimitCents > dailyLimitCents) return alert(t('invalidLimit'));
+            if (
+              singleTxLimitCents > limits.maximumSingleCents ||
+              dailyLimitCents > limits.maximumDailyCents
+            )
+              return alert(t('limitMaximum'));
+            submit({ kind: 'policy', dailyLimitCents, singleTxLimitCents });
+          }}
+        >
+          {fields.map((name) => (
+            <label key={name}>
+              <span>
+                {t(name === 'dailyLimit' ? 'limit24h' : name)}
+                <small>
+                  {t('maximum')}{' '}
+                  {money(
+                    lang,
+                    name === 'dailyLimit' ? limits.maximumDailyCents : limits.maximumSingleCents
+                  )}
+                </small>
+              </span>
+              <input
+                inputMode="decimal"
+                dir="ltr"
+                required
+                name={name}
+                maxLength={16}
+                defaultValue={(
+                  (name === 'dailyLimit' ? limits.dailyLimitCents : limits.singleTxLimitCents) / 100
+                ).toFixed(2)}
+              />
+            </label>
+          ))}
+          <p>{t('approvalHint')}</p>
+        </Form>
+      )}
+    </>
+  );
+}
+
+export function Savings() {
+  const { view, submit, alert, selected } = useWallet();
+  const { t } = useLocale();
+  const { vaults } = view.capabilities;
+  const [id, choose] = useState(vaults[0]?.id ?? '');
+  const [mode, setMode] = useState<'withdraw' | 'deposit'>('deposit');
+  const vault = vaults.find((item) => item.id === id);
+  if (!vault) return <Blank>{t('unavailable')}</Blank>;
+  const available =
+    mode === 'withdraw'
+      ? vault.balanceCents
+      : paymentSource(view, selected, vault.currency).availableCents;
+  return (
+    <Form
+      disabled={!available}
+      submit={(form) => {
+        const amountCents = parseMinor(String(form.get('amount')));
+        if (!amountCents) return alert(t('invalidAmount'));
+        if (available === null) return alert(t('unavailable'));
+        if (amountCents > available) return alert(t('overBalance'));
+        submit({ kind: 'savings', mode, vaultId: vault.id, amountCents });
+      }}
+    >
+      <label>
+        {t('vault')}
+        <select value={vault.id} onChange={(e) => choose(e.target.value)}>
+          {vaults.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="w-segment">
+        {(['deposit', 'withdraw'] as const).map((op) => (
+          <button type="button" key={op} aria-pressed={mode === op} onClick={() => setMode(op)}>
+            {t(op === 'deposit' ? 'cashIn' : 'cashOut')}
+          </button>
+        ))}
+      </div>
+      <Amount currency={vault.currency} />
+      {mode === 'deposit' ? (
+        <PaymentSource currency={vault.currency} />
+      ) : (
+        <p>
+          {t('destination')} · {t('primary')}
+        </p>
+      )}
+      <Group>
+        <Row
+          title={t('locked')}
+          side={<Money currency={vault.currency} cents={vault.balanceCents} />}
+        />
+      </Group>
+      <p>{t('approvalHint')}</p>
+    </Form>
+  );
+}

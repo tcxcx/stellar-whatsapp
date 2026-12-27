@@ -1,114 +1,45 @@
-import { hashSecretToken } from '@stellar-whatsapp/db';
-import { constantTimeEqualHex } from '@stellar-whatsapp/harness';
-import { t } from '@stellar-whatsapp/i18n';
-import { NextResponse } from 'next/server';
-import { resolveRequestLocale } from '@/lib/locale';
-import { getRuntimeContext } from '@/lib/runtime';
+import { z } from 'zod';
+import { signedDeskRequest } from '@/lib/desk-session';
 
 interface RouteParams {
   params: Promise<{ intentId: string }>;
 }
 
+const id = z.string().regex(/^[\w-]{1,120}$/);
+const token = z.string().min(1).max(256);
+const form = z
+  .object({
+    token,
+    decision: z.enum(['approved', 'rejected']),
+    locale: z.string().max(24).optional(),
+  })
+  .strict();
+function invalid() {
+  return Response.json(
+    { error: 'INVALID_APPROVAL_REQUEST' },
+    { status: 400, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
 export async function GET(request: Request, { params }: RouteParams) {
-  const localeBundle = resolveRequestLocale(request);
-  const approvalMsgs = localeBundle.messages.approval;
   const { intentId } = await params;
-  const token = new URL(request.url).searchParams.get('token')?.trim() ?? '';
-  if (!token) {
-    return NextResponse.json({ error: approvalMsgs.errorInvalidBody }, { status: 401 });
-  }
-
-  const { store, workspace } = await getRuntimeContext();
-  const intent = await store.getApprovalIntent(intentId);
-  if (!intent) {
-    return NextResponse.json({ error: approvalMsgs.errorNotFoundBody }, { status: 404 });
-  }
-
-  const providedHash = await hashSecretToken(token);
-  if (!constantTimeEqualHex(providedHash, intent.tokenHash)) {
-    return NextResponse.json({ error: approvalMsgs.errorInvalidBody }, { status: 401 });
-  }
-
-  const approval = await store.getPendingApproval(intent.approvalId);
-  if (!approval) {
-    return NextResponse.json({ error: approvalMsgs.errorNotFoundBody }, { status: 404 });
-  }
-
-  const nowIso = new Date().toISOString();
-  const expired = intent.expiresAt < nowIso;
-  const consumed = Boolean(intent.consumedAt);
-
-  return NextResponse.json({
-    ok: true,
-    workspace: { id: workspace.id, name: workspace.name },
-    intent: {
-      id: intent.id,
-      channel: intent.channel,
-      expiresAt: intent.expiresAt,
-      consumedAt: intent.consumedAt,
-      expired,
-      consumed,
-    },
-    approval,
-  });
+  const parsed = token.safeParse(new URL(request.url).searchParams.get('token'));
+  if (!id.safeParse(intentId).success || !parsed.success) return invalid();
+  return signedDeskRequest(
+    request,
+    '/v1/approve/' +
+      encodeURIComponent(intentId) +
+      '/prepare?token=' +
+      encodeURIComponent(parsed.data)
+  );
 }
 
 export async function POST(request: Request, { params }: RouteParams) {
   const { intentId } = await params;
-  let body: { token?: string; decision?: 'approved' | 'rejected'; locale?: string };
-  try {
-    body = (await request.json()) as {
-      token?: string;
-      decision?: 'approved' | 'rejected';
-      locale?: string;
-    };
-  } catch {
-    const fallbackLocale = resolveRequestLocale(request);
-    return NextResponse.json(
-      { error: fallbackLocale.messages.approval.errorInvalidBody },
-      { status: 400 }
-    );
-  }
-
-  const localeBundle = resolveRequestLocale(request, body.locale);
-  const approvalMsgs = localeBundle.messages.approval;
-  const token = body.token?.trim() ?? '';
-  const decision = body.decision;
-  if (!token || (decision !== 'approved' && decision !== 'rejected')) {
-    return NextResponse.json({ error: approvalMsgs.errorInvalidBody }, { status: 400 });
-  }
-
-  const { store } = await getRuntimeContext();
-  const tokenHash = await hashSecretToken(token);
-  const nowIso = new Date().toISOString();
-  const consumed = await store.consumeApprovalIntent(intentId, tokenHash, nowIso);
-  if (!consumed) {
-    return NextResponse.json({ error: approvalMsgs.errorSessionExpired }, { status: 409 });
-  }
-
-  const updated = await store.decideApproval({
-    approvalId: consumed.approvalId,
-    workspaceId: consumed.workspaceId,
-    actorUserId: consumed.userId,
-    decision,
+  const parsed = form.safeParse(await request.json().catch(() => null));
+  if (!id.safeParse(intentId).success || !parsed.success) return invalid();
+  return signedDeskRequest(request, '/v1/approve/' + encodeURIComponent(intentId) + '/complete', {
+    token: parsed.data.token,
+    decision: parsed.data.decision,
   });
-
-  if (!updated) {
-    return NextResponse.json(
-      { error: t(localeBundle.messages.web.alreadyResolved, { status: 'resolved' }) },
-      { status: 409 }
-    );
-  }
-
-  await store.recordAuditEvent({
-    workspaceId: consumed.workspaceId,
-    actorUserId: consumed.userId,
-    category: 'approval',
-    action: `approval.one_tap_${decision}`,
-    targetType: 'pending_approval',
-    targetId: updated.id,
-    metadata: { intentId: consumed.id, channel: consumed.channel },
-  });
-
-  return NextResponse.json({ ok: true, approval: updated });
 }

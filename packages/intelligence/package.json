@@ -7,9 +7,14 @@
     ".": "./src/index.ts",
     "./providers": "./src/providers.ts",
     "./prompts": "./src/prompts/system.ts",
+    "./ramp-core": "./src/ramp-core/index.ts",
+    "./stellar-raven": "./src/stellar-raven/index.ts",
     "./telemetry/posthog": "./src/telemetry/posthog.ts",
+    "./tool-executor": "./src/tool-executor.ts",
     "./tools/codemode": "./src/tools/codemode-tools.ts",
-    "./turn-runner": "./src/turn-runner.ts"
+    "./turn-runner": "./src/turn-runner.ts",
+    "./transfer-status": "./src/transfer-status.ts",
+    "./wallet-insights": "./src/wallet-insights.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -23,7 +28,8 @@
     "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/harness": "workspace:*",
     "@stellar-whatsapp/i18n": "workspace:*",
-    "@stellar-whatsapp/stellar-raven": "workspace:*",
+    "@stellar-whatsapp/ui": "workspace:*",
+    "@stellar-whatsapp/wallet-core": "workspace:*",
     "@stellar-whatsapp/wallet-stellar": "workspace:*",
     "ai": "^7.0.41",
     "zod": "^4.0.0"

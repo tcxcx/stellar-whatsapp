@@ -9,7 +9,6 @@ import {
   MCP_CLIENT_TARGETS,
   TOOLSET_METADATA,
   VALID_BLOCK_TYPES,
-  buildCliConnectCommand,
   buildConnectorSnippet,
   buildGrokBotManifest,
   buildOneClickInstallUrl,
@@ -17,7 +16,9 @@ import {
   buildReceiptCardUiSpec,
   buildScopedMcpUrl,
   buildTransferTimelineUiSpec,
+  buildWalletInsightsUiSpec,
   isChannelConnectorId,
+  isUiBlock,
   isUiSpec,
   renderUiSpecToMcpAppHtml,
   UiSpecRenderer,
@@ -25,9 +26,11 @@ import {
   type ReceiptCardBlock,
   type TransferTimelineBlock,
   type UiSpec,
+  type WalletInsightsCardBlock,
 } from './index';
 
 interface ElementPropsLike {
+  readonly dateTime?: string;
   readonly dir?: string;
   readonly href?: string;
   readonly style?: Readonly<Record<string, unknown>>;
@@ -60,9 +63,10 @@ function walkTree(
   }
 }
 
-function inspectUiSpecRender(spec: UiSpec, locale?: string) {
+function inspectUiSpecRender(spec: UiSpec, locale?: string, compactTimeline = false) {
   const root = UiSpecRenderer({
     spec,
+    compactTimeline,
     locale,
     onOpenApproval: () => {},
     onDecideApproval: () => {},
@@ -143,6 +147,67 @@ const sampleTimelineBlock: TransferTimelineBlock = {
   ],
 };
 
+const sampleWalletInsightsBlock: WalletInsightsCardBlock = {
+  type: 'WalletInsightsCard',
+  periodLabel: 'Dec 20 - Dec 26',
+  walletLinked: true,
+  netWorthDisplay: '$4,820.00',
+  liquidBalanceDisplay: '$1,420.00',
+  savingsBalanceDisplay: '$3,400.00',
+  yieldApyDisplay: '4.6% APY',
+  weeklySpendingDisplay: '$312.50',
+  spendingDeltaDisplay: '-12% vs last week',
+  spendingDeltaTone: 'positive',
+  refundsDisplay: '$18.00 refunded',
+  dailyAverageDisplay: '$44.64 / day',
+  dailyBars: [
+    { label: 'Mon', amountDisplay: '$32.00', heightPct: 35, dotHeight: 2 },
+    { label: 'Tue', amountDisplay: '$18.50', heightPct: 20, dotHeight: 1 },
+    { label: 'Wed', amountDisplay: '$54.00', heightPct: 60, dotHeight: 3 },
+    { label: 'Thu', amountDisplay: '$25.00', heightPct: 28, dotHeight: 2 },
+    { label: 'Fri', amountDisplay: '$91.00', heightPct: 100, dotHeight: 5, isPeak: true },
+    { label: 'Sat', amountDisplay: '$58.00', heightPct: 64, dotHeight: 3 },
+    { label: 'Sun', amountDisplay: '$34.00', heightPct: 37, dotHeight: 2 },
+  ],
+  savingsRateDisplay: '38%',
+  savingsDeltaDisplay: '+5 pts vs last week',
+  savingsDeltaTone: 'positive',
+  savingsSummaryDisplay: 'Saved $192.00 of $504.50 incoming',
+  savingsLitDots: 13,
+  categories: [
+    { label: 'Family transfers', amountDisplay: '$150.00', shareDisplay: '48%', sharePct: 48 },
+    { label: 'Everyday merchants', amountDisplay: '$102.50', shareDisplay: '33%', sharePct: 33 },
+    { label: 'Cash pickup', amountDisplay: '$60.00', shareDisplay: '19%', sharePct: 19 },
+  ],
+  weeklyTrend: [
+    { label: 'W1', spendingDisplay: '$390.00', savingsRateDisplay: '29%' },
+    { label: 'W2', spendingDisplay: '$365.00', savingsRateDisplay: '31%' },
+    { label: 'W3', spendingDisplay: '$355.00', savingsRateDisplay: '33%' },
+    { label: 'This wk', spendingDisplay: '$312.50', savingsRateDisplay: '38%' },
+  ],
+  unquotedNote: 'All totals reflect settled fiat equivalents.',
+};
+
+const unlinkedWalletInsightsBlock: WalletInsightsCardBlock = {
+  type: 'WalletInsightsCard',
+  periodLabel: 'This week',
+  walletLinked: false,
+  netWorthDisplay: '$0.00',
+  liquidBalanceDisplay: '$0.00',
+  savingsBalanceDisplay: '$0.00',
+  weeklySpendingDisplay: '$0.00',
+  spendingDeltaDisplay: '0% vs last week',
+  spendingDeltaTone: 'neutral',
+  dailyBars: [],
+  savingsRateDisplay: '0%',
+  savingsDeltaDisplay: 'No activity yet',
+  savingsDeltaTone: 'neutral',
+  savingsSummaryDisplay: 'No settled inflows or spending this week',
+  savingsLitDots: 0,
+  categories: [],
+  weeklyTrend: [],
+};
+
 describe('@stellar-whatsapp/ui catalog', () => {
   test('registers 9 MCP clients, WhatsApp as sole channel, and all 5 toolsets with metadata', () => {
     expect(CONNECTOR_TARGETS).toHaveLength(10);
@@ -210,6 +275,7 @@ describe('@stellar-whatsapp/ui catalog', () => {
     expect(ro.access_mode).toBe('read_only');
     expect(ro.display_name).toBe('Stellar WhatsApp');
     expect(ro.tools_contract.default_tools).toEqual(['search', 'describe', 'execute_read']);
+    expect(ro.auth.type).toBe('bearer');
     expect(ro.auth.scopes).toEqual(['mcp:read']);
     expect(ro.endpoint).toContain('read_only=true');
 
@@ -221,21 +287,19 @@ describe('@stellar-whatsapp/ui catalog', () => {
     expect(rw.description).toContain('session');
   });
 
-  test('generates connector snippets and stellar-wa CLI commands for every target', () => {
+  test('generates connector snippets for each supported transport', () => {
     for (const target of CONNECTOR_TARGETS) {
       const snippet = buildConnectorSnippet(target.id, {
         mcpUrl: 'https://mcp.example.com/mcp',
         appUrl: 'https://desk.example.com',
       });
       expect(snippet.length).toBeGreaterThan(10);
-      expect(
-        buildCliConnectCommand(target.id, { mcpUrl: 'https://mcp.example.com/mcp' })
-      ).toContain('stellar-wa ');
+      expect(target.transport).toBe(target.id === 'whatsapp' ? 'webhook' : 'streamable-http');
     }
   });
 
-  test('validates UiSpec payloads at the boundary including QuoteCard, ReceiptCard, and TransferTimeline', () => {
-    expect(VALID_BLOCK_TYPES.size).toBe(7);
+  test('validates UiSpec payloads at the boundary including QuoteCard, ReceiptCard, TransferTimeline, and WalletInsightsCard', () => {
+    expect(VALID_BLOCK_TYPES.size).toBe(9);
     expect(
       isUiSpec({
         version: '1.0',
@@ -249,9 +313,36 @@ describe('@stellar-whatsapp/ui catalog', () => {
           sampleQuoteBlock,
           sampleReceiptBlock,
           sampleTimelineBlock,
+          sampleWalletInsightsBlock,
         ],
       })
     ).toBe(true);
+
+    expect(isUiBlock(sampleWalletInsightsBlock)).toBe(true);
+    expect(isUiBlock(unlinkedWalletInsightsBlock)).toBe(true);
+    expect(isUiBlock({ ...sampleWalletInsightsBlock, savingsLitDots: 36 })).toBe(false);
+    expect(isUiBlock({ ...sampleWalletInsightsBlock, savingsLitDots: -1 })).toBe(false);
+    expect(isUiBlock({ ...sampleWalletInsightsBlock, savingsLitDots: 12.5 })).toBe(false);
+    expect(isUiBlock({ ...sampleWalletInsightsBlock, walletLinked: 'yes' })).toBe(false);
+    expect(isUiBlock({ ...sampleWalletInsightsBlock, spendingDeltaTone: 'purple' })).toBe(false);
+    expect(
+      isUiBlock({
+        ...sampleWalletInsightsBlock,
+        dailyBars: [{ label: 'Mon', amountDisplay: '$10.00', heightPct: 101, dotHeight: 2 }],
+      })
+    ).toBe(false);
+    expect(
+      isUiBlock({
+        ...sampleWalletInsightsBlock,
+        dailyBars: [{ label: 'Mon', amountDisplay: '$10.00', heightPct: 50, dotHeight: 6 }],
+      })
+    ).toBe(false);
+    expect(
+      isUiBlock({
+        ...sampleWalletInsightsBlock,
+        categories: [{ label: 'Food', amountDisplay: '$10.00', shareDisplay: '10%', sharePct: -1 }],
+      })
+    ).toBe(false);
 
     expect(isUiSpec({ version: '2.0', blocks: [] })).toBe(false);
     expect(isUiSpec({ version: '1.0', blocks: [{ type: 'UnknownWidget' }] })).toBe(false);
@@ -331,8 +422,33 @@ describe('@stellar-whatsapp/ui UiSpecRenderer i18n, RTL, and financial blocks', 
       sampleQuoteBlock,
       sampleReceiptBlock,
       sampleTimelineBlock,
+      sampleWalletInsightsBlock,
     ],
   };
+
+  test('embedded transfer steps present local time without exposing internal IDs or repeating the heading', () => {
+    const timestamp = '2026-12-20T00:00:00.000Z';
+    const block = {
+      ...sampleTimelineBlock,
+      steps: [
+        { ...sampleTimelineBlock.steps[0]!, timestamp },
+        ...sampleTimelineBlock.steps.slice(1),
+      ],
+    };
+    const { text, elements } = inspectUiSpecRender(
+      { version: '1.0', title: block.title, blocks: [block] },
+      'es',
+      true
+    );
+    expect(text).not.toContain(block.transferId);
+    expect(text).not.toContain(block.title);
+    expect(text).toContain('Rate locked');
+    expect(text).toContain('22:49 UTC');
+    expect(text).toContain(
+      new Date(timestamp).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' })
+    );
+    expect(elements.find((el) => el.type === 'time')?.props.dateTime).toBe(timestamp);
+  });
 
   test('renders QuoteCard, ReceiptCard, and TransferTimeline React blocks with tabular numerals and safe links', () => {
     const { elements, text } = inspectUiSpecRender(sampleSpec, 'en');
@@ -359,6 +475,11 @@ describe('@stellar-whatsapp/ui UiSpecRenderer i18n, RTL, and financial blocks', 
     expect(blockTypes).toContain('QuoteCard');
     expect(blockTypes).toContain('ReceiptCard');
     expect(blockTypes).toContain('TransferTimeline');
+    expect(blockTypes).toContain('WalletInsightsCard');
+    expect(text).toContain('$4,820.00');
+    expect(text).toContain('$312.50');
+    expect(text).toContain('38%');
+    expect(text).toContain('Family transfers');
 
     const tabularCount = elements.filter(
       (el) => el.props.style?.fontVariantNumeric === 'tabular-nums'
@@ -411,7 +532,7 @@ describe('@stellar-whatsapp/ui UiSpecRenderer i18n, RTL, and financial blocks', 
     }
   });
 
-  test('renders default English and LTR locales (ko, pt, ja) with localized chrome and logical alignment', () => {
+  test('renders default English and LTR locales (es, pt) with localized chrome and logical alignment', () => {
     const defaultRender = inspectUiSpecRender(sampleSpec);
     const enWeb = getLocaleBundle('en').messages.web;
     expect(defaultRender.root.props.dir).toBe('ltr');
@@ -422,7 +543,7 @@ describe('@stellar-whatsapp/ui UiSpecRenderer i18n, RTL, and financial blocks', 
       true
     );
 
-    for (const lang of ['ko', 'pt', 'ja'] as const) {
+    for (const lang of ['es', 'pt'] as const) {
       const rendered = inspectUiSpecRender(sampleSpec, lang);
       const web = getLocaleBundle(lang).messages.web;
       expect(rendered.root.props.dir).toBe('ltr');
@@ -479,16 +600,31 @@ describe('@stellar-whatsapp/ui MCP App HTML renderer and builders', () => {
     });
     expect(isUiSpec(timelineSpec)).toBe(true);
     expect(timelineSpec.blocks[0]?.type).toBe('TransferTimeline');
+
+    const { type: _insightsType, ...insightsInput } = sampleWalletInsightsBlock;
+    const insightsSpec = buildWalletInsightsUiSpec(insightsInput);
+    expect(isUiSpec(insightsSpec)).toBe(true);
+    expect(insightsSpec.blocks[0]?.type).toBe('WalletInsightsCard');
+
+    const { type: _unlinkedType, ...unlinkedInput } = unlinkedWalletInsightsBlock;
+    const unlinkedSpec = buildWalletInsightsUiSpec(unlinkedInput);
+    expect(isUiSpec(unlinkedSpec)).toBe(true);
+    expect(unlinkedSpec.blocks[0]?.type).toBe('WalletInsightsCard');
   });
 
-  test('renders all 7 UiBlock types into self-contained HTML5 with zero external assets and embedded spec JSON', () => {
+  test('renders all UiBlock types into self-contained HTML5 with zero external assets, Glow insights card, and embedded spec JSON', () => {
     expect(MCP_APP_HTML_MIME_TYPE).toBe('text/html;profile=mcp-app');
 
-    const allSevenSpec: UiSpec = {
+    const allTypes: UiSpec = {
       version: '1.0',
       title: 'Pasillo Full Remittance Overview',
-      subtitle: 'All 7 generative UI blocks',
+      subtitle: 'All generative UI blocks',
       blocks: [
+        {
+          type: 'PaymentQr',
+          label: 'Open checkout',
+          rows: Array.from({ length: 21 }, () => '01'.repeat(10) + '1'),
+        },
         {
           type: 'MetricGrid',
           title: 'Account Balances',
@@ -519,14 +655,17 @@ describe('@stellar-whatsapp/ui MCP App HTML renderer and builders', () => {
         sampleQuoteBlock,
         sampleReceiptBlock,
         sampleTimelineBlock,
+        sampleWalletInsightsBlock,
       ],
     };
 
-    const html = renderUiSpecToMcpAppHtml(allSevenSpec, {
+    const html = renderUiSpecToMcpAppHtml(allTypes, {
       locale: 'en-US',
       title: 'Pasillo Remittance App',
     });
 
+    expect(html).toContain('viewBox="0 0 29 29"');
+    expect(html).toContain('shape-rendering="crispEdges"');
     expect(html).toStartWith('<!DOCTYPE html>');
     expect(html).toContain('<html lang="en-US" dir="ltr">');
     expect(html).toContain('<title>Pasillo Remittance App</title>');
@@ -541,6 +680,17 @@ describe('@stellar-whatsapp/ui MCP App HTML renderer and builders', () => {
     expect(html).toContain('qt_mx_01');
     expect(html).toContain('PAS-99421');
     expect(html).toContain('tx_pas_401');
+    expect(html).toContain('#0B0819');
+    expect(html).toContain('#7227FF');
+    expect(html).toContain('#B08AFF');
+    expect(html).toContain('#E7DEFC');
+    expect(html).toContain('#F4F1FA');
+    expect(html).toContain('insights-card');
+    expect(html).toContain('insights-dot-peak');
+    expect(html).toContain('insights-matrix-lit');
+    expect(html).toContain('$4,820.00');
+    expect(html).toContain('$312.50');
+    expect(html).toContain('4.6% APY');
     expect(html).toContain('https://cdn.pasillo.app/receipts/PAS-99421.png');
     expect(html).toContain('https://stellar.expert/explorer/testnet/tx/abc123');
 
@@ -554,7 +704,65 @@ describe('@stellar-whatsapp/ui MCP App HTML renderer and builders', () => {
     );
     expect(jsonMatch).not.toBeNull();
     const parsedSpec = JSON.parse(jsonMatch?.[1] ?? 'null');
-    expect(parsedSpec).toEqual(allSevenSpec);
+    expect(parsedSpec).toEqual(allTypes);
+  });
+
+  test('renders WalletInsightsCard MCP App HTML for RTL and empty/unlinked state with XSS escaping', () => {
+    const { type: _unlinkedType, ...unlinkedInput } = unlinkedWalletInsightsBlock;
+    const unlinkedHtml = renderUiSpecToMcpAppHtml(buildWalletInsightsUiSpec(unlinkedInput), {
+      locale: 'ar-SA',
+    });
+
+    expect(unlinkedHtml).toContain('<html lang="ar-SA" dir="rtl">');
+    expect(unlinkedHtml).toContain('data-block-type="WalletInsightsCard"');
+    expect(unlinkedHtml).toContain('data-wallet-linked="false"');
+    expect(unlinkedHtml).toContain('Wallet not linked');
+    expect(unlinkedHtml).toContain('insights-badge-unlinked');
+    expect(unlinkedHtml).toContain('[dir="rtl"] .insights-kicker');
+    const unlinkedBody = unlinkedHtml.split('<main')[1]?.split('</main>')[0] ?? '';
+    expect(unlinkedBody).not.toContain('class="insights-bars"');
+    expect(unlinkedBody).not.toContain('class="insights-cat-list"');
+    expect(unlinkedBody).not.toContain('class="insights-trend-grid"');
+
+    const xssPayload = '</script><script>alert("insights")</script><img src=x onerror=alert(1)>';
+    const hostileInsights = buildWalletInsightsUiSpec({
+      periodLabel: xssPayload,
+      walletLinked: true,
+      netWorthDisplay: xssPayload,
+      liquidBalanceDisplay: xssPayload,
+      savingsBalanceDisplay: xssPayload,
+      yieldApyDisplay: xssPayload,
+      weeklySpendingDisplay: xssPayload,
+      spendingDeltaDisplay: xssPayload,
+      spendingDeltaTone: 'danger',
+      refundsDisplay: xssPayload,
+      dailyAverageDisplay: xssPayload,
+      dailyBars: [
+        { label: xssPayload, amountDisplay: xssPayload, heightPct: 80, dotHeight: 4, isPeak: true },
+      ],
+      savingsRateDisplay: xssPayload,
+      savingsDeltaDisplay: xssPayload,
+      savingsDeltaTone: 'warning',
+      savingsSummaryDisplay: xssPayload,
+      savingsLitDots: 10,
+      categories: [
+        { label: xssPayload, amountDisplay: xssPayload, shareDisplay: xssPayload, sharePct: 50 },
+      ],
+      weeklyTrend: [
+        { label: xssPayload, spendingDisplay: xssPayload, savingsRateDisplay: xssPayload },
+      ],
+      unquotedNote: xssPayload,
+    });
+
+    const hostileHtml = renderUiSpecToMcpAppHtml(hostileInsights, { title: xssPayload });
+    expect(hostileHtml.match(/<script\b/gi) ?? []).toHaveLength(1);
+    expect(hostileHtml.match(/<\/script>/gi) ?? []).toHaveLength(1);
+    expect(hostileHtml).not.toContain('<script>alert');
+    expect(hostileHtml).not.toContain('<img src=x');
+    const markupOnly = hostileHtml.split('<script type="application/json"')[0] ?? '';
+    expect(markupOnly).toContain(
+      '&lt;/script&gt;&lt;script&gt;alert(&quot;insights&quot;)&lt;/script&gt;'
+    );
   });
 
   test('renders RTL MCP App HTML for Arabic locale with dir="rtl" and Arabic chrome', () => {
@@ -645,4 +853,55 @@ describe('@stellar-whatsapp/ui MCP App HTML renderer and builders', () => {
     const roundTripped = JSON.parse(jsonMatch?.[1] ?? 'null');
     expect(roundTripped).toEqual(hostileSpec);
   });
+});
+
+test('a reversal shows the correction time and never labels a receipt confirmed', () => {
+  const {
+    settledAt,
+    receiptImageUrl: _image,
+    explorerUrl: _explorer,
+    referralCode: _code,
+    referralCta: _cta,
+    ...summary
+  } = sampleReceiptBlock;
+  const block = { ...summary, status: 'reversed' as const, updatedAt: settledAt };
+  const view = buildReceiptCardUiSpec(block);
+  expect(isUiSpec(view)).toBe(true);
+  expect(isUiBlock({ ...block, settledAt })).toBe(false);
+  expect(isUiBlock({ ...block, receiptImageUrl: 'https://example.com/old.png' })).toBe(false);
+  expect(isUiBlock({ ...block, status: 'paid' })).toBe(false);
+  for (const [locale, title] of Object.entries({
+    en: 'Transfer reversed',
+    es: 'Envío revertido',
+    pt: 'Transferência revertida',
+    ar: 'تم عكس التحويل',
+  })) {
+    for (const surface of [
+      inspectUiSpecRender(view, locale).text,
+      renderUiSpecToMcpAppHtml(view, { locale }),
+    ]) {
+      expect(surface).toContain(title);
+      expect(surface).toContain(settledAt);
+      expect(surface).not.toContain(
+        getLocaleBundle(locale, 'en').messages.whatsapp.remittance.receiptTitle
+      );
+    }
+  }
+});
+
+test('payment QR renderers only accept bounded binary squares and keep the four-module border', () => {
+  const matrix = Array.from({ length: 21 }, () => '1' + '0'.repeat(20));
+  const qr = { type: 'PaymentQr' as const, label: 'Read checkout', rows: matrix };
+  expect(isUiSpec({ version: '1.0', blocks: [qr] })).toBe(true);
+  for (const rows of [
+    [],
+    matrix.slice(1),
+    matrix.slice(0, 20).concat('1'),
+    matrix.slice(0, 20).concat('<script>'.padEnd(21, '0')),
+    Array.from({ length: 65 }, () => '1'.repeat(65)),
+  ]) {
+    const view = { version: '1.0' as const, blocks: [{ ...qr, rows }] };
+    expect(isUiSpec(view)).toBe(false);
+    expect(() => renderUiSpecToMcpAppHtml(view)).toThrow();
+  }
 });

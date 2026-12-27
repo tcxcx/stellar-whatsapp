@@ -1,0 +1,168 @@
+.abroad header .i-next {
+  transform: rotate(180deg);
+}
+.abroad header .more-button {
+  width: 44px;
+  height: 44px;
+}
+.abroad header h1 {
+  font-size: clamp(17px, 5.2vw, 21px);
+}
+.abroad header .tag {
+  padding-inline: 8px;
+}
+.abroad .ab-body,
+.abroad form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  min-height: 0;
+}
+.abroad .ab-body {
+  padding: 18px 0 12px;
+  gap: 14px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.abroad .ab-body :focus-visible {
+  outline-offset: -2px;
+}
+.abroad .ab-flight {
+  position: relative;
+  color: #c49eff68;
+  background: radial-gradient(ellipse 49% 87% at 50% 98%, #b896ff87, #6537e36b 55%, transparent);
+  mask-image: linear-gradient(#000 74%, transparent);
+}
+.abroad .ab-flight > svg:first-child {
+  width: 100%;
+  max-height: 137px;
+  display: block;
+}
+.abroad .origami {
+  position: absolute;
+  width: 18%;
+  height: auto;
+  top: 14%;
+  right: 8%;
+  transform: rotate(50deg);
+  filter: drop-shadow(0 0 12px #b798ff9e);
+}
+.abroad h2 {
+  font-size: 17px;
+  text-align: left;
+  margin-bottom: 8px;
+}
+.abroad .ab-destination {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  min-height: clamp(65px, 9.7svh, 84px);
+  gap: 14px;
+}
+.abroad .ab-destination + .ab-destination {
+  border-top: 1px solid #ffffff21;
+}
+.abroad .ab-photo {
+  flex: none;
+  position: relative;
+}
+.abroad .ab-photo img:first-child {
+  width: clamp(49px, 16vw, 66px);
+  height: 48px;
+  object-fit: cover;
+  border-radius: 14px;
+  display: block;
+}
+.abroad .ab-photo .flag {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  box-shadow: 0 0 0 2px #171129;
+}
+.abroad .ab-name {
+  flex: 1;
+  font-weight: 650;
+}
+.abroad small,
+.abroad p {
+  display: block;
+  color: #e5dff7;
+  font-size: 13px;
+  font-weight: 500;
+  text-wrap: balance;
+}
+.abroad .ab-name small {
+  font-size: clamp(11px, 3.2vw, 13px);
+  margin-top: 4px;
+}
+.abroad .directions {
+  margin: auto auto 20px;
+}
+.abroad .directions button {
+  height: 44px;
+  padding: 0 22px;
+}
+.abroad .directions .flag {
+  margin: 0;
+}
+.abroad #ab-amount {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  text-align: center;
+  background: transparent;
+  font:
+    370 clamp(44px, 13.5vw, 56px)/1.3 'Bitcount Single',
+    monospace;
+  letter-spacing: -0.044em;
+  color: white;
+}
+.abroad #ab-error {
+  min-height: 20px;
+  margin-top: 6px;
+  color: #ffbba6;
+}
+.abroad form .facts {
+  margin-block: auto;
+}
+.abroad .ab-payout {
+  color: #e0d7ff;
+}
+.abroad .band {
+  width: 100%;
+  margin: 0 auto 12px;
+  cursor: default;
+  height: clamp(64px, 10svh, 96px);
+}
+.abroad .ab-payout .figure {
+  color: white;
+  margin-block: 8px 0;
+}
+.abroad .ab-clock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.abroad .row b {
+  max-width: none;
+  min-width: 0;
+}
+@media (max-height: 740px) {
+  .abroad .ab-flight > svg:first-child {
+    max-height: 95px;
+  }
+  .abroad .ab-body {
+    padding-top: 10px;
+  }
+  .abroad .band {
+    height: 60px;
+  }
+  .abroad .facts {
+    gap: 10px;
+  }
+}

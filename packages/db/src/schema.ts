@@ -16,13 +16,21 @@ export type WalletApprovalSessionKind =
   | 'yield_withdraw'
   | 'anchor_cashout'
   | 'session_delegation'
-  | 'payment_request';
+  | 'payment_request'
+  | 'treasury_transfer';
 export type BeneficiaryDeliveryRail = 'bank_deposit' | 'mobile_wallet' | 'cash_pickup';
-export type ReferralStatus = 'issued' | 'claimed' | 'qualified' | 'rewarded';
+export type ReferralStatus = 'issued' | 'claimed' | 'qualified' | 'rewarded' | 'reversed';
+export type DraftFrequency = 'one_time' | 'daily' | 'weekly' | 'monthly';
 export type SessionDelegationScopeKind = 'remittance' | 'fx_convert' | 'all_bounded';
 export type SessionDelegationStatus = 'staged' | 'active' | 'revoked' | 'expired';
 export type WhatsAppTurnRole = 'user' | 'assistant';
-export type FxRateAlertStatus = 'active' | 'triggered' | 'paused' | 'cancelled';
+export type FxRateAlertStatus =
+  | 'active'
+  | 'triggered'
+  | 'delivery_unconfirmed'
+  | 'delivery_failed'
+  | 'paused'
+  | 'cancelled';
 export type FxRateAlertDirection = 'above' | 'below';
 export type InboundDepositNetwork =
   | 'stellar-testnet'
@@ -35,6 +43,73 @@ export type InboundDepositSource =
   | 'stellar_webhook'
   | 'stellar_rpc_poll'
   | 'arc_rpc_poll';
+export type MerchantChargeMode = 'dynamic_qr' | 'payment_link' | 'payment_code' | 'static_qr';
+export type MerchantChargeStatus =
+  | 'open'
+  | 'processing'
+  | 'reversed'
+  | 'paid'
+  | 'expired'
+  | 'cancelled'
+  | 'refund_pending'
+  | 'refunded';
+export const MERCHANT_REPORT_CADENCES = ['daily', 'weekly', 'biweekly', 'monthly'] as const;
+export type MerchantReportCadence = (typeof MERCHANT_REPORT_CADENCES)[number];
+export type MerchantReportDeliveryChannel = 'whatsapp' | 'webhook' | 'email_export';
+export type WalletCashflowDirection = 'inflow' | 'outflow' | 'self';
+export type WalletCashflowKind =
+  | 'spending_outflow'
+  | 'refund_inflow'
+  | 'income_inflow'
+  | 'savings_deposit'
+  | 'savings_withdraw'
+  | 'swap_neutral';
+export type WalletCashflowCategory =
+  | 'remittance'
+  | 'merchant_pos'
+  | 'peer_transfer'
+  | 'cash_out'
+  | 'cash_in'
+  | 'savings'
+  | 'fx_swap'
+  | 'other';
+export type WalletCashflowFxSource =
+  | 'identity_usd'
+  | 'settlement_quote'
+  | 'stellar_dex_live'
+  | 'stablefx_live'
+  | 'unquoted';
+export type WalletCashflowProvenance =
+  | 'goldsky_webhook'
+  | 'stellar_webhook'
+  | 'stellar_rpc_poll'
+  | 'arc_rpc_poll'
+  | 'webhook'
+  | 'approval_execution'
+  | 'merchant_pos'
+  | 'remittance_settlement'
+  | 'fx_conversion'
+  | 'yield_vault'
+  | 'anchor_ramp'
+  | 'claimable_link'
+  | 'chain_backfill'
+  | 'treasury_rebalance';
+
+export type TreasuryBridgeRailDb = 'cctp' | 'layerzero' | 'axelar';
+export type TreasuryEnvironmentDb = 'testnet' | 'mainnet';
+export type TreasuryTransferStatusDb =
+  | 'quoted'
+  | 'staged_approval'
+  | 'approved'
+  | 'source_submitted'
+  | 'awaiting_l1_finality'
+  | 'attesting_or_verifying'
+  | 'destination_pending_relay'
+  | 'completed'
+  | 'failed'
+  | 'failed_stranded'
+  | 'cancelled'
+  | 'expired';
 
 export const workspaces = sqliteTable('workspaces', {
   id: text('id').primaryKey(),
@@ -79,6 +154,10 @@ export const channelIdentities = sqliteTable(
     displayName: text('display_name'),
     isActiveWorkspace: integer('is_active_workspace', { mode: 'boolean' }).notNull().default(false),
     optedOutAt: text('opted_out_at'),
+    receiptOptIn: integer('receipt_opt_in', { mode: 'boolean' }).notNull().default(false),
+    receiptChoiceAt: text('receipt_choice_at'),
+    receiptChoiceSource: text('receipt_choice_source').$type<'whatsapp' | 'wallet'>(),
+    lastInboundAt: text('last_inbound_at'),
     createdAt: text('created_at').notNull(),
   },
   (table) => [
@@ -127,7 +206,7 @@ export const pendingApprovals = sqliteTable('pending_approvals', {
   currency: text('currency').notNull().default('USD'),
   payloadJson: text('payload_json').notNull(),
   status: text('status').$type<ApprovalStatus>().notNull().default('pending'),
-  sourceChannel: text('source_channel').notNull().default('web'),
+  sourceChannel: text('source_channel').notNull().default('whatsapp'),
   decidedByUserId: text('decided_by_user_id'),
   decidedAt: text('decided_at'),
   expiresAt: text('expires_at').notNull(),
@@ -256,6 +335,9 @@ export const customerCompliance = sqliteTable(
   ]
 );
 
+export const receiptStatusOrder = ['sent', 'failed', 'delivered', 'read', 'deleted'] as const;
+export type ReceiptDeliveryStatus = (typeof receiptStatusOrder)[number];
+
 export const inboundDeposits = sqliteTable(
   'inbound_deposits',
   {
@@ -273,6 +355,8 @@ export const inboundDeposits = sqliteTable(
     source: text('source').$type<InboundDepositSource>().notNull(),
     notifiedAt: text('notified_at'),
     whatsappMessageId: text('whatsapp_message_id'),
+    whatsappAttempt: text('whatsapp_attempt'),
+    whatsappStatus: text('whatsapp_status').$type<ReceiptDeliveryStatus>(),
     createdAt: text('created_at').notNull(),
   },
   (table) => [
@@ -334,12 +418,33 @@ export const walletGuardians = sqliteTable(
   (table) => [index('idx_wallet_guardians_customer_status').on(table.customerId, table.status)]
 );
 
+export type AnchorNetwork = 'stellar-testnet' | 'stellar-mainnet';
+
+export interface AnchorSettlement {
+  readonly providerStatus?: string;
+  readonly providerUpdatedAt?: string;
+  readonly sealedPickup?: string;
+  readonly counterparty?: string;
+  readonly intentId?: string;
+  readonly confirmedAt?: string;
+  readonly logIndex?: number;
+  readonly blockHash?: string | null;
+  readonly blockOrLedger?: number | null;
+}
+
 export const anchorSessions = sqliteTable(
   'anchor_sessions',
   {
     id: text('id').primaryKey(),
     customerId: text('customer_id').notNull(),
     workspaceId: text('workspace_id').notNull(),
+    network: text('network').$type<AnchorNetwork>(),
+    walletAddress: text('wallet_address'),
+    revision: integer('revision').notNull().default(0),
+    settlement: text('settlement_json', { mode: 'json' })
+      .$type<AnchorSettlement>()
+      .notNull()
+      .default({}),
     anchorDomain: text('anchor_domain').notNull(),
     kind: text('kind').notNull(),
     externalTxId: text('external_tx_id'),
@@ -353,7 +458,16 @@ export const anchorSessions = sqliteTable(
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
-  (table) => [index('idx_anchor_sessions_customer_created').on(table.customerId, table.createdAt)]
+  (table) => [
+    index('idx_anchor_sessions_customer_created').on(table.customerId, table.createdAt),
+    uniqueIndex('idx_anchor_external').on(table.network, table.anchorDomain, table.externalTxId),
+    uniqueIndex('idx_anchor_transaction').on(
+      table.network,
+      table.stellarTxHash,
+      table.walletAddress,
+      table.kind
+    ),
+  ]
 );
 
 export const yieldPositions = sqliteTable(
@@ -388,6 +502,8 @@ export const fxRateAlerts = sqliteTable(
     quoteCurrency: text('quote_currency').notNull(),
     direction: text('direction').$type<FxRateAlertDirection>().notNull(),
     targetRateMicros: integer('target_rate_micros').notNull(),
+    consentBinding: text('consent_binding'),
+    observedRateMicros: integer('observed_rate_micros'),
     status: text('status').$type<FxRateAlertStatus>().notNull().default('active'),
     cooldownUntil: text('cooldown_until'),
     lastTriggeredAt: text('last_triggered_at'),
@@ -395,6 +511,10 @@ export const fxRateAlerts = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
+    uniqueIndex('idx_fx_alert_active_consent')
+      .on(table.consentBinding)
+      .where(sql`status = 'active'`),
+    index('idx_fx_alert_customer').on(table.customerId, table.createdAt, table.id),
     index('idx_fx_rate_alerts_status_pair').on(
       table.status,
       table.baseCurrency,
@@ -494,9 +614,34 @@ export const referrals = sqliteTable(
   (table) => [
     uniqueIndex('idx_referrals_code').on(table.referralCode),
     index('idx_referrals_referrer').on(table.referrerCustomerId),
-    index('idx_referrals_referred').on(table.referredCustomerId),
+    uniqueIndex('idx_referrals_referred_unique')
+      .on(table.referredCustomerId)
+      .where(sql`${table.referredCustomerId} IS NOT NULL`),
   ]
 );
+
+export const mcpTokens = sqliteTable(
+  'mcp_tokens',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    actorId: text('actor_id').notNull(),
+    tokenHash: text('token_hash').notNull(),
+    bindingHash: text('binding_hash').notNull(),
+    scope: text('scope').$type<'personal' | 'workspace'>().notNull(),
+    readOnly: integer('read_only', { mode: 'boolean' }).notNull(),
+    toolsets: text('toolsets_json', { mode: 'json' }).$type<readonly string[]>().notNull(),
+    issuedAt: integer('issued_at').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    revokedAt: integer('revoked_at'),
+  },
+  (table) => [
+    index('idx_mcp_tokens_actor').on(table.workspaceId, table.actorId, table.expiresAt),
+    index('idx_mcp_tokens_expiry').on(table.expiresAt),
+  ]
+);
+
+export type McpTokenRecord = Readonly<typeof mcpTokens.$inferSelect>;
 
 export const mcpStashes = sqliteTable(
   'mcp_stashes',
@@ -532,6 +677,8 @@ export const sessionDelegations = sqliteTable(
     delegateLabel: text('delegate_label').notNull(),
     delegatePublicKey: text('delegate_public_key').notNull(),
     scopeKind: text('scope_kind').$type<SessionDelegationScopeKind>().notNull(),
+    recurrence: text('recurrence').$type<DraftFrequency>().notNull().default('one_time'),
+    termsHash: text('terms_hash'),
     maxPerTxCents: integer('max_per_tx_cents').notNull(),
     maxDailyCents: integer('max_daily_cents').notNull(),
     spentTodayCents: integer('spent_today_cents').notNull().default(0),
@@ -563,6 +710,339 @@ export const whatsappTurnHistory = sqliteTable(
       table.channelThreadId,
       table.createdAt
     ),
+  ]
+);
+
+export const merchantCharges = sqliteTable(
+  'merchant_charges',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    merchantCustomerId: text('merchant_customer_id').notNull(),
+    mode: text('mode').$type<MerchantChargeMode>().notNull(),
+    branchId: text('branch_id'),
+    registerId: text('register_id'),
+    concept: text('concept').notNull(),
+    detail: text('detail'),
+    currency: text('currency').notNull().default('USD'),
+    amountCents: integer('amount_cents'),
+    fixedAmount: integer('fixed_amount', { mode: 'boolean' }).notNull(),
+    paymentCode: text('payment_code'),
+    paymentCodeExpiresAt: text('payment_code_expires_at'),
+    stellarUri: text('stellar_uri').notNull(),
+    payUrl: text('pay_url').notNull(),
+    status: text('status').$type<MerchantChargeStatus>().notNull().default('open'),
+    paidAmountCents: integer('paid_amount_cents'),
+    payerCustomerId: text('payer_customer_id'),
+    payerAddress: text('payer_address'),
+    txHash: text('tx_hash'),
+    settlementDayIso: text('settlement_day_iso'),
+    parentStaticChargeId: text('parent_static_charge_id'),
+    refundApprovalId: text('refund_approval_id'),
+    refundTxHash: text('refund_tx_hash'),
+    metadataJson: text('metadata_json').notNull().default('{}'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    paidAt: text('paid_at'),
+    cancelledAt: text('cancelled_at'),
+    refundedAt: text('refunded_at'),
+  },
+  (table) => [
+    index('idx_merchant_charges_ws_created').on(table.workspaceId, table.createdAt),
+    index('idx_merchant_charges_ws_branch_settlement').on(
+      table.workspaceId,
+      table.branchId,
+      table.settlementDayIso
+    ),
+    index('idx_merchant_customer_created').on(
+      table.workspaceId,
+      table.merchantCustomerId,
+      table.createdAt
+    ),
+    index('idx_merchant_customer_paid')
+      .on(table.workspaceId, table.merchantCustomerId, table.paidAt)
+      .where(sql`${table.paidAt} IS NOT NULL`),
+    index('idx_merchant_customer_refunded')
+      .on(table.workspaceId, table.merchantCustomerId, table.refundedAt)
+      .where(sql`${table.refundedAt} IS NOT NULL`),
+    index('idx_merchant_charges_code_status').on(table.paymentCode, table.status),
+    uniqueIndex('idx_merchant_static_intent').on(
+      table.parentStaticChargeId,
+      sql`json_extract(${table.metadataJson}, '$.paymentReceipt.intentId')`
+    ),
+    uniqueIndex('idx_merchant_payment_tx').on(sql`lower(${table.txHash})`),
+    uniqueIndex('idx_merchant_refund_tx').on(sql`lower(${table.refundTxHash})`),
+    index('idx_merchant_open_destination').on(
+      sql`json_extract(${table.metadataJson}, '$.network')`,
+      sql`json_extract(${table.metadataJson}, '$.destination')`,
+      table.status
+    ),
+  ]
+);
+
+export const merchantWebhooks = sqliteTable(
+  'merchant_webhooks',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    url: text('url').notNull(),
+    signingSecret: text('signing_secret').notNull(),
+    merchantCustomerId: text('merchant_customer_id'),
+    revision: integer('revision').notNull().default(1),
+    revokedAt: text('revoked_at'),
+    lastChangeId: text('last_change_id'),
+    lastDeliveryJson: text('last_delivery_json'),
+    eventsJson: text('events_json').notNull().default('[]'),
+    notifyWhatsappPhone: text('notify_whatsapp_phone'),
+    notifyEmail: text('notify_email'),
+    active: integer('active', { mode: 'boolean' }).notNull().default(true),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_merchant_webhooks_ws_active').on(table.workspaceId, table.active)]
+);
+
+export const merchantReportSchedules = sqliteTable(
+  'merchant_report_schedules',
+  {
+    id: text('id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    branchId: text('branch_id'),
+    cadence: text('cadence').$type<MerchantReportCadence>().notNull(),
+    deliveryChannel: text('delivery_channel').$type<MerchantReportDeliveryChannel>().notNull(),
+    destination: text('destination').notNull(),
+    active: integer('active', { mode: 'boolean' }).notNull().default(true),
+    lastSentAt: text('last_sent_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_merchant_report_schedules_ws_active').on(table.workspaceId, table.active)]
+);
+
+export const walletCashflowEvents = sqliteTable(
+  'wallet_cashflow_events',
+  {
+    id: text('id').primaryKey(),
+    customerId: text('customer_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    network: text('network').$type<InboundDepositNetwork>().notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull().default(-1),
+    blockOrLedger: integer('block_or_ledger'),
+    blockHash: text('block_hash'),
+    direction: text('direction').$type<WalletCashflowDirection>().notNull(),
+    kind: text('kind').$type<WalletCashflowKind>().notNull(),
+    category: text('category').$type<WalletCashflowCategory>().notNull().default('other'),
+    provenance: text('provenance').$type<WalletCashflowProvenance>().notNull(),
+    asset: text('asset').notNull(),
+    currency: text('currency').notNull().default('USD'),
+    amountMinor: text('amount_minor').notNull(),
+    amountDisplayCents: integer('amount_display_cents').notNull(),
+    amountUsdCents: integer('amount_usd_cents'),
+    fxRateMicros: integer('fx_rate_micros'),
+    fxSource: text('fx_source').$type<WalletCashflowFxSource>().notNull().default('unquoted'),
+    counterpartyAddress: text('counterparty_address'),
+    counterpartyLabel: text('counterparty_label'),
+    referenceId: text('reference_id'),
+    occurredAtMs: integer('occurred_at_ms').notNull(),
+    reorgedAt: text('reorged_at'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_wallet_cashflow_unique_event').on(
+      table.customerId,
+      table.network,
+      table.txHash,
+      table.logIndex,
+      table.direction
+    ),
+    index('idx_wallet_cashflow_active_window')
+      .on(table.customerId, table.occurredAtMs)
+      .where(sql`${table.reorgedAt} IS NULL`),
+    index('idx_wallet_cashflow_chain_tx').on(table.network, table.txHash, table.logIndex),
+  ]
+);
+
+export const stellarReceiptBindings = sqliteTable(
+  'stellar_receipt_bindings',
+  {
+    network: text('network').$type<InboundDepositNetwork>().notNull(),
+    txHash: text('tx_hash').notNull(),
+    innerHash: text('inner_hash').notNull(),
+    invocationHash: text('invocation_hash'),
+    relayTransactionId: text('relay_transaction_id').notNull(),
+    blockOrLedger: integer('block_or_ledger').notNull(),
+    blockHash: text('block_hash').notNull(),
+    status: text('status').$type<'confirmed' | 'failed'>().notNull(),
+  },
+  (t) => [
+    uniqueIndex('idx_stellar_receipt_binding').on(
+      t.network,
+      t.txHash,
+      t.relayTransactionId,
+      t.blockOrLedger,
+      t.blockHash,
+      t.status
+    ),
+    index('idx_stellar_receipt_inner').on(t.network, t.innerHash, t.txHash),
+    index('idx_stellar_receipt_job')
+      .on(t.network, t.relayTransactionId, t.invocationHash)
+      .where(sql`${t.relayTransactionId} <> ''`),
+  ]
+);
+
+export const chainReceipts = sqliteTable(
+  'chain_receipts',
+  {
+    network: text('network').$type<InboundDepositNetwork>().notNull(),
+    txHash: text('tx_hash').notNull(),
+    blockOrLedger: integer('block_or_ledger').notNull(),
+    blockHash: text('block_hash'),
+    status: text('status').$type<'confirmed' | 'failed'>().notNull(),
+  },
+  (t) => [uniqueIndex('idx_chain_receipt').on(t.network, t.txHash)]
+);
+
+export const walletCashflowInclusions = sqliteTable(
+  'wallet_cashflow_inclusions',
+  {
+    position: integer('position').primaryKey({ autoIncrement: true }),
+    network: text('network').$type<InboundDepositNetwork>().notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    blockHash: text('block_hash').notNull(),
+    blockOrLedger: integer('block_or_ledger'),
+    pendingJson: text('pending_json'),
+  },
+  (table) => [
+    uniqueIndex('idx_wallet_cashflow_inclusion').on(
+      table.network,
+      table.txHash,
+      table.logIndex,
+      table.blockHash
+    ),
+  ]
+);
+
+export const walletCashflowRemovals = sqliteTable(
+  'wallet_cashflow_removals',
+  {
+    network: text('network').$type<InboundDepositNetwork>().notNull(),
+    txHash: text('tx_hash').notNull(),
+    logIndex: integer('log_index').notNull(),
+    blockHash: text('block_hash').notNull().default(''),
+    blockOrLedger: integer('block_or_ledger'),
+    reorgedAt: text('reorged_at').notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_wallet_cashflow_removal').on(
+      table.network,
+      table.txHash,
+      table.logIndex,
+      table.blockHash
+    ),
+  ]
+);
+
+export const treasuryPolicies = sqliteTable(
+  'treasury_policies',
+  {
+    workspaceId: text('workspace_id').primaryKey(),
+    customerId: text('customer_id').notNull(),
+    policyVersion: integer('policy_version').notNull().default(1),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    killSwitchEngaged: integer('kill_switch_engaged', { mode: 'boolean' }).notNull().default(false),
+    environment: text('environment').$type<TreasuryEnvironmentDb>().notNull().default('testnet'),
+    allowedRailsJson: text('allowed_rails_json').notNull().default('["cctp"]'),
+    allowedChainsJson: text('allowed_chains_json').notNull().default('[]'),
+    allowedAssetsJson: text('allowed_assets_json').notNull().default('["USDC"]'),
+    allowedDestinationsJson: text('allowed_destinations_json').notNull().default('[]'),
+    requireOwnTreasuryDestination: integer('require_own_treasury_destination', { mode: 'boolean' })
+      .notNull()
+      .default(true),
+    maxSingleTransferUsdCents: integer('max_single_transfer_usd_cents').notNull(),
+    maxDailyVolumeUsdCents: integer('max_daily_volume_usd_cents').notNull(),
+    dailySpentUsdCents: integer('daily_spent_usd_cents').notNull().default(0),
+    spentDayUtcIso: text('spent_day_utc_iso'),
+    maxWeeklyVolumeUsdCents: integer('max_weekly_volume_usd_cents').notNull(),
+    weeklySpentUsdCents: integer('weekly_spent_usd_cents').notNull().default(0),
+    spentWeekUtcIso: text('spent_week_utc_iso'),
+    requirePasskeyAboveUsdCents: integer('require_passkey_above_usd_cents').notNull().default(0),
+    maxSlippageBps: integer('max_slippage_bps').notNull().default(50),
+    maxBridgeFeeUsdCents: integer('max_bridge_fee_usd_cents').notNull().default(500),
+    maxNativeGasStroops: text('max_native_gas_stroops').notNull().default('50000000'),
+    minLayerzeroDvnCount: integer('min_layerzero_dvn_count').notNull().default(2),
+    requiredLayerzeroDvnsJson: text('required_layerzero_dvns_json').notNull().default('[]'),
+    allowedAxelarItsTokenIdsJson: text('allowed_axelar_its_token_ids_json').notNull().default('[]'),
+    cooldownSeconds: integer('cooldown_seconds').notNull().default(0),
+    lastExecutedAt: text('last_executed_at'),
+    updatedByUserId: text('updated_by_user_id').notNull(),
+    updatedByApprovalId: text('updated_by_approval_id'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_treasury_policies_customer').on(table.customerId)]
+);
+
+export const treasuryTransfers = sqliteTable(
+  'treasury_transfers',
+  {
+    transferId: text('transfer_id').primaryKey(),
+    workspaceId: text('workspace_id').notNull(),
+    customerId: text('customer_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    rail: text('rail').$type<TreasuryBridgeRailDb>().notNull(),
+    status: text('status').$type<TreasuryTransferStatusDb>().notNull(),
+    sourceChain: text('source_chain').notNull(),
+    destinationChain: text('destination_chain').notNull(),
+    asset: text('asset').notNull(),
+    sourceAddress: text('source_address').notNull(),
+    destinationAddress: text('destination_address').notNull(),
+    isOwnTreasuryRebalance: integer('is_own_treasury_rebalance', { mode: 'boolean' })
+      .notNull()
+      .default(true),
+    amountSourceMinor: text('amount_source_minor').notNull(),
+    expectedDestinationMinor: text('expected_destination_minor').notNull(),
+    actualDestinationMinor: text('actual_destination_minor'),
+    amountUsdCents: integer('amount_usd_cents').notNull(),
+    bridgeFeeUsdCents: integer('bridge_fee_usd_cents').notNull().default(0),
+    nativeGasFeeMinor: text('native_gas_fee_minor').notNull().default('0'),
+    approvalId: text('approval_id'),
+    approvalIntentId: text('approval_intent_id'),
+    budgetConsumed: integer('budget_consumed', { mode: 'boolean' }).notNull().default(false),
+    budgetDayUtcIso: text('budget_day_utc_iso'),
+    budgetWeekUtcIso: text('budget_week_utc_iso'),
+    sourceTxHash: text('source_tx_hash'),
+    externalMessageId: text('external_message_id'),
+    destinationTxHash: text('destination_tx_hash'),
+    quoteJson: text('quote_json').notNull(),
+    preparedPayloadJson: text('prepared_payload_json').notNull(),
+    trackingJson: text('tracking_json'),
+    historyJson: text('history_json').notNull().default('[]'),
+    errorCode: text('error_code'),
+    errorMessage: text('error_message'),
+    quoteExpiresAt: text('quote_expires_at').notNull(),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+    completedAt: text('completed_at'),
+  },
+  (table) => [
+    uniqueIndex('idx_treasury_transfers_ws_idempotency').on(
+      table.workspaceId,
+      table.idempotencyKey
+    ),
+    index('idx_treasury_transfers_ws_created').on(table.workspaceId, table.createdAt),
+    index('idx_treasury_transfers_approval')
+      .on(table.approvalId)
+      .where(sql`${table.approvalId} IS NOT NULL`),
+    index('idx_treasury_transfers_status_updated').on(table.status, table.updatedAt),
+    uniqueIndex('idx_treasury_source_tx')
+      .on(table.sourceChain, table.sourceTxHash)
+      .where(sql`${table.sourceTxHash} IS NOT NULL`),
+    uniqueIndex('idx_treasury_destination_tx')
+      .on(table.destinationChain, table.destinationTxHash)
+      .where(sql`${table.destinationTxHash} IS NOT NULL`),
   ]
 );
 
@@ -598,6 +1078,10 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     display_name TEXT,
     is_active_workspace INTEGER NOT NULL DEFAULT 0,
     opted_out_at TEXT,
+    receipt_opt_in INTEGER NOT NULL DEFAULT 0,
+    receipt_choice_at TEXT,
+    receipt_choice_source TEXT,
+    last_inbound_at TEXT,
     created_at TEXT NOT NULL,
     UNIQUE(workspace_id, channel, external_user_id)
   );`,
@@ -636,7 +1120,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     currency TEXT NOT NULL DEFAULT 'USD',
     payload_json TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending',
-    source_channel TEXT NOT NULL DEFAULT 'web',
+    source_channel TEXT NOT NULL DEFAULT 'whatsapp',
     decided_by_user_id TEXT,
     decided_at TEXT,
     expires_at TEXT NOT NULL,
@@ -689,6 +1173,62 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );`,
+  `CREATE TABLE IF NOT EXISTS fx_principal_quotes (
+  quote_hash TEXT PRIMARY KEY NOT NULL,
+  terms_hash TEXT NOT NULL,
+  sealed_terms TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  execution_key TEXT UNIQUE,
+  request_hash TEXT,
+  submitted_at INTEGER,
+  sealed_outcome TEXT,
+  CHECK (
+    (execution_key IS NULL AND request_hash IS NULL AND submitted_at IS NULL AND sealed_outcome IS NULL)
+    OR (execution_key IS NOT NULL AND request_hash IS NOT NULL AND submitted_at IS NOT NULL)
+  )
+);`,
+  `CREATE INDEX IF NOT EXISTS idx_fx_principal_expiry ON fx_principal_quotes(expires_at) WHERE submitted_at IS NULL;`,
+  `CREATE TABLE IF NOT EXISTS wallet_quotes (
+     id TEXT PRIMARY KEY NOT NULL,
+     owner_hash TEXT NOT NULL,
+     terms_json TEXT NOT NULL,
+     expires_at INTEGER NOT NULL,
+     locked_at INTEGER,
+     approval_id TEXT UNIQUE
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_wallet_quotes_expiry ON wallet_quotes(expires_at);`,
+  `CREATE TABLE IF NOT EXISTS wallet_commands (
+  command_id TEXT PRIMARY KEY,
+  fingerprint TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  result TEXT
+);`,
+  `CREATE INDEX IF NOT EXISTS idx_wallet_commands_age ON wallet_commands(created_at) WHERE result IS NOT NULL;`,
+  `CREATE TABLE IF NOT EXISTS wallet_contacts (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  customer_id TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  name TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (workspace_id, customer_id, phone)
+);`,
+  `CREATE INDEX IF NOT EXISTS idx_wallet_contacts_owner ON wallet_contacts(workspace_id,customer_id,updated_at DESC);`,
+  `CREATE TABLE IF NOT EXISTS wallet_profile_images (
+  customer_id TEXT PRIMARY KEY,
+  content_type TEXT NOT NULL,
+  image BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+);`,
+  `CREATE TABLE IF NOT EXISTS wallet_browser_sessions (
+    message_hash TEXT PRIMARY KEY NOT NULL,
+    customer_id TEXT NOT NULL,
+    binding_hash TEXT NOT NULL,
+    credential_hash TEXT UNIQUE NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('code', 'session', 'revoked')),
+    expires_at INTEGER NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_wallet_browser_sessions_expires ON wallet_browser_sessions (expires_at);`,
   `CREATE TABLE IF NOT EXISTS wallet_approval_sessions (
     intent_id TEXT PRIMARY KEY,
     approval_id TEXT,
@@ -721,6 +1261,12 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_customer ON wallet_approval_sessions (customer_id, created_at DESC);`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_approval ON wallet_approval_sessions (approval_id);`,
   `CREATE INDEX IF NOT EXISTS idx_fx_conversions_updated ON fx_conversions (updated_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_fx_sourceTxHash ON fx_conversions (lower(json_extract(payload_json, '$.sourceTxHash')));`,
+  `CREATE INDEX IF NOT EXISTS idx_fx_sourceBurnTxHash ON fx_conversions (lower(json_extract(payload_json, '$.sourceBurnTxHash')));`,
+  `CREATE INDEX IF NOT EXISTS idx_fx_destinationMintTxHash ON fx_conversions (lower(json_extract(payload_json, '$.destinationMintTxHash')));`,
+  `CREATE INDEX IF NOT EXISTS idx_fx_fxTxHash ON fx_conversions (lower(json_extract(payload_json, '$.fxTxHash')));`,
+  `CREATE INDEX IF NOT EXISTS idx_fx_submitting_wallet ON fx_conversions (lower(json_extract(payload_json, '$.arcWalletAddress')), updated_at)
+    WHERE coalesce(json_extract(payload_json, '$.reorg.resume'), json_extract(payload_json, '$.status')) IN ('mint_submitting', 'fx_submitting');`,
   `CREATE TABLE IF NOT EXISTS customer_compliance (
     customer_id TEXT PRIMARY KEY,
     didit_session_id TEXT,
@@ -738,6 +1284,12 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   );`,
   `CREATE INDEX IF NOT EXISTS idx_customer_compliance_didit_session ON customer_compliance (didit_session_id);`,
   `CREATE INDEX IF NOT EXISTS idx_customer_compliance_kyc_status ON customer_compliance (kyc_status);`,
+  `CREATE TABLE IF NOT EXISTS wallet_verification_links (
+  customer_id TEXT PRIMARY KEY REFERENCES customer_compliance(customer_id) ON DELETE CASCADE,
+  session_id TEXT NOT NULL,
+  wrapped_url TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);`,
   `CREATE TABLE IF NOT EXISTS inbound_deposits (
     id TEXT PRIMARY KEY,
     customer_id TEXT NOT NULL,
@@ -753,6 +1305,8 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     source TEXT NOT NULL,
     notified_at TEXT,
     whatsapp_message_id TEXT,
+    whatsapp_attempt TEXT,
+    whatsapp_status TEXT,
     created_at TEXT NOT NULL
   );`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_inbound_deposits_unique_event ON inbound_deposits (network, tx_hash, log_index);`,
@@ -779,6 +1333,11 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   );`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_claimable_payment_links_code_hash ON claimable_payment_links (claim_code_hash);`,
   `CREATE INDEX IF NOT EXISTS idx_claimable_payment_links_sender_created ON claimable_payment_links (sender_customer_id, created_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_approval_spend ON wallet_approval_sessions (customer_id,consumed_at);`,
+  `CREATE INDEX IF NOT EXISTS idx_approval_nonce ON wallet_approval_sessions (customer_id,json_extract(prepared_json,'$.intent.nonce')) WHERE consumed_at IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS idx_approval_transaction ON wallet_approval_sessions (json_extract(execution_result_json, '$.network'), lower(json_extract(execution_result_json, '$.txHash')));`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_claim_funding ON claimable_payment_links (lower(tx_hash));`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_claim_payout ON claimable_payment_links (lower(claim_tx_hash));`,
   `CREATE TABLE IF NOT EXISTS wallet_guardians (
     id TEXT PRIMARY KEY,
     customer_id TEXT NOT NULL,
@@ -800,6 +1359,10 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     id TEXT PRIMARY KEY,
     customer_id TEXT NOT NULL,
     workspace_id TEXT NOT NULL,
+    network TEXT,
+    wallet_address TEXT,
+    revision INTEGER NOT NULL DEFAULT 0,
+    settlement_json TEXT NOT NULL DEFAULT '{}',
     anchor_domain TEXT NOT NULL,
     kind TEXT NOT NULL,
     external_tx_id TEXT,
@@ -912,7 +1475,22 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     updated_at TEXT NOT NULL
   );`,
   `CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals (referrer_customer_id);`,
-  `CREATE INDEX IF NOT EXISTS idx_referrals_referred ON referrals (referred_customer_id);`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_referrals_referred_unique ON referrals (referred_customer_id) WHERE referred_customer_id IS NOT NULL;`,
+  `CREATE TABLE IF NOT EXISTS mcp_tokens (
+    id TEXT PRIMARY KEY NOT NULL,
+    workspace_id TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL,
+    binding_hash TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope IN ('personal', 'workspace')),
+    read_only INTEGER NOT NULL CHECK (read_only IN (0, 1)),
+    toolsets_json TEXT NOT NULL,
+    issued_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_mcp_tokens_actor ON mcp_tokens (workspace_id, actor_id, expires_at);`,
+  `CREATE INDEX IF NOT EXISTS idx_mcp_tokens_expiry ON mcp_tokens (expires_at);`,
   `CREATE TABLE IF NOT EXISTS mcp_stashes (
     stash_id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
@@ -940,6 +1518,8 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     delegate_label TEXT NOT NULL,
     delegate_public_key TEXT NOT NULL,
     scope_kind TEXT NOT NULL,
+    recurrence TEXT NOT NULL DEFAULT 'one_time',
+    terms_hash TEXT,
     max_per_tx_cents INTEGER NOT NULL,
     max_daily_cents INTEGER NOT NULL,
     spent_today_cents INTEGER NOT NULL DEFAULT 0,
@@ -962,9 +1542,268 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     created_at TEXT NOT NULL
   );`,
   `CREATE INDEX IF NOT EXISTS idx_whatsapp_turn_history_ws_thread_created ON whatsapp_turn_history (workspace_id, channel_thread_id, created_at);`,
+  `CREATE TABLE IF NOT EXISTS merchant_charges (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    merchant_customer_id TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    branch_id TEXT,
+    register_id TEXT,
+    concept TEXT NOT NULL,
+    detail TEXT,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    amount_cents INTEGER,
+    fixed_amount INTEGER NOT NULL,
+    payment_code TEXT,
+    payment_code_expires_at TEXT,
+    stellar_uri TEXT NOT NULL,
+    pay_url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    paid_amount_cents INTEGER,
+    payer_customer_id TEXT,
+    payer_address TEXT,
+    tx_hash TEXT,
+    settlement_day_iso TEXT,
+    parent_static_charge_id TEXT,
+    refund_approval_id TEXT,
+    refund_tx_hash TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    paid_at TEXT,
+    cancelled_at TEXT,
+    refunded_at TEXT
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_merchant_charges_ws_created ON merchant_charges (workspace_id, created_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_merchant_charges_ws_branch_settlement ON merchant_charges (workspace_id, branch_id, settlement_day_iso);`,
+  `CREATE INDEX IF NOT EXISTS idx_merchant_charges_code_status ON merchant_charges (payment_code, status);`,
+  `CREATE INDEX IF NOT EXISTS idx_merchant_customer_created ON merchant_charges(workspace_id, merchant_customer_id, created_at);`,
+  `CREATE INDEX IF NOT EXISTS idx_merchant_customer_paid ON merchant_charges(workspace_id, merchant_customer_id, paid_at) WHERE paid_at IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS idx_merchant_customer_refunded ON merchant_charges(workspace_id, merchant_customer_id, refunded_at) WHERE refunded_at IS NOT NULL;`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_merchant_static_intent ON merchant_charges(parent_static_charge_id, json_extract(metadata_json, '$.paymentReceipt.intentId'));`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_merchant_payment_tx ON merchant_charges(lower(tx_hash));`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_merchant_refund_tx ON merchant_charges(lower(refund_tx_hash));`,
+  `CREATE INDEX IF NOT EXISTS idx_merchant_open_destination ON merchant_charges(json_extract(metadata_json, '$.network'), json_extract(metadata_json, '$.destination'), status);`,
+  `CREATE TABLE IF NOT EXISTS merchant_webhooks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    url TEXT NOT NULL,
+    signing_secret TEXT NOT NULL,
+    merchant_customer_id TEXT,
+    revision INTEGER NOT NULL DEFAULT 1,
+    revoked_at TEXT,
+    last_change_id TEXT,
+    last_delivery_json TEXT,
+    events_json TEXT NOT NULL DEFAULT '[]',
+    notify_whatsapp_phone TEXT,
+    notify_email TEXT,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_merchant_webhooks_ws_active ON merchant_webhooks (workspace_id, active);`,
+  `CREATE TABLE IF NOT EXISTS merchant_report_schedules (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    branch_id TEXT,
+    cadence TEXT NOT NULL,
+    delivery_channel TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    last_sent_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_merchant_report_schedules_ws_active ON merchant_report_schedules (workspace_id, active);`,
+  `CREATE TABLE IF NOT EXISTS wallet_cashflow_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    customer_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL,
+    network TEXT NOT NULL,
+    tx_hash TEXT NOT NULL,
+    log_index INTEGER NOT NULL DEFAULT -1,
+    block_or_ledger INTEGER,
+    block_hash TEXT,
+    direction TEXT NOT NULL CHECK (direction IN ('inflow', 'outflow', 'self')),
+    kind TEXT NOT NULL CHECK (kind IN ('spending_outflow', 'refund_inflow', 'income_inflow', 'savings_deposit', 'savings_withdraw', 'swap_neutral')),
+    category TEXT NOT NULL DEFAULT 'other' CHECK (category IN ('remittance', 'merchant_pos', 'peer_transfer', 'cash_out', 'cash_in', 'savings', 'fx_swap', 'other')),
+    provenance TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    amount_minor TEXT NOT NULL,
+    amount_display_cents INTEGER NOT NULL CHECK (amount_display_cents >= 0),
+    amount_usd_cents INTEGER CHECK (amount_usd_cents IS NULL OR amount_usd_cents >= 0),
+    fx_rate_micros INTEGER CHECK (fx_rate_micros IS NULL OR fx_rate_micros > 0),
+    fx_source TEXT NOT NULL DEFAULT 'unquoted' CHECK (fx_source IN ('identity_usd', 'settlement_quote', 'stellar_dex_live', 'stablefx_live', 'unquoted')),
+    counterparty_address TEXT,
+    counterparty_label TEXT,
+    reference_id TEXT,
+    occurred_at_ms INTEGER NOT NULL,
+    reorged_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_wallet_cashflow_unique_event ON wallet_cashflow_events (customer_id, network, tx_hash, log_index, direction);`,
+  `CREATE INDEX IF NOT EXISTS idx_wallet_cashflow_active_window ON wallet_cashflow_events (customer_id, occurred_at_ms DESC) WHERE reorged_at IS NULL;`,
+  `CREATE INDEX IF NOT EXISTS idx_wallet_cashflow_chain_tx ON wallet_cashflow_events (network, tx_hash, log_index);`,
+  `CREATE TABLE IF NOT EXISTS whatsapp_replay (
+  event_hash TEXT PRIMARY KEY NOT NULL,
+  event_kind TEXT NOT NULL CHECK(event_kind IN ('message','sent','delivered','read','failed','deleted')),
+  state TEXT NOT NULL CHECK(state IN ('processing','retry','done','terminal')),
+  lease_id TEXT,
+  lease_until_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  sealed_reply TEXT,
+  updated_at_ms INTEGER NOT NULL
+);`,
+  `CREATE INDEX IF NOT EXISTS idx_whatsapp_replay_expiry ON whatsapp_replay(expires_at_ms);`,
+  `CREATE TABLE IF NOT EXISTS stellar_receipt_bindings (
+  network TEXT NOT NULL,
+  tx_hash TEXT NOT NULL,
+  inner_hash TEXT NOT NULL,
+  invocation_hash TEXT,
+  relay_transaction_id TEXT NOT NULL,
+  block_or_ledger INTEGER NOT NULL CHECK(block_or_ledger > 0),
+  block_hash TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('confirmed','failed'))
+);`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_stellar_receipt_binding ON stellar_receipt_bindings(network,tx_hash,relay_transaction_id,block_or_ledger,block_hash,status);`,
+  `CREATE INDEX IF NOT EXISTS idx_stellar_receipt_inner ON stellar_receipt_bindings(network,inner_hash,tx_hash);`,
+  `CREATE INDEX IF NOT EXISTS idx_stellar_receipt_job ON stellar_receipt_bindings(network,relay_transaction_id,invocation_hash) WHERE relay_transaction_id <> '';`,
+  `CREATE TABLE IF NOT EXISTS chain_receipts (
+    network TEXT NOT NULL,
+    tx_hash TEXT NOT NULL,
+    block_or_ledger INTEGER NOT NULL CHECK(block_or_ledger > 0),
+    block_hash TEXT,
+    status TEXT NOT NULL CHECK(status IN ('confirmed','failed'))
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_chain_receipt ON chain_receipts(network,tx_hash);`,
+  `CREATE TABLE IF NOT EXISTS wallet_cashflow_inclusions (
+  position INTEGER PRIMARY KEY AUTOINCREMENT,
+  network TEXT NOT NULL,
+  tx_hash TEXT NOT NULL,
+  log_index INTEGER NOT NULL,
+  block_hash TEXT NOT NULL,
+  block_or_ledger INTEGER,
+  pending_json TEXT
+);`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_wallet_cashflow_inclusion
+  ON wallet_cashflow_inclusions (network, tx_hash, log_index, block_hash);`,
+  `CREATE TABLE IF NOT EXISTS wallet_cashflow_removals (
+    network TEXT NOT NULL,
+    tx_hash TEXT NOT NULL,
+    log_index INTEGER NOT NULL,
+    block_hash TEXT NOT NULL DEFAULT '',
+    block_or_ledger INTEGER,
+    reorged_at TEXT NOT NULL
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_wallet_cashflow_removal ON wallet_cashflow_removals (network, tx_hash, log_index, block_hash);`,
+  `CREATE TABLE IF NOT EXISTS treasury_policies (
+    workspace_id TEXT PRIMARY KEY NOT NULL,
+    customer_id TEXT NOT NULL,
+    policy_version INTEGER NOT NULL DEFAULT 1 CHECK (policy_version >= 1),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    kill_switch_engaged INTEGER NOT NULL DEFAULT 0 CHECK (kill_switch_engaged IN (0, 1)),
+    environment TEXT NOT NULL DEFAULT 'testnet' CHECK (environment IN ('testnet', 'mainnet')),
+    allowed_rails_json TEXT NOT NULL DEFAULT '["cctp"]',
+    allowed_chains_json TEXT NOT NULL DEFAULT '[]',
+    allowed_assets_json TEXT NOT NULL DEFAULT '["USDC"]',
+    allowed_destinations_json TEXT NOT NULL DEFAULT '[]',
+    require_own_treasury_destination INTEGER NOT NULL DEFAULT 1 CHECK (require_own_treasury_destination IN (0, 1)),
+    max_single_transfer_usd_cents INTEGER NOT NULL CHECK (max_single_transfer_usd_cents >= 0),
+    max_daily_volume_usd_cents INTEGER NOT NULL CHECK (max_daily_volume_usd_cents >= 0),
+    daily_spent_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (daily_spent_usd_cents >= 0),
+    spent_day_utc_iso TEXT,
+    max_weekly_volume_usd_cents INTEGER NOT NULL CHECK (max_weekly_volume_usd_cents >= 0),
+    weekly_spent_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (weekly_spent_usd_cents >= 0),
+    spent_week_utc_iso TEXT,
+    require_passkey_above_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (require_passkey_above_usd_cents >= 0),
+    max_slippage_bps INTEGER NOT NULL DEFAULT 50 CHECK (max_slippage_bps >= 0 AND max_slippage_bps <= 1000),
+    max_bridge_fee_usd_cents INTEGER NOT NULL DEFAULT 500 CHECK (max_bridge_fee_usd_cents >= 0),
+    max_native_gas_stroops TEXT NOT NULL DEFAULT '50000000',
+    min_layerzero_dvn_count INTEGER NOT NULL DEFAULT 2 CHECK (min_layerzero_dvn_count >= 1 AND min_layerzero_dvn_count <= 10),
+    required_layerzero_dvns_json TEXT NOT NULL DEFAULT '[]',
+    allowed_axelar_its_token_ids_json TEXT NOT NULL DEFAULT '[]',
+    cooldown_seconds INTEGER NOT NULL DEFAULT 0 CHECK (cooldown_seconds >= 0),
+    last_executed_at TEXT,
+    updated_by_user_id TEXT NOT NULL,
+    updated_by_approval_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_treasury_policies_customer ON treasury_policies (customer_id);`,
+  `CREATE TABLE IF NOT EXISTS treasury_transfers (
+    transfer_id TEXT PRIMARY KEY NOT NULL,
+    workspace_id TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    rail TEXT NOT NULL CHECK (rail IN ('cctp', 'layerzero', 'axelar')),
+    status TEXT NOT NULL CHECK (status IN ('quoted', 'staged_approval', 'approved', 'source_submitted', 'awaiting_l1_finality', 'attesting_or_verifying', 'destination_pending_relay', 'completed', 'failed', 'failed_stranded', 'cancelled', 'expired')),
+    source_chain TEXT NOT NULL,
+    destination_chain TEXT NOT NULL,
+    asset TEXT NOT NULL,
+    source_address TEXT NOT NULL,
+    destination_address TEXT NOT NULL,
+    is_own_treasury_rebalance INTEGER NOT NULL DEFAULT 1 CHECK (is_own_treasury_rebalance IN (0, 1)),
+    amount_source_minor TEXT NOT NULL,
+    expected_destination_minor TEXT NOT NULL,
+    actual_destination_minor TEXT,
+    amount_usd_cents INTEGER NOT NULL CHECK (amount_usd_cents > 0),
+    bridge_fee_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (bridge_fee_usd_cents >= 0),
+    native_gas_fee_minor TEXT NOT NULL DEFAULT '0',
+    approval_id TEXT,
+    approval_intent_id TEXT,
+    budget_consumed INTEGER NOT NULL DEFAULT 0 CHECK (budget_consumed IN (0, 1)),
+    budget_day_utc_iso TEXT,
+    budget_week_utc_iso TEXT,
+    source_tx_hash TEXT,
+    external_message_id TEXT,
+    destination_tx_hash TEXT,
+    quote_json TEXT NOT NULL,
+    prepared_payload_json TEXT NOT NULL,
+    tracking_json TEXT,
+    history_json TEXT NOT NULL DEFAULT '[]',
+    error_code TEXT,
+    error_message TEXT,
+    quote_expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+  );`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_treasury_transfers_ws_idempotency ON treasury_transfers (workspace_id, idempotency_key);`,
+  `CREATE INDEX IF NOT EXISTS idx_treasury_transfers_ws_created ON treasury_transfers (workspace_id, created_at DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_treasury_transfers_approval ON treasury_transfers (approval_id) WHERE approval_id IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS idx_treasury_transfers_status_updated ON treasury_transfers (status, updated_at DESC);`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_treasury_source_tx ON treasury_transfers(source_chain, source_tx_hash) WHERE source_tx_hash IS NOT NULL;`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_treasury_destination_tx ON treasury_transfers(destination_chain, destination_tx_hash) WHERE destination_tx_hash IS NOT NULL;`,
 ];
 
 export const SCHEMA_MIGRATION_ALTER_STATEMENTS: readonly string[] = [
+  'ALTER TABLE merchant_webhooks ADD COLUMN merchant_customer_id TEXT;',
+  'ALTER TABLE merchant_webhooks ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;',
+  'ALTER TABLE merchant_webhooks ADD COLUMN revoked_at TEXT;',
+  'ALTER TABLE merchant_webhooks ADD COLUMN last_change_id TEXT;',
+  'ALTER TABLE merchant_webhooks ADD COLUMN last_delivery_json TEXT;',
+  'CREATE UNIQUE INDEX IF NOT EXISTS idx_merchant_hook_destination ON merchant_webhooks(workspace_id, merchant_customer_id, url) WHERE merchant_customer_id IS NOT NULL AND revoked_at IS NULL;',
+  'ALTER TABLE channel_identities ADD COLUMN receipt_opt_in INTEGER NOT NULL DEFAULT 0;',
+  'ALTER TABLE channel_identities ADD COLUMN receipt_choice_at TEXT;',
+  'ALTER TABLE channel_identities ADD COLUMN receipt_choice_source TEXT;',
+  'ALTER TABLE channel_identities ADD COLUMN last_inbound_at TEXT;',
+  'ALTER TABLE inbound_deposits ADD COLUMN whatsapp_attempt TEXT;',
+  'ALTER TABLE inbound_deposits ADD COLUMN whatsapp_status TEXT;',
+  `ALTER TABLE fx_rate_alerts ADD COLUMN consent_binding TEXT;`,
+  `ALTER TABLE fx_rate_alerts ADD COLUMN observed_rate_micros INTEGER;`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_fx_alert_active_consent ON fx_rate_alerts (consent_binding) WHERE status = 'active';`,
+  `CREATE INDEX IF NOT EXISTS idx_fx_alert_customer ON fx_rate_alerts (customer_id, created_at, id);`,
+  `ALTER TABLE session_delegations ADD COLUMN recurrence TEXT NOT NULL DEFAULT 'one_time';`,
+  `ALTER TABLE session_delegations ADD COLUMN terms_hash TEXT;`,
+  `ALTER TABLE anchor_sessions ADD COLUMN network TEXT;`,
+  `ALTER TABLE anchor_sessions ADD COLUMN wallet_address TEXT;`,
+  `ALTER TABLE anchor_sessions ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;`,
+  `ALTER TABLE anchor_sessions ADD COLUMN settlement_json TEXT NOT NULL DEFAULT '{}';`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_anchor_external ON anchor_sessions (network, anchor_domain, external_tx_id);`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_anchor_transaction ON anchor_sessions (network, stellar_tx_hash, wallet_address, kind);`,
+  `ALTER TABLE wallet_cashflow_events ADD COLUMN block_hash TEXT;`,
   `ALTER TABLE customer_wallets ADD COLUMN locale TEXT;`,
   `ALTER TABLE customer_wallets ADD COLUMN onchain_policy_json TEXT NOT NULL DEFAULT '{}';`,
   `ALTER TABLE wallet_approval_sessions ADD COLUMN locale TEXT;`,

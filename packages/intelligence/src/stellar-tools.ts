@@ -2,7 +2,6 @@ import {
   CANONICAL_TOOL_CATALOG,
   type CanonicalToolDescriptor,
   isKnownToolset,
-  type KnownToolset,
   searchCanonicalCatalog,
 } from '@stellar-whatsapp/harness';
 import { formatTemplate, getMessages, resolveLanguageCode } from '@stellar-whatsapp/i18n';
@@ -11,7 +10,7 @@ import {
   type StellarCounterpartyRiskAssessment,
   type StellarCounterpartyRiskLevel,
   type StellarRavenKnowledgeProvider,
-} from '@stellar-whatsapp/stellar-raven';
+} from './stellar-raven';
 import {
   detectHandleAddressChange,
   type ExplainedStellarTransaction,
@@ -46,19 +45,9 @@ export interface SearchIntelligenceCatalogInput {
 export function searchIntelligenceCatalog(
   input: SearchIntelligenceCatalogInput
 ): Array<IntelligenceCatalogDescriptor & { readonly score: number }> {
-  const rawToolsets = input.toolsets;
-  let validToolsets: KnownToolset[] | undefined;
-
-  if (rawToolsets && rawToolsets.length > 0) {
-    validToolsets = rawToolsets.filter((value): value is KnownToolset => isKnownToolset(value));
-    if (validToolsets.length === 0) {
-      return [];
-    }
-  }
-
   return searchCanonicalCatalog(INTELLIGENCE_CATALOG_DESCRIPTORS, {
     query: input.query,
-    ...(validToolsets ? { toolsets: validToolsets } : {}),
+    toolsets: input.toolsets?.filter(isKnownToolset),
     readOnly: input.readOnly,
     limit: input.limit,
   });

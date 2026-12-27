@@ -3,11 +3,14 @@ import {
   createWalletClient,
   defineChain,
   encodeFunctionData,
+  erc20Abi,
   formatUnits,
   http,
+  parseEventLogs,
 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { EVM_PINNED_CONTRACTS } from './constants';
+import { assertEvmChain, callEvmJsonRpc } from './rpc';
 
 export type ArcNetwork = 'arc-testnet' | 'arc-mainnet';
 
@@ -34,11 +37,13 @@ export const MESSAGE_TRANSMITTER_V2_ABI = [
   },
 ] as const;
 
+export type ArcFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
 export interface ReadArcErc20BalanceInput {
   readonly rpcUrl: string;
   readonly tokenAddress: `0x${string}`;
   readonly ownerAddress: `0x${string}`;
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: ArcFetch;
 }
 
 export interface ArcBalanceAssetDescriptor {
@@ -52,9 +57,10 @@ export interface ReadArcMulticurrencyBalancesInput {
   readonly ownerAddress: `0x${string}`;
   readonly assets: ReadonlyArray<ArcBalanceAssetDescriptor>;
   readonly rpcUrl?: string;
+  readonly requireBalanceResult?: boolean;
   readonly goldskyEdgeApiKey?: string;
   readonly goldskyEdgeBaseUrl?: string;
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: ArcFetch;
 }
 
 export interface ReadArcBalancesViaGoldskyEdgeInput {
@@ -62,7 +68,7 @@ export interface ReadArcBalancesViaGoldskyEdgeInput {
   readonly assets: ReadonlyArray<ArcBalanceAssetDescriptor>;
   readonly apiKey: string;
   readonly baseUrl?: string;
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: ArcFetch;
 }
 
 export interface ArcLiveAssetBalance {
@@ -86,18 +92,128 @@ export interface SubmitArcReceiveMessageInput {
   readonly sponsorPrivateKey: `0x${string}`;
   readonly rpcUrl?: string;
   readonly messageTransmitterAddress?: `0x${string}`;
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: ArcFetch;
 }
 
 export interface SubmitArcReceiveMessageResult {
   readonly txHash: `0x${string}`;
-  readonly blockNumber?: number;
+  readonly status: 'submitted';
   readonly explorerUrl: string;
 }
 
-interface EvmJsonRpcResponse<T> {
-  readonly result?: T;
-  readonly error?: { readonly code?: number; readonly message?: string };
+export interface ArcSwapTransfer {
+  readonly network: ArcNetwork;
+  readonly txHash: string;
+  readonly blockOrLedger: number;
+  readonly blockHash: string;
+  readonly logIndex: number;
+  readonly senderAddress: string;
+  readonly recipientAddress: string;
+  readonly amountMinor: string;
+}
+
+export async function readVerifiedArcSwapReceipt(input: {
+  network: ArcNetwork;
+  walletAddress: string;
+  txHash: string;
+  fromToken: string;
+  toToken: string;
+  amountIn: bigint;
+  amountOut: bigint;
+  fetchImpl?: ArcFetch;
+  rpcUrl?: string;
+}): Promise<{ debit: ArcSwapTransfer; credit: ArcSwapTransfer } | null> {
+  const network = EVM_PINNED_CONTRACTS.networks[input.network];
+  if (
+    !/^0x(?!0{64}$)[a-f0-9]{64}$/i.test(input.txHash) ||
+    [input.fromToken, input.toToken, input.walletAddress].some(
+      (address) => !/^0x(?!0{40}$)[a-f0-9]{40}$/i.test(address)
+    ) ||
+    input.fromToken.toLowerCase() === input.toToken.toLowerCase() ||
+    input.amountIn <= 0n ||
+    input.amountOut <= 0n
+  )
+    return null;
+  const wallet = input.walletAddress.toLowerCase();
+  const client = createPublicClient({
+    transport: http(input.rpcUrl?.trim() || network.rpcUrl, {
+      retryCount: 0,
+      fetchFn: input.fetchImpl,
+    }),
+  });
+  const [chainId, receipt] = await Promise.all([
+    client.getChainId(),
+    client.getTransactionReceipt({ hash: `0x${input.txHash.slice(2)}` }),
+  ]);
+  if (
+    chainId !== network.chainId ||
+    receipt.status !== 'success' ||
+    receipt.transactionHash.toLowerCase() !== input.txHash.toLowerCase() ||
+    !/^0x(?!0{64}$)[a-f0-9]{64}$/i.test(receipt.blockHash) ||
+    receipt.blockNumber == null ||
+    !Number.isSafeInteger(Number(receipt.blockNumber))
+  )
+    return null;
+  const logs = parseEventLogs({ abi: erc20Abi, eventName: 'Transfer', logs: receipt.logs });
+  const indexes = new Set<number>();
+  let debit: ArcSwapTransfer | undefined;
+  let credit: ArcSwapTransfer | undefined;
+  for (const log of logs) {
+    if (
+      log.removed ||
+      log.transactionHash?.toLowerCase() !== receipt.transactionHash.toLowerCase() ||
+      log.blockHash?.toLowerCase() !== receipt.blockHash.toLowerCase() ||
+      log.blockNumber !== receipt.blockNumber ||
+      !Number.isSafeInteger(log.logIndex) ||
+      log.logIndex < 0 ||
+      indexes.has(log.logIndex)
+    )
+      return null;
+    indexes.add(log.logIndex);
+    const senderAddress = log.args.from.toLowerCase();
+    const recipientAddress = log.args.to.toLowerCase();
+    if (
+      senderAddress === recipientAddress ||
+      (senderAddress !== wallet && recipientAddress !== wallet)
+    )
+      continue;
+    const transfer = {
+      network: input.network,
+      txHash: receipt.transactionHash.toLowerCase(),
+      blockOrLedger: Number(receipt.blockNumber),
+      blockHash: receipt.blockHash.toLowerCase(),
+      logIndex: log.logIndex,
+      senderAddress,
+      recipientAddress,
+      amountMinor: log.args.value.toString(),
+    };
+    if (log.address.toLowerCase() === input.fromToken.toLowerCase()) {
+      if (
+        debit ||
+        senderAddress !== wallet ||
+        /^0x0{40}$/.test(recipientAddress) ||
+        log.args.value !== input.amountIn
+      )
+        return null;
+      debit = transfer;
+    } else if (log.address.toLowerCase() === input.toToken.toLowerCase()) {
+      if (
+        credit ||
+        recipientAddress !== wallet ||
+        /^0x0{40}$/.test(senderAddress) ||
+        log.args.value !== input.amountOut
+      )
+        return null;
+      credit = transfer;
+    }
+  }
+  return debit && credit ? { debit, credit } : null;
+}
+
+export async function verifyArcSwapReceipt(
+  input: Parameters<typeof readVerifiedArcSwapReceipt>[0]
+): Promise<boolean> {
+  return Boolean(await readVerifiedArcSwapReceipt(input));
 }
 
 interface GoldskyEdgeBalanceEntry {
@@ -143,42 +259,17 @@ export async function readArcErc20Balance(input: ReadArcErc20BalanceInput): Prom
   }
   const tokenAddress = assertValidEvmAddress(input.tokenAddress, 'tokenAddress');
   const ownerAddress = assertValidEvmAddress(input.ownerAddress, 'ownerAddress');
-  const fetchImpl: typeof fetch =
-    input.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
+  const fetchImpl: ArcFetch = input.fetchImpl ?? ((u, init) => globalThis.fetch(u, init));
 
   const calldata = `${BALANCE_OF_SELECTOR}${ownerAddress.slice(2).toLowerCase().padStart(64, '0')}`;
-  const response = await fetchImpl(rpcUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'eth_call',
-      params: [{ to: tokenAddress, data: calldata }, 'latest'],
-    }),
-    signal: AbortSignal.timeout(10_000),
-  });
-
-  if (!response.ok) {
-    throw new Error(`Arc RPC eth_call balanceOf returned HTTP ${response.status}.`);
+  const result = await callEvmJsonRpc(fetchImpl, rpcUrl, 'eth_call', [
+    { to: tokenAddress, data: calldata },
+    'latest',
+  ]);
+  if (typeof result !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(result)) {
+    throw new Error('Arc RPC balanceOf requires an encoded uint256.');
   }
-
-  const json = (await response.json()) as EvmJsonRpcResponse<string>;
-  if (json.error) {
-    throw new Error(
-      `Arc RPC eth_call balanceOf error: ${json.error.message ?? String(json.error.code ?? 'unknown')}`
-    );
-  }
-  if (typeof json.result !== 'string') {
-    throw new Error('Arc RPC eth_call balanceOf returned an empty result.');
-  }
-  if (json.result === '0x') {
-    return 0n;
-  }
-  if (!HEX_QUANTITY_RE.test(json.result)) {
-    throw new Error(`Arc RPC eth_call balanceOf returned malformed hex "${json.result}".`);
-  }
-  return BigInt(json.result);
+  return BigInt(result);
 }
 
 export async function readArcBalancesViaGoldskyEdge(
@@ -213,8 +304,7 @@ export async function readArcBalancesViaGoldskyEdge(
     throw new Error('baseUrl is required to read Arc balances via Goldsky Edge Data Feeds.');
   }
 
-  const fetchFn: typeof fetch =
-    input.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
+  const fetchFn: ArcFetch = input.fetchImpl ?? ((u, init) => globalThis.fetch(u, init));
 
   const url = `${baseUrl}?address=${encodeURIComponent(ownerAddress)}&chains=arc&page_size=100`;
   const response = await fetchFn(url, {
@@ -228,26 +318,26 @@ export async function readArcBalancesViaGoldskyEdge(
   }
 
   const json = (await response.json()) as GoldskyEdgeBalancesResponse;
-  if (!Array.isArray(json?.data)) {
+  if (!Array.isArray(json?.data) || json.data.length >= 100) {
     throw new Error('Goldsky Edge Data Feeds returned an invalid data payload.');
   }
 
   const rawByAddress = new Map<string, bigint>();
   for (const entry of json.data) {
-    if (!entry || typeof entry !== 'object') {
-      continue;
-    }
-    if (typeof entry.token_address !== 'string' || typeof entry.balance_raw !== 'string') {
-      continue;
-    }
-    const normalizedAddress = entry.token_address.trim().toLowerCase();
-    const trimmedRaw = entry.balance_raw.trim();
-    if (!DECIMAL_UINT_RE.test(trimmedRaw) && !HEX_QUANTITY_RE.test(trimmedRaw)) {
-      continue;
-    }
-    if (!rawByAddress.has(normalizedAddress)) {
-      rawByAddress.set(normalizedAddress, BigInt(trimmedRaw));
-    }
+    if (!entry || typeof entry.token_address !== 'string')
+      throw new Error('Missing token address in Edge balances.');
+    const address = entry.token_address.trim().toLowerCase();
+    const asset = validAssets.find((candidate) => candidate.address.toLowerCase() === address);
+    if (!asset) continue;
+    const raw = typeof entry.balance_raw === 'string' ? entry.balance_raw.trim() : '';
+    if (
+      rawByAddress.has(address) ||
+      raw.length > 78 ||
+      (!DECIMAL_UINT_RE.test(raw) && !HEX_QUANTITY_RE.test(raw)) ||
+      (entry.token_decimals !== undefined && entry.token_decimals !== asset.decimals)
+    )
+      throw new Error('Invalid token amount in Edge balances.');
+    rawByAddress.set(address, BigInt(raw));
   }
 
   return validAssets.map((asset) => {
@@ -278,7 +368,7 @@ export async function readArcMulticurrencyBalances(
   }
 
   const goldskyEdgeApiKey = input.goldskyEdgeApiKey?.trim();
-  if (input.network === 'arc-mainnet' && goldskyEdgeApiKey) {
+  if (!input.requireBalanceResult && input.network === 'arc-mainnet' && goldskyEdgeApiKey) {
     const goldskyBalances = await readArcBalancesViaGoldskyEdge({
       ownerAddress,
       assets: validAssets,
@@ -291,6 +381,8 @@ export async function readArcMulticurrencyBalances(
     }
   }
 
+  await assertEvmChain(input.fetchImpl ?? globalThis.fetch.bind(globalThis), rpcUrl, input.network);
+  let firstError: unknown = null;
   const results = await Promise.all(
     validAssets.map(async (asset): Promise<ArcLiveAssetBalance | null> => {
       try {
@@ -308,13 +400,20 @@ export async function readArcMulticurrencyBalances(
           formattedAmount: formatUnits(raw, asset.decimals),
           synthetic: false,
         };
-      } catch {
+      } catch (error) {
+        if (firstError === null) {
+          firstError = error;
+        }
         return null;
       }
     })
   );
 
-  return results.filter((entry): entry is ArcLiveAssetBalance => entry !== null);
+  const populated = results.filter((entry): entry is ArcLiveAssetBalance => entry !== null);
+  if (populated.length === 0 && firstError !== null) {
+    throw firstError;
+  }
+  return populated;
 }
 
 export function encodeReceiveMessageCalldata(
@@ -364,10 +463,12 @@ export async function submitArcReceiveMessage(
     },
   });
 
-  const transport = http(rpcUrl, input.fetchImpl ? { fetchFn: input.fetchImpl } : undefined);
+  const transport = http(rpcUrl, { retryCount: 0, fetchFn: input.fetchImpl });
   const account = privateKeyToAccount(sponsorPrivateKey);
   const walletClient = createWalletClient({ account, chain, transport });
-  const publicClient = createPublicClient({ chain, transport });
+  if ((await walletClient.getChainId()) !== net.chainId) {
+    throw new Error('Arc RPC chain ID mismatch.');
+  }
 
   const txHash = await walletClient.sendTransaction({
     account,
@@ -376,17 +477,13 @@ export async function submitArcReceiveMessage(
     data,
   });
 
-  const receipt = await publicClient.waitForTransactionReceipt({
-    hash: txHash,
-    timeout: 60_000,
-  });
-  if (receipt.status === 'reverted') {
-    throw new Error(`Arc MessageTransmitterV2.receiveMessage reverted in transaction ${txHash}.`);
+  if (!/^0x(?!0{64}$)[a-fA-F0-9]{64}$/.test(txHash)) {
+    throw new Error('Arc RPC returned an invalid transaction hash.');
   }
 
   return {
     txHash,
-    blockNumber: Number(receipt.blockNumber),
+    status: 'submitted',
     explorerUrl: `${net.explorerTxBaseUrl}${txHash}`,
   };
 }

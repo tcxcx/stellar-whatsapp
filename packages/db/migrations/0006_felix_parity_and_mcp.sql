@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS referrals (
 );
 
 CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals (referrer_customer_id);
-CREATE INDEX IF NOT EXISTS idx_referrals_referred ON referrals (referred_customer_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_referrals_referred_unique ON referrals (referred_customer_id) WHERE referred_customer_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS mcp_stashes (
   stash_id TEXT PRIMARY KEY,

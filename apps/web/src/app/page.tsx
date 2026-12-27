@@ -1,8 +1,11 @@
-import { resolveLanguageModel } from '@stellar-whatsapp/intelligence';
 import { cookies, headers } from 'next/headers';
+import { DeskConnect } from '@/components/desk-connect';
 import { WorkspaceShell } from '@/components/workspace-shell';
+import { signedDeskRequest } from '@/lib/desk-session';
+import { deskSnapshot } from '@/lib/desk-snapshot';
 import { PASILLO_LOCALE_COOKIE, resolveServerWebLocale } from '@/lib/locale';
-import { getRuntimeContext } from '@/lib/runtime';
+import { workerConfig } from '@/lib/runtime';
+import { site } from '@/lib/site';
 
 export const dynamic = 'force-dynamic';
 
@@ -11,43 +14,44 @@ interface HomePageProps {
 }
 
 export default async function HomePage({ searchParams }: HomePageProps) {
-  const [query, cookieStore, headerStore, { store, workspace }] = await Promise.all([
+  const [query, cookieStore, headerStore, config] = await Promise.all([
     searchParams,
     cookies(),
     headers(),
-    getRuntimeContext(),
+    workerConfig(),
   ]);
-
-  const localeBundle = resolveServerWebLocale({
+  const { language } = resolveServerWebLocale({
     searchParamLang: query.lang,
     cookieLang: cookieStore.get(PASILLO_LOCALE_COOKIE)?.value,
     acceptLanguage: headerStore.get('accept-language'),
   });
-
-  const [approvals, opsItems, auditEvents] = await Promise.all([
-    store.listPendingApprovals(workspace.id),
-    store.listOpsItems(workspace.id),
-    store.listAuditEvents(workspace.id, 20),
-  ]);
-
-  const initialMcpUrl = process.env.NEXT_PUBLIC_MCP_URL?.trim() || 'http://localhost:8788/mcp';
-  const initialAppUrl = process.env.NEXT_PUBLIC_APP_URL?.trim() || 'http://localhost:3000';
-  let aiProviderLabel = 'unconfigured AI key';
-  try {
-    const resolvedModel = resolveLanguageModel();
-    aiProviderLabel = `${resolvedModel.provider} · ${resolvedModel.modelId}`;
-  } catch {}
-
+  const connect = (state: 'signed-out' | 'denied' | 'unavailable') => (
+    <DeskConnect language={language} state={state} number={config?.number} />
+  );
+  if (!config?.secret) return connect('unavailable');
+  const host = headerStore.get('host');
+  const local = host && /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(host);
+  const hostOrigin =
+    (local && headerStore.get('x-forwarded-proto') !== 'https' ? 'http://' : 'https://') + host;
+  const appOrigin =
+    host && /^[a-z\d.-]+(:\d+)?$/i.test(host) && URL.canParse(hostOrigin)
+      ? new URL(hostOrigin).origin
+      : site.origin;
+  const request = new Request(appOrigin, { headers: { cookie: headerStore.get('cookie') ?? '' } });
+  const response = await signedDeskRequest(request, '/v1/desk');
+  if (!response.ok)
+    return connect(
+      response.status === 401 ? 'signed-out' : response.status === 403 ? 'denied' : 'unavailable'
+    );
+  const data = deskSnapshot.safeParse(await response.json().catch(() => null));
+  if (!data.success) return connect('unavailable');
   return (
     <WorkspaceShell
-      initialWorkspace={workspace}
-      initialApprovals={approvals}
-      initialOpsItems={opsItems}
-      initialAuditEvents={auditEvents}
-      initialMcpUrl={initialMcpUrl}
-      initialAppUrl={initialAppUrl}
-      aiProviderLabel={aiProviderLabel}
-      initialLocale={localeBundle.language}
+      whatsappNumber={config.number}
+      initialDesk={data.data}
+      initialMcpUrl={config.mcpUrl}
+      initialAppUrl={appOrigin}
+      initialLocale={language}
     />
   );
 }

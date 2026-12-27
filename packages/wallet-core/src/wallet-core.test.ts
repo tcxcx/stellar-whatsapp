@@ -148,6 +148,38 @@ describe('@stellar-whatsapp/wallet-core', () => {
     });
     expect(wrongOrigin.ok).toBe(false);
     expect(wrongOrigin.reason).toBe('origin_mismatch');
+
+    const matchingCred = await verifyPasskeyAssertionForIntent({
+      proof: {
+        credentialId: 'cred_ana_1',
+        clientDataJSONBase64Url: bytesToBase64Url(clientDataBytes),
+        authenticatorDataBase64Url: bytesToBase64Url(authData),
+        signatureBase64Url: bytesToBase64Url(sig),
+        expectedOrigin: origin,
+        expectedRpId: rpId,
+      },
+      expectedIntentHash: intentHash,
+      expectedCredentialId: 'cred_ana_1',
+      publicKeySpkiBase64Url,
+      previousCounter: 1,
+    });
+    expect(matchingCred).toEqual({ ok: true, signCount: 2 });
+
+    const wrongCred = await verifyPasskeyAssertionForIntent({
+      proof: {
+        credentialId: 'cred_attacker_other',
+        clientDataJSONBase64Url: bytesToBase64Url(clientDataBytes),
+        authenticatorDataBase64Url: bytesToBase64Url(authData),
+        signatureBase64Url: bytesToBase64Url(sig),
+        expectedOrigin: origin,
+        expectedRpId: rpId,
+      },
+      expectedIntentHash: intentHash,
+      expectedCredentialId: 'cred_ana_1',
+      publicKeySpkiBase64Url,
+      previousCounter: 1,
+    });
+    expect(wrongCred).toEqual({ ok: false, reason: 'credential_id_mismatch' });
   });
 
   test('scales 6-decimal Arc USDC <-> 7-decimal Stellar USDC losslessly and abstracts fiat balances', () => {

@@ -2,8 +2,10 @@ import { describe, expect, test } from 'bun:test';
 import { Address, nativeToScVal, xdr } from '@stellar/stellar-sdk';
 import {
   decodeSorobanSacDepositEvent,
+  decodeSorobanSacTransferEvent,
   getStellarNetworkContracts,
   scanStellarInboundDeposits,
+  scanStellarWalletTransfers,
   STELLAR_PINNED_CONTRACTS,
 } from './index';
 
@@ -597,4 +599,447 @@ describe('@stellar-whatsapp/wallet-stellar deposits', () => {
       })
     ).toBeNull();
   });
+
+  test('decodeSorobanSacTransferEvent decodes transfers, self-transfers, 2/3/4-topic mints, and 2/3-topic burns with sender/recipient filters', () => {
+    const testnet = STELLAR_PINNED_CONTRACTS.testnet;
+
+    expect(
+      decodeSorobanSacTransferEvent({
+        network: 'stellar-testnet',
+        rawEvent: {
+          id: '0001-0000000005',
+          txHash: 'SELF9999',
+          contractId: testnet.usdcSac,
+          ledger: 50_001,
+          ledgerClosedAt: '2026-12-26T01:00:00Z',
+          topic: [
+            symXdr('transfer'),
+            addrXdr(RECIPIENT_CONTRACT),
+            addrXdr(RECIPIENT_CONTRACT),
+            strXdr(`USDC:${testnet.usdcClassicIssuer}`),
+          ],
+          value: i128Xdr(30_000_000n),
+        },
+      })
+    ).toEqual({
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      decimals: 7,
+      contractId: testnet.usdcSac,
+      senderAddress: RECIPIENT_CONTRACT,
+      recipientAddress: RECIPIENT_CONTRACT,
+      amountMinor: '30000000',
+      txHash: 'self9999',
+      logIndex: 5,
+      ledger: 50_001,
+      eventKind: 'transfer',
+      ledgerClosedAt: '2026-12-26T01:00:00Z',
+    });
+
+    expect(
+      decodeSorobanSacTransferEvent({
+        network: 'stellar-testnet',
+        rawEvent: {
+          id: '0001-0000000006',
+          txHash: 'BURN0001',
+          contractId: testnet.usdcSac,
+          ledger: 50_002,
+          topic: [
+            symXdr('burn'),
+            addrXdr(RECIPIENT_CONTRACT),
+            strXdr(`USDC:${testnet.usdcClassicIssuer}`),
+          ],
+          value: i128Xdr(12_500_000n),
+        },
+        expectedSender: RECIPIENT_CONTRACT,
+      })
+    ).toEqual({
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      decimals: 7,
+      contractId: testnet.usdcSac,
+      senderAddress: RECIPIENT_CONTRACT,
+      recipientAddress: null,
+      amountMinor: '12500000',
+      txHash: 'burn0001',
+      logIndex: 6,
+      ledger: 50_002,
+      eventKind: 'burn',
+    });
+
+    expect(
+      decodeSorobanSacTransferEvent({
+        network: 'stellar-testnet',
+        rawEvent: {
+          id: '0001-0000000007',
+          txHash: 'BURN0002',
+          contractId: testnet.xlmSac,
+          ledger: 50_003,
+          topic: [symXdr('burn'), addrXdr(RECIPIENT_CONTRACT)],
+          value: i128Xdr(4_000_000n),
+        },
+      })
+    ).toEqual({
+      network: 'stellar-testnet',
+      asset: 'XLM',
+      decimals: 7,
+      contractId: testnet.xlmSac,
+      senderAddress: RECIPIENT_CONTRACT,
+      recipientAddress: null,
+      amountMinor: '4000000',
+      txHash: 'burn0002',
+      logIndex: 7,
+      ledger: 50_003,
+      eventKind: 'burn',
+    });
+
+    expect(
+      decodeSorobanSacTransferEvent({
+        network: 'stellar-testnet',
+        rawEvent: {
+          id: '0001-0000000008',
+          txHash: 'MINT3SEP41',
+          contractId: testnet.usdcSac,
+          ledger: 50_004,
+          topic: [symXdr('mint'), addrXdr(ADMIN_ACCOUNT), addrXdr(RECIPIENT_CONTRACT)],
+          value: i128Xdr(18_000_000n),
+        },
+        expectedRecipient: RECIPIENT_CONTRACT,
+      })
+    ).toEqual({
+      network: 'stellar-testnet',
+      asset: 'USDC',
+      decimals: 7,
+      contractId: testnet.usdcSac,
+      senderAddress: ADMIN_ACCOUNT,
+      recipientAddress: RECIPIENT_CONTRACT,
+      amountMinor: '18000000',
+      txHash: 'mint3sep41',
+      logIndex: 8,
+      ledger: 50_004,
+      eventKind: 'mint',
+    });
+
+    expect(
+      decodeSorobanSacTransferEvent({
+        network: 'stellar-testnet',
+        rawEvent: {
+          id: '0001-0000000009',
+          txHash: 'BURN_FILTERED',
+          contractId: testnet.usdcSac,
+          ledger: 50_005,
+          topic: [symXdr('burn'), addrXdr(RECIPIENT_CONTRACT)],
+          value: i128Xdr(1_000_000n),
+        },
+        expectedRecipient: RECIPIENT_CONTRACT,
+      })
+    ).toBeNull();
+
+    expect(
+      decodeSorobanSacDepositEvent({
+        network: 'stellar-testnet',
+        event: {
+          id: '0001-0000000010',
+          txHash: 'BURN_NOT_DEPOSIT',
+          contractId: testnet.usdcSac,
+          ledger: 50_006,
+          topic: [symXdr('burn'), addrXdr(RECIPIENT_CONTRACT)],
+          value: i128Xdr(1_000_000n),
+        },
+      })
+    ).toBeNull();
+  });
+
+  test('scanStellarWalletTransfers scans bidirectional inbound/outbound SAC events, keeps self-transfers, filters non-participant mints, and deduplicates across wallets', async () => {
+    const testnet = STELLAR_PINNED_CONTRACTS.testnet;
+    let fetchCalls = 0;
+
+    const emptyFetch = (async () => {
+      fetchCalls += 1;
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    expect(
+      await scanStellarWalletTransfers({
+        network: 'stellar-testnet',
+        walletAddresses: ['', 'invalid-address'],
+        fetchImpl: emptyFetch,
+      })
+    ).toEqual([]);
+    expect(fetchCalls).toBe(0);
+
+    const capturedFilters: unknown[] = [];
+    const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        readonly method: string;
+        readonly params?: {
+          readonly filters?: ReadonlyArray<{
+            readonly topics?: ReadonlyArray<ReadonlyArray<string>>;
+          }>;
+        };
+      };
+
+      if (body.method === 'getLatestLedger') {
+        return new Response(
+          JSON.stringify({ jsonrpc: '2.0', id: 1, result: { sequence: 60_000 } }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+
+      if (body.method === 'getEvents') {
+        capturedFilters.push(body.params?.filters);
+        const firstInboundAddr = body.params?.filters?.[0]?.topics?.[0]?.[2];
+        const isPrimary = firstInboundAddr === addrXdr(RECIPIENT_CONTRACT);
+        const events = isPrimary
+          ? [
+              {
+                id: '0001-0000000001',
+                ledger: 59_900,
+                ledgerClosedAt: '2026-12-26T02:00:01Z',
+                contractId: testnet.usdcSac,
+                topic: [
+                  symXdr('transfer'),
+                  addrXdr(SENDER_ACCOUNT),
+                  addrXdr(RECIPIENT_CONTRACT),
+                  strXdr(`USDC:${testnet.usdcClassicIssuer}`),
+                ],
+                value: i128Xdr(50_000_000n),
+                txHash: 'INBOUND01',
+              },
+              {
+                id: '0001-0000000002',
+                ledger: 59_905,
+                ledgerClosedAt: '2026-12-26T02:00:02Z',
+                contractId: testnet.usdcSac,
+                topic: [
+                  symXdr('transfer'),
+                  addrXdr(RECIPIENT_CONTRACT),
+                  addrXdr(OTHER_ACCOUNT),
+                  strXdr(`USDC:${testnet.usdcClassicIssuer}`),
+                ],
+                value: i128Xdr(15_000_000n),
+                txHash: 'OUTBOUND01',
+              },
+              {
+                id: '0001-0000000003',
+                ledger: 59_906,
+                contractId: testnet.xlmSac,
+                topic: [symXdr('burn'), addrXdr(RECIPIENT_CONTRACT)],
+                value: i128Xdr(3_000_000n),
+                txHash: 'BURN01',
+              },
+              {
+                id: '0001-0000000004',
+                ledger: 59_907,
+                contractId: testnet.usdcSac,
+                topic: [
+                  symXdr('transfer'),
+                  addrXdr(RECIPIENT_CONTRACT),
+                  addrXdr(RECIPIENT_CONTRACT),
+                ],
+                value: i128Xdr(7_000_000n),
+                txHash: 'SELF01',
+              },
+              {
+                id: '0001-0000000005',
+                ledger: 59_908,
+                contractId: testnet.usdcSac,
+                topic: [symXdr('transfer'), addrXdr(RECIPIENT_CONTRACT), addrXdr(SECOND_RECIPIENT)],
+                value: i128Xdr(20_000_000n),
+                txHash: 'BETWEEN01',
+              },
+              {
+                id: '0001-0000000006',
+                ledger: 59_909,
+                contractId: testnet.usdcSac,
+                topic: [
+                  symXdr('mint'),
+                  addrXdr(RECIPIENT_CONTRACT),
+                  addrXdr(OTHER_ACCOUNT),
+                  strXdr(`USDC:${testnet.usdcClassicIssuer}`),
+                ],
+                value: i128Xdr(90_000_000n),
+                txHash: 'ADMINMINT01',
+              },
+            ]
+          : [
+              {
+                id: '0001-0000000005',
+                ledger: 59_908,
+                contractId: testnet.usdcSac,
+                topic: [symXdr('transfer'), addrXdr(RECIPIENT_CONTRACT), addrXdr(SECOND_RECIPIENT)],
+                value: i128Xdr(20_000_000n),
+                txHash: 'between01',
+              },
+              {
+                id: '0001-0000000001',
+                ledger: 59_910,
+                contractId: testnet.xlmSac,
+                topic: [symXdr('mint'), addrXdr(SECOND_RECIPIENT), strXdr('native')],
+                value: i128Xdr(11_000_000n),
+                txHash: 'MINT02',
+              },
+            ];
+
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { events } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unexpected RPC method: ${body.method}`);
+    }) as unknown as typeof fetch;
+
+    const transfers = await scanStellarWalletTransfers({
+      network: 'stellar-testnet',
+      walletAddresses: [RECIPIENT_CONTRACT, SECOND_RECIPIENT],
+      fetchImpl: mockFetch,
+    });
+
+    expect(capturedFilters).toHaveLength(2);
+    expect(capturedFilters[0]).toEqual([
+      {
+        type: 'contract',
+        contractIds: [testnet.usdcSac, testnet.xlmSac],
+        topics: [
+          [symXdr('transfer'), '*', addrXdr(RECIPIENT_CONTRACT), '*'],
+          [symXdr('transfer'), '*', addrXdr(RECIPIENT_CONTRACT)],
+          [symXdr('mint'), addrXdr(RECIPIENT_CONTRACT), '*'],
+          [symXdr('mint'), '*', addrXdr(RECIPIENT_CONTRACT), '*'],
+          [symXdr('mint'), '*', addrXdr(RECIPIENT_CONTRACT)],
+        ],
+      },
+      {
+        type: 'contract',
+        contractIds: [testnet.usdcSac, testnet.xlmSac],
+        topics: [
+          [symXdr('transfer'), addrXdr(RECIPIENT_CONTRACT), '*', '*'],
+          [symXdr('transfer'), addrXdr(RECIPIENT_CONTRACT), '*'],
+          [symXdr('burn'), addrXdr(RECIPIENT_CONTRACT), '*'],
+          [symXdr('burn'), addrXdr(RECIPIENT_CONTRACT)],
+        ],
+      },
+    ]);
+
+    expect(transfers).toEqual([
+      {
+        network: 'stellar-testnet',
+        asset: 'USDC',
+        decimals: 7,
+        contractId: testnet.usdcSac,
+        senderAddress: SENDER_ACCOUNT,
+        recipientAddress: RECIPIENT_CONTRACT,
+        amountMinor: '50000000',
+        txHash: 'inbound01',
+        logIndex: 1,
+        ledger: 59_900,
+        eventKind: 'transfer',
+        ledgerClosedAt: '2026-12-26T02:00:01Z',
+      },
+      {
+        network: 'stellar-testnet',
+        asset: 'USDC',
+        decimals: 7,
+        contractId: testnet.usdcSac,
+        senderAddress: RECIPIENT_CONTRACT,
+        recipientAddress: OTHER_ACCOUNT,
+        amountMinor: '15000000',
+        txHash: 'outbound01',
+        logIndex: 2,
+        ledger: 59_905,
+        eventKind: 'transfer',
+        ledgerClosedAt: '2026-12-26T02:00:02Z',
+      },
+      {
+        network: 'stellar-testnet',
+        asset: 'XLM',
+        decimals: 7,
+        contractId: testnet.xlmSac,
+        senderAddress: RECIPIENT_CONTRACT,
+        recipientAddress: null,
+        amountMinor: '3000000',
+        txHash: 'burn01',
+        logIndex: 3,
+        ledger: 59_906,
+        eventKind: 'burn',
+      },
+      {
+        network: 'stellar-testnet',
+        asset: 'USDC',
+        decimals: 7,
+        contractId: testnet.usdcSac,
+        senderAddress: RECIPIENT_CONTRACT,
+        recipientAddress: RECIPIENT_CONTRACT,
+        amountMinor: '7000000',
+        txHash: 'self01',
+        logIndex: 4,
+        ledger: 59_907,
+        eventKind: 'transfer',
+      },
+      {
+        network: 'stellar-testnet',
+        asset: 'USDC',
+        decimals: 7,
+        contractId: testnet.usdcSac,
+        senderAddress: RECIPIENT_CONTRACT,
+        recipientAddress: SECOND_RECIPIENT,
+        amountMinor: '20000000',
+        txHash: 'between01',
+        logIndex: 5,
+        ledger: 59_908,
+        eventKind: 'transfer',
+      },
+      {
+        network: 'stellar-testnet',
+        asset: 'XLM',
+        decimals: 7,
+        contractId: testnet.xlmSac,
+        senderAddress: null,
+        recipientAddress: SECOND_RECIPIENT,
+        amountMinor: '11000000',
+        txHash: 'mint02',
+        logIndex: 1,
+        ledger: 59_910,
+        eventKind: 'mint',
+      },
+    ]);
+  });
 });
+
+test.each([
+  ['0', 'MAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WAAAAAAAAAAAABGGY'],
+  ['18446744073709551615', 'MAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24X7777777777776W4U'],
+] as const)(
+  'SAC transfer to account ID %s distinguishes the signed destination from its deposit owner',
+  (id, muxed) => {
+    const network = 'stellar-testnet';
+    const event = {
+      txHash: 'a'.repeat(64),
+      ledger: 100,
+      contractId: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+      topic: [symXdr('transfer'), addrXdr(RECIPIENT_CONTRACT), addrXdr(SENDER_ACCOUNT)],
+      value: muxedAmountXdr(10000000n, BigInt(id)),
+    };
+    expect(decodeSorobanSacTransferEvent({ network, rawEvent: event })).toMatchObject({
+      recipientAddress: muxed,
+    });
+    expect(
+      decodeSorobanSacTransferEvent({ network, rawEvent: event, expectedRecipient: SENDER_ACCOUNT })
+    ).toBeNull();
+    expect(
+      decodeSorobanSacTransferEvent({ network, rawEvent: event, expectedRecipient: muxed })
+        ?.recipientAddress
+    ).toBe(muxed);
+    expect(
+      decodeSorobanSacDepositEvent({ network, event, expectedRecipient: SENDER_ACCOUNT })
+        ?.recipientAddress
+    ).toBe(SENDER_ACCOUNT);
+    const classic = {
+      ...event,
+      topic: [symXdr('transfer'), addrXdr(ADMIN_ACCOUNT), addrXdr(SENDER_ACCOUNT)],
+    };
+    expect(
+      decodeSorobanSacTransferEvent({ network, rawEvent: classic, expectedRecipient: muxed })
+    ).toBeNull();
+  }
+);

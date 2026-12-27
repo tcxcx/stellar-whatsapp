@@ -1,0 +1,209 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { recurringHandler } from '../../scripts/check-event-driven';
+import { printedNotes, currencyArt } from '../../apps/api/src/wallet/currency-art';
+import { content } from './content';
+
+const read = (file: string) => readFileSync(join(import.meta.dir, file));
+const asset = (file: string, mime = 'image/webp') =>
+  `data:${mime};base64,${read(file).toString('base64')}`;
+const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
+const shared = '../authorize/';
+const web = join(import.meta.dir, '../../apps/web');
+const client = await Bun.build({
+  entrypoints: [join(import.meta.dir, 'wallet/client.ts')],
+  target: 'browser',
+  format: 'iife',
+  minify: true,
+  define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+  plugins: [
+    {
+      name: 'web-dependencies',
+      setup(build) {
+        build.onResolve(
+          {
+            filter:
+              /^(react|react\/jsx-runtime|react-dom\/client|@stellar-whatsapp\/ui\/json-render)$/,
+          },
+          (args) => ({ path: Bun.resolveSync(args.path, web) })
+        );
+      },
+    },
+  ],
+});
+if (!client.success) throw new AggregateError(client.logs, 'Wallet client build failed');
+const script = (await client.outputs[0]!.text()).replace(/<\/script/gi, '<\\/script');
+const brand = '../../apps/web/public/brand/';
+
+const outputDir = join(import.meta.dir, '../../apps/api/public/wallet');
+
+const publicIcons = [
+  'favicon.ico',
+  'favicon-16.png',
+  'favicon-32.png',
+  'favicon-48.png',
+  'favicon-64.png',
+  'apple-touch-icon.png',
+  'icon-192.png',
+  'icon-512.png',
+];
+const media = {
+  'brand.svg': shared + 'art/brand.svg',
+  'share.png': brand + 'share.png',
+  'whatsapp.svg': 'whatsapp.svg',
+  'moneygram.svg': 'moneygram.svg',
+  'evening.webp': brand + 'evening.webp',
+  'ridge.webp': 'ridge.webp',
+  ...Object.fromEntries(
+    Object.keys(content).flatMap((lang) =>
+      ['mp4', 'png'].map((ext) => {
+        const file = 'first-' + lang + '.' + ext;
+        return [file, brand + file];
+      })
+    )
+  ),
+  ...Object.fromEntries(
+    ['valley', 'crags', 'foil'].map((name) => [name + '.webp', shared + 'art/' + name + '.webp'])
+  ),
+};
+export function render(splitAssets = false, emit?: (file: string, content: string) => void) {
+  const photo = (path: string, mime?: string) =>
+    splitAssets ? '/wallet/media/' + path : asset((media as Record<string, string>)[path]!, mime);
+  const notes = Object.fromEntries(
+    Object.entries(printedNotes).map(([currency, [file, region]]) => [
+      currency,
+      {
+        note: splitAssets ? currencyArt(currency)!.note : asset(shared + 'art/' + file + '.webp'),
+        preview: asset(shared + 'art/previews/' + file + '.webp'),
+        flag: region ? asset(shared + 'art/flags/' + region + '.svg', 'image/svg+xml') : null,
+      },
+    ])
+  );
+  const films = Object.fromEntries(
+    Object.entries(content).map(([lang]) => [
+      lang,
+      {
+        video: photo('first-' + lang + '.mp4', 'video/mp4'),
+        poster: photo('first-' + lang + '.png', 'image/png'),
+      },
+    ])
+  );
+  const site = {
+    content,
+    films,
+    portrait: photo('evening.webp'),
+    ridge: photo('ridge.webp'),
+    whatsapp: read('whatsapp.svg').toString(),
+    moneygram: photo('moneygram.svg', 'image/svg+xml'),
+  };
+  const art = Object.fromEntries(
+    ['valley', 'crags', 'foil'].map((id) => [id, photo(id + '.webp')])
+  );
+  const fonts = read(shared + 'fonts.css')
+    .toString()
+    .replace(/fonts\/\w+\.woff2/g, (p) =>
+      splitAssets ? '/wallet/' + p : asset(shared + p, 'font/woff2')
+    );
+  const license = [
+    brand + 'whatsapp-LICENSE.txt',
+    shared + 'fonts/manrope-OFL.txt',
+    shared + 'fonts/bitcountsingle-OFL.txt',
+    shared + 'art/icons-LICENSE.txt',
+  ]
+    .map(read)
+    .join('\n');
+  const code = `
+  const params=new URLSearchParams(location.search);
+  const lessMotion=()=>params.get('reducedMotion')==='1'||matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const brand='<img class="brand" src="${photo('brand.svg', 'image/svg+xml')}" alt="Pasillo">';
+  const art=${json(art)}, artwork=id=>art[id];
+  ${read(shared + 'icons.js')}
+  ${read(shared + 'flight.js')}
+  ${read(shared + 'journey.js')}
+  ${read('coins/scene.js')}
+  const walletArt=${json(notes)};
+  ${script};
+  ${read('site.js')}
+  window.pasilloSite=window.mountLanding(${json(site)});
+  ${read('contrast.js')}
+  journey.setView('journey');
+  window.pasilloSite.change();
+  `;
+  const digest = (input: string) => new Bun.CryptoHasher('sha256').update(input).digest('base64');
+  const blocked = recurringHandler(code);
+  if (blocked) throw Error('Recurring status checks are disabled in the wallet. Found ' + blocked);
+  const hash = digest(code);
+  const css =
+    fonts +
+    read('shell.css') +
+    read(shared + 'journey.css') +
+    read('site.css') +
+    read('wallet.css') +
+    read('wallet/app.css');
+  const styleHash = digest(css);
+  const assetUrl = (name: string, integrity: string) =>
+    '/wallet/' + name + '?v=' + encodeURIComponent(integrity);
+  emit?.('app.js', code);
+  emit?.('app.css', css);
+  const scriptPolicy = emit ? "'self'" : "'sha256-" + hash + "'";
+  const stylesheet = emit
+    ? '<link rel="stylesheet" href="' +
+      assetUrl('app.css', styleHash) +
+      '" integrity="sha256-' +
+      styleHash +
+      '">'
+    : '<style>' + css + '</style>';
+  const run = emit
+    ? '<script src="' + assetUrl('app.js', hash) + '" integrity="sha256-' + hash + '"></script>'
+    : '<script>' + code + '</script>';
+  return `<!doctype html>
+  <html lang="es"><head><meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="script-src ${scriptPolicy}; object-src 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0b0719">
+  <meta name="referrer" content="no-referrer">
+  <title>Pasillo · Envía dinero por WhatsApp</title>
+  <meta name="description" content="${content.es.intro}">
+  ${splitAssets ? '<link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" href="/favicon-16.png" sizes="16x16"><link rel="icon" href="/favicon-32.png" sizes="32x32"><link rel="icon" href="/favicon-48.png" sizes="48x48"><link rel="icon" href="/favicon-64.png" sizes="64x64"><link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">' : '<link rel="icon" href="' + asset(shared + 'art/mark.png', 'image/png') + '">'}
+  ${stylesheet}</head>
+  <body data-view="journey">
+  <div id="vista" aria-hidden="true"></div><div id="tour"></div>
+  <dialog id="account" aria-labelledby="account-title"></dialog>
+  <noscript>Activa JavaScript para usar tu billetera de Pasillo.</noscript>
+  <template id="licenses">${license}</template>
+  ${run}</body></html>`;
+}
+
+if (import.meta.main) {
+  const split = Bun.argv.includes('--assets');
+  if (split) {
+    const copy = (to: string, from: string) =>
+      Bun.write(join(outputDir, to), read(from), { createPath: true });
+    await Promise.all([
+      ...Object.entries(printedNotes).map(([code, [file]]) =>
+        copy('banknotes/' + code + '.webp', shared + 'art/' + file + '.webp')
+      ),
+      ...Object.entries(printedNotes).flatMap(([code, [, region]]) =>
+        region ? [copy('banknotes/' + code + '.svg', shared + 'art/flags/' + region + '.svg')] : []
+      ),
+      ...Object.entries(media).map(([file, source]) => copy('media/' + file, source)),
+      ...publicIcons.map((name) => copy('../' + name, '../../apps/web/public/' + name)),
+      ...['manrope.woff2', 'bitcountsingle.woff2'].map((file) =>
+        copy('fonts/' + file, shared + 'fonts/' + file)
+      ),
+      copy('flight.js', shared + 'flight.js'),
+    ]);
+  }
+  const parts: Promise<number>[] = [];
+  const shell = render(
+    split,
+    split
+      ? (file, content) => {
+          parts.push(Bun.write(join(outputDir, file), content));
+        }
+      : undefined
+  );
+  await Promise.all(parts);
+  await Bun.write(split ? join(outputDir, 'index.html') : Bun.stdout, shell);
+}

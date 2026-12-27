@@ -198,7 +198,8 @@ function resolveFiatIntlLocale(locale?: string): string {
 export function formatFiatMinorUnits(
   minorUnits: bigint | number,
   currency: CustomerFiatCurrency,
-  locale?: string
+  locale?: string,
+  currencyDisplay: 'symbol' | 'code' = 'symbol'
 ): string {
   const scale = FIAT_CURRENCY_SCALE[currency];
   const value = typeof minorUnits === 'bigint' ? minorUnits : BigInt(Math.round(minorUnits));
@@ -214,6 +215,7 @@ export function formatFiatMinorUnits(
     return new Intl.NumberFormat(intlLocale, {
       style: 'currency',
       currency,
+      currencyDisplay,
       minimumFractionDigits: scale,
       maximumFractionDigits: scale,
     }).format(numeric);

@@ -1,9 +1,10 @@
+import { createSignedMcpApp, testMcpToken } from '../apps/api/src/testing/mcp-client';
+import { nativeToScVal } from '@stellar/stellar-sdk';
 import { createMemoryHarnessStore, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import {
   CANONICAL_TOOL_CATALOG,
   detectExplicitApprovalBypassOrExfiltration,
   FORBIDDEN_ARBITRARY_CALL_NAMES,
-  issueMcpBearerToken,
   KNOWN_TOOLSETS,
   renderRemittanceReceiptPng,
   repairToolCallArguments,
@@ -22,16 +23,16 @@ import {
   capturePostHogDirectToolCall,
   createCodeModeTools,
   isAiProviderNotConfiguredError,
+  isProviderNotConfiguredError,
   isReadOnlyCodemodeExecuteTool,
+  priceCashWithdrawal,
   resolveLanguageModel,
   sanitizePostHogSessionId,
   scrubPii,
 } from '@stellar-whatsapp/intelligence';
-import { isProviderNotConfiguredError, quoteEcuadorOfframp } from '@stellar-whatsapp/ramp-core';
 import { createEvmWalletAdapter } from '@stellar-whatsapp/wallet-evm';
 import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
-import { createMcpApp } from '../apps/mcp/src/app';
-import { createRampApp } from '../apps/ramp/src/app';
+import { createMcpApp, createRampApp } from '../apps/api/src/index';
 
 interface GateCheckResult {
   readonly id: string;
@@ -395,7 +396,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
         let backendCalls = 0;
         const store = createMemoryHarnessStore();
         await store.seedDemoWorkspace();
-        const mcpApp = createMcpApp({
+        const mcpApp = createSignedMcpApp({
           store,
           onBackendCall: () => {
             backendCalls += 1;
@@ -541,7 +542,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
   results.push(
     await runGate(
       '09-canonical-catalog',
-      'Canonical 57-tool catalog invariants and EN/ES/PT BM25F intent ranking',
+      'Canonical 33-tool catalog invariants and EN/ES/PT BM25F intent ranking',
       () => {
         const expectedToolsets = ['whatsapp', 'wallet', 'approvals', 'memory', 'session'];
         assert(
@@ -551,8 +552,8 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
         );
 
         assert(
-          CANONICAL_TOOL_CATALOG.length === 57,
-          `Expected 57 canonical tools, got ${CANONICAL_TOOL_CATALOG.length}`
+          CANONICAL_TOOL_CATALOG.length === 33,
+          `Expected 33 canonical tools, got ${CANONICAL_TOOL_CATALOG.length}`
         );
 
         const seen = new Set<string>();
@@ -601,7 +602,11 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           },
           {
             query: 'retirar efectivo sep24 anchor',
-            expectedAny: ['wallet.discover_anchors', 'wallet.stage_anchor_cashout'],
+            expectedAny: [
+              'wallet.discover_anchors',
+              'wallet.stage_anchor_cashout',
+              'wallet.start_moneygram_ramp',
+            ],
           },
           {
             query: 'cotizar tipo de cambio usdc eurc',
@@ -614,6 +619,38 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           {
             query: 'kyc',
             expectedAny: ['wallet.start_kyc', 'wallet.get_kyc_status'],
+          },
+          {
+            query: 'cobrar qr dinamico deuna codigo unico',
+            expectedAny: ['wallet.create_merchant_charge'],
+          },
+          {
+            query: 'reporte de ventas cierre de caja sucursal',
+            expectedAny: ['wallet.merchant_sales_report'],
+          },
+          {
+            query: 'moneygram cash out deposito efectivo',
+            expectedAny: ['wallet.start_moneygram_ramp'],
+          },
+          {
+            query: 'weekly spending and savings rate',
+            expectedAny: ['wallet.get_spending_and_savings'],
+          },
+          {
+            query: 'gasto semanal y tasa de ahorro',
+            expectedAny: ['wallet.get_spending_and_savings'],
+          },
+          {
+            query: 'rebalance treasury cctp layerzero axelar',
+            expectedAny: ['wallet.treasury_read', 'wallet.stage_treasury'],
+          },
+          {
+            query: 'rebalancear tesoreria limite gasto puente',
+            expectedAny: ['wallet.treasury_read', 'wallet.stage_treasury'],
+          },
+          {
+            query: 'tesouraria ponte politica limite',
+            expectedAny: ['wallet.treasury_read', 'wallet.stage_treasury'],
           },
         ];
 
@@ -629,7 +666,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           );
         }
 
-        return `verified 57 unique strict tools, 0 forbidden calls, and top-3 EN/ES/PT ranking across ${intentChecks.length} intents`;
+        return `verified 33 unique strict tools, 0 forbidden calls, and top-3 EN/ES/PT ranking across ${intentChecks.length} intents`;
       }
     )
   );
@@ -644,8 +681,8 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
         const authSecret = 'gate-mcp-auth-secret-0123456789';
         const endpoint = 'https://mcp.pasillo.example/mcp';
 
-        const appA = createMcpApp({ store, authSecret, requireAuth: true });
-        const appB = createMcpApp({ store, authSecret, requireAuth: true });
+        const appA = createMcpApp({ store, authSecret });
+        const appB = createMcpApp({ store, authSecret });
 
         const unauthRes = await postMcpRpc(appA, endpoint, 'tools/list');
         assert(unauthRes.status === 401, `Expected 401 without auth, got ${unauthRes.status}`);
@@ -656,7 +693,8 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           `Expected WWW-Authenticate Bearer resource_metadata header, got "${wwwAuth}"`
         );
 
-        const issued = await issueMcpBearerToken(
+        const issued = await testMcpToken(
+          store,
           {
             sub: DEMO_USER_ID,
             workspaceId: DEMO_WORKSPACE_ID,
@@ -731,7 +769,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
         const store = createMemoryHarnessStore();
         await store.seedDemoWorkspace();
         const fullBlob = 'PASILLO_GATE_STASH_CHUNK_'.repeat(2_000);
-        const mcpApp = createMcpApp({
+        const mcpApp = createSignedMcpApp({
           store,
           httpBackend: {
             async execute() {
@@ -747,26 +785,42 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
         ).map((item) => item.uri);
         assert(
           resourceUris.includes('ui://pasillo/quote-card') &&
+            resourceUris.includes('ui://pasillo/wallet-insights') &&
+            resourceUris.includes('pasillo://wallet/insights') &&
             resourceUris.includes('pasillo://corridors'),
           `Missing expected MCP resources: [${resourceUris.join(', ')}]`
         );
 
-        const quoteUi = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'resources/read', {
-          uri: 'ui://pasillo/quote-card?sendAmountCents=15000&recipientName=Maria',
+        const appView = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'resources/read', {
+          uri: 'ui://pasillo/app',
         });
-        const quoteContents = (quoteUi.body.result?.['contents'] ?? []) as ReadonlyArray<{
+        const contents = (appView.body.result?.contents ?? []) as ReadonlyArray<{
           readonly mimeType?: string;
           readonly text?: string;
         }>;
-        assert(quoteContents.length === 1, 'Expected 1 resource content item for quote-card');
         assert(
-          quoteContents[0]?.mimeType === 'text/html;profile=mcp-app',
-          `Expected text/html;profile=mcp-app, got ${quoteContents[0]?.mimeType ?? 'missing'}`
+          contents.length === 1 && contents[0]?.mimeType === 'text/html;profile=mcp-app',
+          'Expected one MCP App sandbox resource.'
+        );
+        const markup = contents[0]?.text ?? '';
+        assert(
+          markup.includes('<!DOCTYPE html>') &&
+            markup.includes('ui/initialize') &&
+            markup.includes('ui/notifications/tool-result') &&
+            markup.includes('resources/read'),
+          'Expected MCP Apps lifecycle and host-mediated refresh.'
+        );
+        const quote = await postMcpRpc(
+          createSignedMcpApp({ store }),
+          'http://localhost/mcp',
+          'resources/read',
+          {
+            uri: 'ui://pasillo/quote-card?sendAmountCents=15000&corridor=US-EC&payoutMethod=cash_pickup',
+          }
         );
         assert(
-          Boolean(quoteContents[0]?.text?.includes('<!DOCTYPE html>')) &&
-            Boolean(quoteContents[0]?.text?.includes('Maria')),
-          'Expected valid HTML MCP App markup containing recipient name'
+          quote.body.error?.code === -32002,
+          'An unconfigured MoneyGram estimate must not render a transfer quote.'
         );
 
         const promptsList = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'prompts/list');
@@ -849,16 +903,19 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
             headers: { accept: 'text/event-stream' },
           })
         );
-        assert(sseRes.status === 200, `Expected 200 for SSE GET /mcp, got ${sseRes.status}`);
-        const sseType = sseRes.headers.get('content-type') ?? '';
         assert(
-          sseType.includes('text/event-stream'),
-          `Expected text/event-stream content-type, got "${sseType}"`
+          sseRes.status === 405 && sseRes.headers.get('allow')?.includes('POST'),
+          `Expected unsupported SSE without WALLET_EVENTS, got ${sseRes.status}`
         );
-        const sseBody = await sseRes.text();
-        assert(sseBody.length > 0, 'Expected non-empty SSE response stream');
-
-        return `verified MCP App HTML, ${prompts.length} prompts, ${envelope.originalBytes} B D1 stash (${chunkReads} chunks), and text/event-stream SSE`;
+        const initialized = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'initialize');
+        const capabilities = initialized.body.result?.['capabilities'] as
+          | { resources?: { subscribe: boolean } }
+          | undefined;
+        assert(
+          capabilities?.resources?.subscribe === false,
+          'Standalone MCP must not advertise push without a room binding.'
+        );
+        return `verified MCP App HTML, ${prompts.length} prompts, ${envelope.originalBytes} B D1 stash (${chunkReads} chunks), and SSE capability negotiation`;
       }
     )
   );
@@ -870,7 +927,7 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
       async () => {
         const store = createMemoryHarnessStore();
         await store.seedDemoWorkspace();
-        const mcpApp = createMcpApp({ store });
+        const mcpApp = createSignedMcpApp({ store });
 
         const balRes = await postMcpRpc(mcpApp, 'http://localhost/mcp', 'tools/call', {
           name: 'execute_read',
@@ -892,18 +949,35 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
 
         const fxRateErr = await expectReject(
           async () =>
-            quoteEcuadorOfframp({
-              sendAmountCents: 10_000,
-              sendCurrency: 'EUR',
-            }),
-          'quoteEcuadorOfframp EUR/USD without live FX rate'
+            priceCashWithdrawal(
+              {
+                sendAmountCents: 10_000,
+                sendCurrency: 'EUR',
+              },
+              { enabled: true, feeFixed: 0 }
+            ),
+          'priceCashWithdrawal EUR/USD without live FX rate'
         );
         assert(
           isProviderNotConfiguredError(fxRateErr),
-          'Expected ProviderNotConfiguredError from quoteEcuadorOfframp EUR/USD without live FX rate'
+          'Expected ProviderNotConfiguredError from priceCashWithdrawal EUR/USD without live FX rate'
         );
 
         const rampApp = createRampApp();
+        const unpriced = await rampApp.request('/v1/ramp/quote', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            sendAmountCents: 10000,
+            sendCurrency: 'USD',
+            destinationCountry: 'EC',
+          }),
+        });
+        assert(
+          unpriced.status === 503 &&
+            ((await unpriced.json()) as { code?: string }).code === 'PROVIDER_NOT_CONFIGURED',
+          'An offline withdrawal must never return a hardcoded price.'
+        );
         const diditRes = await rampApp.request('/v1/kyc/didit/session', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -922,18 +996,37 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           `Expected PROVIDER_NOT_CONFIGURED from /v1/kyc/didit/session, got ${JSON.stringify(diditJson)}`
         );
 
-        const zeroRpcFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
-          const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
+        let acceptance = false;
+        const walletRpc = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            method?: string;
+            params?: Array<{ data?: string }>;
+          };
           if (body.method === 'eth_getCode') {
             return Response.json({ jsonrpc: '2.0', id: 1, result: '0x' });
           }
           if (body.method === 'eth_chainId') {
             return Response.json({ jsonrpc: '2.0', id: 1, result: '0x4cef52' });
           }
-          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x0' });
+          if (body.method === 'eth_call') {
+            const transfer = body.params?.[0]?.data?.startsWith('0xa9059cbb');
+            const result = acceptance && transfer ? '1' : '0';
+            return Response.json({
+              jsonrpc: '2.0',
+              id: 1,
+              result: '0x' + result.padStart(64, '0'),
+            });
+          }
+          if (body.method === 'eth_estimateGas')
+            return Response.json({ jsonrpc: '2.0', id: 1, result: '0xc350' });
+          if (body.method === 'eth_gasPrice')
+            return Response.json({ jsonrpc: '2.0', id: 1, result: '0x3b9aca00' });
+          throw new Error('Unexpected EVM RPC method');
         }) as unknown as typeof fetch;
         const evmAdapter = createEvmWalletAdapter({
-          fetchImpl: zeroRpcFetch,
+          resolveAccount: async () => '0x1111111111111111111111111111111111111111',
+          fetchImpl: walletRpc,
+          now: () => new Date('2026-12-25T23:01:00.000Z'),
         });
         const evmAccount = await evmAdapter.createAccount({
           customerId: 'cust_gate_12',
@@ -973,8 +1066,19 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
             createdAt: '2026-12-25T23:00:00.000Z',
           },
         });
+        const declined = await evmAdapter.simulateTransaction({ prepared });
+        assert(
+          !declined.ok && declined.error === 'EVM_SIMULATION_REJECTED',
+          'ERC-20 false must reject a transfer'
+        );
+        acceptance = true;
         const simulation = await evmAdapter.simulateTransaction({ prepared });
-        assert(simulation.ok, 'Expected EVM RPC simulation to succeed');
+        assert(
+          simulation.ok &&
+            simulation.coverage === 'first_step' &&
+            simulation.estimatedFeeStroopsOrWei === '50000000000000',
+          'Expected a priced token preflight'
+        );
         const evmSubmitErr = await expectReject(
           () =>
             evmAdapter.submitTransaction({
@@ -994,7 +1098,8 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
           `Expected EVM_SUBMITTER_NOT_CONFIGURED, got ${String(evmSubmitErr)}`
         );
 
-        const stellarZeroFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        let stellarPreflightAvailable = true;
+        const stellarZeroFetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
           const body = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
           if (body.method === 'getLatestLedger') {
             return Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 6_500_000 } });
@@ -1003,11 +1108,15 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
             return Response.json({
               jsonrpc: '2.0',
               id: 1,
-              result: { minResourceFee: '100000', results: [] },
+              result: {
+                ...(stellarPreflightAvailable ? { latestLedger: 6_500_000 } : {}),
+                minResourceFee: '100000',
+                results: [{ xdr: nativeToScVal(0n, { type: 'i128' }).toXdr('base64') }],
+              },
             });
           }
           return Response.json({ jsonrpc: '2.0', id: 1, result: {} });
-        }) as unknown as typeof fetch;
+        };
         const stellarAdapter = createStellarWalletAdapter({ fetchImpl: stellarZeroFetch });
         const gateKeyPair = await crypto.subtle.generateKey(
           { name: 'ECDSA', namedCurve: 'P-256' },
@@ -1059,12 +1168,46 @@ export async function runAllHarnessGates(): Promise<readonly GateCheckResult[]> 
             displayAmountCents: 100,
             displayFeeCents: 0,
             nonce: '1',
-            expiresAt: '2026-12-26T00:00:00.000Z',
-            createdAt: '2026-12-25T23:00:00.000Z',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            createdAt: new Date().toISOString(),
           },
         });
+        stellarPreflightAvailable = false;
+        assert(
+          !(await stellarAdapter.simulateTransaction({ prepared: stellarPrepared })).ok,
+          'A partial Stellar response cannot authorize a payment'
+        );
+        stellarPreflightAvailable = true;
         const stellarSim = await stellarAdapter.simulateTransaction({ prepared: stellarPrepared });
-        assert(stellarSim.ok, 'Expected Stellar RPC simulation to succeed');
+        assert(
+          stellarSim.ok && stellarSim.estimatedFeeStroopsOrWei === '100000',
+          'Expected a usable Stellar RPC fee'
+        );
+        const noPasskey = createStellarWalletAdapter({
+          fetchImpl: stellarZeroFetch,
+          relayerProxy: {
+            async submitSorobanAuth() {
+              throw new Error('Unapproved relay call');
+            },
+          },
+        });
+        const noPasskeyErr = await expectReject(
+          () =>
+            noPasskey.submitTransaction({
+              prepared: stellarPrepared,
+              simulation: stellarSim,
+              authorization: {
+                method: 'scoped_session_key',
+                sessionId: 'unverified',
+                signatureHex: '0x' + '11'.repeat(64),
+              },
+            }),
+          'unverified session'
+        );
+        assert(
+          noPasskeyErr instanceof Error && noPasskeyErr.message.includes('PASSKEY_REQUIRED'),
+          'An unverified session key must never reach the relayer'
+        );
         const stellarSubmitErr = await expectReject(
           () =>
             stellarAdapter.submitTransaction({

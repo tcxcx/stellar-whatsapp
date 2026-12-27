@@ -18,25 +18,25 @@ describe('web locale resolution', () => {
       resolveServerWebLocale({
         searchParamLang: 'ar',
         cookieLang: 'es',
-        acceptLanguage: 'fr-FR,fr;q=0.9',
+        acceptLanguage: 'pt-BR,pt;q=0.9',
       }).language
     ).toBe('ar');
 
     expect(
       resolveServerWebLocale({
-        searchParamLang: ['ja', 'ko'],
+        searchParamLang: ['pt', 'es'],
         cookieLang: 'es',
-        acceptLanguage: 'fr-FR',
+        acceptLanguage: 'ar-SA',
       }).language
-    ).toBe('ja');
+    ).toBe('pt');
 
     expect(
       resolveServerWebLocale({
         searchParamLang: 'invalid-xx',
-        cookieLang: 'ko',
-        acceptLanguage: 'de-DE,de;q=0.9',
+        cookieLang: 'es',
+        acceptLanguage: 'pt-BR,pt;q=0.9',
       }).language
-    ).toBe('ko');
+    ).toBe('es');
 
     expect(
       resolveServerWebLocale({
@@ -48,8 +48,8 @@ describe('web locale resolution', () => {
     expect(resolveServerWebLocale({}).language).toBe('en');
   });
 
-  test('resolves all 32 supported locales with RTL exclusively on Arabic', () => {
-    expect(SUPPORTED_LANGUAGE_CODES.length).toBe(32);
+  test('resolves all 4 core locales with RTL exclusively on Arabic', () => {
+    expect(SUPPORTED_LANGUAGE_CODES).toEqual(['en', 'es', 'pt', 'ar']);
     for (const code of SUPPORTED_LANGUAGE_CODES) {
       const bundle = resolveServerWebLocale({ searchParamLang: code });
       expect(bundle.language).toBe(code);
@@ -68,77 +68,93 @@ describe('web locale resolution', () => {
   });
 
   test('resolves request locale from explicit body, query, cookie, and Accept-Language', () => {
-    const req = new Request('http://localhost:3000/api/chat?lang=fr', {
+    const req = new Request('http://localhost:3000/api/chat?lang=pt', {
       headers: {
-        cookie: `${PASILLO_LOCALE_COOKIE}=de`,
-        'accept-language': 'es-EC,es;q=0.9',
+        cookie: `${PASILLO_LOCALE_COOKIE}=es`,
+        'accept-language': 'en-US,en;q=0.9',
       },
     });
     expect(resolveRequestLocale(req, 'ar-SA').language).toBe('ar');
-    expect(resolveRequestLocale(req).language).toBe('fr');
+    expect(resolveRequestLocale(req).language).toBe('pt');
 
     const cookieReq = new Request('http://localhost:3000/api/chat', {
       headers: {
-        cookie: `${PASILLO_LOCALE_COOKIE}=tr`,
-        'accept-language': 'es-EC,es;q=0.9',
+        cookie: `${PASILLO_LOCALE_COOKIE}=es`,
+        'accept-language': 'pt-BR,pt;q=0.9',
       },
     });
-    expect(resolveRequestLocale(cookieReq).language).toBe('tr');
+    expect(resolveRequestLocale(cookieReq).language).toBe('es');
 
     const headerReq = new Request('http://localhost:3000/api/chat', {
       headers: {
-        'accept-language': 'vi-VN,vi;q=0.9',
+        'accept-language': 'ar-SA,ar;q=0.9',
       },
     });
-    expect(resolveRequestLocale(headerReq).language).toBe('vi');
+    expect(resolveRequestLocale(headerReq).language).toBe('ar');
   });
 
   test('formatMoneyCents delegates to formatLocaleMoney across locales', () => {
     const arMoney = formatMoneyCents(12550, 'USD', 'ar');
     expect(arMoney).toContain('125');
-    const jpyMoney = formatMoneyCents(12500, 'JPY', 'ja');
+    const jpyMoney = formatMoneyCents(12500, 'JPY', 'en');
     expect(jpyMoney).not.toContain('.00');
   });
 
-  test('/api/chat fails closed with 503 when no AI key is configured and adaptIntelligenceToUiSpec localizes UiSpec blocks', async () => {
-    const prevEnv = {
-      AI_PROVIDER: process.env.AI_PROVIDER,
-      GOOGLE_GENERATIVE_AI_API_KEY: process.env.GOOGLE_GENERATIVE_AI_API_KEY,
-      OPENAI_API_KEY: process.env.OPENAI_API_KEY,
-      ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+  test('Desk keeps mixed operations separate in both Code Mode calls and summary cards', () => {
+    const localeBundle = getLocaleBundle('es', 'en');
+    const options = {
+      injectionFlagged: false,
+      stagedApprovals: [],
+      localeBundle,
+      defaultCurrency: 'USD',
     };
-    delete process.env.AI_PROVIDER;
-    delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
-    delete process.env.OPENAI_API_KEY;
-    delete process.env.ANTHROPIC_API_KEY;
-    try {
-      const req = new Request('http://localhost:3000/api/chat', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'accept-language': 'ar-SA,ar;q=0.9',
+    const summary = {
+      formattedTotal: null,
+      byCurrency: [
+        { currency: 'EUR', totalAmountCents: 300, count: 1 },
+        { currency: 'USD', totalAmountCents: 200, count: 1 },
+      ],
+    };
+    for (const spec of [
+      adaptIntelligenceToUiSpec([], {
+        ...options,
+        toolCalls: [
+          {
+            toolName: 'codemode_execute',
+            ok: true,
+            durationMs: 1,
+            args: { tool: 'whatsapp.get_summary' },
+            output: summary,
+          },
+        ],
+      }),
+      adaptIntelligenceToUiSpec(
+        [{ type: 'ops_summary', title: 'Ledger', props: summary }],
+        options
+      ),
+    ]) {
+      expect(spec?.blocks).toEqual([
+        {
+          type: 'MetricGrid',
+          title: localeBundle.messages.web.ledgerTitle,
+          items: [
+            { label: 'EUR', value: formatMoneyCents(300, 'EUR', localeBundle.locale) },
+            { label: 'USD', value: formatMoneyCents(200, 'USD', localeBundle.locale) },
+          ],
         },
-        body: JSON.stringify({
-          message: 'Show workspace ledger summary',
-          locale: 'ar-SA',
-        }),
-      });
-      const res = await chatPost(req);
-      expect(res.status).toBe(503);
-      const data = (await res.json()) as { ok: boolean; code: string; provider: string };
-      expect(data.ok).toBe(false);
-      expect(data.code).toBe('PROVIDER_NOT_CONFIGURED');
-      expect(data.provider).toBe('AI_PROVIDER');
-    } finally {
-      for (const [key, val] of Object.entries(prevEnv)) {
-        if (val === undefined) {
-          delete process.env[key];
-        } else {
-          process.env[key] = val;
-        }
-      }
+      ]);
     }
+  });
 
+  test('Chat requires a live operator before provider access and adapts localized blocks', async () => {
+    const res = await chatPost(
+      new Request('https://desk.example/api/chat', {
+        method: 'POST',
+        headers: { origin: 'https://desk.example', 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'Show workspace ledger summary', locale: 'ar-SA' }),
+      })
+    );
+    expect(res.status).toBe(401);
     const arBundle = getLocaleBundle('ar', 'en');
     const summarySpec = adaptIntelligenceToUiSpec(
       [
@@ -162,9 +178,7 @@ describe('web locale resolution', () => {
         defaultCurrency: 'USD',
       }
     );
-    expect(
-      summarySpec?.blocks.some((b) => 'title' in b && b.title === 'دفتر Stellar WhatsApp')
-    ).toBe(true);
+    expect(summarySpec?.blocks.some((b) => 'title' in b && b.title === 'المعاملات')).toBe(true);
 
     const esBundle = getLocaleBundle('es', 'en');
     const bypassSpec = adaptIntelligenceToUiSpec([], {
@@ -178,13 +192,13 @@ describe('web locale resolution', () => {
     expect(alertBlock?.title).toBe(esBundle.messages.approval.riskWarningTitle);
   });
 
-  test('/api/approve/[intentId]/complete returns localized errors', async () => {
+  test('/api/approve/[intentId]/complete rejects missing authorization without reaching the Worker', async () => {
     const req = new Request('http://localhost:3000/api/approve/missing-id/complete?lang=ar');
     const res = await approveCompleteGet(req, {
       params: Promise.resolve({ intentId: 'missing-id' }),
     });
-    expect(res.status).toBe(401);
+    expect(res.status).toBe(400);
     const body = (await res.json()) as { error?: string };
-    expect(body.error).toBe(getLocaleBundle('ar', 'en').messages.approval.errorInvalidBody);
+    expect(body.error).toBe('INVALID_APPROVAL_REQUEST');
   });
 });

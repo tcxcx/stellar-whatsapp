@@ -1,0 +1,207 @@
+.moneygram h1 {
+  font-size: 20px;
+  letter-spacing: -0.045em;
+}
+.moneygram header button {
+  width: 40px;
+  height: 40px;
+  font-weight: 700;
+}
+.moneygram .mg-back svg {
+  transform: rotate(180deg);
+}
+.moneygram .mg-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-top: 14px;
+  animation: appear 240ms var(--out);
+}
+.moneygram .directions {
+  margin: 0 auto;
+  padding: 4px;
+  box-shadow:
+    inset 0 1px 2px #03000b55,
+    0 1px #fff1;
+}
+.moneygram .directions button {
+  min-width: 106px;
+  height: 40px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.moneygram .directions [aria-pressed='true'] {
+  background: linear-gradient(#9e7cf566, #8351ff3a);
+  box-shadow:
+    inset 0 1px 1px #fff5,
+    inset 0 0 10px #b1a0f122;
+}
+.moneygram .mg-note {
+  display: block;
+  width: 100%;
+  height: clamp(96px, 16svh, 140px);
+  background: radial-gradient(ellipse, #7934ff66, transparent 68%);
+  filter: drop-shadow(0 4px 15px #974eff44);
+}
+.moneygram .mg-route {
+  display: block;
+  color: #e6dbff;
+  font-size: 14px;
+  font-weight: 600;
+  margin-top: 6px;
+}
+.moneygram .mg-route span {
+  color: #bc96ff;
+  margin-inline: 5px;
+}
+.moneygram .mg-entry {
+  container-type: inline-size;
+}
+.moneygram #mg-input {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font:
+    385 min(78px, calc(164cqw / var(--digits))) / 1 'Bitcount Single',
+    monospace;
+  color: white;
+  background: transparent;
+  text-align: center;
+  height: 80px;
+  text-shadow: 0 1px 20px #9661fd61;
+  caret-color: #c99dff;
+  letter-spacing: -0.04em;
+}
+.moneygram #mg-input:focus {
+  outline-color: #cfaaffaa;
+}
+.moneygram #mg-balance,
+.moneygram .mg-description,
+.moneygram #mg-error {
+  font-size: 13px;
+  color: #d5c9f0;
+  line-height: 1.45;
+  text-wrap: balance;
+}
+.moneygram #mg-balance {
+  margin-top: 6px;
+}
+.moneygram #mg-error {
+  color: #ffcdc5;
+}
+.moneygram #mg-error:empty {
+  display: none;
+}
+.moneygram .mg-options {
+  display: flex;
+  gap: 8px;
+}
+.moneygram .mg-options button,
+.moneygram .mg-countdown {
+  flex: 1;
+  min-height: 44px;
+  background: #ffffff0d;
+  box-shadow: inset 0 0 0 1px #ffffff22;
+  border-radius: 28px;
+  font-weight: 650;
+  font-size: 14px;
+}
+.moneygram .mg-options button:hover,
+.moneygram .mg-countdown:hover {
+  background-color: #ffffff24;
+}
+.moneygram .mg-link,
+.moneygram .mg-footnote {
+  font-size: 13px;
+  height: 42px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #f5eeff;
+}
+.moneygram .mg-footnote {
+  font-size: 12px;
+}
+.moneygram .cta {
+  box-shadow: 0 0 24px #e6d6ff40;
+}
+.moneygram .mg-countdown {
+  padding: 0 16px;
+  margin: 16px 0;
+  font-variant-numeric: tabular-nums;
+}
+.moneygram h2 {
+  font-size: 27px;
+}
+.moneygram .mg-timeline {
+  list-style: none;
+  text-align: left;
+  padding: 0;
+  margin: 12px 0;
+}
+.moneygram .mg-timeline li {
+  position: relative;
+  padding-left: 35px;
+}
+.moneygram .mg-timeline li:not(:last-child) {
+  padding-bottom: 24px;
+}
+.moneygram .mg-timeline button {
+  margin-block: -11px;
+  height: 42px;
+  font-weight: 700;
+  gap: 4px;
+  vertical-align: top;
+}
+.moneygram .mg-timeline li:before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  margin-top: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 5px #be91ff26;
+  background: #cbb6ff;
+}
+.moneygram .mg-timeline li:nth-child(2):before {
+  background: #fff;
+  box-shadow:
+    0 0 0 5px #a465ff99,
+    0 0 20px #c99eff;
+}
+.moneygram .mg-timeline li:last-child:before {
+  background: #816da2;
+}
+.moneygram .mg-timeline li:not(:last-child):after {
+  content: '';
+  position: absolute;
+  top: 20px;
+  bottom: 1px;
+  left: 9px;
+  border-left: 1px dashed #c2a7ec77;
+}
+.moneygram .mg-timeline small {
+  margin-top: 5px;
+  display: block;
+  color: #d5c9f0;
+  line-height: 1.45;
+}
+@media (max-height: 740px) {
+  .moneygram .mg-body {
+    padding-top: 6px;
+  }
+  .moneygram .mg-note {
+    height: 90px;
+  }
+  .moneygram #mg-input {
+    height: 68px;
+    font-size: min(64px, calc(164cqw / var(--digits)));
+  }
+  .moneygram .mg-countdown {
+    margin: 6px 0 10px;
+  }
+}

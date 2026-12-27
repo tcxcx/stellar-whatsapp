@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { constantTimeEqualHex, signHmacPayload, verifyHmacPayload } from './hmac';
+import {
+  buildCanonicalHmacEnvelope,
+  constantTimeEqualHex,
+  signHmacPayload,
+  verifyHmacPayload,
+} from './hmac';
 
 describe('WebCrypto HMAC-SHA256 signing & replay verification', () => {
   const secret = 'test-hmac-secret-key';
@@ -45,5 +50,94 @@ describe('WebCrypto HMAC-SHA256 signing & replay verification', () => {
     });
     expect(constantTimeEqualHex('abcd', 'ABCD')).toBe(true);
     expect(constantTimeEqualHex('abcd', 'abce')).toBe(false);
+  });
+
+  test('INV-05 rejects duplicate t=/v1= keys, unknown keys, and excessive future skew while binding canonical envelopes', async () => {
+    const payload = JSON.stringify({ tool: 'wallet.get_fiat_balance' });
+    const now = 1_700_000_000;
+    const signed = await signHmacPayload(payload, secret, now);
+
+    expect(
+      await verifyHmacPayload(payload, `${signed.header},t=${now}`, secret, { nowSeconds: now })
+    ).toEqual({ ok: false, reason: 'malformed_header' });
+
+    expect(
+      await verifyHmacPayload(payload, `${signed.header},v1=${signed.signature}`, secret, {
+        nowSeconds: now,
+      })
+    ).toEqual({ ok: false, reason: 'malformed_header' });
+
+    expect(
+      await verifyHmacPayload(payload, `${signed.header},extra=1`, secret, { nowSeconds: now })
+    ).toEqual({ ok: false, reason: 'malformed_header' });
+
+    expect(
+      await verifyHmacPayload(payload, `t=${now},,v1=${signed.signature}`, secret, {
+        nowSeconds: now,
+      })
+    ).toEqual({ ok: false, reason: 'malformed_header' });
+
+    const futureAllowed = await signHmacPayload(payload, secret, now + 30);
+    expect(
+      await verifyHmacPayload(payload, futureAllowed.header, secret, { nowSeconds: now })
+    ).toEqual({ ok: true, timestamp: now + 30 });
+
+    const futureRejected = await signHmacPayload(payload, secret, now + 31);
+    expect(
+      await verifyHmacPayload(payload, futureRejected.header, secret, { nowSeconds: now })
+    ).toEqual({ ok: false, reason: 'timestamp_out_of_window' });
+
+    const envelopeA = buildCanonicalHmacEnvelope({
+      method: 'post',
+      path: '/internal/codemode/execute',
+      workspaceId: 'ws_a',
+      actorId: 'usr_1',
+      scope: 'workspace',
+      body: payload,
+    });
+    const envelopeB = buildCanonicalHmacEnvelope({
+      method: 'POST',
+      path: '/internal/codemode/execute',
+      workspaceId: 'ws_b',
+      actorId: 'usr_1',
+      scope: 'workspace',
+      body: payload,
+    });
+    expect(envelopeA).not.toBe(envelopeB);
+
+    const envSigned = await signHmacPayload(payload, secret, now, {
+      envelope: {
+        method: 'POST',
+        path: '/internal/codemode/execute',
+        workspaceId: 'ws_a',
+        actorId: 'usr_1',
+        scope: 'workspace',
+      },
+    });
+    expect(
+      await verifyHmacPayload(payload, envSigned.header, secret, {
+        nowSeconds: now,
+        envelope: {
+          method: 'post',
+          path: '/internal/codemode/execute',
+          workspaceId: 'ws_a',
+          actorId: 'usr_1',
+          scope: 'workspace',
+        },
+      })
+    ).toEqual({ ok: true, timestamp: now });
+
+    expect(
+      await verifyHmacPayload(payload, envSigned.header, secret, {
+        nowSeconds: now,
+        envelope: {
+          method: 'POST',
+          path: '/internal/codemode/execute',
+          workspaceId: 'ws_b',
+          actorId: 'usr_1',
+          scope: 'workspace',
+        },
+      })
+    ).toEqual({ ok: false, reason: 'signature_mismatch' });
   });
 });

@@ -30,6 +30,45 @@ describe('createHarnessClient', () => {
     expect(fetchCalls).toBe(0);
   });
 
+  test('rejects invalid Code Mode calls before signing or sending a batch', async () => {
+    let requests = 0;
+    const client = createHarnessClient({
+      codemodeBaseUrl: 'https://api.example',
+      hmacSecret: crypto.randomUUID(),
+      workspaceId: 'workspace',
+      actorId: 'actor',
+      scope: 'workspace',
+      fetchImpl: Object.assign(
+        async () => {
+          requests++;
+          return Response.json({ success: true, data: [] });
+        },
+        { preconnect: () => {} }
+      ),
+    });
+    const tool = 'wallet.list_beneficiaries';
+    await expect(client.executeTool({ tool, args: { limt: 1 } })).rejects.toMatchObject({
+      code: 'UNKNOWN_KEY',
+      message: expect.stringContaining('limit'),
+    });
+    await expect(
+      client.executeBatch({ calls: [{ tool }, { tool, args: { query: '🌐'.repeat(16_385) } }] })
+    ).rejects.toMatchObject({ code: 'STRING_TOO_LARGE' });
+    const call = { tool, args: { query: 'x'.repeat(65_536) } };
+    await expect(client.executeBatch({ calls: [call, call] })).rejects.toMatchObject({
+      code: 'PAYLOAD_TOO_LARGE',
+    });
+    await expect(
+      client.executeTool({ tool: 'whatsapp.stage_transfer', readOnly: true })
+    ).rejects.toMatchObject({ code: 'READ_ONLY_BLOCKED' });
+    await expect(client.searchTools({ query: '', toolsets: ['other'] })).rejects.toMatchObject({
+      status: 400,
+    });
+    expect(requests).toBe(0);
+    await client.executeTool(call);
+    expect(requests).toBe(1);
+  });
+
   test('HMAC-signs requests, injects traceparent, and unwraps { success, data } envelopes', async () => {
     const secret = 'harness-secret-123';
     let verifiedHeader = false;
@@ -49,7 +88,22 @@ describe('createHarnessClient', () => {
         const body = String(init?.body ?? '');
         observedTraceparent = headers.get('traceparent');
         const sig = headers.get(HARNESS_SIGNATURE_HEADER);
-        const check = await verifyHmacPayload(body, sig, secret);
+        const check = await verifyHmacPayload(
+          body,
+          sig,
+          secret,
+          url.includes('/internal/codemode/')
+            ? {
+                envelope: {
+                  method: 'POST',
+                  path: new URL(url).pathname,
+                  workspaceId: 'ws_acme',
+                  actorId: 'usr_1',
+                  scope: 'workspace',
+                },
+              }
+            : {}
+        );
         verifiedHeader = check.ok;
 
         if (url.endsWith('/internal/codemode/search')) {
@@ -72,8 +126,8 @@ describe('createHarnessClient', () => {
     expect(observedTraceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     expect(data).toEqual({ tools: ['ops.list_items'] });
 
-    await expect(client.executeTool({ tool: 'ops.stage_payout' })).rejects.toBeInstanceOf(
-      HarnessClientError
+    await expect(client.executeTool({ tool: 'whatsapp.get_summary' })).rejects.toEqual(
+      new HarnessClientError('denied', 403, 'FORBIDDEN')
     );
   });
 });

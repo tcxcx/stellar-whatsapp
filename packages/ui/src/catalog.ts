@@ -1,7 +1,7 @@
 import type { ChannelConnectorId, ConnectorId, McpClientId } from './logos';
 
 export type ConnectorCategory = 'mcp-client' | 'channel';
-export type ConnectorTransport = 'streamable-http' | 'oauth-mcp' | 'webhook';
+export type ConnectorTransport = 'streamable-http' | 'webhook';
 
 export const DEFAULT_MCP_SERVER_NAME = 'stellar-whatsapp';
 export const AVAILABLE_TOOLSETS = ['whatsapp', 'wallet', 'approvals', 'memory', 'session'] as const;
@@ -57,7 +57,6 @@ export interface ConnectorTarget {
   readonly transport: ConnectorTransport;
   readonly summary: string;
   readonly configPath: string;
-  readonly cliCommand: string;
   readonly supportsOneClickInstall: boolean;
   readonly docsNote: string;
 }
@@ -70,7 +69,7 @@ export interface GrokBotManifest {
   readonly transport: 'streamable-http';
   readonly endpoint: string;
   readonly auth: {
-    readonly type: 'oauth2';
+    readonly type: 'bearer';
     readonly protected_resource_metadata: string;
     readonly scopes: readonly string[];
   };
@@ -89,13 +88,12 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     label: 'Grok Bot',
     shortLabel: 'Grok Bot',
     category: 'mcp-client',
-    transport: 'oauth-mcp',
+    transport: 'streamable-http',
     summary:
       'Hosted xAI agent connected to Stellar WhatsApp via Streamable HTTP MCP and downloadable manifest.',
     configPath: '~/.grokbot/stellar-whatsapp-mcp.json',
-    cliCommand: 'stellar-wa agents connect grok-bot',
     supportsOneClickInstall: false,
-    docsNote: 'Import the generated manifest JSON in Grok Bot Studio or run the CLI generator.',
+    docsNote: 'The downloaded JSON contains the bearer token. Keep it private.',
   },
   {
     id: 'grok',
@@ -105,7 +103,6 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     transport: 'streamable-http',
     summary: 'Terminal Grok client wired to the Stellar WhatsApp 4-tool Code Mode MCP endpoint.',
     configPath: '~/.grok/config.toml',
-    cliCommand: 'stellar-wa agents connect grok',
     supportsOneClickInstall: false,
     docsNote: 'Writes the [mcp_servers.stellar-whatsapp] remote MCP entry to ~/.grok/config.toml.',
   },
@@ -114,10 +111,9 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     label: 'Claude',
     shortLabel: 'Claude',
     category: 'mcp-client',
-    transport: 'oauth-mcp',
-    summary: 'Claude Web and Desktop remote MCP connector with OAuth 2.1 PKCE discovery.',
+    transport: 'streamable-http',
+    summary: 'Use the remote MCP URL with a client that accepts a custom Authorization header.',
     configPath: 'Claude Settings -> Connectors',
-    cliCommand: 'stellar-wa agents connect claude',
     supportsOneClickInstall: true,
     docsNote: 'Opens Claude Connectors with the scoped Stellar WhatsApp MCP URL prefilled.',
   },
@@ -129,7 +125,6 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     transport: 'streamable-http',
     summary: 'Anthropic coding agent registered through claude mcp add over Streamable HTTP.',
     configPath: '~/.claude.json',
-    cliCommand: 'stellar-wa agents connect claude-code',
     supportsOneClickInstall: false,
     docsNote: 'Registers the remote server in user or project scope with zero local proxy.',
   },
@@ -139,9 +134,8 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     shortLabel: 'Cursor',
     category: 'mcp-client',
     transport: 'streamable-http',
-    summary: 'Cursor IDE agent with cursor:// 1-click deeplink or .cursor/mcp.json entry.',
+    summary: 'Use the scoped URL and Authorization header in .cursor/mcp.json.',
     configPath: '.cursor/mcp.json',
-    cliCommand: 'stellar-wa agents connect cursor',
     supportsOneClickInstall: true,
     docsNote: 'Supports direct cursor:// deeplink install with base64 JSON payload.',
   },
@@ -153,7 +147,6 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     transport: 'streamable-http',
     summary: 'Google Antigravity CLI and IDE remote MCP integration.',
     configPath: '~/.gemini/config/mcp_config.json',
-    cliCommand: 'stellar-wa agents connect antigravity',
     supportsOneClickInstall: false,
     docsNote: 'Merges the remote URL into mcpServers without overwriting existing tools.',
   },
@@ -165,7 +158,6 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     transport: 'streamable-http',
     summary: 'Codex CLI configured with TOML [mcp_servers] remote HTTP entry.',
     configPath: '~/.codex/config.toml',
-    cliCommand: 'stellar-wa agents connect codex',
     supportsOneClickInstall: false,
     docsNote: 'Appends an isolated [mcp_servers.<name>] block to config.toml.',
   },
@@ -175,9 +167,8 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     shortLabel: 'VS Code',
     category: 'mcp-client',
     transport: 'streamable-http',
-    summary: 'VS Code Copilot MCP server with vscode.dev 1-click redirect or .vscode/mcp.json.',
+    summary: 'Use the scoped URL and Authorization header in .vscode/mcp.json.',
     configPath: '.vscode/mcp.json',
-    cliCommand: 'stellar-wa agents connect vscode',
     supportsOneClickInstall: true,
     docsNote: 'Uses the official vscode.dev/redirect/mcp/install URL builder.',
   },
@@ -189,7 +180,6 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     transport: 'streamable-http',
     summary: 'Windsurf Cascade MCP connector over Streamable HTTP.',
     configPath: '~/.codeium/windsurf/mcp_config.json',
-    cliCommand: 'stellar-wa agents connect windsurf',
     supportsOneClickInstall: false,
     docsNote: 'Writes serverUrl under mcpServers in Windsurf config.',
   },
@@ -201,7 +191,6 @@ export const CONNECTOR_TARGETS: readonly ConnectorTarget[] = [
     transport: 'webhook',
     summary: 'Meta WhatsApp Cloud API webhook verified with HMAC-SHA256 X-Hub-Signature-256.',
     configPath: '/api/webhook/whatsapp',
-    cliCommand: 'stellar-wa agents connect whatsapp',
     supportsOneClickInstall: false,
     docsNote:
       'Set WHATSAPP_APP_SECRET, WHATSAPP_VERIFY_TOKEN, WHATSAPP_ACCESS_TOKEN, and WHATSAPP_PHONE_NUMBER_ID before enabling live traffic.',
@@ -233,8 +222,7 @@ export function isChannelConnectorId(id: string): id is ChannelConnectorId {
 }
 
 export function buildScopedMcpUrl(options: McpConnectionOptions): string {
-  const normalized = options.mcpUrl.trim() || 'http://localhost:8788/mcp';
-  const url = new URL(normalized);
+  const url = new URL(options.mcpUrl.trim());
   if (options.readOnly) {
     url.searchParams.set('read_only', 'true');
   } else {
@@ -314,7 +302,7 @@ export function buildGrokBotManifest(options: McpConnectionOptions): GrokBotMani
     transport: 'streamable-http',
     endpoint: scopedUrl,
     auth: {
-      type: 'oauth2',
+      type: 'bearer',
       protected_resource_metadata: `${parsed.origin}/.well-known/oauth-protected-resource`,
       scopes: readOnly ? ['mcp:read'] : ['mcp:read', 'mcp:stage_write'],
     },
@@ -330,33 +318,10 @@ export function buildGrokBotManifest(options: McpConnectionOptions): GrokBotMani
   };
 }
 
-export function buildCliConnectCommand(id: ConnectorId, options: McpConnectionOptions): string {
-  const target = getConnectorTarget(id);
-  if (target.category === 'channel') {
-    return target.cliCommand;
-  }
-
-  const parts = ['stellar-wa', 'agents', 'connect', id, '--url', buildScopedMcpUrl(options)];
-  if (options.readOnly) {
-    parts.push('--read-only');
-  }
-  const cleanToolsets = Array.from(
-    new Set(
-      (options.toolsets ?? [])
-        .map((item) => item.trim().toLowerCase())
-        .filter((item) => item.length > 0)
-    )
-  );
-  if (cleanToolsets.length > 0 && cleanToolsets.length < AVAILABLE_TOOLSETS.length) {
-    parts.push('--toolsets', cleanToolsets.join(','));
-  }
-  return parts.join(' ');
-}
-
 export function buildConnectorSnippet(id: ConnectorId, options: McpConnectionOptions): string {
   const scopedUrl = buildScopedMcpUrl(options);
   const name = options.serverName?.trim() || DEFAULT_MCP_SERVER_NAME;
-  const appBase = (options.appUrl?.trim() || 'http://localhost:3000').replace(/\/$/, '');
+  const appBase = (options.appUrl?.trim() || new URL(scopedUrl).origin).replace(/\/$/, '');
 
   switch (id) {
     case 'grok-bot':

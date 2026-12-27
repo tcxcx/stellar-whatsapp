@@ -11,6 +11,10 @@ const nextConfig: NextConfig = {
   ],
   async headers() {
     return [
+      ...['/', '/approve/:path*', '/api/:path*'].map((source) => ({
+        source,
+        headers: [{ key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' }],
+      })),
       {
         source: '/:path*',
         headers: [
@@ -28,7 +32,7 @@ const nextConfig: NextConfig = {
           },
           {
             key: 'Referrer-Policy',
-            value: 'strict-origin-when-cross-origin',
+            value: 'no-referrer',
           },
         ],
       },

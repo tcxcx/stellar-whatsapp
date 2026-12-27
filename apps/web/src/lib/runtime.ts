@@ -1,100 +1,48 @@
-import {
-  createD1HarnessStore,
-  createMemoryHarnessStore,
-  type D1DatabaseLike,
-  ensureD1Schema,
-  type HarnessStore,
-  type UserRecord,
-  type WorkspaceRecord,
-} from '@stellar-whatsapp/db';
 import { formatLocaleMoney } from '@stellar-whatsapp/i18n';
 
-interface RuntimeSingleton {
-  store: HarnessStore;
-  seedPromise: Promise<{ workspace: WorkspaceRecord; user: UserRecord }>;
-}
+export const formatMoneyCents = formatLocaleMoney;
 
-const RUNTIME_KEY = Symbol.for('stellar.whatsapp.runtime');
-
-const globalRuntime = globalThis as typeof globalThis & {
-  [RUNTIME_KEY]?: RuntimeSingleton;
+export const privateHeaders = {
+  'cache-control': 'private, no-store',
+  'referrer-policy': 'no-referrer',
 };
 
-let d1SchemaEnsured = false;
-
-function isD1DatabaseLike(value: unknown): value is D1DatabaseLike {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Record<string, unknown>;
-  return (
-    typeof candidate.prepare === 'function' &&
-    typeof candidate.batch === 'function' &&
-    typeof candidate.exec === 'function'
-  );
+export function deskError(status: number, code: string) {
+  return Response.json({ ok: false, code, error: code }, { status, headers: privateHeaders });
 }
 
-async function resolveCloudflareD1(): Promise<D1DatabaseLike | null> {
-  try {
-    const { getCloudflareContext } = await import('@opennextjs/cloudflare');
-    const context = await getCloudflareContext({ async: true });
-    const env = context?.env as Record<string, unknown> | undefined;
-    const db = env?.DB;
-    return isD1DatabaseLike(db) ? db : null;
-  } catch {
-    return null;
-  }
-}
-
-function getMemorySingleton(): RuntimeSingleton {
-  if (!globalRuntime[RUNTIME_KEY]) {
-    const store = createMemoryHarnessStore();
-    globalRuntime[RUNTIME_KEY] = {
-      store,
-      seedPromise: store.seedDemoWorkspace(),
-    };
-  }
-  return globalRuntime[RUNTIME_KEY];
-}
-
-export async function getRuntimeContext(): Promise<{
-  store: HarnessStore;
-  workspace: WorkspaceRecord;
-  user: UserRecord;
-}> {
-  const d1 = await resolveCloudflareD1();
-  if (d1) {
-    if (!d1SchemaEnsured) {
-      await ensureD1Schema(d1);
-      d1SchemaEnsured = true;
+export async function workerConfig() {
+  let mcpUrl = process.env.NEXT_PUBLIC_MCP_URL?.trim();
+  let secret = process.env.HARNESS_HMAC_SECRET?.trim();
+  let number = process.env.PASILLO_WHATSAPP_NUMBER?.trim();
+  if (!mcpUrl || !secret) {
+    try {
+      const { getCloudflareContext } = await import('@opennextjs/cloudflare');
+      const { env } = getCloudflareContext();
+      const bindings = env as Record<string, unknown>;
+      if (!mcpUrl && typeof bindings.NEXT_PUBLIC_MCP_URL === 'string')
+        mcpUrl = bindings.NEXT_PUBLIC_MCP_URL.trim();
+      if (!secret && typeof bindings.HARNESS_HMAC_SECRET === 'string')
+        secret = bindings.HARNESS_HMAC_SECRET.trim();
+      if (!number && typeof bindings.PASILLO_WHATSAPP_NUMBER === 'string')
+        number = bindings.PASILLO_WHATSAPP_NUMBER.trim();
+    } catch {
+      if (!mcpUrl) return null;
     }
-    const store = createD1HarnessStore(d1);
-    const { workspace, user } = await store.seedDemoWorkspace();
-    return { store, workspace, user };
   }
-
-  const singleton = getMemorySingleton();
-  const { workspace, user } = await singleton.seedPromise;
-  return { store: singleton.store, workspace, user };
-}
-
-export async function getRuntimeStore(): Promise<HarnessStore> {
-  const { store } = await getRuntimeContext();
-  return store;
-}
-
-export function formatMoneyCents(amountCents: number, currency = 'USD', locale = 'en-US'): string {
-  return formatLocaleMoney(amountCents, currency, locale);
-}
-
-export function generateRandomTokenHex(byteLength = 24): string {
-  const bytes = new Uint8Array(byteLength);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes)
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-export function resolveRequestOrigin(request: Request): string {
-  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (configured) return configured.replace(/\/$/, '');
-  return new URL(request.url).origin;
+  if (!mcpUrl || !URL.canParse(mcpUrl)) return null;
+  const url = new URL(mcpUrl);
+  const local =
+    process.env.NODE_ENV !== 'production' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (
+    (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== '/mcp'
+  )
+    return null;
+  return { origin: url.origin, mcpUrl: url.href, secret, number };
 }

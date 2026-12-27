@@ -6,6 +6,7 @@ export interface WorkerSecretSpec {
   readonly configPath: string;
   readonly required: readonly string[];
   readonly optional: readonly string[];
+  readonly alternatives?: readonly (readonly string[])[];
 }
 
 export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
@@ -14,30 +15,6 @@ export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
     configPath: 'apps/memory/wrangler.jsonc',
     required: ['MEMORY_API_KEY', 'MEMORY_HMAC_SECRET', 'MEMORY_ENCRYPTION_KEY'],
     optional: [],
-  },
-  {
-    workerName: 'stellar-whatsapp-fx',
-    configPath: 'apps/fx/wrangler.jsonc',
-    required: ['STABLEFX_HMAC_SECRET'],
-    optional: ['LIFI_API_KEY', 'ARC_SPONSOR_PRIVATE_KEY', 'ARC_DEX_API_KEY'],
-  },
-  {
-    workerName: 'stellar-whatsapp-ramp',
-    configPath: 'apps/ramp/wrangler.jsonc',
-    required: ['DIDIT_API_KEY', 'DIDIT_WEBHOOK_SECRET', 'DIDIT_WORKFLOW_ID'],
-    optional: [],
-  },
-  {
-    workerName: 'stellar-whatsapp-approval',
-    configPath: 'apps/wallet-approval/wrangler.jsonc',
-    required: [
-      'CHANNELS_API_KEY',
-      'OZ_CHANNELS_API_KEY',
-      'STABLEFX_HMAC_SECRET',
-      'DIDIT_API_KEY',
-      'DIDIT_WORKFLOW_ID',
-    ],
-    optional: ['STELLAR_SPONSOR_SECRET', 'WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID'],
   },
   {
     workerName: 'stellar-whatsapp-api',
@@ -49,29 +26,81 @@ export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
       'WHATSAPP_PHONE_NUMBER_ID',
       'HARNESS_HMAC_SECRET',
       'AUTH_SESSION_SECRET',
-      'DIDIT_API_KEY',
-      'DIDIT_WORKFLOW_ID',
-    ],
-    optional: [
+      'STABLEFX_HMAC_SECRET',
+      'GOLDSKY_WEBHOOK_SECRET',
+      'TRANSACTION_RECEIPT_SECRET',
+      'STELLAR_WEBHOOK_SECRET',
       'MEMORY_API_KEY',
       'MEMORY_HMAC_SECRET',
+      'DIDIT_API_KEY',
+      'DIDIT_WEBHOOK_SECRET',
+      'DIDIT_WORKFLOW_ID',
+    ],
+    alternatives: [['OZ_CHANNELS_API_KEY', 'STELLAR_SPONSOR_SECRET']],
+    optional: [
+      'CHANNELS_API_KEY',
+      'OZ_CHANNELS_API_KEY',
+      'STELLAR_RAVEN_OAUTH_TOKEN',
+      'STELLAR_SPONSOR_SECRET',
+      'STELLAR_RECEIPT_ACCOUNTS',
+      'LIFI_API_KEY',
+      'ARC_SPONSOR_PRIVATE_KEY',
+      'ARC_DEX_API_KEY',
       'GOOGLE_GENERATIVE_AI_API_KEY',
       'OPENAI_API_KEY',
       'ANTHROPIC_API_KEY',
       'ELEVENLABS_API_KEY',
       'ELEVENLABS_VOICE_ID',
       'GOLDSKY_EDGE_API_KEY',
-      'STELLAR_WEBHOOK_SECRET',
+      'APPROVAL_CONTINUATION_SECRET',
+      'STELLAR_CLAIM_ESCROW_SECRET',
+      'STELLAR_CLAIM_ESCROW_ADDRESS',
+      'STELLAR_SAVINGS_VAULTS',
+      'STABLEFX_API_KEY',
+      'STABLEFX_BASE_URL',
+      'STABLEFX_PRINCIPAL_ADDRESS',
+      'ARC_SUBMITTER_URL',
+      'ARC_SUBMITTER_TOKEN',
+      'ARC_DEX_API_URL',
+      'ARC_FX_PAIRS_URL',
+      'WHATSAPP_RECEIPT_TEMPLATE',
+      'WHATSAPP_ACTIVITY_TEMPLATE',
+      'WHATSAPP_MERCHANT_REPORT_TEMPLATE',
+      'WHATSAPP_MERCHANT_REPORT_LANGUAGE',
+      'MONEYGRAM_WEBHOOK_PUBLIC_KEY',
+      'MONEYGRAM_ANCHOR_DOMAIN',
+      'MONEYGRAM_CASH_COUNTRIES',
+      'MONEYGRAM_DEPOSIT_COUNTRIES',
+      'MONEYGRAM_CONTRACT_ACCOUNTS_ENABLED',
+      'MONEYGRAM_WEB_AUTH_CONTRACT_ID',
+      'MONEYGRAM_CLIENT_DOMAIN_SECRET',
+      'SEP24_WEBHOOK_KEYS',
+      'RAMP_AUTH_URL',
+      'RAMP_AUTH_TOKEN',
+      'RAMP_CALLBACK_ORIGIN',
+      'RAMP_ESTIMATE_TTL_SECONDS',
+      'TREASURY_WEBHOOK_SECRET',
+      'TREASURY_ROUTES',
+      'AXELAR_GAS_LIMITS',
+      'LAYERZERO_METADATA_URL',
+      'AXELAR_STELLAR_TESTNET_CHAIN_ID',
+      'WHATSAPP_FLOW_WALLET_SEND_ID',
+      'WHATSAPP_FLOW_FX_ID',
+      'WHATSAPP_FLOW_MODE',
+      'FX_RATES_WEBHOOK_SECRET',
+      'FX_RATES_PAIRS',
+      'WHATSAPP_FX_ALERT_TEMPLATE',
+      'WHATSAPP_FX_ALERT_LANGUAGE',
       'DIDIT_AUTH_PUBLISHABLE_KEY',
       'DIDIT_AUTH_SECRET_KEY',
       'POSTHOG_PROJECT_TOKEN',
     ],
   },
   {
-    workerName: 'stellar-whatsapp-mcp',
-    configPath: 'apps/mcp/wrangler.jsonc',
-    required: ['HARNESS_HMAC_SECRET', 'AUTH_SESSION_SECRET'],
-    optional: ['MEMORY_API_KEY', 'MEMORY_HMAC_SECRET', 'POSTHOG_PROJECT_TOKEN'],
+    workerName: 'stellar-whatsapp-web',
+    configPath: 'apps/web/wrangler.jsonc',
+    required: ['HARNESS_HMAC_SECRET'],
+    optional: [],
   },
 ];
 
@@ -140,16 +169,15 @@ export function mergeEnvWithAliases(
   return merged;
 }
 
-export function loadMergedSecretEnv(repoRoot: string): Record<string, string> {
+export function loadMergedSecretEnv(
+  repoRoot: string,
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): Record<string, string> {
   const fileLayers: Array<Record<string, string>> = [];
   for (const filename of ['.env', '.env.local']) {
     const fullPath = resolve(repoRoot, filename);
     if (!existsSync(fullPath)) continue;
     fileLayers.push(parseDotEnv(readFileSync(fullPath, 'utf8')));
-  }
-
-  if (fileLayers.length > 0) {
-    return mergeEnvWithAliases(fileLayers);
   }
 
   const allKeys = new Set<string>();
@@ -158,15 +186,15 @@ export function loadMergedSecretEnv(repoRoot: string): Record<string, string> {
     for (const key of spec.optional) allKeys.add(key);
   }
 
-  const processFallback: Record<string, string> = {};
+  const overrides: Record<string, string> = {};
   for (const key of allKeys) {
-    const val = process.env[key]?.trim();
+    const val = runtime[key]?.trim();
     if (val) {
-      processFallback[key] = val;
+      overrides[key] = val;
     }
   }
 
-  return mergeEnvWithAliases([processFallback]);
+  return mergeEnvWithAliases([...fileLayers, overrides]);
 }
 
 export function planWorkerSecrets(
@@ -181,6 +209,9 @@ export function planWorkerSecrets(
   const missingRequiredKeys: string[] = [];
   const missingOptionalKeys: string[] = [];
 
+  for (const group of spec.alternatives ?? []) {
+    if (!group.some((name) => env[name]?.trim())) missingRequiredKeys.push(group.join(' or '));
+  }
   for (const key of spec.required) {
     const value = env[key]?.trim();
     if (value) {
@@ -244,7 +275,29 @@ async function uploadSecretsBulk(
   }
 }
 
+export function reusedSecrets(secretEnv: Readonly<Record<string, string>>) {
+  const owners = new Map<string, string>();
+  const duplicates = new Set<string>();
+  for (const [name, value] of Object.entries(secretEnv)) {
+    if (
+      !value ||
+      !/(?:_SECRET|_PRIVATE_KEY|_AUTH_TOKEN|_ENCRYPTION_KEY|_ACCESS_TOKEN|_VERIFY_TOKEN|_SUBMITTER_TOKEN)$/.test(
+        name
+      )
+    )
+      continue;
+    const previous = owners.get(value);
+    if (previous) {
+      duplicates.add(previous);
+      duplicates.add(name);
+    }
+    owners.set(value, name);
+  }
+  return [...duplicates];
+}
+
 export async function runSyncCloudflareSecrets(options: {
+  readonly env?: Readonly<Record<string, string | undefined>>;
   readonly repoRoot?: string;
   readonly dryRun?: boolean;
   readonly uploader?: (
@@ -256,19 +309,23 @@ export async function runSyncCloudflareSecrets(options: {
   const repoRoot = options.repoRoot ?? resolve(import.meta.dir, '..');
   const dryRun = options.dryRun === true;
   const uploader = options.uploader ?? uploadSecretsBulk;
-  const env = loadMergedSecretEnv(repoRoot);
+  const env = loadMergedSecretEnv(repoRoot, options.env);
   const plans = WORKER_SECRET_SPECS.map((spec) => {
     const planned = planWorkerSecrets(spec, env);
     return { spec, payload: planned.payload, summary: planned.summary };
   });
 
+  const repeated = reusedSecrets(Object.assign({}, ...plans.map((p) => p.payload)));
+  const blocked =
+    plans.some((p) => p.summary.missingRequiredKeys.length > 0) || repeated.length > 0;
+  if (repeated.length) console.error('Separate keys required for ' + repeated.join(', '));
   const results = await Promise.all(
     plans.map(async ({ spec, payload, summary }) => {
-      if (summary.uploadedKeys.length > 0 && !dryRun) {
+      if (!blocked && summary.uploadedKeys.length > 0 && !dryRun) {
         try {
           await uploader(repoRoot, spec.configPath, payload);
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+          const msg = redactSecretValues(err instanceof Error ? err.message : String(err), payload);
           return { spec, summary, failed: true, errorMessage: msg };
         }
       }
@@ -276,7 +333,7 @@ export async function runSyncCloudflareSecrets(options: {
     })
   );
 
-  let hadFailure = false;
+  let hadFailure = blocked;
   const summaries: WorkerSyncSummary[] = [];
 
   for (const { spec, summary, failed, errorMessage } of results) {
@@ -288,7 +345,13 @@ export async function runSyncCloudflareSecrets(options: {
     }
 
     const keyList = summary.uploadedKeys.length > 0 ? summary.uploadedKeys.join(', ') : '(none)';
-    const verb = dryRun ? 'planned' : summary.uploadedKeys.length > 0 ? 'uploaded' : 'skipped';
+    const verb = blocked
+      ? 'blocked'
+      : dryRun
+        ? 'planned'
+        : summary.uploadedKeys.length > 0
+          ? 'uploaded'
+          : 'skipped';
     console.log(`[${verb.toUpperCase()}] ${spec.workerName} (${spec.configPath})`);
     console.log(`  keys: ${keyList}`);
     if (summary.missingRequiredKeys.length > 0) {
@@ -310,6 +373,9 @@ if (import.meta.main) {
       'Loads .env + .env.local, maps CHANNELS_API_KEY <-> OZ_CHANNELS_API_KEY, and uploads non-empty secrets via wrangler secret bulk (never prints secret values).'
     );
     process.exit(0);
+  }
+  for (const arg of args) {
+    if (arg !== '--dry-run') throw Error('Use --dry-run for a preview.');
   }
   const result = await runSyncCloudflareSecrets({ dryRun: args.has('--dry-run') });
   process.exit(result.ok ? 0 : 1);

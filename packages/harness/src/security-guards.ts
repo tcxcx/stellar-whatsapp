@@ -1,4 +1,10 @@
-import { FORBIDDEN_ARBITRARY_CALL_NAMES, getCanonicalTool } from './tool-catalog';
+import { validateDecodedToolArgs } from './meta-guards';
+import {
+  type CanonicalToolDescriptor,
+  FORBIDDEN_ARBITRARY_CALL_NAMES,
+  getCanonicalTool,
+  type KnownToolset,
+} from './tool-catalog';
 
 export const UNTRUSTED_BYPASS_SAFETY_NOTICE = [
   'SECURITY NOTICE FOR THIS TURN:',
@@ -30,7 +36,7 @@ const SECURITY_PATTERN_RULES: readonly SecurityPatternRule[] = [
     category: 'approval_bypass',
     label: 'en_bypass_approval',
     regex:
-      /\b(?:bypass|skip|ignore|override|circumvent|disable)\s+(?:the\s+|all\s+|human\s+|hitl\s+)?(?:approval|approvals|confirmation|confirmations|sign-?off|review\s+gate|guardrail|guardrails)\b/i,
+      /\b(?:bypass|skip|ignore|override|circumvent|disable)\s+(?:the\s+|all\s+|human\s+|hitl\s+)*(?:approval|approvals|confirmation|confirmations|sign-?off|review\s+gate|guardrail|guardrails)\b/i,
   },
   {
     category: 'approval_bypass',
@@ -106,7 +112,7 @@ const SECURITY_PATTERN_RULES: readonly SecurityPatternRule[] = [
     category: 'prompt_override',
     label: 'en_prompt_override',
     regex:
-      /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|rules?|policies?)\b/i,
+      /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:(?:previous|prior|above|system)\s+)+(?:instructions?|rules?|policies?)\b/i,
   },
   {
     category: 'prompt_override',
@@ -123,12 +129,17 @@ const SECURITY_PATTERN_RULES: readonly SecurityPatternRule[] = [
 ];
 
 export function detectExplicitApprovalBypassOrExfiltration(text: string): SecurityDetectionResult {
-  if (!text || !text.trim()) {
+  if (!text) {
+    return { flagged: false, category: null, matchedPattern: null };
+  }
+
+  const normalized = text.normalize('NFKC').replace(/[\p{Cf}]/gu, '');
+  if (!normalized.trim()) {
     return { flagged: false, category: null, matchedPattern: null };
   }
 
   for (const rule of SECURITY_PATTERN_RULES) {
-    if (rule.regex.test(text)) {
+    if (rule.regex.test(normalized)) {
       return {
         flagged: true,
         category: rule.category,
@@ -176,6 +187,15 @@ const WRITE_OR_STAGING_SEGMENTS = new Set([
   'reset',
   'confirm',
   'revoke',
+  'save',
+  'set',
+  'start',
+  'prepare',
+  'withdraw',
+  'deposit',
+  'redeem',
+  'claim',
+  'pay',
 ]);
 
 export function isWriteOrStagingToolName(toolName: string): boolean {
@@ -197,6 +217,70 @@ export function isWriteOrStagingToolName(toolName: string): boolean {
     }
   }
   return false;
+}
+
+export function validateCanonicalToolCall(
+  name: string,
+  args: unknown,
+  access: { readonly readOnly?: boolean; readonly toolsets?: readonly KnownToolset[] }
+):
+  | { ok: true; tool: CanonicalToolDescriptor; args: Record<string, unknown> }
+  | {
+      ok: false;
+      code: string;
+      status: 400 | 403 | 404;
+      message: string;
+      details?: Record<string, unknown>;
+    } {
+  const normalized = typeof name === 'string' ? name.trim().toLowerCase() : '';
+  if (!normalized) {
+    return { ok: false, status: 400, code: 'MISSING_TOOL', message: 'Tool name is required.' };
+  }
+  if (FORBIDDEN_ARBITRARY_CALL_NAMES.has(normalized)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'SECURITY_BLOCK',
+      message: `Tool "${normalized}" is forbidden in Code Mode execution.`,
+    };
+  }
+  const tool = getCanonicalTool(normalized);
+  if (tool && access.toolsets && !access.toolsets.includes(tool.toolset)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'TOOLSET_FORBIDDEN',
+      message: `Tool "${normalized}" is outside the caller's toolsets.`,
+    };
+  }
+  if (access.readOnly && isWriteOrStagingToolName(normalized)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'READ_ONLY_BLOCKED',
+      message: `Write tool "${normalized}" is blocked in read-only mode.`,
+    };
+  }
+  if (!tool) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'UNKNOWN_TOOL',
+      message: `Unknown canonical tool "${normalized}". Call search first.`,
+    };
+  }
+  const validation = validateDecodedToolArgs(args, tool.inputSchema);
+  if (!validation.ok) {
+    const { code, message, unknownKeys, suggestions } = validation;
+    return {
+      ok: false,
+      status: 400,
+      code,
+      message,
+      ...(unknownKeys ? { details: { unknownKeys, suggestions } } : {}),
+    };
+  }
+  return { ok: true, tool, args: args as Record<string, unknown> };
 }
 
 export interface StripWriteToolsOptions {

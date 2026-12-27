@@ -1,4 +1,5 @@
 export * from './types';
+export * from './payment-flow';
 export * from './audio';
 export * from './vision';
 export * from './reactions';

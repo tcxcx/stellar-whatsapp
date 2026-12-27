@@ -17,7 +17,6 @@ CREATE TABLE IF NOT EXISTS _wasm_engine_state (
 
 const MUTATING_PATHS = new Set([
   '/v1/memories/store',
-  '/v1/memories/query',
   '/v1/memories/delete',
   '/v1/memories/dreamcycle',
   '/v1/knowledge/ingest',
@@ -299,7 +298,9 @@ class BaseMemoryDurableObject {
     const bridge = await this.ensureBridge();
     const payload = await request.json();
     const response = bridge.dispatch(payload);
-    if (response.ok && MUTATING_PATHS.has(payload.path)) {
+    const reinforcesMemory =
+      payload.path === '/v1/memories/query' && payload.body?.reinforce !== false;
+    if (response.ok && (reinforcesMemory || MUTATING_PATHS.has(payload.path))) {
       this.persistSnapshot(bridge, payload.now_secs ?? Math.floor(Date.now() / 1000));
     }
     return jsonResponse(response, response.status ?? 200);

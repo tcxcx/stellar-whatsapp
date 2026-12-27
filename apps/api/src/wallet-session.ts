@@ -1,0 +1,262 @@
+import { stellarNetwork, walletOnNetwork } from './chain-config';
+import { publicOrigin } from './public-origin';
+import {
+  type CustomerWalletRecord,
+  type D1DatabaseLike,
+  type HarnessStore,
+  hashSecretToken,
+} from '@stellar-whatsapp/db';
+import type { ChannelBotDeps } from '@stellar-whatsapp/whatsapp';
+import type { Context } from 'hono';
+import { getCookie, setCookie } from 'hono/cookie';
+import { z } from 'zod';
+import { resolveLiveCustomerBalances, type ResolveLiveCustomerBalancesInput } from './balances';
+
+const codeTtl = 5 * 60;
+const sessionTtl = 30 * 60;
+const cookieName = '__Host-pasillo-wallet';
+const cookieOptions = { httpOnly: true, secure: true, path: '/', sameSite: 'Strict' } as const;
+const redemption = z.strictObject({ code: z.string().regex(/^[0-9A-Fa-f]{16}$/) });
+const sessionRow = z.object({
+  customer_id: z.string(),
+  binding_hash: z.string(),
+  expires_at: z.number().int(),
+});
+
+export function generateRandomTokenHex(byteLength: number) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(byteLength)), (byte) =>
+    byte.toString(16).padStart(2, '0')
+  ).join('');
+}
+
+export function walletSessionConfig(env?: {
+  readonly DB?: D1DatabaseLike;
+  readonly PASILLO_WALLET_ORIGIN?: string;
+  readonly ENVIRONMENT?: string;
+  readonly STELLAR_NETWORK?: string;
+}) {
+  const db = env?.DB;
+  const origin = publicOrigin(env?.PASILLO_WALLET_ORIGIN, env?.ENVIRONMENT === 'production');
+  if (!db || !origin) return null;
+  const network =
+    env?.STELLAR_NETWORK || env?.ENVIRONMENT === 'production' ? stellarNetwork(env) : undefined;
+  return { db, origin, network };
+}
+
+type Config = NonNullable<ReturnType<typeof walletSessionConfig>>;
+
+export function walletStatement(
+  db: D1DatabaseLike,
+  sql: string,
+  ...params: (string | number | null | ArrayBuffer)[]
+) {
+  return db.prepare(sql.replace(/\s+/g, ' ').trim()).bind(...params) as ReturnType<
+    D1DatabaseLike['prepare']
+  >;
+}
+
+function hashBinding(origin: string, wallet: CustomerWalletRecord) {
+  return hashSecretToken(
+    JSON.stringify([
+      origin,
+      wallet.customerId,
+      wallet.workspaceId,
+      wallet.whatsappUserId,
+      wallet.passkeyCredentialId,
+      wallet.stellarNetwork,
+      wallet.stellarAddress,
+      wallet.arcNetwork,
+      wallet.arcAddress,
+    ]),
+    'wallet-browser:binding:v1'
+  );
+}
+
+export function walletLoginIssuer(
+  config: Config,
+  store: HarnessStore,
+  now: () => Date
+): NonNullable<ChannelBotDeps['issueWalletLogin']> {
+  return async ({ customerId, workspaceId, whatsappUserId, messageId }) => {
+    const wallet = await store.getCustomerWallet(customerId);
+    if (
+      !wallet ||
+      !walletOnNetwork(wallet, config.network) ||
+      wallet.workspaceId !== workspaceId ||
+      wallet.whatsappUserId !== whatsappUserId
+    )
+      return null;
+    const code = generateRandomTokenHex(8).toUpperCase();
+    const seconds = Math.floor(now().getTime() / 1000);
+    const { db, origin } = config;
+    await walletStatement(
+      db,
+      'DELETE FROM wallet_browser_sessions WHERE expires_at < ?',
+      seconds - 86400
+    ).run();
+    const issued = await walletStatement(
+      db,
+      `INSERT INTO wallet_browser_sessions
+      (message_hash, customer_id, binding_hash, credential_hash, kind, expires_at)
+      VALUES (?, ?, ?, ?, 'code', ?) ON CONFLICT(message_hash) DO NOTHING RETURNING customer_id`,
+      await hashSecretToken(messageId, 'wallet-browser:message:v1'),
+      customerId,
+      await hashBinding(origin, wallet),
+      await hashSecretToken(code, 'wallet-browser:code:v1'),
+      seconds + codeTtl
+    ).first();
+    return issued ? code : null;
+  };
+}
+
+type BalanceOptions = Pick<
+  ResolveLiveCustomerBalancesInput,
+  'store' | 'liveRpc' | 'stellarAdapter' | 'fetchImpl' | 'now'
+>;
+
+export async function authenticateWalletSessionCookie(
+  c: Context,
+  config: Config,
+  options: Pick<BalanceOptions, 'store' | 'now'>
+): Promise<
+  | {
+      readonly ok: true;
+      readonly wallet: CustomerWalletRecord;
+      readonly expiresAt: string;
+      readonly sessionHash: string;
+    }
+  | { readonly ok: false; readonly status: 401 | 403 }
+> {
+  const { db, origin } = config;
+  const requestOrigin = c.req.header('origin');
+  if (requestOrigin !== undefined && requestOrigin !== origin) {
+    return { ok: false, status: 403 };
+  }
+  const now = Math.floor((options.now?.().getTime() ?? Date.now()) / 1000);
+  const token = getCookie(c, cookieName);
+  const digest =
+    token && /^[a-f0-9]{64}$/.test(token)
+      ? await hashSecretToken(token, 'wallet-browser:session:v1')
+      : null;
+  if (!token || !digest) return { ok: false, status: 401 };
+  const row = await walletStatement(
+    db,
+    `SELECT customer_id, binding_hash, expires_at FROM wallet_browser_sessions
+    WHERE kind = 'session' AND credential_hash = ? AND expires_at > ?`,
+    digest,
+    now
+  ).first();
+  if (!row) return { ok: false, status: 401 };
+  const session = sessionRow.parse(row);
+  const wallet = await options.store.getCustomerWallet(session.customer_id);
+  if (
+    !wallet?.whatsappUserId ||
+    !walletOnNetwork(wallet, config.network) ||
+    (await hashBinding(origin, wallet)) !== session.binding_hash
+  ) {
+    return { ok: false, status: 401 };
+  }
+  return {
+    ok: true,
+    wallet,
+    sessionHash: digest,
+    expiresAt: new Date(session.expires_at * 1000).toISOString(),
+  };
+}
+
+export async function handleWalletSession(c: Context, config: Config, options: BalanceOptions) {
+  const { db, origin } = config;
+  const requestOrigin = c.req.header('origin');
+  const { method } = c.req;
+  if ((method !== 'GET' || requestOrigin !== undefined) && requestOrigin !== origin) {
+    return c.json({ connected: false }, 403);
+  }
+  const now = Math.floor((options.now?.().getTime() ?? Date.now()) / 1000);
+  const disconnected = () => c.json({ connected: false }, 401);
+  const token = method === 'POST' ? generateRandomTokenHex(32) : getCookie(c, cookieName);
+  const digest =
+    token && /^[a-f0-9]{64}$/.test(token)
+      ? await hashSecretToken(token, 'wallet-browser:session:v1')
+      : null;
+
+  if (method === 'DELETE') {
+    if (digest) {
+      await walletStatement(
+        db,
+        "UPDATE wallet_browser_sessions SET kind = 'revoked' WHERE kind = 'session' AND credential_hash = ?",
+        digest
+      ).run();
+    }
+    setCookie(c, cookieName, '', { ...cookieOptions, maxAge: 0 });
+    return c.json({ connected: false });
+  }
+  if (!token || !digest) return disconnected();
+  let row: unknown;
+  if (method === 'POST') {
+    if (c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
+      return disconnected();
+    const input = redemption.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return disconnected();
+    const codeHash = await hashSecretToken(input.data.code.toUpperCase(), 'wallet-browser:code:v1');
+    row = await walletStatement(
+      db,
+      `UPDATE wallet_browser_sessions
+      SET kind = 'session', credential_hash = ?, expires_at = ?
+      WHERE kind = 'code' AND credential_hash = ? AND expires_at > ?
+      RETURNING customer_id, binding_hash, expires_at`,
+      digest,
+      now + sessionTtl,
+      codeHash,
+      now
+    ).first();
+  } else {
+    row = await walletStatement(
+      db,
+      `SELECT customer_id, binding_hash, expires_at FROM wallet_browser_sessions
+      WHERE kind = 'session' AND credential_hash = ? AND expires_at > ?`,
+      digest,
+      now
+    ).first();
+  }
+  if (!row) return disconnected();
+  const session = sessionRow.parse(row);
+  const wallet = await options.store.getCustomerWallet(session.customer_id);
+  if (
+    !wallet?.whatsappUserId ||
+    !walletOnNetwork(wallet, config.network) ||
+    (await hashBinding(origin, wallet)) !== session.binding_hash
+  )
+    return disconnected();
+  if (method === 'POST') {
+    setCookie(c, cookieName, token, { ...cookieOptions, maxAge: sessionTtl });
+    return c.json({ connected: true });
+  }
+  const live =
+    options.liveRpc === false
+      ? null
+      : await resolveLiveCustomerBalances({
+          ...options,
+          stellarNetwork: config.network,
+          workspaceId: wallet.workspaceId,
+          actorId: wallet.customerId,
+          customerId: wallet.customerId,
+          scope: 'personal',
+          liveOnly: true,
+        }).catch(() => null);
+  if (live && (!live.wallet || (await hashBinding(origin, live.wallet)) !== session.binding_hash))
+    return disconnected();
+  const balances =
+    !live || live.rpcErrors?.length
+      ? null
+      : live.balances.map(({ currency, availableCents, assetCode, network }) => ({
+          currency,
+          availableCents,
+          assetCode,
+          network,
+        }));
+  return c.json({
+    connected: true,
+    expiresAt: new Date(session.expires_at * 1000).toISOString(),
+    balances,
+  });
+}

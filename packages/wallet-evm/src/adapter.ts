@@ -1,19 +1,31 @@
 import {
   assertNoRawPrivateKeys,
   type AssetBalance,
-  computeIntentHash,
   type PasskeyPublicCredential,
   type PreparedTransaction,
-  type RecoveryPlanRequest,
-  type RecoveryPlanResult,
   type SubmittedTransactionResult,
-  type SupportedWalletNetwork,
-  type TransactionStatusResult,
-  verifyIntentIntegrity,
   verifyPasskeyAssertionForIntent,
   type WalletAdapter,
 } from '@stellar-whatsapp/wallet-core';
+import { keccak256 } from 'viem';
+import {
+  assertEvmChain,
+  callEvmJsonRpc,
+  HEX_QUANTITY_RE,
+  isRecord,
+  parseHexSafeNonNegativeInt,
+  TransferRejected,
+} from './rpc';
+import { ERC20_TRANSFER_EVENT_TOPIC } from './deposits';
 import { readArcErc20Balance } from './arc-live';
+import {
+  evmTransfer,
+  InvalidTransfer,
+  isEvmNetwork,
+  passkeyVerifiedSubmissions,
+  trackedTokens,
+} from './transfer';
+import type { ArcSubmitter } from './arc-submitter';
 import {
   assertSafeEvmConfiguration,
   EVM_PINNED_CONTRACTS,
@@ -21,9 +33,10 @@ import {
   type EvmWalletEngine,
 } from './constants';
 
-export type EvmTransactionAuthorization = Parameters<
-  WalletAdapter['submitTransaction']
->[0]['authorization'];
+export type EvmTransactionAuthorization = Extract<
+  Parameters<WalletAdapter['submitTransaction']>[0]['authorization'],
+  { method: 'passkey_webauthn' }
+>;
 
 export interface EvmTransactionSubmitInput {
   readonly prepared: PreparedTransaction;
@@ -46,35 +59,18 @@ export interface EvmWalletAdapterConfig {
   readonly engine?: EvmWalletEngine;
   readonly rpcUrl?: string;
   readonly fetchImpl?: typeof fetch;
-  readonly submitter?: EvmTransactionSubmitter;
+  readonly submitter?: EvmTransactionSubmitter & Partial<Pick<ArcSubmitter, 'resolveAccount'>>;
+  readonly resolveAccount?: (input: {
+    readonly network: EvmSupportedNetwork;
+    readonly customerId: string;
+    readonly passkey: PasskeyPublicCredential;
+  }) => Promise<`0x${string}`>;
   readonly now?: () => Date;
 }
 
-interface EvmTrackedToken {
-  readonly asset: 'USDC' | 'EURC';
-  readonly address: `0x${string}`;
-  readonly decimals: 6;
-  readonly displayCurrency: 'USD' | 'EUR';
-}
-
-const RPC_TIMEOUT_MS = 10_000;
 const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-const TX_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
-const HEX_QUANTITY_RE = /^0x[0-9a-fA-F]+$/;
+const TX_HASH_RE = /^0x(?!0{64}$)[0-9a-fA-F]{64}$/;
 const HEX_BYTES_RE = /^0x(?:[0-9a-fA-F]{2})+$/;
-
-function isEvmNetwork(network: SupportedWalletNetwork): network is EvmSupportedNetwork {
-  return (
-    network === 'arc-testnet' ||
-    network === 'arc-mainnet' ||
-    network === 'avalanche-fuji' ||
-    network === 'avalanche-mainnet'
-  );
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
 
 function assertValidEvmAddress(address: string, field: string): `0x${string}` {
   const trimmed = address.trim();
@@ -92,41 +88,6 @@ function resolveRpcUrl(network: EvmSupportedNetwork, config: EvmWalletAdapterCon
   return rpcUrl;
 }
 
-function getTrackedTokensForNetwork(network: EvmSupportedNetwork): readonly EvmTrackedToken[] {
-  const net = EVM_PINNED_CONTRACTS.networks[network];
-  const tokens: EvmTrackedToken[] = [
-    {
-      asset: 'USDC',
-      address: net.usdcAddress,
-      decimals: 6,
-      displayCurrency: 'USD',
-    },
-  ];
-  if ('eurcAddress' in net) {
-    tokens.push({
-      asset: 'EURC',
-      address: net.eurcAddress,
-      decimals: 6,
-      displayCurrency: 'EUR',
-    });
-  }
-  return tokens;
-}
-
-function resolveTokenAddressForIntent(
-  network: EvmSupportedNetwork,
-  asset: PreparedTransaction['intent']['asset']
-): `0x${string}` {
-  const net = EVM_PINNED_CONTRACTS.networks[network];
-  if (asset === 'USDC') {
-    return net.usdcAddress;
-  }
-  if (asset === 'EURC' && 'eurcAddress' in net) {
-    return net.eurcAddress;
-  }
-  throw new Error(`Unsupported EVM asset "${asset}" on network "${network}".`);
-}
-
 function minor6ToDisplayCents(rawAmount: bigint): number {
   const cents = rawAmount / 10_000n;
   if (cents > BigInt(Number.MAX_SAFE_INTEGER)) {
@@ -135,66 +96,17 @@ function minor6ToDisplayCents(rawAmount: bigint): number {
   return Number(cents);
 }
 
-function parseHexSafeNonNegativeInt(raw: unknown): number | null {
-  if (typeof raw !== 'string') {
-    return null;
-  }
-  const trimmed = raw.trim();
-  if (!HEX_QUANTITY_RE.test(trimmed)) {
-    return null;
-  }
-  const value = BigInt(trimmed);
-  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-    return null;
-  }
-  return Number(value);
+function credentialKey(network: EvmSupportedNetwork, customerId: string, address: string) {
+  return JSON.stringify([network, customerId, address.toLowerCase()]);
 }
 
-async function callEvmJsonRpc(
-  fetchImpl: typeof fetch,
-  rpcUrl: string,
-  method: string,
-  params: readonly unknown[]
-): Promise<unknown> {
-  const response = await fetchImpl(rpcUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method,
-      params,
-    }),
-    signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw new Error(`EVM RPC "${method}" returned HTTP ${response.status}.`);
-  }
-  const payload: unknown = await response.json();
-  if (!isRecord(payload)) {
-    throw new Error(`EVM RPC "${method}" returned a non-object JSON payload.`);
-  }
-  if (payload['error'] !== undefined) {
-    const errObj = isRecord(payload['error']) ? payload['error'] : undefined;
-    const message =
-      typeof errObj?.['message'] === 'string'
-        ? errObj['message']
-        : errObj?.['code'] !== undefined
-          ? String(errObj['code'])
-          : 'unknown';
-    throw new Error(`EVM RPC "${method}" error: ${message}`);
-  }
-  if (!('result' in payload)) {
-    throw new Error(`EVM RPC "${method}" response is missing result.`);
-  }
-  return payload['result'];
-}
-
-async function checkContractDeployedOnChain(input: {
+async function deployedCodeHash(input: {
   readonly fetchImpl: typeof fetch;
   readonly rpcUrl: string;
   readonly address: `0x${string}`;
-}): Promise<boolean> {
+  readonly network: EvmSupportedNetwork;
+}): Promise<string | null> {
+  await assertEvmChain(input.fetchImpl, input.rpcUrl, input.network);
   const result = await callEvmJsonRpc(input.fetchImpl, input.rpcUrl, 'eth_getCode', [
     input.address,
     'latest',
@@ -202,88 +114,92 @@ async function checkContractDeployedOnChain(input: {
   if (typeof result !== 'string') {
     throw new Error('EVM RPC "eth_getCode" returned a non-string bytecode result.');
   }
-  const trimmed = result.trim();
-  if (trimmed === '0x' || trimmed === '0x0') {
-    return false;
+  if (result === '0x') return null;
+  if (!HEX_BYTES_RE.test(result)) {
+    throw new Error('EVM RPC "eth_getCode" returned malformed bytecode.');
   }
-  if (!HEX_BYTES_RE.test(trimmed)) {
-    throw new Error(`EVM RPC "eth_getCode" returned malformed bytecode "${result}".`);
-  }
-  return true;
+  return keccak256(`0x${result.slice(2)}`);
 }
 
-function parseTransactionReceiptStatus(
-  rawReceipt: unknown,
+async function readTransactionReceipt(
+  fetchImpl: typeof fetch,
+  rpcUrl: string,
   network: EvmSupportedNetwork,
-  txHash: string,
-  nowFn: () => Date
-): TransactionStatusResult {
-  if (rawReceipt === null) {
-    return {
-      txHash,
-      network,
-      status: 'pending',
-    };
+  txHash: string
+) {
+  await assertEvmChain(fetchImpl, rpcUrl, network);
+  const receipt = await callEvmJsonRpc(fetchImpl, rpcUrl, 'eth_getTransactionReceipt', [txHash]);
+  if (receipt === null) return null;
+  if (!isRecord(receipt)) throw new Error('EVM RPC returned an invalid transaction receipt.');
+  const ledgerOrBlock = parseHexSafeNonNegativeInt(receipt.blockNumber);
+  if (
+    !ledgerOrBlock ||
+    typeof receipt.transactionHash !== 'string' ||
+    receipt.transactionHash.toLowerCase() !== txHash.toLowerCase() ||
+    typeof receipt.blockHash !== 'string' ||
+    !TX_HASH_RE.test(receipt.blockHash)
+  ) {
+    throw new Error('EVM receipt identity does not match a mined transaction.');
   }
-  if (!isRecord(rawReceipt)) {
-    throw new Error('EVM RPC "eth_getTransactionReceipt" returned an invalid receipt payload.');
+  if (receipt.status !== '0x1' && receipt.status !== '0x0') {
+    throw new Error('EVM RPC returned an invalid transaction status.');
   }
-
-  let ledgerOrBlock: number | undefined;
-  if (rawReceipt['blockNumber'] !== undefined && rawReceipt['blockNumber'] !== null) {
-    const parsedBlock = parseHexSafeNonNegativeInt(rawReceipt['blockNumber']);
-    if (parsedBlock === null) {
-      throw new Error(
-        `EVM RPC "eth_getTransactionReceipt" returned malformed blockNumber "${String(rawReceipt['blockNumber'])}".`
-      );
-    }
-    ledgerOrBlock = parsedBlock;
-  }
-
-  const rawStatus = rawReceipt['status'];
-  if (rawStatus === null || rawStatus === undefined) {
-    return {
-      txHash,
-      network,
-      status: 'pending',
-      ...(ledgerOrBlock !== undefined ? { ledgerOrBlock } : {}),
-    };
-  }
-  if (typeof rawStatus !== 'string' || !HEX_QUANTITY_RE.test(rawStatus.trim())) {
-    throw new Error(
-      `EVM RPC "eth_getTransactionReceipt" returned malformed status "${String(rawStatus)}".`
-    );
-  }
-  const statusValue = BigInt(rawStatus.trim());
-  if (statusValue === 1n) {
-    return {
-      txHash,
-      network,
-      status: 'confirmed',
-      ...(ledgerOrBlock !== undefined ? { ledgerOrBlock } : {}),
-      confirmedAt: nowFn().toISOString(),
-    };
-  }
-  if (statusValue === 0n) {
-    return {
-      txHash,
-      network,
-      status: 'failed',
-      ...(ledgerOrBlock !== undefined ? { ledgerOrBlock } : {}),
-      failureReason: 'EVM_TRANSACTION_REVERTED',
-    };
-  }
-  throw new Error(`EVM RPC "eth_getTransactionReceipt" returned unexpected status "${rawStatus}".`);
+  return {
+    ledgerOrBlock,
+    blockHash: receipt.blockHash,
+    logs: receipt.logs,
+    success: receipt.status === '0x1',
+    txHash: txHash.toLowerCase(),
+  };
 }
 
-async function deriveDeterministicEvmAddress(seed: string): Promise<`0x${string}`> {
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`pasillo:evm-sca:${seed}`))
-  );
-  const hex = Array.from(digest.slice(0, 20))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-  return `0x${hex}`;
+function matchedTransfer(
+  receipt: NonNullable<Awaited<ReturnType<typeof readTransactionReceipt>>>,
+  transfer: Awaited<ReturnType<typeof evmTransfer>>
+) {
+  if (!Array.isArray(receipt.logs)) return null;
+  const {
+    call,
+    transaction: { intent },
+  } = transfer;
+  const sender = '0x' + call.from.slice(2).toLowerCase().padStart(64, '0');
+  const recipient = '0x' + intent.recipientAddress.slice(2).toLowerCase().padStart(64, '0');
+  const amount = '0x' + BigInt(intent.amountMinor).toString(16).padStart(64, '0');
+  let match: number | null = null;
+  for (const log of receipt.logs) {
+    if (
+      !isRecord(log) ||
+      typeof log.address !== 'string' ||
+      log.address.toLowerCase() !== call.to.toLowerCase() ||
+      !Array.isArray(log.topics) ||
+      log.topics.length !== 3
+    )
+      continue;
+    const topics = log.topics.map((topic) =>
+      typeof topic === 'string' ? topic.toLowerCase() : null
+    );
+    if (
+      topics[0] !== ERC20_TRANSFER_EVENT_TOPIC ||
+      topics[1] !== sender ||
+      topics[2] !== recipient ||
+      typeof log.data !== 'string' ||
+      log.data.toLowerCase() !== amount
+    )
+      continue;
+    if (
+      match !== null ||
+      (log.removed !== undefined && log.removed !== false) ||
+      typeof log.transactionHash !== 'string' ||
+      log.transactionHash.toLowerCase() !== receipt.txHash ||
+      typeof log.blockHash !== 'string' ||
+      log.blockHash.toLowerCase() !== receipt.blockHash.toLowerCase() ||
+      parseHexSafeNonNegativeInt(log.blockNumber) !== receipt.ledgerOrBlock
+    )
+      return null;
+    match = parseHexSafeNonNegativeInt(log.logIndex);
+    if (match === null) return null;
+  }
+  return match;
 }
 
 export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): WalletAdapter {
@@ -296,6 +212,59 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
 
   const passkeysByAccount = new Map<string, PasskeyPublicCredential>();
 
+  const simulateTransaction: WalletAdapter['simulateTransaction'] = async ({ prepared }) => {
+    const { intentHash } = prepared;
+    const result = {
+      intentHash,
+      warnings: [],
+      simulatedAt: nowFn().toISOString(),
+      sponsorAbsorbsGas: false,
+    };
+    const failure = (error: string) => ({
+      ...result,
+      ok: false,
+      estimatedFeeStroopsOrWei: '0',
+      expectedBalanceDeltaMinor: '0',
+      error,
+    });
+
+    try {
+      const { network, call, transaction } = await evmTransfer(prepared, engine, nowFn());
+      const rpcUrl = resolveRpcUrl(network, config);
+      await assertEvmChain(fetchImpl, rpcUrl, network);
+      const success = await callEvmJsonRpc(fetchImpl, rpcUrl, 'eth_call', [call, 'latest']);
+      if (typeof success !== 'string' || !/^0x0{63}[01]$/.test(success))
+        return failure('EVM_SIMULATION_UNAVAILABLE');
+      if (success.endsWith('0')) return failure('EVM_SIMULATION_REJECTED');
+      const [gas, price] = await Promise.all([
+        callEvmJsonRpc(fetchImpl, rpcUrl, 'eth_estimateGas', [call]),
+        callEvmJsonRpc(fetchImpl, rpcUrl, 'eth_gasPrice', []),
+      ]);
+      if (
+        typeof gas !== 'string' ||
+        typeof price !== 'string' ||
+        !HEX_QUANTITY_RE.test(gas) ||
+        !HEX_QUANTITY_RE.test(price) ||
+        BigInt(gas) === 0n ||
+        BigInt(price) === 0n
+      )
+        return failure('EVM_SIMULATION_UNAVAILABLE');
+
+      return {
+        ...result,
+        ok: true,
+        coverage: 'first_step',
+        estimatedFeeStroopsOrWei: (BigInt(gas) * BigInt(price)).toString(),
+        expectedBalanceDeltaMinor: '-' + transaction.intent.amountMinor,
+      };
+    } catch (error) {
+      if (error instanceof InvalidTransfer) return failure(error.message);
+      return failure(
+        error instanceof TransferRejected ? 'EVM_SIMULATION_REJECTED' : 'EVM_SIMULATION_UNAVAILABLE'
+      );
+    }
+  };
+
   return {
     family: 'evm',
     supportedNetworks: ['arc-testnet', 'arc-mainnet', 'avalanche-fuji', 'avalanche-mainnet'],
@@ -305,16 +274,34 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
       if (!isEvmNetwork(input.network)) {
         throw new Error(`Unsupported EVM network "${input.network}".`);
       }
-      const address = await deriveDeterministicEvmAddress(
-        `${engine}:${input.network}:${input.customerId}:${input.passkey.credentialId}`
-      );
-      passkeysByAccount.set(address.toLowerCase(), input.passkey);
-
-      const deployed = await checkContractDeployedOnChain({
-        fetchImpl,
-        rpcUrl: resolveRpcUrl(input.network, config),
-        address,
-      });
+      const address = config.resolveAccount
+        ? await config.resolveAccount({ ...input, network: input.network })
+        : config.submitter?.resolveAccount &&
+            (input.network === 'arc-mainnet' || input.network === 'arc-testnet')
+          ? await config.submitter.resolveAccount({ ...input, network: input.network })
+          : '';
+      if (address !== '' && (!EVM_ADDRESS_RE.test(address) || /^0x0+$/.test(address))) {
+        throw new Error('EVM account resolver returned an invalid address.');
+      }
+      const runtimeHash = address
+        ? await deployedCodeHash({
+            fetchImpl,
+            rpcUrl: resolveRpcUrl(input.network, config),
+            network: input.network,
+            address,
+          })
+        : null;
+      if (address) {
+        const key = credentialKey(input.network, input.customerId, address);
+        const existing = passkeysByAccount.get(key);
+        if (
+          !existing ||
+          existing.credentialId !== input.passkey.credentialId ||
+          existing.counter < input.passkey.counter
+        ) {
+          passkeysByAccount.set(key, input.passkey);
+        }
+      }
 
       return {
         accountId: `ewa_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
@@ -323,17 +310,19 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
         family: 'evm',
         network: input.network,
         address,
+        addressVerified: Boolean(address),
         contractVersion:
           engine === 'circle-msca'
             ? 'circle-erc6900-msca@v0.7'
             : 'safe-v1.4.1+4337-v0.3.0+passkey-v0.2.1',
         codeHashOrWasmHash:
-          engine === 'circle-msca'
+          runtimeHash ??
+          (address && engine === 'circle-msca'
             ? EVM_PINNED_CONTRACTS.circleMsca.proxyRuntimeCodeHash
-            : EVM_PINNED_CONTRACTS.safe.safeL2V141,
+            : ''),
         primaryPasskeyId: input.passkey.credentialId,
-        recoveryGuardianIds: input.recoveryGuardianIds ?? [],
-        deployed,
+        recoveryGuardianIds: [],
+        deployed: runtimeHash !== null,
         createdAt: nowFn().toISOString(),
       };
     },
@@ -342,9 +331,11 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
       if (!isEvmNetwork(input.account.network)) {
         throw new Error(`Unsupported EVM network "${input.account.network}".`);
       }
+      if (!input.account.address) return [];
       const ownerAddress = assertValidEvmAddress(input.account.address, 'account.address');
       const rpcUrl = resolveRpcUrl(input.account.network, config);
-      const tokens = getTrackedTokensForNetwork(input.account.network);
+      await assertEvmChain(fetchImpl, rpcUrl, input.account.network);
+      const tokens = trackedTokens(input.account.network);
 
       const rawAmounts = await Promise.all(
         tokens.map((token) =>
@@ -375,127 +366,34 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
       return balances;
     },
 
-    async prepareTransaction(input) {
-      assertNoRawPrivateKeys(input.intent);
-      if (!isEvmNetwork(input.intent.network)) {
-        throw new Error(`Unsupported EVM network "${input.intent.network}".`);
+    async prepareTransaction({ account, intent }) {
+      if (
+        !account.address ||
+        account.family !== 'evm' ||
+        account.network !== intent.network ||
+        account.customerId !== intent.customerId ||
+        account.lane !== intent.lane ||
+        account.address.toLowerCase() !== intent.walletAddress.toLowerCase()
+      ) {
+        throw new Error('EVM_ACCOUNT_NOT_LINKED: A matching wallet is required.');
       }
-      if (input.intent.actionKind === 'raw_contract_call') {
-        throw new Error('Arbitrary EVM contract calls are forbidden.');
-      }
-      if (input.intent.assetDecimals !== 6) {
-        throw new Error('EVM USDC/EURC intents require 6 decimal places.');
-      }
-
-      const net = EVM_PINNED_CONTRACTS.networks[input.intent.network];
-      const tokenAddress = resolveTokenAddressForIntent(input.intent.network, input.intent.asset);
-      const intentHash = await computeIntentHash(input.intent);
-      const userOpPayload = {
-        engine,
-        chainId: net.chainId,
-        entryPoint: EVM_PINNED_CONTRACTS.entryPointV07,
-        sender: input.account.address,
-        tokenAddress,
-        recipient: input.intent.recipientAddress,
-        amountMinor6: input.intent.amountMinor,
-        p256Precompile: EVM_PINNED_CONTRACTS.rip7212Precompile,
-        intentHash,
-        nonce: input.intent.nonce,
-        expiresAt: input.intent.expiresAt,
-      };
-
-      return {
-        intent: input.intent,
-        intentHash,
-        unsignedPayload: JSON.stringify(userOpPayload),
-        payloadEncoding:
-          input.intent.actionKind === 'cross_chain_cctp_rebalance'
-            ? 'cctp-v2-burn-json'
-            : 'erc4337-userop-json',
-        sponsorMode: 'arc-usdc-paymaster',
-      };
+      return (await evmTransfer(intent, engine, nowFn())).transaction;
     },
 
-    async simulateTransaction(input) {
-      const intact = await verifyIntentIntegrity(input.prepared.intent, input.prepared.intentHash);
-      if (!intact) {
-        return {
-          ok: false,
-          intentHash: input.prepared.intentHash,
-          estimatedFeeStroopsOrWei: '0',
-          sponsorAbsorbsGas: true,
-          expectedBalanceDeltaMinor: '0',
-          warnings: [],
-          error: 'INTENT_HASH_MISMATCH',
-          simulatedAt: nowFn().toISOString(),
-        };
-      }
-      if (!isEvmNetwork(input.prepared.intent.network)) {
-        return {
-          ok: false,
-          intentHash: input.prepared.intentHash,
-          estimatedFeeStroopsOrWei: '0',
-          sponsorAbsorbsGas: true,
-          expectedBalanceDeltaMinor: '0',
-          warnings: [],
-          error: `UNSUPPORTED_EVM_NETWORK: ${input.prepared.intent.network}`,
-          simulatedAt: nowFn().toISOString(),
-        };
-      }
-
-      const net = EVM_PINNED_CONTRACTS.networks[input.prepared.intent.network];
-      const rpcUrl = resolveRpcUrl(input.prepared.intent.network, config);
-      try {
-        const chainIdRaw = await callEvmJsonRpc(fetchImpl, rpcUrl, 'eth_chainId', []);
-        const chainId = parseHexSafeNonNegativeInt(chainIdRaw);
-        if (chainId !== net.chainId) {
-          return {
-            ok: false,
-            intentHash: input.prepared.intentHash,
-            estimatedFeeStroopsOrWei: '0',
-            sponsorAbsorbsGas: true,
-            expectedBalanceDeltaMinor: '0',
-            warnings: [],
-            error: `CHAIN_ID_MISMATCH: expected ${net.chainId}, got ${String(chainIdRaw)}`,
-            simulatedAt: nowFn().toISOString(),
-          };
-        }
-      } catch (err) {
-        return {
-          ok: false,
-          intentHash: input.prepared.intentHash,
-          estimatedFeeStroopsOrWei: '0',
-          sponsorAbsorbsGas: true,
-          expectedBalanceDeltaMinor: '0',
-          warnings: [],
-          error: err instanceof Error ? err.message : 'EVM RPC unavailable',
-          simulatedAt: nowFn().toISOString(),
-        };
-      }
-
-      return {
-        ok: true,
-        intentHash: input.prepared.intentHash,
-        estimatedFeeStroopsOrWei: '0',
-        sponsorAbsorbsGas: true,
-        expectedBalanceDeltaMinor: `-${input.prepared.intent.amountMinor}`,
-        warnings: [],
-        simulatedAt: nowFn().toISOString(),
-      };
-    },
+    simulateTransaction,
 
     async submitTransaction(input) {
       if (!input.simulation.ok) {
         throw new Error('Cannot submit EVM UserOp that failed simulation.');
       }
-      if (!isEvmNetwork(input.prepared.intent.network)) {
-        throw new Error(`Unsupported EVM network "${input.prepared.intent.network}".`);
-      }
-      const intact = await verifyIntentIntegrity(input.prepared.intent, input.prepared.intentHash);
-      if (!intact) {
-        throw new Error(
-          'INTENT_HASH_MISMATCH: Prepared EVM transaction intent hash does not match intent.'
-        );
+      const transfer = await evmTransfer(input.prepared, engine, nowFn());
+      const { network, transaction: prepared } = transfer;
+      if (
+        input.simulation.intentHash !== prepared.intentHash ||
+        input.simulation.coverage !== 'first_step' ||
+        input.simulation.expectedBalanceDeltaMinor !== '-' + prepared.intent.amountMinor
+      ) {
+        throw new Error('EVM_SIMULATION_MISMATCH');
       }
       if (!config.submitter) {
         throw new Error(
@@ -503,83 +401,85 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
         );
       }
 
-      const network = input.prepared.intent.network;
-      if (input.authorization.method === 'passkey_webauthn') {
-        const accountKey = input.prepared.intent.walletAddress.toLowerCase();
-        const registered = passkeysByAccount.get(accountKey);
-        if (!registered) {
-          throw new Error('Passkey credential not registered for EVM smart account.');
-        }
-        const verified = await verifyPasskeyAssertionForIntent({
-          proof: input.authorization.proof,
-          expectedIntentHash: input.prepared.intentHash,
-          publicKeySpkiBase64Url: registered.publicKeySpkiBase64Url,
-          previousCounter: registered.counter,
-        });
-        if (!verified.ok) {
-          throw new Error(`WebAuthn verification failed: ${verified.reason}`);
-        }
-        passkeysByAccount.set(accountKey, {
-          ...registered,
-          counter: verified.signCount ?? registered.counter,
-        });
+      if (input.authorization.method !== 'passkey_webauthn')
+        throw new Error('EVM_PASSKEY_REQUIRED');
+      const proof = { ...input.authorization.proof };
+      const accountKey = credentialKey(
+        network,
+        prepared.intent.customerId,
+        prepared.intent.walletAddress
+      );
+      const registered = passkeysByAccount.get(accountKey);
+      if (!registered) {
+        throw new Error('Passkey credential not registered for EVM smart account.');
+      }
+      if (proof.credentialId !== registered.credentialId) {
+        throw new Error(
+          'SECURITY_BLOCK: Passkey credentialId mismatch for registered EVM smart account.'
+        );
+      }
+      if (proof.expectedRpId !== registered.rpId) throw new Error('EVM_RP_ID_MISMATCH');
+      const verified = await verifyPasskeyAssertionForIntent({
+        proof,
+        expectedIntentHash: prepared.intentHash,
+        expectedCredentialId: registered.credentialId,
+        publicKeySpkiBase64Url: registered.publicKeySpkiBase64Url,
+        previousCounter: registered.counter,
+      });
+      if (!verified.ok) {
+        throw new Error(`WebAuthn verification failed: ${verified.reason}`);
       }
 
       const rpcUrl = resolveRpcUrl(network, config);
-      const submitted = await config.submitter({
-        prepared: input.prepared,
-        authorization: input.authorization,
+      const finalCheck = await simulateTransaction({ prepared });
+      if (!finalCheck.ok) throw new Error(finalCheck.error);
+      if (Date.parse(prepared.intent.expiresAt) <= nowFn().getTime())
+        throw new Error('EVM_INTENT_EXPIRED');
+      if (passkeysByAccount.get(accountKey) !== registered)
+        throw new Error('EVM_CREDENTIAL_CHANGED');
+      if (verified.signCount && verified.signCount > registered.counter)
+        passkeysByAccount.set(accountKey, { ...registered, counter: verified.signCount });
+      const request: EvmTransactionSubmitInput = {
+        prepared,
+        authorization: { method: 'passkey_webauthn', proof },
         network,
         rpcUrl,
-      });
-      const txHash = submitted.txHash.trim();
-      if (!txHash) {
-        throw new Error('EVM submitter returned an empty txHash.');
+      };
+      let submitted: EvmTransactionSubmitResult;
+      passkeyVerifiedSubmissions.add(request);
+      try {
+        submitted = await config.submitter(request);
+        if (
+          !TX_HASH_RE.test(submitted.txHash) ||
+          !['pending', 'confirmed', 'failed'].includes(submitted.status)
+        )
+          throw new Error('Invalid EVM submitter response.');
+      } catch (cause) {
+        throw new Error('EVM_SUBMISSION_UNAVAILABLE', { cause });
+      } finally {
+        passkeyVerifiedSubmissions.delete(request);
       }
+      const { txHash } = submitted;
 
-      const status: SubmittedTransactionResult['status'] =
-        submitted.status === 'pending' ? 'submitted' : submitted.status;
-      const net = EVM_PINNED_CONTRACTS.networks[network];
-
-      return {
-        intentId: input.prepared.intent.intentId,
-        intentHash: input.prepared.intentHash,
+      const result: SubmittedTransactionResult = {
+        intentId: prepared.intent.intentId,
+        intentHash: prepared.intentHash,
         network,
         txHash,
-        ...(submitted.ledgerOrBlock !== undefined
-          ? { ledgerOrBlock: submitted.ledgerOrBlock }
-          : {}),
-        status,
-        explorerUrl: `${net.explorerTxBaseUrl}${txHash}`,
+        status: 'submitted',
+        explorerUrl: EVM_PINNED_CONTRACTS.networks[network].explorerTxBaseUrl + txHash,
         submittedAt: nowFn().toISOString(),
       };
-    },
-
-    async initiateRecovery(input: RecoveryPlanRequest): Promise<RecoveryPlanResult> {
-      assertNoRawPrivateKeys(input);
-      if (!isEvmNetwork(input.network)) {
-        throw new Error(`Unsupported EVM network "${input.network}".`);
-      }
-      if (input.guardianApprovals.length < 1) {
-        throw new Error('EVM recovery requires at least one guardian approval.');
-      }
-      const timelockSeconds = Math.max(86_400, input.timelockSeconds);
-      const executableAfter = new Date(nowFn().getTime() + timelockSeconds * 1000).toISOString();
-      const recoveryId = `rec_evm_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
-      return {
-        recoveryId,
-        status: 'timelocked',
-        executableAfter,
-        unsignedRecoveryPayload: JSON.stringify({
-          recoveryId,
-          engine,
-          network: input.network,
-          accountAddress: input.accountAddress,
-          newPasskeyCredentialId: input.newPasskey.credentialId,
-          executableAfter,
-          reason: input.reason,
-        }),
-      };
+      if (submitted.status === 'pending') return result;
+      const receipt = await readTransactionReceipt(fetchImpl, rpcUrl, network, txHash).catch(
+        () => null
+      );
+      if (!receipt) return result;
+      const { ledgerOrBlock, blockHash } = receipt;
+      if (!receipt.success) return { ...result, status: 'failed', ledgerOrBlock, blockHash };
+      const logIndex = matchedTransfer(receipt, transfer);
+      if (logIndex === null) return result;
+      return { ...result, status: 'confirmed', ledgerOrBlock, blockHash, logIndex };
     },
 
     async getTransactionStatus(input) {
@@ -593,10 +493,17 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
         );
       }
       const rpcUrl = resolveRpcUrl(input.network, config);
-      const rawReceipt = await callEvmJsonRpc(fetchImpl, rpcUrl, 'eth_getTransactionReceipt', [
-        txHash,
-      ]);
-      return parseTransactionReceiptStatus(rawReceipt, input.network, txHash, nowFn);
+      const receipt = await readTransactionReceipt(fetchImpl, rpcUrl, input.network, txHash);
+      const result = { txHash, network: input.network };
+      if (!receipt) return { ...result, status: 'pending' };
+      const { ledgerOrBlock } = receipt;
+      if (receipt.success) return { ...result, status: 'confirmed', ledgerOrBlock };
+      return {
+        ...result,
+        status: 'failed',
+        ledgerOrBlock,
+        failureReason: 'EVM_TRANSACTION_REVERTED',
+      };
     },
   };
 }

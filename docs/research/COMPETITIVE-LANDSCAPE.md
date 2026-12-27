@@ -1,23 +1,35 @@
-# Competitive Landscape and Pasillo Differentiation
+# Pasillo product comparisons
 
-This document positions Pasillo and Omnichannel Harness against primary regional and Stellar conversational finance competitors verified on 2026-12-24.
+Use these references to review the customer experience. The
+[repository inventory](REPOSITORY-INDEX.md) and
+[comparative analysis](COMPARATIVE-ANALYSIS.md) record earlier research.
+A source snapshot can establish what that version contained. It cannot
+establish a competitor's current custody model, fees or service coverage.
 
-## 1. Competitor matrix
+## What to compare
 
-| Competitor | Primary market and rail | Custody and auth architecture | Strengths | Key limitations |
-| --- | --- | --- | --- | --- |
-| **ChatterPay** (`chatterpay.net`, SCF #46 `chatterpay-qx3`) | Argentina / LATAM; Scroll and Cardano live, Stellar ($80k SCF #46 Build Award, Dec 2026) planned with Soroswap + Trustless Work P2P fiat | Public mirror (`floudwig/ChatterPay-Backend`) uses server-derived `SHA256(PRIVATE_KEY + phoneNumber)`, Chatizalo closed bot, static bearer tokens; newer closed B2B docs introduce a Partner Signer Gateway | Strong WhatsApp distribution, $80k SCF #46 momentum, phone-number wallet auto-provisioning UX, voice commands | Closed source (`P4-Games/ChatterPay` 404); historical backend had single-secret custody and IDOR on wallet sweep; Stellar P2P relies on retail OTC escrow (0.3% Trustless Work fee + AMM slippage) rather than institutional bank rails |
-| **Chipi Pay** (`chipipay.com`, `@chipi-stack/*`) | Mexico / global developer SDK on Starknet | Passkey PRF-encrypted keys (`SHHH V8.5`), Starknet session keys (`sessions-smart-contract`), AVNU paymaster, x402 facilitator | Clean SDK modularity, browser-owner vs server-session separation, 48h/7d timelocked recovery, strong developer docs and MCP scaffolding | Starknet-only execution (not Stellar); closed-source `@chipi-stack/*` core; legacy templates default to 4-digit PINs; Cairo session component has selector-only scoping and non-atomic revert quota burn |
-| **SendAm** (`EF-CHAIN/SendAm`) | Cross-border WhatsApp Stellar remittance prototype | Server-custodial AES-256-GCM DB keys + plaintext 4-6 digit WhatsApp chat PINs | 418 backend test files, deterministic chat FSM, voice-to-cash concepts | Custodial key model, plaintext chat PIN history exposure, 38 dormant security/Soroban modules, live `rawBody` webhook HMAC bug |
-| **Felix Pago** (product UX benchmark) | US -> LATAM WhatsApp remittances | Fiat-first WhatsApp conversational checkout | Zero crypto jargon, instant Spanish fiat breakdown (`Envías`, `Comisión estimada`, recipient net amount), high sender trust | Closed proprietary infrastructure; not open-source, not non-custodial, not reusable by third-party agent developers |
-| **Kustodia** (`kustodia.app`, Arbitrum `0xc8d5...c38f`) | Mexico fiat-to-fiat programmable escrow (MXN SPEI -> MXNB -> SPEI) | Closed-source API (`kustodia_api` 404) + Arbitrum escrow contract + centralized Juno/SPEI ramp | Eliminates FX exposure via local-currency MXNB escrow ("no wallets" UX) | Closed backend, no public audit trail, escrow-focused rather than conversational remittance or open agent infrastructure |
+| Design reference | Question for a reviewer                                              | Pasillo behavior to check                                                                                                                                                                          |
+| ---------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Félix Pago       | Can a sender understand the next step before opening WhatsApp?       | Check the [landing page](../../prototypes/landing/site.js) and the first message. The sender should see the selected destination and any available terms without an invented fee or delivery time. |
+| ChatterPay       | How quickly can someone repeat a payment to a known contact?         | Choose a [saved contact](../../packages/whatsapp/src/bot.ts). Only confirmed past amounts covered by the available balance can appear as suggestions. A sender can enter a different amount.       |
+| Chipi Pay        | What separates a signed-in session from permission to spend?         | Open a [permission](../../apps/api/src/approval/permission.ts), inspect its scope, then prepare an allowed operation. Spending still requires the owner's approval.                                |
+| SendAm           | What happens when a payment takes longer than a conversation?        | Follow a [pending operation](../architecture/PASILLO-EVENTS.md) across WhatsApp and the wallet. A message receipt and a payment confirmation have different meanings.                              |
+| Kustodia         | Who holds the funds while a recipient decides whether to claim them? | Trace [claim funding, redemption and return](../../apps/api/src/approval/claims.ts). Each movement has separate evidence.                                                                          |
 
-## 2. How Pasillo differentiates against ChatterPay SCF #46
+## Claims reviewers can verify
 
-ChatterPay's SCF #46 proposal brings P2P fiat trading over Trustless Work escrow and Soroswap DEX liquidity to Stellar WhatsApp users. Pasillo competes on a fundamentally different stack and corridor thesis:
+The [signing flow](../security/SIGNING-ARCHITECTURE.md) binds a passkey to
+a specific operation. The [MCP gateway](../architecture/WALLET-SDK.md)
+limits discovery and execution to the caller's grant. A model can prepare
+a review. It cannot sign in place of the owner.
 
-1. **Institutional Ecuador USD liquidity instead of P2P OTC escrow.** Ecuador is dollarized (`USD -> USDC -> USD`). Instead of routing remitters through peer-to-peer escrow disputes (0.3% Trustless Work fee + counterparty matching latency) and AMM swaps, Pasillo settles 1:1 through institutional Circle Mint liquidity paired with Ecuadorian banking adapters (`Produbanco` and `Banco Pichincha`, lifted from `BuFi007/fx-pasillo`).
-2. **Verified non-custodial passkey smart accounts on Stellar Testnet.** Unlike ChatterPay's historical `SHA256(PRIVATE_KEY + phoneNumber)` derivation or SendAm's plaintext chat PINs, Pasillo uses audited OpenZeppelin `stellar-accounts@0.8.0` (`preimage-v1`, `GHSA-jpg9-m7w4-c7wc` fix) verified on-chain via CAP-0051 WebAuthn P-256 (`CAAVNYUCLL2FWEO4QT74ZCM34ILJIUZQJVJHPPSTP6SPTYPAUWJCWENP`, transfer tx `793fd852dce330b136368337485d3954e9b6203b0e29e733599cb150361837b3`).
-3. **Pure-fiat Felix Pago UX backed by open-source self-custody.** Every customer-facing WhatsApp card and non-framed passkey approval screen enforces `assertFiatCustomerCopy` in code so senders see only USD amounts, fees, and Ecuador bank delivery details while retaining cryptographic device-bound control.
-4. **Reusable Omnichannel Harness infrastructure.** Rather than delegating NLU to a closed third-party bot (Chatizalo) or shipping a single-purpose demo bot, Pasillo runs on an open-source Cloudflare Workers harness exposing a 4-tool Code Mode MCP gateway (`~870` tokens), Rust/WASM Durable Object memory, Yellow Tray HITL approvals, BYOK model support (`OpenAI`, `Anthropic`, `Google`), and fail-closed prompt-injection defenses.
-5. **Multichain USDC mobility without chain lock-in.** Native Circle CCTP V2 Domain 26 (Arc) <-> Domain 27 (Stellar `CctpForwarder`) <-> Domain 1 (Avalanche) support lets institutional treasury and EVM smart accounts fund Stellar `C...` customer wallets trustline-free with lossless 6-to-7 decimal conversion.
+Country art on a [wallet](../../DESIGN.md) identifies the selected market.
+For Ecuador, the Andean condor identifies a USD market. Before promising
+cash pickup, verify the configured MoneyGram route, available terms,
+customer eligibility and provider status. Pasillo has no direct Ecuadorian
+bank payout adapter. A Stellar transaction cannot establish local delivery.
+
+For release evidence, record the environment, selected route, accepted
+terms and the final event for the specific operation. The
+[submission notes](../../submissions/pasillo/README.md) separate local
+checks from on-chain evidence.

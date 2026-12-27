@@ -1,122 +1,21 @@
 import { type AppMessages, getLocaleBundle } from '@stellar-whatsapp/i18n';
 
-export type UiTone = 'neutral' | 'positive' | 'warning' | 'danger';
-
-export interface MetricGridItem {
-  readonly label: string;
-  readonly value: string;
-  readonly delta?: string;
-  readonly tone?: UiTone;
-}
-
-export interface MetricGridBlock {
-  readonly type: 'MetricGrid';
-  readonly title?: string;
-  readonly items: readonly MetricGridItem[];
-}
-
-export interface StatusTableRow {
-  readonly id: string;
-  readonly cells: readonly string[];
-  readonly status?: string;
-  readonly tone?: UiTone;
-}
-
-export interface StatusTableBlock {
-  readonly type: 'StatusTable';
-  readonly title?: string;
-  readonly columns: readonly string[];
-  readonly rows: readonly StatusTableRow[];
-}
-
-export interface AlertBannerBlock {
-  readonly type: 'AlertBanner';
-  readonly tone: 'info' | 'warning' | 'danger' | 'success';
-  readonly title: string;
-  readonly body: string;
-  readonly code?: string;
-}
-
-export interface ApprovalPreviewBlock {
-  readonly type: 'ApprovalPreview';
-  readonly approvalId: string;
-  readonly actionType: string;
-  readonly summary: string;
-  readonly amountDisplay: string;
-  readonly sourceChannel: string;
-  readonly status: 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled';
-}
-
-export interface QuoteCardBlock {
-  readonly type: 'QuoteCard';
-  readonly quoteId: string;
-  readonly corridor: string;
-  readonly recipientName?: string;
-  readonly bankOrPartner?: string;
-  readonly deliveryRail: string;
-  readonly sendDisplay: string;
-  readonly feeDisplay: string;
-  readonly fxRateDisplay: string;
-  readonly receiveDisplay: string;
-  readonly expiresAt: string;
-  readonly savingsNote?: string;
-}
-
-export type ReceiptCardStatus = 'paid' | 'processing' | 'pending' | 'failed';
-
-export interface ReceiptCardBlock {
-  readonly type: 'ReceiptCard';
-  readonly referenceCode: string;
-  readonly status: ReceiptCardStatus;
-  readonly recipientName: string;
-  readonly destinationDisplay: string;
-  readonly sendDisplay: string;
-  readonly feeDisplay: string;
-  readonly fxRateDisplay: string;
-  readonly receiveDisplay: string;
-  readonly settledAt: string;
-  readonly referralCode?: string;
-  readonly referralCta?: string;
-  readonly explorerUrl?: string;
-  readonly receiptImageUrl?: string;
-}
-
-export type TransferTimelineStepStatus = 'completed' | 'active' | 'pending' | 'failed';
-
-export interface TransferTimelineStep {
-  readonly id: string;
-  readonly label: string;
-  readonly detail?: string;
-  readonly status: TransferTimelineStepStatus;
-  readonly timestamp?: string;
-}
-
-export interface TransferTimelineBlock {
-  readonly type: 'TransferTimeline';
-  readonly transferId: string;
-  readonly title: string;
-  readonly steps: readonly TransferTimelineStep[];
-}
-
-export type UiBlock =
-  | MetricGridBlock
-  | StatusTableBlock
-  | AlertBannerBlock
-  | ApprovalPreviewBlock
-  | QuoteCardBlock
-  | ReceiptCardBlock
-  | TransferTimelineBlock;
-
-export interface UiSpec {
-  readonly version: '1.0';
-  readonly title?: string;
-  readonly subtitle?: string;
-  readonly blocks: readonly UiBlock[];
-}
+import {
+  APPROVAL_STATUSES,
+  paymentQrPath,
+  type UiTone,
+  type AlertBannerBlock,
+  type ReceiptCardStatus,
+  type TransferTimelineStepStatus,
+  type UiBlock,
+  type UiSpec,
+} from './spec';
+export type * from './spec';
 
 export interface UiSpecRendererProps {
   readonly spec: UiSpec;
   readonly locale?: string;
+  readonly compactTimeline?: boolean;
   readonly onOpenApproval?: (approvalId: string) => void;
   readonly onDecideApproval?: (approvalId: string, decision: 'approved' | 'rejected') => void;
 }
@@ -124,23 +23,25 @@ export interface UiSpecRendererProps {
 export const VALID_BLOCK_TYPES: ReadonlySet<UiBlock['type']> = new Set<UiBlock['type']>([
   'MetricGrid',
   'StatusTable',
+  'PaymentQr',
   'AlertBanner',
   'ApprovalPreview',
   'QuoteCard',
   'ReceiptCard',
   'TransferTimeline',
+  'WalletInsightsCard',
 ]);
 
 const VALID_UI_TONES = new Set<string>(['neutral', 'positive', 'warning', 'danger']);
 const VALID_ALERT_TONES = new Set<string>(['info', 'warning', 'danger', 'success']);
-const VALID_APPROVAL_STATUSES = new Set<string>([
+const VALID_APPROVAL_STATUSES = new Set<string>(APPROVAL_STATUSES);
+const VALID_RECEIPT_STATUSES = new Set<string>([
+  'paid',
+  'processing',
   'pending',
-  'approved',
-  'rejected',
-  'expired',
-  'cancelled',
+  'failed',
+  'reversed',
 ]);
-const VALID_RECEIPT_STATUSES = new Set<string>(['paid', 'processing', 'pending', 'failed']);
 const VALID_TIMELINE_STEP_STATUSES = new Set<string>(['completed', 'active', 'pending', 'failed']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -155,8 +56,24 @@ function isOptionalString(value: unknown): value is string | undefined {
   return value === undefined || typeof value === 'string';
 }
 
+function isOptionalBoolean(value: unknown): value is boolean | undefined {
+  return value === undefined || typeof value === 'boolean';
+}
+
+function isBoundedNumber(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
+}
+
+function isBoundedInteger(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function isUiTone(value: unknown): value is UiTone {
+  return typeof value === 'string' && VALID_UI_TONES.has(value);
+}
+
 function isOptionalUiTone(value: unknown): value is UiTone | undefined {
-  return value === undefined || (typeof value === 'string' && VALID_UI_TONES.has(value));
+  return value === undefined || isUiTone(value);
 }
 
 function isStringArray(value: unknown): value is readonly string[] {
@@ -183,6 +100,8 @@ export function isUiBlock(value: unknown): value is UiBlock {
         )
       );
 
+    case 'PaymentQr':
+      return isString(value.label) && Boolean(paymentQrPath(value.rows));
     case 'StatusTable':
       return (
         isOptionalString(value.title) &&
@@ -193,6 +112,11 @@ export function isUiBlock(value: unknown): value is UiBlock {
             isRecord(row) &&
             isString(row.id) &&
             isStringArray(row.cells) &&
+            (row.detail === undefined ||
+              (isRecord(row.detail) &&
+                ['receipt', 'charge', 'cash'].includes(String(row.detail.kind)) &&
+                isString(row.detail.id) &&
+                /^[a-zA-Z0-9_:-]{1,128}$/.test(row.detail.id))) &&
             isOptionalString(row.status) &&
             isOptionalUiTone(row.tone)
         )
@@ -244,7 +168,12 @@ export function isUiBlock(value: unknown): value is UiBlock {
         isString(value.feeDisplay) &&
         isString(value.fxRateDisplay) &&
         isString(value.receiveDisplay) &&
-        isString(value.settledAt) &&
+        (value.status === 'paid'
+          ? isString(value.settledAt) && value.updatedAt === undefined
+          : isString(value.updatedAt) &&
+            value.settledAt === undefined &&
+            value.explorerUrl === undefined &&
+            value.receiptImageUrl === undefined) &&
         isOptionalString(value.referralCode) &&
         isOptionalString(value.referralCta) &&
         isOptionalString(value.explorerUrl) &&
@@ -266,6 +195,60 @@ export function isUiBlock(value: unknown): value is UiBlock {
             VALID_TIMELINE_STEP_STATUSES.has(step.status) &&
             isOptionalString(step.timestamp)
         )
+      );
+
+    case 'WalletInsightsCard':
+      return (
+        isString(value.periodLabel) &&
+        typeof value.walletLinked === 'boolean' &&
+        (value.balanceStatus === undefined ||
+          value.balanceStatus === 'live' ||
+          value.balanceStatus === 'unlinked' ||
+          value.balanceStatus === 'unavailable') &&
+        (value.labels === undefined ||
+          (isRecord(value.labels) && Object.values(value.labels).every(isString))) &&
+        isString(value.netWorthDisplay) &&
+        isString(value.liquidBalanceDisplay) &&
+        isString(value.savingsBalanceDisplay) &&
+        isOptionalString(value.yieldApyDisplay) &&
+        isString(value.weeklySpendingDisplay) &&
+        isString(value.spendingDeltaDisplay) &&
+        isUiTone(value.spendingDeltaTone) &&
+        isOptionalString(value.refundsDisplay) &&
+        isOptionalString(value.dailyAverageDisplay) &&
+        Array.isArray(value.dailyBars) &&
+        value.dailyBars.every(
+          (bar) =>
+            isRecord(bar) &&
+            isString(bar.label) &&
+            isString(bar.amountDisplay) &&
+            isBoundedNumber(bar.heightPct, 0, 100) &&
+            isBoundedInteger(bar.dotHeight, 0, 5) &&
+            isOptionalBoolean(bar.isPeak)
+        ) &&
+        isString(value.savingsRateDisplay) &&
+        isString(value.savingsDeltaDisplay) &&
+        isUiTone(value.savingsDeltaTone) &&
+        isString(value.savingsSummaryDisplay) &&
+        isBoundedInteger(value.savingsLitDots, 0, 35) &&
+        Array.isArray(value.categories) &&
+        value.categories.every(
+          (item) =>
+            isRecord(item) &&
+            isString(item.label) &&
+            isString(item.amountDisplay) &&
+            isString(item.shareDisplay) &&
+            isBoundedNumber(item.sharePct, 0, 100)
+        ) &&
+        Array.isArray(value.weeklyTrend) &&
+        value.weeklyTrend.every(
+          (point) =>
+            isRecord(point) &&
+            isString(point.label) &&
+            isString(point.spendingDisplay) &&
+            isString(point.savingsRateDisplay)
+        ) &&
+        isOptionalString(value.unquotedNote)
       );
   }
 }
@@ -305,6 +288,44 @@ function tonePillStyle(tone: UiTone | undefined): { background: string; color: s
   }
 }
 
+function darkTonePillStyle(tone: UiTone): {
+  readonly background: string;
+  readonly color: string;
+  readonly borderColor: string;
+} {
+  switch (tone) {
+    case 'positive':
+      return {
+        background: 'rgba(52, 211, 153, 0.16)',
+        color: '#86EFAC',
+        borderColor: 'rgba(134, 239, 172, 0.3)',
+      };
+    case 'warning':
+      return {
+        background: 'rgba(251, 191, 36, 0.16)',
+        color: '#FDE68A',
+        borderColor: 'rgba(253, 230, 138, 0.3)',
+      };
+    case 'danger':
+      return {
+        background: 'rgba(248, 113, 113, 0.18)',
+        color: '#FCA5A5',
+        borderColor: 'rgba(252, 165, 165, 0.3)',
+      };
+    default:
+      return {
+        background: 'rgba(176, 138, 255, 0.16)',
+        color: '#E7DEFC',
+        borderColor: 'rgba(176, 138, 255, 0.28)',
+      };
+  }
+}
+
+function clampUnit(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
 function alertStyle(tone: AlertBannerBlock['tone']): {
   background: string;
   borderColor: string;
@@ -327,6 +348,7 @@ const RECEIPT_STATUS_TONES: Readonly<Record<ReceiptCardStatus, UiTone>> = {
   processing: 'warning',
   pending: 'neutral',
   failed: 'danger',
+  reversed: 'danger',
 };
 
 const TIMELINE_STEP_VISUALS: Readonly<
@@ -351,10 +373,43 @@ function labelCaseStyle(
 export function UiSpecRenderer({
   spec,
   locale,
+  compactTimeline,
   onOpenApproval,
   onDecideApproval,
 }: UiSpecRendererProps) {
   const bundle = getLocaleBundle(locale, 'en');
+  const timeline = spec.blocks[0];
+  if (compactTimeline && spec.blocks.length === 1 && timeline?.type === 'TransferTimeline') {
+    const format = new Intl.DateTimeFormat(bundle.language, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    });
+    return (
+      <ol dir={bundle.dir} data-block-type="TransferTimeline" aria-label={timeline.title}>
+        {timeline.steps.map((step) => {
+          const date = step.timestamp ? Date.parse(step.timestamp) : NaN;
+          return (
+            <li
+              key={step.id}
+              data-step-status={step.status}
+              aria-current={step.status === 'active' ? 'step' : undefined}
+            >
+              <span aria-hidden="true">{TIMELINE_STEP_VISUALS[step.status].marker}</span>
+              <div>
+                <strong>{step.label}</strong>
+                {step.detail && <small>{step.detail}</small>}
+                {Number.isFinite(date) ? (
+                  <time dateTime={step.timestamp}>{format.format(date)}</time>
+                ) : (
+                  step.timestamp && <small>{step.timestamp}</small>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+    );
+  }
   return (
     <div
       dir={bundle.dir}
@@ -471,7 +526,25 @@ function renderBlock(
         </div>
       );
 
-    case 'StatusTable':
+    case 'PaymentQr': {
+      const matrix = paymentQrPath(block.rows);
+      return matrix ? (
+        <figure style={{ margin: 0, textAlign: 'center' }}>
+          <svg
+            role="img"
+            aria-label={block.label}
+            viewBox={`0 0 ${matrix.side} ${matrix.side}`}
+            style={{ width: 'min(232px,100%)', background: '#fff' }}
+            shapeRendering="crispEdges"
+          >
+            <path fill="#0b0819" d={matrix.path} />
+          </svg>
+          <figcaption>{block.label}</figcaption>
+        </figure>
+      ) : null;
+    }
+    case 'StatusTable': {
+      const withStatus = block.rows.some((row) => row.status);
       return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {block.title ? (
@@ -504,17 +577,19 @@ function renderBlock(
                       {col}
                     </th>
                   ))}
-                  <th
-                    style={{
-                      textAlign: 'end',
-                      padding: '8px 10px',
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      color: '#57554F',
-                    }}
-                  >
-                    {web.uiStatusHeader}
-                  </th>
+                  {withStatus && (
+                    <th
+                      style={{
+                        textAlign: 'end',
+                        padding: '8px 10px',
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        color: '#57554F',
+                      }}
+                    >
+                      {web.uiStatusHeader}
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -532,26 +607,33 @@ function renderBlock(
                           }}
                         >
                           {cell}
+                          {idx === 0 && row.detail?.kind === 'receipt' ? (
+                            <bdi style={{ display: 'block', fontSize: '11px', color: '#6E6C66' }}>
+                              {row.detail.id}
+                            </bdi>
+                          ) : null}
                         </td>
                       ))}
-                      <td style={{ padding: '8px 10px', textAlign: 'end' }}>
-                        {row.status ? (
-                          <span
-                            style={{
-                              display: 'inline-block',
-                              fontSize: '10px',
-                              fontWeight: 600,
-                              ...labelCaseStyle(rtl, '0.05em'),
-                              padding: '2px 7px',
-                              borderRadius: '9999px',
-                              background: pill.background,
-                              color: pill.color,
-                            }}
-                          >
-                            {row.status}
-                          </span>
-                        ) : null}
-                      </td>
+                      {withStatus && (
+                        <td style={{ padding: '8px 10px', textAlign: 'end' }}>
+                          {row.status ? (
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                fontSize: '10px',
+                                fontWeight: 600,
+                                ...labelCaseStyle(rtl, '0.05em'),
+                                padding: '2px 7px',
+                                borderRadius: '9999px',
+                                background: pill.background,
+                                color: pill.color,
+                              }}
+                            >
+                              {row.status}
+                            </span>
+                          ) : null}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -560,6 +642,7 @@ function renderBlock(
           </div>
         </div>
       );
+    }
 
     case 'AlertBanner': {
       const palette = alertStyle(block.tone);
@@ -605,9 +688,9 @@ function renderBlock(
 
     case 'ApprovalPreview': {
       const statusTone: UiTone =
-        block.status === 'pending'
+        block.status === 'pending' || block.status === 'submitted' || block.status === 'unconfirmed'
           ? 'warning'
-          : block.status === 'approved'
+          : block.status === 'approved' || block.status === 'completed'
             ? 'positive'
             : 'danger';
       const pill = tonePillStyle(statusTone);
@@ -987,7 +1070,9 @@ function renderBlock(
           >
             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
               <span style={{ fontSize: '13px', fontWeight: 600, color: '#141413' }}>
-                {remittance.receiptTitle}
+                {block.status === 'paid'
+                  ? remittance.receiptTitle
+                  : remittance.receiptHeadings[block.status]}
               </span>
               <span style={{ fontSize: '11px', color: '#6E6C66' }}>
                 {remittance.fieldReference}:{' '}
@@ -1012,7 +1097,7 @@ function renderBlock(
                 color: pill.color,
               }}
             >
-              {block.status}
+              {remittance.receiptStates[block.status]}
             </span>
           </div>
 
@@ -1102,7 +1187,9 @@ function renderBlock(
               </span>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-              <span style={{ color: '#6E6C66', textAlign: 'start' }}>Settled</span>
+              <span style={{ color: '#6E6C66', textAlign: 'start' }}>
+                {block.status === 'paid' ? remittance.fieldSettled : remittance.fieldUpdated}
+              </span>
               <span
                 style={{
                   color: '#57554F',
@@ -1110,7 +1197,7 @@ function renderBlock(
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
-                {block.settledAt}
+                {block.status === 'paid' ? block.settledAt : block.updatedAt}
               </span>
             </div>
           </div>
@@ -1322,6 +1409,592 @@ function renderBlock(
           </ol>
         </div>
       );
+
+    case 'WalletInsightsCard': {
+      if (!block.walletLinked)
+        return (
+          <section
+            data-block-type="WalletInsightsCard"
+            data-wallet-linked="false"
+            style={{ background: '#120e20', color: '#f4f1fa', padding: 20, borderRadius: 16 }}
+          >
+            <strong>{block.labels?.status ?? 'Wallet not linked'}</strong>
+            <p>
+              {block.labels?.unlinked ??
+                'Connect your WhatsApp number to track spending and savings.'}
+            </p>
+          </section>
+        );
+      const live = block.balanceStatus !== 'unavailable';
+      const spendingPill = darkTonePillStyle(block.spendingDeltaTone);
+      const savingsPill = darkTonePillStyle(block.savingsDeltaTone);
+      const litDots = Math.round(clampUnit(block.savingsLitDots, 0, 35));
+      const dotIndices = Array.from({ length: 35 }, (_, idx) => idx);
+      const barRows = [5, 4, 3, 2, 1] as const;
+
+      return (
+        <div
+          data-block-type="WalletInsightsCard"
+          data-wallet-linked={block.walletLinked ? 'true' : 'false'}
+          style={{
+            background:
+              'radial-gradient(ellipse 90% 48% at 50% 0%, rgba(114, 39, 255, 0.24), transparent 65%), #0B0819',
+            border: '1px solid rgba(176, 138, 255, 0.28)',
+            borderRadius: '14px',
+            padding: '16px',
+            color: '#F4F1FA',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '14px',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <span
+              style={{
+                fontSize: '11px',
+                fontWeight: 600,
+                ...labelCaseStyle(rtl, '0.06em'),
+                color: '#E7DEFC',
+              }}
+            >
+              {block.periodLabel}
+            </span>
+            <span
+              style={{
+                fontSize: '10px',
+                fontWeight: 600,
+                ...labelCaseStyle(rtl, '0.05em'),
+                padding: '2px 8px',
+                borderRadius: '9999px',
+                background: live ? 'rgba(114, 39, 255, 0.28)' : 'rgba(251, 191, 36, 0.16)',
+                border: live
+                  ? '1px solid rgba(176, 138, 255, 0.42)'
+                  : '1px solid rgba(253, 230, 138, 0.3)',
+                color: live ? '#E7DEFC' : '#FDE68A',
+              }}
+            >
+              {block.labels?.status ??
+                (live ? 'Live summary' : block.walletLinked ? 'Unavailable' : 'Wallet not linked')}
+            </span>
+          </div>
+
+          <div
+            style={{
+              background: 'rgba(255, 255, 255, 0.04)',
+              border: '1px solid rgba(231, 222, 252, 0.12)',
+              borderRadius: '10px',
+              padding: '12px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+              <span style={{ fontSize: '11px', color: '#E7DEFC', opacity: 0.78 }}>
+                {block.labels?.total ?? 'Total balance'}
+              </span>
+              <span
+                style={{
+                  fontSize: '24px',
+                  fontWeight: 700,
+                  color: '#F4F1FA',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {block.netWorthDisplay}
+              </span>
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+                gap: '8px',
+                borderTop: '1px solid rgba(231, 222, 252, 0.1)',
+                paddingTop: '10px',
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                <span style={{ fontSize: '11px', color: '#E7DEFC', opacity: 0.76 }}>
+                  {block.labels?.available ?? 'Available'}
+                </span>
+                <span
+                  style={{
+                    fontSize: '15px',
+                    fontWeight: 600,
+                    color: '#F4F1FA',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {block.liquidBalanceDisplay}
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ fontSize: '11px', color: '#E7DEFC', opacity: 0.76 }}>
+                    {block.labels?.savings ?? 'Savings'}
+                  </span>
+                  {block.yieldApyDisplay ? (
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 600,
+                        padding: '1px 6px',
+                        borderRadius: '9999px',
+                        background: 'rgba(176, 138, 255, 0.2)',
+                        color: '#B08AFF',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {block.yieldApyDisplay}
+                    </span>
+                  ) : null}
+                </div>
+                <span
+                  style={{
+                    fontSize: '15px',
+                    fontWeight: 600,
+                    color: '#F4F1FA',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {block.savingsBalanceDisplay}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gap: '10px',
+            }}
+          >
+            <div
+              style={{
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(231, 222, 252, 0.12)',
+                borderRadius: '10px',
+                padding: '12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ fontSize: '11px', fontWeight: 600, color: '#E7DEFC' }}>
+                  {block.labels?.spending ?? 'Weekly spending'}
+                </span>
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontWeight: 600,
+                    padding: '2px 7px',
+                    borderRadius: '9999px',
+                    background: spendingPill.background,
+                    border: `1px solid ${spendingPill.borderColor}`,
+                    color: spendingPill.color,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {block.spendingDeltaDisplay}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  fontSize: '22px',
+                  fontWeight: 700,
+                  color: '#F4F1FA',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {block.weeklySpendingDisplay}
+              </div>
+
+              {block.dailyAverageDisplay || block.refundsDisplay ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                    fontSize: '11px',
+                    color: '#E7DEFC',
+                    opacity: 0.78,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {block.dailyAverageDisplay ? <span>{block.dailyAverageDisplay}</span> : null}
+                  {block.refundsDisplay ? <span>{block.refundsDisplay}</span> : null}
+                </div>
+              ) : null}
+
+              {block.dailyBars.length > 0 ? (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: `repeat(${block.dailyBars.length}, minmax(0, 1fr))`,
+                    gap: '6px',
+                    alignItems: 'end',
+                    paddingTop: '4px',
+                  }}
+                >
+                  {block.dailyBars.map((bar, idx) => {
+                    const activeDots = Math.round(clampUnit(bar.dotHeight, 0, 5));
+                    const clampedPct = Math.round(clampUnit(bar.heightPct, 0, 100));
+                    return (
+                      <div
+                        key={`${bar.label}-${idx}`}
+                        title={`${bar.label}: ${bar.amountDisplay}`}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          gap: '4px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '3px',
+                            alignItems: 'center',
+                          }}
+                        >
+                          {barRows.map((row) => {
+                            const lit = row <= activeDots;
+                            return (
+                              <span
+                                key={row}
+                                aria-hidden="true"
+                                style={{
+                                  width: '8px',
+                                  height: '8px',
+                                  borderRadius: '9999px',
+                                  background: lit
+                                    ? bar.isPeak
+                                      ? '#B08AFF'
+                                      : '#7227FF'
+                                    : 'rgba(231, 222, 252, 0.14)',
+                                  boxShadow:
+                                    lit && bar.isPeak
+                                      ? '0 0 8px rgba(176, 138, 255, 0.7)'
+                                      : undefined,
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                        <div
+                          style={{
+                            width: '100%',
+                            height: '3px',
+                            borderRadius: '9999px',
+                            background: 'rgba(231, 222, 252, 0.12)',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: `${clampedPct}%`,
+                              height: '100%',
+                              background: bar.isPeak ? '#B08AFF' : '#7227FF',
+                            }}
+                          />
+                        </div>
+                        <span
+                          style={{
+                            fontSize: '10px',
+                            fontWeight: bar.isPeak ? 700 : 500,
+                            color: bar.isPeak ? '#B08AFF' : '#E7DEFC',
+                          }}
+                        >
+                          {bar.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+
+            <div
+              style={{
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(231, 222, 252, 0.12)',
+                borderRadius: '10px',
+                padding: '12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ fontSize: '11px', fontWeight: 600, color: '#E7DEFC' }}>
+                  {block.labels?.rate ?? 'Savings rate'}
+                </span>
+                <span
+                  style={{
+                    fontSize: '10px',
+                    fontWeight: 600,
+                    padding: '2px 7px',
+                    borderRadius: '9999px',
+                    background: savingsPill.background,
+                    border: `1px solid ${savingsPill.borderColor}`,
+                    color: savingsPill.color,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {block.savingsDeltaDisplay}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  fontSize: '22px',
+                  fontWeight: 700,
+                  color: '#F4F1FA',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {block.savingsRateDisplay}
+              </div>
+
+              <div style={{ fontSize: '11px', color: '#E7DEFC', opacity: 0.82 }}>
+                {block.savingsSummaryDisplay}
+              </div>
+
+              <div
+                role="img"
+                aria-label={`${block.labels?.rate ?? 'Savings rate'} ${block.savingsRateDisplay}`}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(7, minmax(0, 1fr))',
+                  gap: '6px',
+                  paddingTop: '2px',
+                }}
+              >
+                {dotIndices.map((idx) => {
+                  const lit = idx < litDots;
+                  const highlight = lit && idx === litDots - 1;
+                  return (
+                    <span
+                      key={idx}
+                      aria-hidden="true"
+                      style={{
+                        width: '10px',
+                        height: '10px',
+                        borderRadius: '9999px',
+                        justifySelf: 'center',
+                        background: lit
+                          ? highlight
+                            ? '#B08AFF'
+                            : '#7227FF'
+                          : 'rgba(231, 222, 252, 0.14)',
+                        boxShadow: highlight ? '0 0 8px rgba(176, 138, 255, 0.75)' : undefined,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {block.categories.length > 0 ? (
+            <div
+              style={{
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(231, 222, 252, 0.12)',
+                borderRadius: '10px',
+                padding: '12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  ...labelCaseStyle(rtl, '0.06em'),
+                  color: '#E7DEFC',
+                }}
+              >
+                {block.labels?.breakdown ?? 'Spending breakdown'}
+              </span>
+              {block.categories.map((cat, idx) => {
+                const clampedShare = Math.round(clampUnit(cat.sharePct, 0, 100));
+                return (
+                  <div
+                    key={`${cat.label}-${idx}`}
+                    style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        fontSize: '12px',
+                      }}
+                    >
+                      <span style={{ color: '#E7DEFC', textAlign: 'start' }}>{cat.label}</span>
+                      <span
+                        style={{
+                          color: '#F4F1FA',
+                          fontWeight: 600,
+                          textAlign: 'end',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {cat.amountDisplay} · {cat.shareDisplay}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        width: '100%',
+                        height: '4px',
+                        borderRadius: '9999px',
+                        background: 'rgba(231, 222, 252, 0.12)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${clampedShare}%`,
+                          height: '100%',
+                          borderRadius: '9999px',
+                          background: 'linear-gradient(90deg, #7227FF, #B08AFF)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {block.weeklyTrend.length > 0 ? (
+            <div
+              style={{
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(231, 222, 252, 0.12)',
+                borderRadius: '10px',
+                padding: '12px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  ...labelCaseStyle(rtl, '0.06em'),
+                  color: '#E7DEFC',
+                }}
+              >
+                {block.labels?.trend ?? 'Weekly trend'}
+              </span>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
+                  gap: '8px',
+                }}
+              >
+                {block.weeklyTrend.map((point, idx) => (
+                  <div
+                    key={`${point.label}-${idx}`}
+                    style={{
+                      background: 'rgba(11, 8, 25, 0.55)',
+                      border: '1px solid rgba(231, 222, 252, 0.1)',
+                      borderRadius: '8px',
+                      padding: '8px 10px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '3px',
+                    }}
+                  >
+                    <span style={{ fontSize: '10px', color: '#E7DEFC', opacity: 0.78 }}>
+                      {point.label}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '13px',
+                        fontWeight: 600,
+                        color: '#F4F1FA',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {point.spendingDisplay}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 600,
+                        color: '#B08AFF',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {point.savingsRateDisplay}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {block.unquotedNote ? (
+            <div
+              style={{
+                background: 'rgba(176, 138, 255, 0.1)',
+                border: '1px solid rgba(176, 138, 255, 0.22)',
+                borderRadius: '8px',
+                padding: '8px 10px',
+                fontSize: '11px',
+                color: '#E7DEFC',
+                lineHeight: 1.45,
+              }}
+            >
+              {block.unquotedNote}
+            </div>
+          ) : null}
+        </div>
+      );
+    }
 
     default: {
       const exhaustive: never = block;

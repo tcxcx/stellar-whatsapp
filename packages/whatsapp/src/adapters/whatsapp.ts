@@ -1,4 +1,6 @@
-import { getMessages } from '@stellar-whatsapp/i18n';
+import { parseWalletFlow } from '../payment-flow';
+import type { WhatsAppStatusEvent } from '../replay';
+import { getMessages, SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
 import {
   buildPasilloFlowInteractivePayload,
   type BuildPasilloFlowInteractivePayloadInput,
@@ -15,6 +17,7 @@ import {
   formatWhatsAppMarkdown,
   splitWhatsAppMessage,
   stripDuplicateCtaUrlFromText,
+  waBold,
 } from '../formatting';
 import type {
   ChannelAdapterConfig,
@@ -22,6 +25,7 @@ import type {
   ChannelParsedWebhook,
   ChannelUiAdapter,
   ChannelWebhookVerificationResult,
+  InboundChannelMessage,
   OutboundChannelReply,
 } from '../types';
 import { computeHmacSha256Hex, constantTimeEqualString } from './crypto';
@@ -83,32 +87,263 @@ export interface WhatsAppInteractiveReplyPayload {
     | WhatsAppFlowInteractivePayload['interactive'];
 }
 
+interface WhatsAppWebhookContact {
+  wa_id?: string;
+  profile?: { name?: string };
+}
+
+interface WhatsAppWebhookMessage {
+  id?: string;
+  from?: string;
+  from_user_id?: string;
+  timestamp?: string;
+  type?: string;
+  text?: { body?: string };
+  interactive?: {
+    type?: string;
+    button_reply?: { id?: string; title?: string };
+    list_reply?: { id?: string; title?: string; description?: string };
+    nfm_reply?: { response_json?: string; body?: string; name?: string };
+  };
+  audio?: { id?: string; mime_type?: string; voice?: boolean };
+  voice?: { id?: string; mime_type?: string };
+  image?: { id?: string; caption?: string; mime_type?: string };
+  document?: { id?: string; caption?: string; filename?: string; mime_type?: string };
+}
+
 interface WhatsAppWebhookBody {
   entry?: Array<{
     changes?: Array<{
       value?: {
-        contacts?: Array<{ wa_id?: string; profile?: { name?: string } }>;
-        messages?: Array<{
-          id?: string;
-          from?: string;
-          from_user_id?: string;
-          timestamp?: string;
-          type?: string;
-          text?: { body?: string };
-          interactive?: {
-            type?: string;
-            button_reply?: { id?: string; title?: string };
-            list_reply?: { id?: string; title?: string; description?: string };
-            nfm_reply?: { response_json?: string; body?: string; name?: string };
-          };
-          audio?: { id?: string; mime_type?: string; voice?: boolean };
-          voice?: { id?: string; mime_type?: string };
-          image?: { id?: string; caption?: string; mime_type?: string };
-          document?: { id?: string; caption?: string; filename?: string; mime_type?: string };
-        }>;
+        metadata?: { phone_number_id?: string };
+        contacts?: WhatsAppWebhookContact[];
+        messages?: WhatsAppWebhookMessage[];
+        statuses?: WhatsAppStatusEvent[];
       };
     }>;
   }>;
+}
+
+export type ParseAllInboundMessagesResult =
+  | {
+      readonly ok: true;
+      readonly messages: readonly InboundChannelMessage[];
+      readonly statuses?: readonly WhatsAppStatusEvent[];
+    }
+  | { readonly ok: false; readonly reason: 'invalid_json' };
+
+export type WhatsAppParsedWebhookBatch =
+  | { readonly kind: 'challenge'; readonly response: Response }
+  | {
+      readonly kind: 'messages';
+      readonly messages: readonly InboundChannelMessage[];
+      readonly statuses?: readonly WhatsAppStatusEvent[];
+    }
+  | { readonly kind: 'ignored'; readonly reason: string };
+
+export interface WhatsAppChannelUiAdapter extends ChannelUiAdapter<WhatsAppInteractiveReplyPayload> {
+  renderFollowUps(reply: OutboundChannelReply): readonly WhatsAppInteractiveReplyPayload[];
+  parseInboundMessages(
+    request: Request,
+    rawBody: string,
+    config: ChannelAdapterConfig
+  ): Promise<WhatsAppParsedWebhookBatch>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function walletLoginLocale(message: InboundChannelMessage) {
+  const raw = message.raw;
+  if (
+    !isRecord(raw) ||
+    raw.type !== 'text' ||
+    !isRecord(raw.text) ||
+    raw.text.body !== message.text ||
+    raw.id !== message.externalMessageId ||
+    !raw.timestamp ||
+    raw.interactive ||
+    message.attachments.length ||
+    (isRecord(raw.context) && (raw.context.forwarded || raw.context.frequently_forwarded))
+  )
+    return undefined;
+  return SUPPORTED_LANGUAGE_CODES.find((locale) => message.text === `Pasillo login ${locale}`);
+}
+
+function collectRawWhatsAppMessages(
+  payload: unknown,
+  statuses?: WhatsAppStatusEvent[]
+): ReadonlyArray<{
+  readonly msg: WhatsAppWebhookMessage;
+  readonly receivingPhoneNumberId?: string;
+  readonly contacts: readonly WhatsAppWebhookContact[] | undefined;
+}> {
+  if (!isRecord(payload) || !Array.isArray(payload.entry)) {
+    return [];
+  }
+
+  const collected: Array<{
+    readonly msg: WhatsAppWebhookMessage;
+    readonly receivingPhoneNumberId?: string;
+    readonly contacts: readonly WhatsAppWebhookContact[] | undefined;
+  }> = [];
+
+  for (const entry of payload.entry) {
+    if (!isRecord(entry) || !Array.isArray(entry.changes)) continue;
+    for (const change of entry.changes) {
+      if (!isRecord(change) || !isRecord(change.value)) continue;
+      const value = change.value as NonNullable<
+        NonNullable<NonNullable<WhatsAppWebhookBody['entry']>[number]['changes']>[number]['value']
+      >;
+      if (statuses && Array.isArray(value.statuses)) {
+        for (const row of value.statuses) {
+          if (
+            !isRecord(row) ||
+            !['sent', 'delivered', 'read', 'failed', 'deleted'].includes(row.status)
+          )
+            continue;
+          statuses.push({
+            id: row.id,
+            status: row.status,
+            timestamp: row.timestamp,
+            ...(typeof row['recipient_id'] === 'string' && row['recipient_id'].length <= 128
+              ? { recipientId: row['recipient_id'] }
+              : {}),
+            ...(typeof row['biz_opaque_callback_data'] === 'string' &&
+            row['biz_opaque_callback_data'].length <= 512
+              ? { callbackData: row['biz_opaque_callback_data'] }
+              : {}),
+            receivingPhoneNumberId: value.metadata?.phone_number_id,
+          });
+        }
+      }
+      if (!Array.isArray(value.messages)) continue;
+      const contacts = Array.isArray(value.contacts) ? value.contacts : undefined;
+      for (const msg of value.messages) {
+        if (!isRecord(msg)) continue;
+        collected.push({
+          msg: msg as WhatsAppWebhookMessage,
+          contacts,
+          receivingPhoneNumberId: value.metadata?.phone_number_id,
+        });
+      }
+    }
+  }
+
+  return collected;
+}
+
+function toInboundChannelMessage(
+  msg: WhatsAppWebhookMessage,
+  contacts: readonly WhatsAppWebhookContact[] | undefined
+): InboundChannelMessage | null {
+  const senderId = msg.from || msg.from_user_id;
+  if (!senderId || typeof msg.id !== 'string' || !msg.id.trim()) {
+    return null;
+  }
+
+  const attachments: ChannelAttachment[] = [];
+  let text = msg.text?.body ?? '';
+  let interactiveActionId: string | undefined;
+  let walletDraft: InboundChannelMessage['walletDraft'];
+
+  if (msg.interactive?.button_reply) {
+    interactiveActionId = msg.interactive.button_reply.id;
+    text = msg.interactive.button_reply.title ?? msg.interactive.button_reply.id ?? '';
+  } else if (msg.interactive?.list_reply) {
+    interactiveActionId = msg.interactive.list_reply.id;
+    text = msg.interactive.list_reply.title ?? msg.interactive.list_reply.id ?? '';
+  } else if (msg.interactive?.nfm_reply) {
+    interactiveActionId = 'nfm_reply';
+    walletDraft = parseWalletFlow(msg.interactive.nfm_reply.response_json);
+    text = walletDraft?.kind === 'swap' ? 'Pasillo FX' : 'Pasillo';
+  }
+  if (msg.audio) {
+    attachments.push({
+      kind: 'audio',
+      ...(msg.audio.id ? { mediaId: msg.audio.id } : {}),
+      ...(msg.audio.mime_type ? { mimeType: msg.audio.mime_type } : {}),
+      ...(msg.audio.voice !== undefined ? { isVoiceNote: msg.audio.voice } : {}),
+    });
+  } else if (msg.voice) {
+    attachments.push({
+      kind: 'audio',
+      ...(msg.voice.id ? { mediaId: msg.voice.id } : {}),
+      ...(msg.voice.mime_type ? { mimeType: msg.voice.mime_type } : {}),
+      isVoiceNote: true,
+    });
+  }
+  if (msg.image) {
+    attachments.push({
+      kind: 'image',
+      ...(msg.image.id ? { mediaId: msg.image.id } : {}),
+      ...(msg.image.mime_type ? { mimeType: msg.image.mime_type } : {}),
+    });
+    if (!text && msg.image.caption) text = msg.image.caption;
+  }
+  if (msg.document) {
+    const isPdf =
+      msg.document.mime_type === 'application/pdf' ||
+      (msg.document.filename?.toLowerCase().endsWith('.pdf') ?? false);
+    attachments.push({
+      kind: isPdf ? 'pdf' : 'file',
+      ...(msg.document.id ? { mediaId: msg.document.id } : {}),
+      ...(msg.document.mime_type ? { mimeType: msg.document.mime_type } : {}),
+      ...(msg.document.filename ? { filename: msg.document.filename } : {}),
+    });
+    if (!text && msg.document.caption) text = msg.document.caption;
+  }
+
+  const contactName = contacts?.find((c) => c.wa_id === senderId)?.profile?.name;
+  const timestamp = msg.timestamp
+    ? new Date(Number.parseInt(msg.timestamp, 10) * 1000).toISOString()
+    : new Date().toISOString();
+
+  return {
+    channel: 'whatsapp',
+    externalUserId: senderId,
+    externalMessageId: msg.id,
+    threadId: senderId,
+    displayName: contactName,
+    text,
+    ...(interactiveActionId ? { interactiveActionId } : {}),
+    ...(walletDraft !== undefined ? { walletDraft } : {}),
+    attachments,
+    timestamp,
+    raw: msg,
+  };
+}
+
+export function extractInboundMessages(
+  payload: unknown,
+  statuses?: WhatsAppStatusEvent[]
+): InboundChannelMessage[] {
+  const rawMessages = collectRawWhatsAppMessages(payload, statuses);
+  const messages: InboundChannelMessage[] = [];
+  for (let i = 0; i < rawMessages.length; i += 1) {
+    const entry = rawMessages[i]!;
+    const inbound = toInboundChannelMessage(entry.msg, entry.contacts);
+    if (inbound)
+      messages.push(
+        entry.receivingPhoneNumberId
+          ? { ...inbound, receivingPhoneNumberId: entry.receivingPhoneNumberId }
+          : inbound
+      );
+  }
+  return messages;
+}
+
+export function parseAllInboundMessages(rawBody: string): ParseAllInboundMessagesResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return { ok: false, reason: 'invalid_json' };
+  }
+  const statuses: WhatsAppStatusEvent[] = [];
+  const messages = extractInboundMessages(parsed, statuses);
+  return { ok: true, messages, ...(statuses.length ? { statuses } : {}) };
 }
 
 export function truncateWhatsAppLabel(label: string): string {
@@ -124,7 +359,7 @@ export async function signWhatsAppPayload(rawBody: string, appSecret: string): P
   return `sha256=${hex}`;
 }
 
-export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> = {
+export const whatsappAdapter: WhatsAppChannelUiAdapter = {
   channel: 'whatsapp',
 
   async verifyRequest(
@@ -160,19 +395,36 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
     }
 
     if (config.replayToleranceSeconds !== undefined && config.replayToleranceSeconds > 0) {
-      let parsedBody: WhatsAppWebhookBody;
+      let parsedBody: unknown;
       try {
-        parsedBody = JSON.parse(rawBody) as WhatsAppWebhookBody;
+        parsedBody = JSON.parse(rawBody);
       } catch {
         return { ok: false, status: 400, reason: 'invalid_json_payload' };
       }
-      const msg = parsedBody.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
-      if (msg) {
-        const stamped = msg.timestamp ? Number.parseInt(msg.timestamp, 10) : Number.NaN;
+      const nowSeconds = config.nowSeconds ?? Math.floor(Date.now() / 1000);
+      const statuses: WhatsAppStatusEvent[] = [];
+      const messages = collectRawWhatsAppMessages(parsedBody, statuses);
+      const configured = config.whatsappPhoneNumberId?.trim();
+      if (
+        configured &&
+        [...messages, ...statuses].some(
+          (entry) =>
+            entry.receivingPhoneNumberId !== undefined &&
+            entry.receivingPhoneNumberId !== configured
+        )
+      ) {
+        return { ok: false, status: 403, reason: 'wrong_receiving_account' };
+      }
+      for (const msg of [...messages.map((entry) => entry.msg), ...statuses]) {
+        if (typeof msg.id !== 'string' || !msg.id.trim() || msg.id.length > 512)
+          return { ok: false, status: 400, reason: 'missing_or_invalid_id' };
+        const stamped =
+          typeof msg.timestamp === 'string' && /^\d{1,12}$/.test(msg.timestamp)
+            ? Number(msg.timestamp)
+            : Number.NaN;
         if (!Number.isFinite(stamped) || stamped <= 0) {
           return { ok: false, status: 401, reason: 'missing_or_invalid_timestamp' };
         }
-        const nowSeconds = config.nowSeconds ?? Math.floor(Date.now() / 1000);
         if (Math.abs(nowSeconds - stamped) > config.replayToleranceSeconds) {
           return { ok: false, status: 401, reason: 'stale_webhook_timestamp' };
         }
@@ -181,7 +433,10 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
     return { ok: true };
   },
 
-  async parseWebhook(request: Request, rawBody: string): Promise<ChannelParsedWebhook> {
+  async parseInboundMessages(
+    request: Request,
+    rawBody: string
+  ): Promise<WhatsAppParsedWebhookBatch> {
     if (request.method.toUpperCase() === 'GET') {
       const url = new URL(request.url);
       const challenge = url.searchParams.get('hub.challenge') ?? '';
@@ -194,90 +449,50 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
       };
     }
 
-    let parsed: WhatsAppWebhookBody;
-    try {
-      parsed = JSON.parse(rawBody) as WhatsAppWebhookBody;
-    } catch {
+    const parsed = parseAllInboundMessages(rawBody);
+    if (!parsed.ok) {
       return { kind: 'ignored', reason: 'invalid_json' };
     }
-
-    const value = parsed.entry?.[0]?.changes?.[0]?.value;
-    const msg = value?.messages?.[0];
-    const senderId = msg?.from || msg?.from_user_id;
-    if (!msg || !senderId) {
+    if (parsed.messages.length === 0 && !parsed.statuses?.length) {
       return { kind: 'ignored', reason: 'no_inbound_message' };
     }
 
-    const attachments: ChannelAttachment[] = [];
-    let text = msg.text?.body ?? '';
-    let interactiveActionId: string | undefined;
+    return {
+      kind: 'messages',
+      messages: parsed.messages,
+      statuses: parsed.statuses,
+    };
+  },
 
-    if (msg.interactive?.button_reply) {
-      interactiveActionId = msg.interactive.button_reply.id;
-      text = msg.interactive.button_reply.title ?? msg.interactive.button_reply.id ?? '';
-    } else if (msg.interactive?.list_reply) {
-      interactiveActionId = msg.interactive.list_reply.id;
-      text = msg.interactive.list_reply.title ?? msg.interactive.list_reply.id ?? '';
-    } else if (msg.interactive?.nfm_reply?.response_json) {
-      interactiveActionId = msg.interactive.nfm_reply.name ?? 'nfm_reply';
-      text = msg.interactive.nfm_reply.response_json.slice(0, 16_384);
+  async parseWebhook(
+    request: Request,
+    rawBody: string,
+    config: ChannelAdapterConfig
+  ): Promise<ChannelParsedWebhook> {
+    const batch = await whatsappAdapter.parseInboundMessages(request, rawBody, config);
+    if (batch.kind === 'challenge') {
+      return batch;
     }
-    if (msg.audio) {
-      attachments.push({
-        kind: 'audio',
-        ...(msg.audio.id ? { mediaId: msg.audio.id } : {}),
-        ...(msg.audio.mime_type ? { mimeType: msg.audio.mime_type } : {}),
-        ...(msg.audio.voice !== undefined ? { isVoiceNote: msg.audio.voice } : {}),
-      });
-    } else if (msg.voice) {
-      attachments.push({
-        kind: 'audio',
-        ...(msg.voice.id ? { mediaId: msg.voice.id } : {}),
-        ...(msg.voice.mime_type ? { mimeType: msg.voice.mime_type } : {}),
-        isVoiceNote: true,
-      });
+    if (batch.kind === 'ignored') {
+      return batch;
     }
-    if (msg.image) {
-      attachments.push({
-        kind: 'image',
-        ...(msg.image.id ? { mediaId: msg.image.id } : {}),
-        ...(msg.image.mime_type ? { mimeType: msg.image.mime_type } : {}),
-      });
-      if (!text && msg.image.caption) text = msg.image.caption;
-    }
-    if (msg.document) {
-      const isPdf =
-        msg.document.mime_type === 'application/pdf' ||
-        (msg.document.filename?.toLowerCase().endsWith('.pdf') ?? false);
-      attachments.push({
-        kind: isPdf ? 'pdf' : 'file',
-        ...(msg.document.id ? { mediaId: msg.document.id } : {}),
-        ...(msg.document.mime_type ? { mimeType: msg.document.mime_type } : {}),
-        ...(msg.document.filename ? { filename: msg.document.filename } : {}),
-      });
-      if (!text && msg.document.caption) text = msg.document.caption;
-    }
-
-    const contactName = value?.contacts?.find((c) => c.wa_id === senderId)?.profile?.name;
-    const timestamp = msg.timestamp
-      ? new Date(Number.parseInt(msg.timestamp, 10) * 1000).toISOString()
-      : new Date().toISOString();
-
+    if (!batch.messages.length) return { kind: 'ignored', reason: 'no_inbound_message' };
     return {
       kind: 'message',
-      message: {
-        channel: 'whatsapp',
-        externalUserId: senderId,
-        externalMessageId: msg.id ?? `wa_${Date.now()}`,
-        threadId: senderId,
-        displayName: contactName,
-        text,
-        ...(interactiveActionId ? { interactiveActionId } : {}),
-        attachments,
-        timestamp,
-        raw: msg,
-      },
+      message: batch.messages[0]!,
     };
+  },
+
+  renderFollowUps(reply) {
+    const { channel, threadId, locale } = reply;
+    const cards = reply.cards?.slice(1) ?? [];
+    const texts = reply.followUpTexts ?? [];
+    return [
+      ...cards.map((card) =>
+        whatsappAdapter.renderReply({ channel, threadId, locale, text: card.body, card })
+      ),
+      ...texts.map((text) => whatsappAdapter.renderReply({ channel, threadId, locale, text })),
+    ];
   },
 
   renderReply(reply: OutboundChannelReply): WhatsAppInteractiveReplyPayload {
@@ -334,7 +549,7 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
 
     if (primaryCard && urlAction && urlAction.kind === 'url') {
       const fieldsText = (primaryCard.fields ?? [])
-        .map((field) => `*${field.label}:* ${field.value}`)
+        .map((field) => `${field.label}: ${waBold(field.value)}`)
         .join('\n');
       const cleanedCardBody = stripDuplicateCtaUrlFromText(
         formatWhatsAppMarkdown(primaryCard.body),
@@ -384,7 +599,7 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
 
     if (primaryCard && replyActions.length > 0) {
       const fieldsText = (primaryCard.fields ?? [])
-        .map((field) => `*${field.label}:* ${field.value}`)
+        .map((field) => `${field.label}: ${waBold(field.value)}`)
         .join('\n');
       const formattedCardBody = formatWhatsAppMarkdown(primaryCard.body || reply.text);
       const bodyText = [formattedCardBody, fieldsText].filter(Boolean).join('\n\n');
@@ -415,7 +630,9 @@ export const whatsappAdapter: ChannelUiAdapter<WhatsAppInteractiveReplyPayload> 
       };
     }
 
-    const formattedText = formatWhatsAppMarkdown(reply.text);
+    const formattedText = /^https:\/\/\S+$/.test(reply.text)
+      ? reply.text
+      : formatWhatsAppMarkdown(reply.text);
     return {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
@@ -487,6 +704,7 @@ export function renderWhatsAppListMenuPayload(
 }
 
 export interface SendWhatsAppCloudReplyOptions {
+  readonly callbackData?: string;
   readonly accessToken?: string;
   readonly phoneNumberId?: string;
   readonly whatsappAccessToken?: string;
@@ -510,6 +728,7 @@ export type SendWhatsAppCloudReplyResult =
     };
 
 export interface SendWhatsAppTextReceiptInput {
+  readonly callbackData?: string;
   readonly to: string;
   readonly body: string;
   readonly config: ChannelAdapterConfig;
@@ -550,7 +769,11 @@ async function postWhatsAppGraphJson(
       authorization: `Bearer ${accessToken}`,
       'content-type': 'application/json',
     },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(
+      options.callbackData && isRecord(payload)
+        ? { ...payload, biz_opaque_callback_data: options.callbackData }
+        : payload
+    ),
   });
 
   const rawText = await response.text();
@@ -671,6 +894,7 @@ export async function sendWhatsAppTextReceipt(
   };
 
   return sendWhatsAppCloudReply(payload, {
+    callbackData: input.callbackData,
     accessToken: input.config.whatsappAccessToken,
     phoneNumberId: input.config.whatsappPhoneNumberId,
     apiVersion: input.apiVersion,

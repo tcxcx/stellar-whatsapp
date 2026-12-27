@@ -1,4 +1,5 @@
 import { StrKey } from '@stellar/stellar-sdk';
+import type { StellarFetch } from './adapter';
 import { getStellarNetworkContracts, type StellarNetwork } from './constants';
 
 export type StellarPathAsset = 'USDC' | 'XLM' | 'EURC';
@@ -10,7 +11,7 @@ export interface QuoteNativeStellarPathInput {
   readonly sourceAmount: string;
   readonly eurcIssuer?: string;
   readonly horizonUrl?: string;
-  readonly fetchImpl?: typeof fetch;
+  readonly fetchImpl?: StellarFetch;
 }
 
 export interface NativeStellarPathQuote {
@@ -170,8 +171,7 @@ export async function quoteNativeStellarPath(
   params.set('source_amount', sourceAmount);
   params.set('destination_assets', formatDestinationAssetParam(destDesc));
 
-  const fetchFn: typeof fetch =
-    input.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
+  const fetchFn: StellarFetch = input.fetchImpl ?? ((u, init) => globalThis.fetch(u, init));
 
   let response: Response;
   try {

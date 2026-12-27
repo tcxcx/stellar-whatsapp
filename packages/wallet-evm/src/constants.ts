@@ -81,7 +81,7 @@ export const EVM_PINNED_CONTRACTS = {
       nativeGasToken: 'USDC',
       nativeGasDecimals: 18,
       usdcAddress: '0x3600000000000000000000000000000000000000',
-      eurcAddress: '0xbEf5947C2D0F13bB79A929209f5e6fF0086521c1',
+      eurcAddress: '0xbEf5f6d51CB62b58e6A8f77868681825C6fe21c1',
       pimlicoBundlerUrl: 'https://public.pimlico.io/v2/5042/rpc',
       testnet: false,
     },

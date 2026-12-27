@@ -1,9 +1,9 @@
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { createDiditKycClient, type DiditFetch } from '@stellar-whatsapp/didit';
+import { createDiditKycClient, type DiditFetch } from '../apps/api/src/index';
 
 const DEFAULT_WEBHOOK_URL =
-  'https://stellar-whatsapp-ramp.tomas-cordero-esp.workers.dev/v1/kyc/didit/webhook';
+  'https://stellar-whatsapp-api.tomas-cordero-esp.workers.dev/v1/kyc/didit/webhook';
 const DEFAULT_WEBHOOK_LABEL = 'Pasillo Production Webhook';
 const DEFAULT_SUBSCRIBED_EVENTS: readonly string[] = [
   'status.updated',
@@ -12,11 +12,7 @@ const DEFAULT_SUBSCRIBED_EVENTS: readonly string[] = [
   'transaction.status.updated',
   'wallet.alert.triggered',
 ];
-const WRANGLER_CONFIG_PATHS: readonly string[] = [
-  'apps/ramp/wrangler.jsonc',
-  'apps/wallet-approval/wrangler.jsonc',
-  'apps/api/wrangler.jsonc',
-];
+const WRANGLER_CONFIG_PATHS: readonly string[] = ['apps/api/wrangler.jsonc'];
 
 export function parseDotEnv(content: string): Record<string, string> {
   const out: Record<string, string> = {};

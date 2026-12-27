@@ -1,4 +1,5 @@
-import { deflateSync } from 'node:zlib';
+import { constants as zlibConstants, deflateSync } from 'node:zlib';
+import * as nodeZlib from 'node:zlib';
 
 export interface RemittanceReceiptImageInput {
   readonly referenceCode: string;
@@ -16,6 +17,48 @@ export interface RemittanceReceiptImageInput {
   readonly brandName?: string;
 }
 
+const PALETTE = {
+  outerBg: 0,
+  cardBg: 1,
+  inkDark: 2,
+  headerMuted: 3,
+  softSurface: 4,
+  slateMuted: 5,
+  labelGray: 6,
+  divider: 7,
+  brandTeal: 8,
+  bannerBg: 9,
+  bannerFg: 10,
+  paidBg: 11,
+  paidFg: 12,
+  processingBg: 13,
+  processingFg: 14,
+  failedBg: 15,
+  failedFg: 16,
+  pendingFg: 17,
+} as const;
+
+const PALETTE_RGB: ReadonlyArray<readonly [number, number, number]> = [
+  [248, 250, 252],
+  [255, 255, 255],
+  [15, 23, 42],
+  [148, 163, 184],
+  [241, 245, 249],
+  [71, 85, 105],
+  [100, 116, 139],
+  [226, 232, 240],
+  [15, 118, 110],
+  [236, 253, 245],
+  [6, 95, 70],
+  [230, 244, 234],
+  [30, 107, 56],
+  [254, 243, 199],
+  [146, 64, 14],
+  [254, 226, 226],
+  [153, 27, 27],
+  [55, 65, 81],
+];
+
 function escapeXml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -29,17 +72,42 @@ function statusMeta(status: RemittanceReceiptImageInput['status']): {
   readonly label: string;
   readonly bg: string;
   readonly fg: string;
-  readonly rgb: readonly [number, number, number];
+  readonly bgIdx: number;
+  readonly fgIdx: number;
 } {
   switch (status) {
     case 'paid':
-      return { label: 'COMPLETADO', bg: '#E6F4EA', fg: '#1E6B38', rgb: [30, 107, 56] };
+      return {
+        label: 'COMPLETADO',
+        bg: '#E6F4EA',
+        fg: '#1E6B38',
+        bgIdx: PALETTE.paidBg,
+        fgIdx: PALETTE.paidFg,
+      };
     case 'processing':
-      return { label: 'EN PROCESO', bg: '#FEF3C7', fg: '#92400E', rgb: [146, 64, 14] };
+      return {
+        label: 'EN PROCESO',
+        bg: '#FEF3C7',
+        fg: '#92400E',
+        bgIdx: PALETTE.processingBg,
+        fgIdx: PALETTE.processingFg,
+      };
     case 'failed':
-      return { label: 'RECHAZADO', bg: '#FEE2E2', fg: '#991B1B', rgb: [153, 27, 27] };
+      return {
+        label: 'RECHAZADO',
+        bg: '#FEE2E2',
+        fg: '#991B1B',
+        bgIdx: PALETTE.failedBg,
+        fgIdx: PALETTE.failedFg,
+      };
     default:
-      return { label: 'PENDIENTE', bg: '#F3F4F6', fg: '#374151', rgb: [55, 65, 81] };
+      return {
+        label: 'PENDIENTE',
+        bg: '#F1F5F9',
+        fg: '#374151',
+        bgIdx: PALETTE.softSurface,
+        fgIdx: PALETTE.pendingFg,
+      };
   }
 }
 
@@ -49,8 +117,8 @@ export function renderRemittanceReceiptSvg(input: RemittanceReceiptImageInput): 
   const referralBanner =
     input.referralBannerText?.trim() ||
     (input.referralCode
-      ? `Refiere a tus amigos con codigo ${input.referralCode} y ahorra en comisiones`
-      : 'Envia dinero por WhatsApp sin comisiones ocultas');
+      ? `Código de invitación a Pasillo · ${input.referralCode}`
+      : 'Pasillo · WhatsApp');
 
   const rows: ReadonlyArray<readonly [string, string]> = [
     ['Beneficiario', input.recipientName],
@@ -97,8 +165,10 @@ export function renderRemittanceReceiptSvg(input: RemittanceReceiptImageInput): 
 const FONT_5X7: Readonly<Record<string, readonly string[]>> = {
   ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
   '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  _: ['00000', '00000', '00000', '00000', '00000', '00000', '11111'],
   '.': ['00000', '00000', '00000', '00000', '00000', '01100', '01100'],
   '\u00b7': ['00000', '00000', '00100', '01110', '00100', '00000', '00000'],
+  '\u20ac': ['00111', '01000', '11110', '01000', '11110', '01000', '00111'],
   ',': ['00000', '00000', '00000', '00000', '00110', '00100', '01000'],
   ':': ['00000', '01100', '01100', '00000', '01100', '01100', '00000'],
   '/': ['00001', '00010', '00010', '00100', '01000', '01000', '10000'],
@@ -147,6 +217,27 @@ const FONT_5X7: Readonly<Record<string, readonly string[]>> = {
   Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
 };
 
+const COMPILED_FONT: ReadonlyMap<number, Uint8Array> = (() => {
+  const map = new Map<number, Uint8Array>();
+  for (const [ch, rows] of Object.entries(FONT_5X7)) {
+    const bits = new Uint8Array(7);
+    for (let gy = 0; gy < 7; gy += 1) {
+      const row = rows[gy] ?? '00000';
+      let mask = 0;
+      for (let gx = 0; gx < 5; gx += 1) {
+        if (row.charCodeAt(gx) === 49) {
+          mask |= 1 << (4 - gx);
+        }
+      }
+      bits[gy] = mask;
+    }
+    map.set(ch.charCodeAt(0), bits);
+  }
+  return map;
+})();
+
+const EMPTY_GLYPH = COMPILED_FONT.get(32)!;
+
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let i = 0; i < 256; i += 1) {
@@ -159,10 +250,26 @@ const CRC32_TABLE = (() => {
   return table;
 })();
 
+const NATIVE_CRC32: ((bytes: Uint8Array) => number) | null = (() => {
+  const zlibCrc = (nodeZlib as { crc32?: (data: Uint8Array) => number }).crc32;
+  if (typeof zlibCrc === 'function') {
+    return (bytes: Uint8Array) => zlibCrc(bytes) >>> 0;
+  }
+  const bunHash = (globalThis as { Bun?: { hash?: { crc32?: (data: Uint8Array) => number } } }).Bun
+    ?.hash?.crc32;
+  if (typeof bunHash === 'function') {
+    return (bytes: Uint8Array) => bunHash(bytes) >>> 0;
+  }
+  return null;
+})();
+
 function crc32(bytes: Uint8Array): number {
+  if (NATIVE_CRC32) {
+    return NATIVE_CRC32(bytes);
+  }
   let c = 0xffffffff;
-  for (const b of bytes) {
-    c = (CRC32_TABLE[(c ^ b) & 0xff] ?? 0) ^ (c >>> 8);
+  for (let i = 0; i < bytes.length; i += 1) {
+    c = (CRC32_TABLE[(c ^ bytes[i]!) & 0xff] ?? 0) ^ (c >>> 8);
   }
   return (c ^ 0xffffffff) >>> 0;
 }
@@ -175,20 +282,49 @@ function makePngChunk(type: string, data: Uint8Array): Uint8Array {
     chunk[4 + i] = type.charCodeAt(i);
   }
   chunk.set(data, 8);
-  const crcInput = chunk.subarray(4, 8 + data.length);
-  view.setUint32(8 + data.length, crc32(crcInput), false);
+  view.setUint32(8 + data.length, crc32(chunk.subarray(4, 8 + data.length)), false);
   return chunk;
 }
 
+const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+const PLTE_CHUNK = (() => {
+  const plteData = new Uint8Array(PALETTE_RGB.length * 3);
+  for (let i = 0; i < PALETTE_RGB.length; i += 1) {
+    const rgb = PALETTE_RGB[i]!;
+    plteData[i * 3] = rgb[0];
+    plteData[i * 3 + 1] = rgb[1];
+    plteData[i * 3 + 2] = rgb[2];
+  }
+  return makePngChunk('PLTE', plteData);
+})();
+const IEND_CHUNK = makePngChunk('IEND', new Uint8Array(0));
+
 function foldAsciiUpper(raw: string): string {
-  return raw
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase();
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw.charCodeAt(i) > 127) {
+      return raw
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase();
+    }
+  }
+  return raw.toUpperCase();
+}
+
+let scratchScanlines = new Uint8Array(0);
+
+function acquireScanlines(byteLength: number): Uint8Array {
+  if (scratchScanlines.length < byteLength) {
+    scratchScanlines = new Uint8Array(byteLength);
+  } else {
+    scratchScanlines.fill(0, 0, byteLength);
+  }
+  return scratchScanlines.subarray(0, byteLength);
 }
 
 export function renderRemittanceReceiptPng(input: RemittanceReceiptImageInput): Uint8Array {
   const width = 720;
+  const stride = 1 + width;
   const rows: ReadonlyArray<readonly [string, string]> = [
     ['BENEFICIARIO', input.recipientName],
     ['DESTINO', input.destinationLabel],
@@ -199,26 +335,19 @@ export function renderRemittanceReceiptPng(input: RemittanceReceiptImageInput): 
     ['CAMBIO', input.fxRateDisplay],
   ];
   const height = 380 + rows.length * 40;
-  const pixels = new Uint8Array(width * height * 3);
+  const scanlines = acquireScanlines(height * stride);
 
-  const fillRect = (
-    x0: number,
-    y0: number,
-    w: number,
-    h: number,
-    rgb: readonly [number, number, number]
-  ) => {
+  const fillRect = (x0: number, y0: number, w: number, h: number, colorIdx: number) => {
     const startX = Math.max(0, Math.floor(x0));
     const startY = Math.max(0, Math.floor(y0));
     const endX = Math.min(width, Math.floor(x0 + w));
     const endY = Math.min(height, Math.floor(y0 + h));
+    if (startX >= endX || startY >= endY) return;
+    const fillStart = 1 + startX;
+    const fillEnd = 1 + endX;
     for (let y = startY; y < endY; y += 1) {
-      for (let x = startX; x < endX; x += 1) {
-        const idx = (y * width + x) * 3;
-        pixels[idx] = rgb[0];
-        pixels[idx + 1] = rgb[1];
-        pixels[idx + 2] = rgb[2];
-      }
+      const rowBase = y * stride;
+      scanlines.fill(colorIdx, rowBase + fillStart, rowBase + fillEnd);
     }
   };
 
@@ -227,23 +356,52 @@ export function renderRemittanceReceiptPng(input: RemittanceReceiptImageInput): 
     x: number,
     y: number,
     scale: number,
-    rgb: readonly [number, number, number],
+    colorIdx: number,
+    availableWidthPx: number,
     align: 'left' | 'center' | 'right' = 'left'
   ) => {
-    const text = foldAsciiUpper(raw).slice(0, 46);
     const charAdvance = 6 * scale;
+    const maxChars = Math.max(0, Math.floor(availableWidthPx / charAdvance));
+    if (maxChars === 0) return;
+
+    const text = foldAsciiUpper(raw).slice(0, maxChars);
+    if (text.length === 0) return;
+
     const totalW = Math.max(0, text.length * charAdvance - scale);
     let cursorX = x;
     if (align === 'center') cursorX = Math.floor(x - totalW / 2);
     if (align === 'right') cursorX = Math.floor(x - totalW);
 
-    for (const ch of text) {
-      const glyph = FONT_5X7[ch] ?? FONT_5X7[' ']!;
+    for (let i = 0; i < text.length; i += 1) {
+      const glyph = COMPILED_FONT.get(text.charCodeAt(i)) ?? EMPTY_GLYPH;
       for (let gy = 0; gy < 7; gy += 1) {
-        const row = glyph[gy] ?? '00000';
-        for (let gx = 0; gx < 5; gx += 1) {
-          if (row[gx] === '1') {
-            fillRect(cursorX + gx * scale, y + gy * scale, scale, scale, rgb);
+        const mask = glyph[gy]!;
+        if (mask === 0) continue;
+        const py0 = y + gy * scale;
+        const pyEnd = Math.min(height, py0 + scale);
+        const pyStart = Math.max(0, py0);
+        if (pyStart >= pyEnd) continue;
+
+        let gx = 0;
+        while (gx < 5) {
+          if ((mask & (1 << (4 - gx))) === 0) {
+            gx += 1;
+            continue;
+          }
+          const runStart = gx;
+          while (gx < 5 && (mask & (1 << (4 - gx))) !== 0) {
+            gx += 1;
+          }
+          const pxStart = Math.max(0, cursorX + runStart * scale);
+          const pxEnd = Math.min(width, cursorX + gx * scale);
+          if (pxStart >= pxEnd) continue;
+          const fStart = 1 + pxStart;
+          const fEnd = 1 + pxEnd;
+          for (let py = pyStart; py < pyEnd; py += 1) {
+            const rowBase = py * stride;
+            for (let px = fStart; px < fEnd; px += 1) {
+              scanlines[rowBase + px] = colorIdx;
+            }
           }
         }
       }
@@ -256,67 +414,70 @@ export function renderRemittanceReceiptPng(input: RemittanceReceiptImageInput): 
   const referralBanner =
     input.referralBannerText?.trim() ||
     (input.referralCode
-      ? `REFIERE Y GANA · CODIGO ${input.referralCode}`
+      ? `CODIGO DE INVITACION ${input.referralCode}`
       : 'ENVIA DINERO POR WHATSAPP CON PASILLO');
 
-  fillRect(0, 0, width, height, [248, 250, 252]);
-  fillRect(20, 20, width - 40, height - 40, [255, 255, 255]);
-  fillRect(20, 20, width - 40, 86, [15, 23, 42]);
-  drawText(brand, 48, 42, 4, [255, 255, 255], 'left');
-  drawText('COMPROBANTE OFICIAL', 48, 78, 2, [148, 163, 184], 'left');
+  fillRect(20, 20, width - 40, height - 40, PALETTE.cardBg);
+  fillRect(20, 20, width - 40, 86, PALETTE.inkDark);
+  drawText(brand, 48, 42, 4, PALETTE.cardBg, 432, 'left');
+  drawText('COMPROBANTE OFICIAL', 48, 78, 2, PALETTE.headerMuted, 432, 'left');
 
-  fillRect(496, 44, 176, 36, [230, 244, 234]);
-  drawText(st.label, 584, 55, 2, st.rgb, 'center');
+  fillRect(496, 44, 176, 36, st.bgIdx);
+  drawText(st.label, 584, 55, 2, st.fgIdx, 160, 'center');
 
-  fillRect(48, 124, 624, 88, [241, 245, 249]);
-  drawText('NUMERO DE REFERENCIA', 360, 138, 2, [71, 85, 105], 'center');
-  drawText(input.referenceCode, 360, 166, 4, [15, 23, 42], 'center');
+  fillRect(48, 124, 624, 88, PALETTE.softSurface);
+  drawText('NUMERO DE REFERENCIA', 360, 138, 2, PALETTE.slateMuted, 592, 'center');
+  drawText(input.referenceCode, 360, 166, 4, PALETTE.inkDark, 592, 'center');
 
-  rows.forEach(([label, value], index) => {
+  for (let index = 0; index < rows.length; index += 1) {
+    const [label, value] = rows[index]!;
     const y = 236 + index * 40;
-    drawText(label, 48, y, 2, [100, 116, 139], 'left');
-    drawText(value, 672, y, 2, [15, 23, 42], 'right');
-    fillRect(48, y + 24, 624, 1, [226, 232, 240]);
-  });
+    const labelWidthPx = Math.min(180, label.length * 12);
+    const valueAvailablePx = Math.max(0, 672 - (48 + labelWidthPx + 16));
+    drawText(label, 48, y, 2, PALETTE.labelGray, 180, 'left');
+    drawText(value, 672, y, 2, PALETTE.inkDark, valueAvailablePx, 'right');
+    fillRect(48, y + 24, 624, 1, PALETTE.divider);
+  }
 
   const totalY = 248 + rows.length * 40;
-  drawText('RECIBE', 48, totalY + 4, 3, [15, 23, 42], 'left');
-  drawText(input.receiveDisplay, 672, totalY, 4, [15, 118, 110], 'right');
+  drawText('RECIBE', 48, totalY + 4, 3, PALETTE.inkDark, 144, 'left');
+  drawText(input.receiveDisplay, 672, totalY, 4, PALETTE.brandTeal, 464, 'right');
 
   const bannerY = totalY + 48;
-  fillRect(48, bannerY, 624, 52, [236, 253, 245]);
-  drawText(referralBanner, 360, bannerY + 19, 2, [6, 95, 70], 'center');
+  fillRect(48, bannerY, 624, 52, PALETTE.bannerBg);
+  drawText(referralBanner, 360, bannerY + 19, 2, PALETTE.bannerFg, 592, 'center');
 
-  const rawScanlines = new Uint8Array(height * (1 + width * 3));
-  for (let y = 0; y < height; y += 1) {
-    const rowStart = y * (1 + width * 3);
-    rawScanlines[rowStart] = 0;
-    rawScanlines.set(pixels.subarray(y * width * 3, (y + 1) * width * 3), rowStart + 1);
-  }
-  const compressed = deflateSync(rawScanlines, { level: 6 });
+  const compressed = deflateSync(scanlines, { level: 1, strategy: zlibConstants.Z_RLE });
 
   const ihdr = new Uint8Array(13);
   const ihdrView = new DataView(ihdr.buffer);
   ihdrView.setUint32(0, width, false);
   ihdrView.setUint32(4, height, false);
   ihdr[8] = 8;
-  ihdr[9] = 2;
+  ihdr[9] = 3;
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
 
-  const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
   const ihdrChunk = makePngChunk('IHDR', ihdr);
   const idatChunk = makePngChunk('IDAT', compressed);
-  const iendChunk = makePngChunk('IEND', new Uint8Array(0));
 
   const png = new Uint8Array(
-    signature.length + ihdrChunk.length + idatChunk.length + iendChunk.length
+    PNG_SIGNATURE.length +
+      ihdrChunk.length +
+      PLTE_CHUNK.length +
+      idatChunk.length +
+      IEND_CHUNK.length
   );
   let offset = 0;
-  for (const part of [signature, ihdrChunk, idatChunk, iendChunk]) {
-    png.set(part, offset);
-    offset += part.length;
-  }
+  png.set(PNG_SIGNATURE, offset);
+  offset += PNG_SIGNATURE.length;
+  png.set(ihdrChunk, offset);
+  offset += ihdrChunk.length;
+  png.set(PLTE_CHUNK, offset);
+  offset += PLTE_CHUNK.length;
+  png.set(idatChunk, offset);
+  offset += idatChunk.length;
+  png.set(IEND_CHUNK, offset);
   return png;
 }

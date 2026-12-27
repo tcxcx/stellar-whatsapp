@@ -1,47 +1,70 @@
-name: pasillo-deposits-testnet
+name: pasillo-deposits-__STAGE__
 resource_size: s
 
 sources:
-  stellar_testnet_transfers:
+  stellar___STAGE___transactions:
     type: dataset
-    dataset_name: stellar_testnet.transfers
+    dataset_name: stellar___STAGE__.transactions
     version: 1.2.1
     start_at: latest
-  arc_testnet_erc20_transfers:
+  stellar___STAGE___transfers:
     type: dataset
-    dataset_name: arc_testnet.erc20_transfers
+    dataset_name: stellar___STAGE__.transfers
+    version: 1.2.1
+    start_at: latest
+  arc___STAGE___erc20_transfers:
+    type: dataset
+    dataset_name: arc___STAGE__.erc20_transfers
     version: 1.1.0
     start_at: latest
 
 transforms:
+  pasillo_stellar_transactions:
+    type: sql
+    primary_key: transaction_hash
+    sql: |
+      SELECT
+        'stellar_tx' AS kind,
+        'stellar-__STAGE__' AS network,
+        transaction_hash,
+        inner_transaction_hash,
+        account,
+        fee_account,
+        successful,
+        ledger_sequence,
+        ledger_hash,
+        _gs_op
+      FROM stellar___STAGE___transactions
+      WHERE account IN (__STELLAR_RECEIPT_ACCOUNTS__)
+         OR fee_account IN (__STELLAR_RECEIPT_ACCOUNTS__)
+
   pasillo_stellar_deposits:
     type: sql
     primary_key: event_id
     sql: |
       SELECT
+        topics,
+        data,
+        transaction_successful,
+        in_successful_contract_call,
         id AS event_id,
-        'stellar-testnet' AS network,
-        CASE
-          WHEN contract_id = 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA' THEN 'USDC'
-          ELSE 'XLM'
-        END AS asset,
+        'stellar-__STAGE__' AS network,
+        contract_id,
+        transfer_type,
         recipient AS recipient_address,
-        CASE
-          WHEN transfer_type = 'mint' THEN NULL
-          ELSE sender
-        END AS sender_address,
-        CAST(amount AS STRING) AS amount_minor,
-        transaction_hash AS tx_hash
-      FROM stellar_testnet_transfers
+        sender AS sender_address,
+        CAST(amount AS VARCHAR) AS amount_minor,
+        transaction_hash AS tx_hash,
+        ledger_sequence,
+        ledger_hash,
+        ledger_closed_at,
+        _gs_op
+      FROM stellar___STAGE___transfers
       WHERE transaction_successful = true
-        AND transfer_type IN ('transfer', 'mint')
+        AND in_successful_contract_call = true
+        AND transfer_type IN ('transfer', 'mint', 'burn', 'clawback', 'claim')
         AND amount > 0
-        AND contract_id IN (
-          'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
-          'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC'
-        )
-        AND recipient LIKE 'C%'
-        AND COALESCE(sender, '') <> recipient
+        AND contract_id IN (__STELLAR_CONTRACTS__)
 
   pasillo_arc_deposits:
     type: sql
@@ -49,37 +72,41 @@ transforms:
     sql: |
       SELECT
         id AS event_id,
-        'arc-testnet' AS network,
-        CASE
-          WHEN LOWER(address) = '0x3600000000000000000000000000000000000000' THEN 'USDC'
-          ELSE 'EURC'
-        END AS asset,
+        'arc-__STAGE__' AS network,
+        LOWER(address) AS address,
         LOWER(recipient) AS recipient_address,
-        CASE
-          WHEN LOWER(sender) = '0x0000000000000000000000000000000000000000' THEN NULL
-          ELSE LOWER(sender)
-        END AS sender_address,
-        CAST(amount AS STRING) AS amount_minor,
+        LOWER(sender) AS sender_address,
+        CAST(amount AS VARCHAR) AS amount_minor,
         LOWER(transaction_hash) AS tx_hash,
-        CAST(log_index AS BIGINT) AS log_index
-      FROM arc_testnet_erc20_transfers
+        log_index,
+        block_number,
+        block_hash,
+        block_timestamp,
+        _gs_op
+      FROM arc___STAGE___erc20_transfers
       WHERE amount > 0
-        AND LOWER(address) IN (
-          '0x3600000000000000000000000000000000000000',
-          '0x89b50855aa3be2f677cd6303cec089b5f319d72a'
-        )
-        AND LOWER(recipient) <> LOWER(COALESCE(sender, ''))
+        AND LOWER(address) IN (__ARC_CONTRACTS__)
 
 sinks:
+  pasillo_stellar_receipts:
+    type: webhook
+    from: pasillo_stellar_transactions
+    url: __ORIGIN__/v1/webhooks/stellar-events
+    secret_name: PASILLO_STELLAR_WEBHOOK_SECRET
+    one_row_per_request: true
   pasillo_stellar_webhook:
     type: webhook
     from: pasillo_stellar_deposits
-    url: https://stellar-whatsapp-api.tomas-cordero-esp.workers.dev/v1/webhooks/goldsky
-    secret_name: PASILLO_GOLDSKY_WEBHOOK_SECRET
-    batch_size: 25
+    url: __ORIGIN__/v1/webhooks/stellar-events
+    secret_name: PASILLO_STELLAR_WEBHOOK_SECRET
+    one_row_per_request: false
+    batch_size: 10
+    batch_flush_interval: 1s
   pasillo_arc_webhook:
     type: webhook
     from: pasillo_arc_deposits
-    url: https://stellar-whatsapp-api.tomas-cordero-esp.workers.dev/v1/webhooks/goldsky
+    url: __ORIGIN__/v1/webhooks/goldsky
     secret_name: PASILLO_GOLDSKY_WEBHOOK_SECRET
-    batch_size: 100
+    one_row_per_request: false
+    batch_size: 10
+    batch_flush_interval: 1s

@@ -8,7 +8,6 @@ import {
   detectMessageLocale,
   formatTemplate,
   getMessages,
-  isolateLtr,
   resolveLanguageCode,
 } from '@stellar-whatsapp/i18n';
 import type {
@@ -82,10 +81,6 @@ function generateOpaqueToken(): string {
     .join('');
 }
 
-function formatCents(amountCents: number, currency: string): string {
-  return `${(amountCents / 100).toFixed(2)} ${currency.toUpperCase()}`;
-}
-
 export class ChannelOnboardingCore {
   private readonly store: HarnessStore;
   private readonly appBaseUrl: string;
@@ -99,7 +94,7 @@ export class ChannelOnboardingCore {
 
   constructor(options: ChannelOnboardingOptions) {
     this.store = options.store;
-    this.appBaseUrl = (options.appBaseUrl ?? 'http://localhost:3000').replace(/\/+$/, '');
+    this.appBaseUrl = (options.appBaseUrl ?? '').replace(/\/+$/, '');
     this.otpTtlSeconds = Math.min(
       Math.max(60, options.otpTtlSeconds ?? MAX_OTP_TTL_SECONDS),
       MAX_OTP_TTL_SECONDS
@@ -270,7 +265,7 @@ export class ChannelOnboardingCore {
     };
   }
 
-  async createApprovalIntentCard(input: {
+  async createMessageIntentCard(input: {
     approval: PendingApprovalRecord;
     userId: string;
     channel: ChannelType;
@@ -278,39 +273,48 @@ export class ChannelOnboardingCore {
     ttlSeconds?: number;
     locale?: string;
   }): Promise<MintedApprovalIntent> {
+    const now = this.now();
+    const remainingSeconds = Math.floor(
+      (Date.parse(input.approval.expiresAt) - now.getTime()) / 1000
+    );
+    if (
+      !this.appBaseUrl ||
+      input.approval.actionType !== 'whatsapp.send_message' ||
+      input.approval.createdByUserId !== input.userId ||
+      input.approval.status !== 'pending' ||
+      !(remainingSeconds > 0) ||
+      input.approval.amountCents !== 0 ||
+      input.approval.payload['requiresPasskey'] === true
+    ) {
+      throw new Error('Message review unavailable');
+    }
     const token = generateOpaqueToken();
     const tokenHash = await hashSecretToken(token);
     const intent = await this.store.createApprovalIntent({
+      now,
       approvalId: input.approval.id,
       workspaceId: input.approval.workspaceId,
       userId: input.userId,
       tokenHash,
       channel: input.channel,
       channelThreadId: input.threadId ?? null,
-      ttlSeconds: input.ttlSeconds ?? DEFAULT_APPROVAL_INTENT_TTL_SECONDS,
+      ttlSeconds: Math.min(
+        remainingSeconds,
+        input.ttlSeconds ?? DEFAULT_APPROVAL_INTENT_TTL_SECONDS
+      ),
     });
     const resolvedLocale = resolveLanguageCode(input.locale, 'en');
     const messages = getMessages(resolvedLocale, 'en');
     const otp = messages.whatsapp.otp;
     const web = messages.web;
-    const approvalUrl = `${this.appBaseUrl}/approve/${intent.id}?token=${encodeURIComponent(token)}`;
+    const approvalUrl = `${this.appBaseUrl}/message/${intent.id}?token=${encodeURIComponent(token)}`;
     const card: ChannelCard = {
       title: otp.approvalRequiredTitle,
-      subtitle: input.approval.actionType,
+      subtitle: 'WhatsApp',
       body: input.approval.summary,
       locale: resolvedLocale,
       severity: 'warning',
-      fields: [
-        {
-          label: web.amountLabel,
-          value: isolateLtr(
-            formatCents(input.approval.amountCents, input.approval.currency),
-            resolvedLocale
-          ),
-        },
-        { label: web.approvalIdLabel, value: input.approval.id },
-        { label: 'Expires', value: intent.expiresAt },
-      ],
+      fields: [{ label: web.approvalIdLabel, value: input.approval.id }],
       actions: [
         {
           kind: 'url',

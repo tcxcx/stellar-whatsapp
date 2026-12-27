@@ -8,7 +8,7 @@ import {
 
 export type PasilloLocale = SupportedLanguageCode;
 
-export type PasilloFlowKey = 'pasillo_send_money_v1' | 'pasillo_fx_convert_v1';
+export type PasilloFlowKey = 'pasillo_send_money_v2' | 'pasillo_fx_convert_v1';
 
 export interface PasilloFlowCopy {
   readonly header: string;
@@ -44,7 +44,6 @@ export interface PasilloTemplateSpec {
   readonly purpose: string;
   readonly bodyParamCount: number;
   readonly hasCopyCodeButton?: boolean;
-  readonly urlButtonBase?: string;
 }
 
 export interface PasilloFlowScreenSpec {
@@ -58,7 +57,7 @@ export interface PasilloFlowScreenSpec {
 
 export interface PasilloFlowSpec {
   readonly key: PasilloFlowKey;
-  readonly version: '7.0';
+  readonly version: '7.3';
   readonly header: Readonly<Record<PasilloLocale, string>>;
   readonly body: Readonly<Record<PasilloLocale, string>>;
   readonly footer: Readonly<Record<PasilloLocale, string>>;
@@ -94,7 +93,7 @@ function buildFlowLocaleRecord(
 
 export function getPasilloFlowCopy(key: PasilloFlowKey, locale?: string): PasilloFlowCopy {
   const whatsapp = getMessages(locale, 'es').whatsapp;
-  const copy = key === 'pasillo_send_money_v1' ? whatsapp.flowSend : whatsapp.flowFx;
+  const copy = key === 'pasillo_send_money_v2' ? whatsapp.flowSend : whatsapp.flowFx;
   return {
     header: copy.header,
     body: copy.body,
@@ -111,7 +110,6 @@ export const PASILLO_WHATSAPP_TEMPLATES: readonly PasilloTemplateSpec[] = [
     libraryTemplateName: 'payment_confirmation_3',
     purpose: 'Async settlement receipt when transfer completes outside the 24-hour free window.',
     bodyParamCount: 3,
-    urlButtonBase: 'https://stellar.expert/explorer/testnet/tx/',
   },
   {
     name: 'pasillo_fx_completed_v1',
@@ -127,7 +125,6 @@ export const PASILLO_WHATSAPP_TEMPLATES: readonly PasilloTemplateSpec[] = [
     languages: [...SUPPORTED_LANGUAGE_CODES],
     purpose: 'Notify customer that a staged transfer or conversion awaits Face ID confirmation.',
     bodyParamCount: 2,
-    urlButtonBase: 'https://stellar-whatsapp-approval.tomas-cordero-esp.workers.dev/approve/',
   },
   {
     name: 'pasillo_kyc_status_v1',
@@ -149,8 +146,8 @@ export const PASILLO_WHATSAPP_TEMPLATES: readonly PasilloTemplateSpec[] = [
 
 export const PASILLO_WHATSAPP_FLOWS: readonly PasilloFlowSpec[] = [
   {
-    key: 'pasillo_send_money_v1',
-    version: '7.0',
+    key: 'pasillo_send_money_v2',
+    version: '7.3',
     header: buildFlowLocaleRecord('flowSend', 'header'),
     body: buildFlowLocaleRecord('flowSend', 'body'),
     footer: buildFlowLocaleRecord('flowSend', 'footer'),
@@ -159,32 +156,16 @@ export const PASILLO_WHATSAPP_FLOWS: readonly PasilloFlowSpec[] = [
     screens: [
       {
         id: 'RECIPIENT',
-        title: 'Destinatario (1/3)',
-        terminal: false,
-        nextScreenId: 'AMOUNT',
-        ctaLabel: 'Continuar',
-        fieldNames: ['recipient_name', 'bank_or_rail', 'destination_city'],
-      },
-      {
-        id: 'AMOUNT',
-        title: 'Monto (2/3)',
-        terminal: false,
-        nextScreenId: 'CONFIRM',
-        ctaLabel: 'Revisar',
-        fieldNames: ['amount', 'currency'],
-      },
-      {
-        id: 'CONFIRM',
-        title: 'Confirmar (3/3)',
+        title: 'Enviar dinero',
         terminal: true,
-        ctaLabel: 'Preparar envío',
-        fieldNames: ['memo'],
+        ctaLabel: 'Revisar envío',
+        fieldNames: ['recipient_phone', 'currency', 'amount'],
       },
     ],
   },
   {
     key: 'pasillo_fx_convert_v1',
-    version: '7.0',
+    version: '7.3',
     header: buildFlowLocaleRecord('flowFx', 'header'),
     body: buildFlowLocaleRecord('flowFx', 'body'),
     footer: buildFlowLocaleRecord('flowFx', 'footer'),
@@ -193,18 +174,10 @@ export const PASILLO_WHATSAPP_FLOWS: readonly PasilloFlowSpec[] = [
     screens: [
       {
         id: 'CONVERSION',
-        title: 'Cambio (1/2)',
-        terminal: false,
-        nextScreenId: 'CONFIRM',
-        ctaLabel: 'Revisar',
-        fieldNames: ['from_currency', 'to_currency', 'amount'],
-      },
-      {
-        id: 'CONFIRM',
-        title: 'Confirmar (2/2)',
+        title: 'Cambiar moneda',
         terminal: true,
-        ctaLabel: 'Preparar cambio',
-        fieldNames: [],
+        ctaLabel: 'Revisar cambio',
+        fieldNames: ['from_currency', 'to_currency', 'amount'],
       },
     ],
   },
@@ -234,7 +207,7 @@ export interface WhatsAppTemplatePayload {
   readonly type: 'template';
   readonly template: {
     readonly name: string;
-    readonly language: { readonly code: PasilloLocale };
+    readonly language: { readonly code: PasilloLocale | `${PasilloLocale}_${Uppercase<string>}` };
     readonly components: readonly WhatsAppTemplateComponent[];
   };
 }
@@ -286,6 +259,7 @@ export interface FelixInteractiveCopy {
   readonly welcomeFooter: string;
   readonly quickAmountTitle: string;
   readonly quickAmountBody: string;
+  readonly quickAmountHistory: string;
   readonly quickAmountFooter: string;
   readonly beneficiariesHeader: string;
   readonly beneficiariesBody: string;
@@ -313,32 +287,31 @@ export interface FelixInteractiveCopy {
   readonly editQuoteOtherRecipientButton: string;
   readonly editQuoteFooter: string;
   readonly requestMoneyPrompt: string;
-  readonly newBeneficiaryPrompt: string;
   readonly referralBodyTemplate: string;
-  readonly receiptProactivePromiseTemplate: string;
   readonly receiptEtaTemplate: string;
   readonly receiptReferralTemplate: string;
 }
 
-const FELIX_COPY_BY_BASE_LOCALE: Readonly<Record<'es' | 'en' | 'pt', FelixInteractiveCopy>> = {
+const FELIX_COPY_BY_BASE_LOCALE: Readonly<Record<PasilloLocale, FelixInteractiveCopy>> = {
   es: {
     welcomeTitle: 'Pasillo · Menú principal',
     welcomeBody: '¿Cómo te ayudo hoy? Elige una opción o escríbeme directamente.',
     welcomeSendButton: 'Enviar dinero',
     welcomeRequestButton: 'Cobrar / Pedir',
-    welcomeReferralButton: 'Recomienda y gana',
+    welcomeReferralButton: 'Invitar a alguien',
     welcomeFooter: 'Envíos rápidos y seguros por WhatsApp',
     quickAmountTitle: '¿Cuánto quieres enviar?',
-    quickAmountBody:
-      'Elige un monto rápido o escribe cuánto quieres enviar o cuánto debe recibir tu destinatario.',
-    quickAmountFooter: 'O escribe cualquier monto a enviar o recibir',
+    quickAmountBody: 'Escribe el monto y la moneda para este contacto (USD o EUR).',
+    quickAmountHistory:
+      'Elige uno de tus montos recientes o escribe otro con su moneda (USD o EUR).',
+    quickAmountFooter: 'Revisa los datos antes de firmar el envío.',
     beneficiariesHeader: '¿A quién le envías?',
-    beneficiariesBody: 'Elige un destinatario guardado o agrega uno nuevo para continuar.',
+    beneficiariesBody: 'Elige un contacto de tu billetera o escribe un número de WhatsApp.',
     beneficiariesButton: 'Opciones',
     beneficiariesSectionTitle: 'Destinatarios',
-    beneficiariesNewTitle: 'Nuevo beneficiario',
-    beneficiariesNewDesc: 'Agregar cuenta bancaria, billetera o retiro en efectivo',
-    beneficiariesFooter: 'Toca Opciones para elegir destinatario',
+    beneficiariesNewTitle: 'Otro número',
+    beneficiariesNewDesc: 'Número de WhatsApp con código de país',
+    beneficiariesFooter: 'Comprueba los últimos cuatro dígitos.',
     railTitle: '¿Cómo recibe el dinero?',
     railBodyTemplate: 'Elige cómo prefiere recibir el dinero {recipientName}.',
     railBankButton: 'Cuenta bancaria',
@@ -361,32 +334,30 @@ const FELIX_COPY_BY_BASE_LOCALE: Readonly<Record<'es' | 'en' | 'pt', FelixIntera
     editQuoteFooter: 'Escribe lo que quieras cambiar',
     requestMoneyPrompt:
       'Para cobrar o pedir dinero, dime el monto y quién paga (por ejemplo: "Crear solicitud de cobro de $50 USD para Ana"). También puedes consultar tus enlaces activos.',
-    newBeneficiaryPrompt:
-      'Envíame el nombre completo, país y datos bancarios o de billetera del nuevo destinatario. También puedes enviar una foto del comprobante bancario.',
     referralBodyTemplate:
-      'Tu código de referido Pasillo es *{code}*.\n\nCompártelo con amigos y familia: cuando completen su primer envío, ambos reciben una recompensa.',
-    receiptProactivePromiseTemplate: 'Te notificaremos cuando {recipientName} reciba su dinero.',
+      'Tu código de invitación a Pasillo es *{code}*. Compártelo para que tu contacto lo envíe en su primer mensaje a Pasillo.',
     receiptEtaTemplate: 'Entrega estimada: ~{etaMinutes} min.',
-    receiptReferralTemplate: 'Comparte tu código {referralCode} y gana en tu próximo envío.',
+    receiptReferralTemplate: 'Código de invitación: {referralCode}',
   },
   en: {
     welcomeTitle: 'Pasillo · Main menu',
     welcomeBody: 'How can I help today? Pick an option or message me directly.',
     welcomeSendButton: 'Send money',
     welcomeRequestButton: 'Request money',
-    welcomeReferralButton: 'Refer & earn',
+    welcomeReferralButton: 'Invite a friend',
     welcomeFooter: 'Fast, secure transfers on WhatsApp',
     quickAmountTitle: 'How much to send?',
-    quickAmountBody:
-      'Pick a quick amount or type how much you want to send or how much your recipient should receive.',
-    quickAmountFooter: 'Or type any send or receive amount',
+    quickAmountBody: 'Enter the amount and currency for this contact (USD or EUR).',
+    quickAmountHistory:
+      'Choose a recent amount or type a different amount and currency (USD or EUR).',
+    quickAmountFooter: 'Review the details before you sign.',
     beneficiariesHeader: 'Who are you sending to?',
-    beneficiariesBody: 'Pick a saved recipient or add a new one to continue.',
+    beneficiariesBody: 'Choose a wallet contact or enter a WhatsApp number.',
     beneficiariesButton: 'Options',
     beneficiariesSectionTitle: 'Recipients',
-    beneficiariesNewTitle: 'New recipient',
-    beneficiariesNewDesc: 'Add a bank account, mobile wallet, or cash pickup',
-    beneficiariesFooter: 'Tap Options to pick a recipient',
+    beneficiariesNewTitle: 'Another number',
+    beneficiariesNewDesc: 'WhatsApp number with country code',
+    beneficiariesFooter: 'Check the last four digits.',
     railTitle: 'How should they receive?',
     railBodyTemplate: 'Choose how {recipientName} should receive the money.',
     railBankButton: 'Bank account',
@@ -409,33 +380,30 @@ const FELIX_COPY_BY_BASE_LOCALE: Readonly<Record<'es' | 'en' | 'pt', FelixIntera
     editQuoteFooter: 'Type anything you want to change',
     requestMoneyPrompt:
       'To request money, tell me the amount and who is paying (for example: "Create a $50 USD payment request for Ana"). You can also check your active payment links.',
-    newBeneficiaryPrompt:
-      'Send me the new recipient full name, country, and bank or mobile wallet details. You can also send a photo of a bank slip.',
     referralBodyTemplate:
-      'Your Pasillo referral code is *{code}*.\n\nShare it with friends and family: when they complete their first transfer, you both earn a reward.',
-    receiptProactivePromiseTemplate:
-      'We will notify you when {recipientName} receives their money.',
+      'Your Pasillo invitation code is *{code}*. Ask your friend to send it in their first message to Pasillo.',
     receiptEtaTemplate: 'Estimated delivery: ~{etaMinutes} min.',
-    receiptReferralTemplate: 'Share code {referralCode} to earn on your next transfer.',
+    receiptReferralTemplate: 'Invitation code: {referralCode}',
   },
   pt: {
     welcomeTitle: 'Pasillo · Menu principal',
     welcomeBody: 'Como posso ajudar hoje? Escolha uma opção ou escreva diretamente.',
     welcomeSendButton: 'Enviar dinheiro',
     welcomeRequestButton: 'Cobrar / Pedir',
-    welcomeReferralButton: 'Indique e ganhe',
+    welcomeReferralButton: 'Convidar um amigo',
     welcomeFooter: 'Envios rápidos e seguros no WhatsApp',
     quickAmountTitle: 'Quanto quer enviar?',
-    quickAmountBody:
-      'Escolha um valor rápido ou digite quanto quer enviar ou quanto o destinatário deve receber.',
-    quickAmountFooter: 'Ou digite qualquer valor para enviar ou receber',
+    quickAmountBody: 'Digite o valor e a moeda para este contato (USD ou EUR).',
+    quickAmountHistory:
+      'Escolha um dos valores recentes ou digite outro valor com a moeda (USD ou EUR).',
+    quickAmountFooter: 'Confira os detalhes antes de assinar.',
     beneficiariesHeader: 'Para quem vai enviar?',
-    beneficiariesBody: 'Escolha um destinatário salvo ou adicione um novo para continuar.',
+    beneficiariesBody: 'Escolha um contato da carteira ou informe um número de WhatsApp.',
     beneficiariesButton: 'Opções',
     beneficiariesSectionTitle: 'Destinatários',
-    beneficiariesNewTitle: 'Novo beneficiário',
-    beneficiariesNewDesc: 'Adicionar conta bancária, carteira ou saque em dinheiro',
-    beneficiariesFooter: 'Toque em Opções para escolher destinatário',
+    beneficiariesNewTitle: 'Outro número',
+    beneficiariesNewDesc: 'Número de WhatsApp com código do país',
+    beneficiariesFooter: 'Confira os quatro últimos dígitos.',
     railTitle: 'Como recebe o dinheiro?',
     railBodyTemplate: 'Escolha como {recipientName} prefere receber o dinheiro.',
     railBankButton: 'Conta bancária',
@@ -457,35 +425,77 @@ const FELIX_COPY_BY_BASE_LOCALE: Readonly<Record<'es' | 'en' | 'pt', FelixIntera
     editQuoteFooter: 'Digite o que deseja alterar',
     requestMoneyPrompt:
       'Para cobrar ou pedir dinheiro, diga o valor e quem vai pagar (por exemplo: "Criar cobrança de $50 USD para Ana").',
-    newBeneficiaryPrompt:
-      'Envie o nome completo, país e dados bancários ou de carteira do novo destinatário. Você também pode enviar uma foto do comprovante bancário.',
     referralBodyTemplate:
-      'Seu código de indicação Pasillo é *{code}*.\n\nCompartilhe com amigos e família: quando concluírem o primeiro envio, ambos ganham uma recompensa.',
-    receiptProactivePromiseTemplate: 'Avisaremos assim que {recipientName} receber o dinheiro.',
+      'Seu código de convite do Pasillo é *{code}*. Peça à pessoa que o envie na primeira mensagem para o Pasillo.',
     receiptEtaTemplate: 'Entrega estimada: ~{etaMinutes} min.',
-    receiptReferralTemplate: 'Compartilhe seu código {referralCode} e ganhe no próximo envio.',
+    receiptReferralTemplate: 'Código de convite: {referralCode}',
+  },
+  ar: {
+    welcomeTitle: 'Pasillo · القائمة',
+    welcomeBody: 'كيف أساعدك اليوم؟ اختر ما تحتاجه أو أرسل رسالة.',
+    welcomeSendButton: 'إرسال المال',
+    welcomeRequestButton: 'طلب المال',
+    welcomeReferralButton: 'دعوة صديق',
+    welcomeFooter: 'التحويلات عبر WhatsApp',
+    quickAmountTitle: 'كم تريد أن ترسل؟',
+    quickAmountBody: 'اكتب المبلغ والعملة لهذا المستلم (USD أو EUR).',
+    quickAmountHistory: 'اختر مبلغًا أرسلته مؤخرًا أو اكتب مبلغًا آخر مع العملة (USD أو EUR).',
+    quickAmountFooter: 'راجع التفاصيل قبل التوقيع.',
+    beneficiariesHeader: 'إلى من تريد أن ترسل؟',
+    beneficiariesBody: 'اختر جهة اتصال من محفظتك أو أدخل رقم WhatsApp.',
+    beneficiariesButton: 'الخيارات',
+    beneficiariesSectionTitle: 'جهات الاتصال',
+    beneficiariesNewTitle: 'رقم آخر',
+    beneficiariesNewDesc: 'رقم WhatsApp مع رمز البلد',
+    beneficiariesFooter: 'تحقق من آخر أربعة أرقام.',
+    railTitle: 'كيف يستلم المال؟',
+    railBodyTemplate: 'اختر طريقة الاستلام التي يفضلها {recipientName}.',
+    railBankButton: 'حساب مصرفي',
+    railWalletButton: 'محفظة',
+    railCashButton: 'نقدًا',
+    railFooter: 'راجع طريقة الاستلام',
+    confirmTitle: 'تأكيد التحويل',
+    confirmBodyTemplate: 'راجع بيانات {recipientName} في {destination}. هل كل شيء صحيح؟',
+    confirmYesButton: 'نعم، صحيح',
+    confirmEditButton: 'تغيير التفاصيل',
+    confirmFooter: 'راجع التفاصيل قبل الموافقة',
+    confirmRateFieldLabel: 'سعر الصرف',
+    confirmRailFieldLabel: 'الاستلام',
+    confirmEtaFieldLabel: 'الوقت المتوقع',
+    editQuoteTitle: 'تعديل الطلب',
+    editQuoteBodyTemplate:
+      'ما الذي تريد تغييره في التحويل {quoteId}؟ اكتب المبلغ أو المستلم الجديد.',
+    editQuoteOtherRecipientButton: 'مستلم آخر',
+    editQuoteFooter: 'اكتب التعديل المطلوب',
+    requestMoneyPrompt:
+      'لطلب المال، اكتب المبلغ والعملة ومن سيدفع. يمكنك أيضًا الاطلاع على روابطك الحالية.',
+    referralBodyTemplate:
+      'رمز دعوتك إلى Pasillo هو *{code}*. اطلب من صديقك إرساله في رسالته الأولى إلى Pasillo.',
+    receiptEtaTemplate: 'الوقت المتوقع نحو {etaMinutes} دقيقة.',
+    receiptReferralTemplate: 'رمز الدعوة {referralCode}',
   },
 };
 
 export function getFelixInteractiveCopy(locale?: string): FelixInteractiveCopy {
   const lang = resolveLanguageCode(locale, 'es');
-  if (lang === 'es' || lang === 'pt') {
-    return FELIX_COPY_BY_BASE_LOCALE[lang];
-  }
-  return FELIX_COPY_BY_BASE_LOCALE.en;
+  return FELIX_COPY_BY_BASE_LOCALE[lang];
 }
 
 export const PASILLO_ACTION_IDS = {
   balance: 'pasillo::balance',
   wallet: 'pasillo::wallet',
+  insights: 'pasillo::insights',
+  settings: 'pasillo::settings',
+  merchant: 'pasillo::merchant',
+  moneygram: 'pasillo::moneygram',
   sendGuide: 'pasillo::send_guide',
   fxGuide: 'pasillo::fx_guide',
   approvals: 'pasillo::approvals',
   requestMoney: 'pasillo::request_money',
   referral: 'pasillo::referral',
-  beneficiaryNew: 'pasillo::beneficiary:new',
+  contactNew: 'pasillo::contact:new',
+  contactPrefix: 'pasillo::contact:',
   amountPrefix: 'pasillo::amount:',
-  beneficiaryPrefix: 'pasillo::beneficiary:',
   railPrefix: 'pasillo::rail:',
   confirmQuotePrefix: 'pasillo::confirm_quote:',
   editQuotePrefix: 'pasillo::edit_quote:',
@@ -497,13 +507,16 @@ const VALID_DELIVERY_RAILS: ReadonlySet<string> = new Set<BeneficiaryDeliveryRai
   'cash_pickup',
 ]);
 
-export function buildQuickAmountActionId(amountCents: number): string {
-  const normalized = Math.max(1, Math.trunc(amountCents));
-  return `${PASILLO_ACTION_IDS.amountPrefix}${normalized}`;
+export function buildQuickAmountActionId(
+  amountCents: number,
+  contactId: string,
+  currency: 'USD' | 'EUR'
+): string {
+  return PASILLO_ACTION_IDS.amountPrefix + [currency, amountCents, contactId].join(':');
 }
 
-export function buildBeneficiaryActionId(beneficiaryId: string): string {
-  return `${PASILLO_ACTION_IDS.beneficiaryPrefix}${beneficiaryId.trim()}`;
+export function buildPaymentContactActionId(contactId: string): string {
+  return PASILLO_ACTION_IDS.contactPrefix + contactId;
 }
 
 export function buildDeliveryRailActionId(rail: BeneficiaryDeliveryRail): string {
@@ -520,15 +533,21 @@ export function buildEditQuoteActionId(quoteId: string): string {
 
 export type ParsedPasilloAction =
   | { readonly kind: 'balance' }
+  | { readonly kind: 'insights' | 'settings' | 'merchant' | 'moneygram' }
   | { readonly kind: 'wallet' }
   | { readonly kind: 'approvals' }
   | { readonly kind: 'send_guide' }
   | { readonly kind: 'fx_guide' }
   | { readonly kind: 'request_money' }
   | { readonly kind: 'referral' }
-  | { readonly kind: 'beneficiary_new' }
-  | { readonly kind: 'beneficiary_select'; readonly beneficiaryId: string }
-  | { readonly kind: 'quick_amount'; readonly amountCents: number }
+  | { readonly kind: 'contact_new' }
+  | { readonly kind: 'contact_select'; readonly contactId: string }
+  | {
+      readonly kind: 'quick_amount';
+      readonly amountCents: number;
+      readonly contactId: string;
+      readonly currency: 'USD' | 'EUR';
+    }
   | { readonly kind: 'delivery_rail'; readonly rail: BeneficiaryDeliveryRail }
   | { readonly kind: 'confirm_quote'; readonly quoteId: string }
   | { readonly kind: 'edit_quote'; readonly quoteId: string };
@@ -540,6 +559,14 @@ export function parsePasilloInteractiveAction(
   if (!trimmed) return null;
 
   switch (trimmed) {
+    case PASILLO_ACTION_IDS.insights:
+      return { kind: 'insights' };
+    case PASILLO_ACTION_IDS.settings:
+      return { kind: 'settings' };
+    case PASILLO_ACTION_IDS.merchant:
+      return { kind: 'merchant' };
+    case PASILLO_ACTION_IDS.moneygram:
+      return { kind: 'moneygram' };
     case PASILLO_ACTION_IDS.balance:
       return { kind: 'balance' };
     case PASILLO_ACTION_IDS.wallet:
@@ -554,25 +581,35 @@ export function parsePasilloInteractiveAction(
       return { kind: 'request_money' };
     case PASILLO_ACTION_IDS.referral:
       return { kind: 'referral' };
-    case PASILLO_ACTION_IDS.beneficiaryNew:
-      return { kind: 'beneficiary_new' };
+    case PASILLO_ACTION_IDS.contactNew:
+      return { kind: 'contact_new' };
     default:
       break;
   }
 
-  if (trimmed.startsWith(PASILLO_ACTION_IDS.amountPrefix)) {
-    const raw = trimmed.slice(PASILLO_ACTION_IDS.amountPrefix.length);
-    if (!/^\d+$/.test(raw)) return null;
-    const cents = Number.parseInt(raw, 10);
-    if (!Number.isSafeInteger(cents) || cents <= 0 || cents > 100_000_000) return null;
-    return { kind: 'quick_amount', amountCents: cents };
+  if (trimmed.startsWith('pasillo::beneficiary:')) return { kind: 'contact_new' };
+  if (trimmed.startsWith(PASILLO_ACTION_IDS.contactPrefix)) {
+    return {
+      kind: 'contact_select',
+      contactId: trimmed.slice(PASILLO_ACTION_IDS.contactPrefix.length),
+    };
   }
-
-  if (trimmed.startsWith(PASILLO_ACTION_IDS.beneficiaryPrefix)) {
-    const beneficiaryId = trimmed.slice(PASILLO_ACTION_IDS.beneficiaryPrefix.length).trim();
-    if (!beneficiaryId) return null;
-    if (beneficiaryId === 'new') return { kind: 'beneficiary_new' };
-    return { kind: 'beneficiary_select', beneficiaryId };
+  if (trimmed.startsWith(PASILLO_ACTION_IDS.amountPrefix)) {
+    const [currency, raw, contactId, ...extras] = trimmed
+      .slice(PASILLO_ACTION_IDS.amountPrefix.length)
+      .split(':');
+    if (
+      (currency !== 'USD' && currency !== 'EUR') ||
+      !raw ||
+      !/^\d+$/.test(raw) ||
+      !contactId ||
+      !/^[a-f0-9-]{36}$/i.test(contactId) ||
+      extras.length
+    )
+      return { kind: 'contact_new' };
+    const cents = Number(raw);
+    if (!Number.isSafeInteger(cents) || cents <= 0) return { kind: 'contact_new' };
+    return { kind: 'quick_amount', amountCents: cents, currency, contactId };
   }
 
   if (trimmed.startsWith(PASILLO_ACTION_IDS.railPrefix)) {
@@ -617,6 +654,16 @@ export function buildPasilloActionListMenu(locale?: string): WhatsAppListMenuSpe
             title: menu.rowWalletTitle,
             description: menu.rowWalletDesc,
           },
+          {
+            id: PASILLO_ACTION_IDS.insights,
+            title: menu.rowInsightsTitle,
+            description: menu.rowInsightsDesc,
+          },
+          {
+            id: PASILLO_ACTION_IDS.settings,
+            title: menu.rowSettingsTitle,
+            description: menu.rowSettingsDesc,
+          },
         ],
       },
       {
@@ -626,6 +673,21 @@ export function buildPasilloActionListMenu(locale?: string): WhatsAppListMenuSpe
             id: PASILLO_ACTION_IDS.sendGuide,
             title: menu.rowSendTitle,
             description: menu.rowSendDesc,
+          },
+          {
+            id: PASILLO_ACTION_IDS.requestMoney,
+            title: menu.rowRequestTitle,
+            description: menu.rowRequestDesc,
+          },
+          {
+            id: PASILLO_ACTION_IDS.merchant,
+            title: menu.rowMerchantTitle,
+            description: menu.rowMerchantDesc,
+          },
+          {
+            id: PASILLO_ACTION_IDS.moneygram,
+            title: menu.rowMoneyGramTitle,
+            description: menu.rowMoneyGramDesc,
           },
           {
             id: PASILLO_ACTION_IDS.fxGuide,
@@ -671,6 +733,7 @@ export function buildPasilloOtpTemplatePayload(input: {
 }
 
 export function buildPasilloTransferSettledTemplatePayload(input: {
+  readonly templateName: string;
   readonly to: string;
   readonly recipientName: string;
   readonly amountDisplay: string;
@@ -704,7 +767,7 @@ export function buildPasilloTransferSettledTemplatePayload(input: {
     to: input.to,
     type: 'template',
     template: {
-      name: 'pasillo_transfer_settled_v1',
+      name: input.templateName,
       language: { code: language },
       components,
     },

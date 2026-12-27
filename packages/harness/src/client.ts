@@ -1,3 +1,8 @@
+import {
+  parseCodeModeBatch,
+  parseCodeModeExecution,
+  parseCodeModeSearch,
+} from './codemode-request';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from './hmac';
 import type { HarnessScope } from './receipt';
 import { createTraceContext, injectTraceHeaders, type TraceContext } from './trace';
@@ -44,6 +49,7 @@ export interface CodeModeSearchInput {
   readonly toolsets?: readonly string[];
   readonly limit?: number;
   readonly includeTypes?: boolean;
+  readonly readOnly?: boolean;
 }
 
 export interface CodeModeExecuteInput {
@@ -185,7 +191,22 @@ export function createHarnessClient(config: HarnessClientConfig): HarnessClient 
   ): Promise<T> {
     const activeTrace = trace ?? createTraceContext();
     const rawBody = JSON.stringify(body);
-    const signed = await signHmacPayload(rawBody, config.hmacSecret);
+    const signed = await signHmacPayload(
+      rawBody,
+      config.hmacSecret,
+      undefined,
+      path.startsWith('/internal/codemode/')
+        ? {
+            envelope: {
+              method: 'POST',
+              path,
+              workspaceId: config.workspaceId,
+              actorId: config.actorId,
+              scope: config.scope,
+            },
+          }
+        : undefined
+    );
 
     const headers = injectTraceHeaders(activeTrace, {
       'content-type': 'application/json',
@@ -229,48 +250,33 @@ export function createHarnessClient(config: HarnessClientConfig): HarnessClient 
 
   return {
     async searchTools<T = unknown>(input: CodeModeSearchInput, trace?: TraceContext): Promise<T> {
+      const result = parseCodeModeSearch(input);
+      if (!result.ok) {
+        throw new HarnessClientError(result.error.message, result.status, result.error.code);
+      }
       const baseUrl = normalizeBaseUrl(config.codemodeBaseUrl, 'Code Mode');
-      return postSigned<T>(
-        baseUrl,
-        '/internal/codemode/search',
-        {
-          query: input.query,
-          ...(input.toolsets ? { toolsets: input.toolsets } : {}),
-          ...(input.limit !== undefined ? { limit: input.limit } : {}),
-          ...(input.includeTypes !== undefined ? { includeTypes: input.includeTypes } : {}),
-        },
-        trace
-      );
+      return postSigned<T>(baseUrl, '/internal/codemode/search', result.data, trace);
     },
 
     async executeTool<T = unknown>(input: CodeModeExecuteInput, trace?: TraceContext): Promise<T> {
+      const result = parseCodeModeExecution(input);
+      if (!result.ok) {
+        throw new HarnessClientError(result.error.message, result.status, result.error.code);
+      }
       const baseUrl = normalizeBaseUrl(config.codemodeBaseUrl, 'Code Mode');
-      return postSigned<T>(
-        baseUrl,
-        '/internal/codemode/execute',
-        {
-          tool: input.tool,
-          args: input.args ?? {},
-          readOnly: input.readOnly ?? false,
-        },
-        trace
-      );
+      return postSigned<T>(baseUrl, '/internal/codemode/execute', result.data, trace);
     },
 
     async executeBatch<T = unknown>(
       input: CodeModeExecuteBatchInput,
       trace?: TraceContext
     ): Promise<T> {
+      const result = parseCodeModeBatch(input);
+      if (!result.ok) {
+        throw new HarnessClientError(result.error.message, result.status, result.error.code);
+      }
       const baseUrl = normalizeBaseUrl(config.codemodeBaseUrl, 'Code Mode');
-      return postSigned<T>(
-        baseUrl,
-        '/internal/codemode/execute-batch',
-        {
-          calls: input.calls,
-          readOnly: input.readOnly ?? false,
-        },
-        trace
-      );
+      return postSigned<T>(baseUrl, '/internal/codemode/execute-batch', result.data, trace);
     },
 
     async queryMemories<T = unknown>(input: MemoryQueryInput, trace?: TraceContext): Promise<T> {

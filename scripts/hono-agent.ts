@@ -1,6 +1,36 @@
-import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
+import { createMemoryHarnessStore, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
+import { signServiceRequest } from '@stellar-whatsapp/harness/hmac';
+import { buildTreasuryHmacMessage } from '../apps/api/src/treasury';
 
-type ServiceId = 'api' | 'mcp' | 'fx' | 'ramp' | 'approval';
+const secret = crypto.randomUUID();
+const sessionSecret = crypto.randomUUID();
+const identity = { 'x-workspace-id': DEMO_WORKSPACE_ID, 'x-actor-id': DEMO_USER_ID };
+
+async function signed(path: string, body?: unknown) {
+  const request = new Request('http://localhost' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { ...identity, 'content-type': 'application/json' },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return signServiceRequest(request, secret);
+}
+
+async function mcpRequest(
+  fetchFn: Parameters<SmokeProbe['run']>[0],
+  url: string,
+  init: RequestInit
+) {
+  const grant = await fetchFn(
+    await signed('/v1/mcp/token', { scope: 'workspace', readOnly: false, ttlSeconds: 300 })
+  );
+  if (!grant.ok) throw new Error('MCP token issuance failed (' + grant.status + ')');
+  const { token } = (await grant.json()) as { token: string };
+  const headers = new Headers(init.headers);
+  headers.set('authorization', 'Bearer ' + token);
+  return new Request(url, { ...init, headers });
+}
+
+type ServiceId = 'api';
 
 interface ServiceDescriptor {
   readonly id: ServiceId;
@@ -22,70 +52,65 @@ const SERVICES: Record<ServiceId, ServiceDescriptor> = {
   api: {
     id: 'api',
     description:
-      'Hono v5 Stellar WhatsApp approvals, chat, and webhook API (@stellar-whatsapp/api)',
+      'Unified Hono v5 Stellar WhatsApp Worker (API, MCP, FX, Ramp + MoneyGram, Merchant POS, and Passkey Approval)',
     async createApp() {
       const { createApiApp } = await import('../apps/api/src/app');
       const store = createMemoryHarnessStore();
       await store.seedDemoWorkspace();
-      return createApiApp({ store, modelConfig: { env: {} } });
-    },
-  },
-  mcp: {
-    id: 'mcp',
-    description: 'Hono v5 WhatsApp-only 4-tool Code Mode MCP gateway (@stellar-whatsapp/mcp)',
-    async createApp() {
-      const { createMcpApp } = await import('../apps/mcp/src/app');
-      const store = createMemoryHarnessStore();
-      await store.seedDemoWorkspace();
-      return createMcpApp({ store });
-    },
-  },
-  fx: {
-    id: 'fx',
-    description: 'Hono v5 Circle StableFX Arc sandbox/mainnet worker (@stellar-whatsapp/fx)',
-    async createApp() {
-      const { createFxApp } = await import('../apps/fx/src/app');
-      return createFxApp({ chainId: 5042002 });
-    },
-  },
-  ramp: {
-    id: 'ramp',
-    description:
-      'Hono v5 Pasillo Stellar SEP-24 anchors, remittance corridors, and Didit KYC (@stellar-whatsapp/ramp)',
-    async createApp() {
-      const { createRampApp } = await import('../apps/ramp/src/app');
-      return createRampApp();
-    },
-  },
-  approval: {
-    id: 'approval',
-    description:
-      'Hono v5 isolated non-framed WebAuthn passkey approval worker (@stellar-whatsapp/wallet-approval)',
-    async createApp() {
-      const { createWalletApprovalApp } = await import('../apps/wallet-approval/src/app');
-      return createWalletApprovalApp();
+      return createApiApp({
+        store,
+        modelConfig: { env: {} },
+        hmacSecret: secret,
+        authSessionSecret: sessionSecret,
+        adapterConfig: { whatsappAppSecret: 'hono-agent-smoke-wa-secret' },
+        liveRpc: false,
+      });
     },
   },
 };
 
 const API_SMOKE_PROBES: readonly SmokeProbe[] = [
   {
-    name: 'GET /health returns 200 and W3C traceparent header',
+    name: 'GET /health returns 200, unified sub-module health (fx, ramp, merchant, treasury), and security/trace headers',
     async run(fetchFn) {
       const res = await fetchFn(new Request('http://localhost/health'));
-      const body = (await res.json()) as { ok?: boolean; service?: string };
+      const body = (await res.json()) as {
+        ok?: boolean;
+        service?: string;
+        toolCount?: number;
+        passkeyRequired?: boolean;
+        fx?: { ok?: boolean; chainId?: number; providers?: string[] };
+        ramp?: { ok?: boolean; sep24AnchorsEnabled?: boolean };
+        merchant?: { ok?: boolean; service?: string };
+        treasury?: { ok?: boolean; service?: string; rails?: string[] };
+      };
       const traceparent = res.headers.get('traceparent');
-      const ok = res.status === 200 && body.ok === true && Boolean(traceparent);
+      const xfo = res.headers.get('x-frame-options');
+      const ok =
+        res.status === 200 &&
+        body.ok === true &&
+        body.service === 'stellar-whatsapp-api' &&
+        body.toolCount === 4 &&
+        body.passkeyRequired === true &&
+        body.fx?.ok === true &&
+        body.ramp?.ok === true &&
+        body.ramp?.sep24AnchorsEnabled === false &&
+        body.merchant?.ok === true &&
+        body.merchant?.service === 'stellar-whatsapp-merchant' &&
+        body.treasury?.ok === true &&
+        body.treasury?.service === 'stellar-whatsapp-treasury' &&
+        Boolean(traceparent) &&
+        xfo === 'DENY';
       return {
         ok,
-        detail: `status=${res.status} service=${body.service ?? 'n/a'} trace=${Boolean(traceparent)}`,
+        detail: `status=${res.status} service=${body.service ?? 'n/a'} toolCount=${body.toolCount ?? 'n/a'} treasury=${body.treasury?.service ?? 'n/a'} trace=${Boolean(traceparent)}`,
       };
     },
   },
   {
     name: 'GET /v1/ops/items returns seeded workspace items',
     async run(fetchFn) {
-      const res = await fetchFn(new Request('http://localhost/v1/ops/items'));
+      const res = await fetchFn(await signed('/v1/ops/items'));
       const body = (await res.json()) as { ok?: boolean; count?: number };
       const ok = res.status === 200 && body.ok === true && (body.count ?? 0) >= 2;
       return { ok, detail: `status=${res.status} count=${body.count ?? 0}` };
@@ -94,7 +119,7 @@ const API_SMOKE_PROBES: readonly SmokeProbe[] = [
   {
     name: 'GET /v1/approvals returns seeded Yellow Tray queue',
     async run(fetchFn) {
-      const res = await fetchFn(new Request('http://localhost/v1/approvals'));
+      const res = await fetchFn(await signed('/v1/approvals'));
       const body = (await res.json()) as { ok?: boolean; count?: number };
       const ok = res.status === 200 && body.ok === true && (body.count ?? 0) >= 1;
       return { ok, detail: `status=${res.status} pending=${body.count ?? 0}` };
@@ -104,11 +129,7 @@ const API_SMOKE_PROBES: readonly SmokeProbe[] = [
     name: 'POST /v1/chat fails closed with 503 PROVIDER_NOT_CONFIGURED when no AI key is configured',
     async run(fetchFn) {
       const res = await fetchFn(
-        new Request('http://localhost/v1/chat', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ message: 'Summarize workspace ops items.' }),
-        })
+        await signed('/v1/chat', { message: 'Summarize workspace ops items.' })
       );
       const body = (await res.json()) as {
         ok?: boolean;
@@ -137,7 +158,7 @@ const API_SMOKE_PROBES: readonly SmokeProbe[] = [
     },
   },
   {
-    name: 'POST /v1/channels/whatsapp/webhook rejects unsigned payload fail-closed',
+    name: 'POST /v1/channels/whatsapp/webhook rejects unsigned payload with 401',
     async run(fetchFn) {
       const res = await fetchFn(
         new Request('http://localhost/v1/channels/whatsapp/webhook', {
@@ -146,8 +167,7 @@ const API_SMOKE_PROBES: readonly SmokeProbe[] = [
           body: JSON.stringify({ entry: [] }),
         })
       );
-      const ok = res.status === 401 || res.status === 403 || res.status === 503;
-      return { ok, detail: `status=${res.status}` };
+      return { ok: res.status === 401, detail: `status=${res.status}` };
     },
   },
   {
@@ -164,23 +184,39 @@ const API_SMOKE_PROBES: readonly SmokeProbe[] = [
       return { ok, detail: `status=${res.status}` };
     },
   },
-];
-
-const MCP_SMOKE_PROBES: readonly SmokeProbe[] = [
   {
-    name: 'GET /health returns 200 and reports 4-tool budget',
+    name: 'GET /.well-known/oauth-protected-resource returns RFC 9728 metadata',
     async run(fetchFn) {
-      const res = await fetchFn(new Request('http://localhost/health'));
-      const body = (await res.json()) as { ok?: boolean; toolCount?: number };
-      const ok = res.status === 200 && body.ok === true && body.toolCount === 4;
-      return { ok, detail: `status=${res.status} toolCount=${body.toolCount ?? 'n/a'}` };
+      const res = await fetchFn(
+        new Request('http://localhost/.well-known/oauth-protected-resource')
+      );
+      const body = (await res.json()) as { resource?: string; scopes_supported?: string[] };
+      const ok = res.status === 200 && Boolean(body.resource?.endsWith('/mcp'));
+      return { ok, detail: `status=${res.status} resource=${body.resource ?? 'n/a'}` };
+    },
+  },
+  {
+    name: 'POST /mcp refuses anonymous tools/list',
+    async run(fetchFn) {
+      const res = await fetchFn(
+        new Request('http://localhost/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/list', id: 1 }),
+        })
+      );
+      return {
+        ok:
+          res.status === 401 && res.headers.get('www-authenticate')?.startsWith('Bearer') === true,
+        detail: `unauthenticated=${res.status}`,
+      };
     },
   },
   {
     name: 'POST /mcp initialize returns protocolVersion and instructions',
     async run(fetchFn) {
       const res = await fetchFn(
-        new Request('http://localhost/mcp', {
+        await mcpRequest(fetchFn, 'http://localhost/mcp', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
@@ -203,7 +239,7 @@ const MCP_SMOKE_PROBES: readonly SmokeProbe[] = [
     name: 'POST /mcp tools/list exposes exactly 4 Code Mode tools',
     async run(fetchFn) {
       const res = await fetchFn(
-        new Request('http://localhost/mcp', {
+        await mcpRequest(fetchFn, 'http://localhost/mcp', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
@@ -222,7 +258,7 @@ const MCP_SMOKE_PROBES: readonly SmokeProbe[] = [
     name: 'POST /mcp?read_only=true tools/list hides execute',
     async run(fetchFn) {
       const res = await fetchFn(
-        new Request('http://localhost/mcp?read_only=true', {
+        await mcpRequest(fetchFn, 'http://localhost/mcp?read_only=true', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }),
@@ -238,7 +274,7 @@ const MCP_SMOKE_PROBES: readonly SmokeProbe[] = [
     name: 'POST /mcp?toolsets=bogus rejects unknown toolset with 400',
     async run(fetchFn) {
       const res = await fetchFn(
-        new Request('http://localhost/mcp?toolsets=bogus', {
+        await mcpRequest(fetchFn, 'http://localhost/mcp?toolsets=bogus', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
@@ -248,21 +284,10 @@ const MCP_SMOKE_PROBES: readonly SmokeProbe[] = [
     },
   },
   {
-    name: 'GET /.well-known/oauth-protected-resource returns RFC 9728 metadata',
-    async run(fetchFn) {
-      const res = await fetchFn(
-        new Request('http://localhost/.well-known/oauth-protected-resource')
-      );
-      const body = (await res.json()) as { resource?: string; scopes_supported?: string[] };
-      const ok = res.status === 200 && Boolean(body.resource?.endsWith('/mcp'));
-      return { ok, detail: `status=${res.status} resource=${body.resource ?? 'n/a'}` };
-    },
-  },
-  {
     name: 'POST /mcp tools/call execute_read runs whatsapp.get_summary',
     async run(fetchFn) {
       const res = await fetchFn(
-        new Request('http://localhost/mcp', {
+        await mcpRequest(fetchFn, 'http://localhost/mcp', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
@@ -282,7 +307,7 @@ const MCP_SMOKE_PROBES: readonly SmokeProbe[] = [
     name: 'POST /mcp tools/call execute_read blocks write tool whatsapp.stage_transfer',
     async run(fetchFn) {
       const res = await fetchFn(
-        new Request('http://localhost/mcp', {
+        await mcpRequest(fetchFn, 'http://localhost/mcp', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
@@ -302,30 +327,6 @@ const MCP_SMOKE_PROBES: readonly SmokeProbe[] = [
       const body = (await res.json()) as { result?: { isError?: boolean } };
       const ok = res.status === 200 && body.result?.isError === true;
       return { ok, detail: `status=${res.status} isError=${String(body.result?.isError)}` };
-    },
-  },
-];
-
-const FX_SMOKE_PROBES: readonly SmokeProbe[] = [
-  {
-    name: 'GET /health returns Arc Testnet 5042002 StableFX status with live providers only',
-    async run(fetchFn) {
-      const res = await fetchFn(new Request('http://localhost/health'));
-      const body = (await res.json()) as {
-        ok?: boolean;
-        chainId?: number;
-        providers?: string[];
-      };
-      const providers = body.providers ?? [];
-      return {
-        ok:
-          res.status === 200 &&
-          body.ok === true &&
-          body.chainId === 5042002 &&
-          providers.includes('lifi') &&
-          !providers.includes('simulated-rfq'),
-        detail: `status=${res.status} chainId=${body.chainId ?? 0} providers=${providers.join(',')}`,
-      };
     },
   },
   {
@@ -356,7 +357,7 @@ const FX_SMOKE_PROBES: readonly SmokeProbe[] = [
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             fromAsset: 'USDC',
-            toAsset: 'PHPC',
+            toAsset: 'AUDF',
             fromAmount: '200.00',
             provider: 'arc-dex',
           }),
@@ -369,89 +370,245 @@ const FX_SMOKE_PROBES: readonly SmokeProbe[] = [
       };
     },
   },
-];
-
-const RAMP_SMOKE_PROBES: readonly SmokeProbe[] = [
   {
-    name: 'GET /health returns live Stellar corridors, SEP-24 anchors, and Didit status',
+    name: 'GET /v1/corridors excludes unconfigured remittance providers',
     async run(fetchFn) {
-      const res = await fetchFn(new Request('http://localhost/health'));
+      const res = await fetchFn(new Request('http://localhost/v1/corridors'));
+      const body = (await res.json()) as { ok?: boolean; count?: number };
+      return {
+        ok: res.status === 200 && body.ok === true && body.count === 0,
+        detail: `status=${res.status} count=${body.count ?? 0}`,
+      };
+    },
+  },
+  {
+    name: 'GET /v1/ramp/anchors returns verified Stellar & MoneyGram SEP-24 anchors',
+    async run(fetchFn) {
+      const res = await fetchFn(new Request('http://localhost/v1/ramp/anchors'));
       const body = (await res.json()) as {
         ok?: boolean;
-        corridors?: string[];
-        supportedCountries?: string[];
-        sep24AnchorsEnabled?: boolean;
-        diditReady?: boolean;
+        anchors?: Array<{ domain: string }>;
       };
-      const expectedCorridors = ['US-EC', 'EU-EC', 'EC-EC'];
-      const hasCorridors =
-        Array.isArray(body.corridors) &&
-        expectedCorridors.every((corridor) => body.corridors?.includes(corridor));
+      const domains = (body.anchors ?? []).map((entry) => entry.domain);
       const ok =
         res.status === 200 &&
         body.ok === true &&
-        hasCorridors &&
-        (body.supportedCountries?.length ?? 0) > 0 &&
-        body.sep24AnchorsEnabled === true &&
-        typeof body.diditReady === 'boolean';
+        domains.includes('extmgxanchor.moneygram.com') &&
+        domains.includes('mgxanchor.moneygram.com');
+      return { ok, detail: `status=${res.status} anchors=${domains.join(',')}` };
+    },
+  },
+  {
+    name: 'POST /v1/ramp/quote refuses unconfigured payout providers',
+    async run(fetchFn) {
+      const res = await fetchFn(
+        await signed('/v1/ramp/quote', {
+          sendAmountCents: 20_000,
+          sendCurrency: 'USD',
+          destinationCountry: 'EC',
+        })
+      );
+      const body = (await res.json()) as { code?: string; quote?: unknown };
       return {
-        ok,
-        detail: `status=${res.status} corridors=${(body.corridors ?? []).join(',')} sep24=${String(body.sep24AnchorsEnabled)} diditReady=${String(body.diditReady)}`,
+        ok: res.status === 503 && body.code === 'PROVIDER_NOT_CONFIGURED' && !body.quote,
+        detail: `status=${res.status} code=${body.code}`,
       };
     },
   },
   {
-    name: 'POST /v1/ramp/quote quotes $200 USD -> $199.20 USD to Ecuador',
+    name: 'POST /v1/merchant/charges enforces HMAC auth, + GET qr.svg + GET /pay/m/:id serve Deuna POS QR and non-framed checkout HTML',
     async run(fetchFn) {
-      const res = await fetchFn(
-        new Request('http://localhost/v1/ramp/quote', {
+      const { signHmacPayload } = await import('@stellar-whatsapp/harness');
+      const payload = JSON.stringify({
+        mode: 'dynamic_qr',
+        amountCents: 1_500,
+        currency: 'USD',
+        concept: 'Almuerzo ejecutivo',
+        branchId: 'quito-centro',
+        registerId: 'caja-01',
+        merchantCustomerId: 'cust_smoke_merchant',
+        workspaceId: 'ws_merchant_smoke',
+        network: 'stellar-testnet',
+        destinationAddress: 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N',
+      });
+      const unauthRes = await fetchFn(
+        new Request('http://localhost/v1/merchant/charges', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ sendAmountCents: 20_000, sendCurrency: 'USD' }),
+          body: payload,
+        })
+      );
+      if (unauthRes.status !== 401) {
+        return { ok: false, detail: `expected 401 unsigned, got ${unauthRes.status}` };
+      }
+
+      const signed = await signHmacPayload('POST\n/v1/merchant/charges\n' + payload, secret);
+      const createRes = await fetchFn(
+        new Request('http://localhost/v1/merchant/charges', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-harness-signature': signed.header,
+          },
+          body: payload,
+        })
+      );
+      const created = (await createRes.json()) as {
+        ok?: boolean;
+        charge?: { id?: string };
+      };
+      const chargeId = created.charge?.id ?? '';
+      if (createRes.status !== 201 || !created.ok || !chargeId) {
+        return { ok: false, detail: `createStatus=${createRes.status} id=${chargeId}` };
+      }
+
+      const qrRes = await fetchFn(
+        new Request(`http://localhost/v1/merchant/charges/${chargeId}/qr.svg`)
+      );
+      const qrType = qrRes.headers.get('content-type') ?? '';
+      const qrCache = qrRes.headers.get('cache-control') ?? '';
+      const qrText = await qrRes.text();
+
+      const pageRes = await fetchFn(new Request(`http://localhost/pay/m/${chargeId}`));
+      const pageXfo = pageRes.headers.get('x-frame-options') ?? '';
+      const pageCsp = pageRes.headers.get('content-security-policy') ?? '';
+
+      const ok =
+        qrRes.status === 200 &&
+        qrType.includes('image/svg+xml') &&
+        qrCache === 'no-store' &&
+        qrText.includes('<svg') &&
+        pageRes.status === 200 &&
+        pageXfo === 'DENY' &&
+        pageCsp.includes("frame-ancestors 'none'");
+      return {
+        ok,
+        detail: `charge=${chargeId} qr=${qrRes.status}:${qrType} page=${pageRes.status} xfo=${pageXfo}`,
+      };
+    },
+  },
+  {
+    name: 'GET /approve/:intentId enforces non-framed security headers (DENY + frame-ancestors none)',
+    async run(fetchFn) {
+      const res = await fetchFn(new Request('http://localhost/approve/probe-intent'));
+      const xfo = res.headers.get('x-frame-options') ?? '';
+      const csp = res.headers.get('content-security-policy') ?? '';
+      const robots = res.headers.get('x-robots-tag') ?? '';
+      const ok =
+        res.status === 404 &&
+        xfo === 'DENY' &&
+        csp.includes("frame-ancestors 'none'") &&
+        robots.includes('noindex');
+      return {
+        ok,
+        detail: `status=${res.status} xfo=${xfo} robots=${robots}`,
+      };
+    },
+  },
+  {
+    name: 'GET /v1/wallet/insights enforces fail-closed auth and returns WalletInsightsCard uiSpec + whatsappCard when HMAC-signed',
+    async run(fetchFn) {
+      const unauthRes = await fetchFn(new Request('http://localhost/v1/wallet/insights'));
+      if (unauthRes.status !== 401) {
+        return { ok: false, detail: `expected 401 unsigned, got ${unauthRes.status}` };
+      }
+
+      const path = '/v1/wallet/insights?focus=overview&locale=en';
+      const authedRes = await fetchFn(await signed(path));
+      const body = (await authedRes.json()) as {
+        ok?: boolean;
+        uiSpec?: { blocks?: Array<{ type?: string }> };
+        whatsappCard?: string;
+      };
+      const blockType = body.uiSpec?.blocks?.[0]?.type ?? 'missing';
+      const ok =
+        authedRes.status === 200 &&
+        body.ok === true &&
+        blockType === 'WalletInsightsCard' &&
+        typeof body.whatsappCard === 'string' &&
+        body.whatsappCard.length > 0;
+      return {
+        ok,
+        detail: `unsigned=${unauthRes.status} authed=${authedRes.status} block=${blockType}`,
+      };
+    },
+  },
+  {
+    name: 'GET /v1/treasury/policy rejects unsigned request with 401 and serves rail readiness when HMAC-signed',
+    async run(fetchFn) {
+      const { signHmacPayload } = await import('@stellar-whatsapp/harness');
+      const unauthRes = await fetchFn(new Request('http://localhost/v1/treasury/policy'));
+      if (unauthRes.status !== 401 && unauthRes.status !== 503) {
+        return { ok: false, detail: `expected 401/503 unsigned, got ${unauthRes.status}` };
+      }
+
+      const signed = await signHmacPayload(
+        buildTreasuryHmacMessage('GET', '/v1/treasury/policy', '', '', {
+          actorId: DEMO_USER_ID,
+          workspaceId: DEMO_WORKSPACE_ID,
+        }),
+        secret
+      );
+      const authedRes = await fetchFn(
+        new Request('http://localhost/v1/treasury/policy', {
+          headers: { ...identity, 'x-harness-signature': signed.header },
+        })
+      );
+      const body = (await authedRes.json()) as {
+        ok?: boolean;
+        configured?: boolean;
+        rails?: string[];
+      };
+      const ok =
+        authedRes.status === 200 &&
+        body.ok === true &&
+        body.configured === false &&
+        Array.isArray(body.rails) &&
+        body.rails.join(',') === 'cctp,layerzero,axelar';
+      return {
+        ok,
+        detail: `unsigned=${unauthRes.status} authed=${authedRes.status} rails=${(body.rails ?? []).join(',')}`,
+      };
+    },
+  },
+  {
+    name: 'POST /mcp resources/read ui://pasillo/wallet-insights returns MCP App HTML with WalletInsightsCard',
+    async run(fetchFn) {
+      const res = await fetchFn(
+        await mcpRequest(fetchFn, 'http://localhost/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 7,
+            method: 'resources/read',
+            params: { uri: 'ui://pasillo/wallet-insights?focus=overview&locale=en' },
+          }),
         })
       );
       const body = (await res.json()) as {
-        ok?: boolean;
-        quote?: { feeCents?: number; receiveAmountCents?: number };
+        result?: {
+          contents?: Array<{ mimeType?: string; text?: string }>;
+        };
       };
+      const content = body.result?.contents?.[0];
+      const ok =
+        res.status === 200 &&
+        content?.mimeType === 'text/html;profile=mcp-app' &&
+        Boolean(content.text?.includes('data-block-type="WalletInsightsCard"'));
       return {
-        ok:
-          res.status === 200 &&
-          body.ok === true &&
-          body.quote?.feeCents === 80 &&
-          body.quote?.receiveAmountCents === 19_920,
-        detail: `status=${res.status} fee=${body.quote?.feeCents} recv=${body.quote?.receiveAmountCents}`,
-      };
-    },
-  },
-];
-
-const APPROVAL_SMOKE_PROBES: readonly SmokeProbe[] = [
-  {
-    name: 'GET /health returns passkey-required status and frame-ancestors none headers',
-    async run(fetchFn) {
-      const res = await fetchFn(new Request('http://localhost/health'));
-      const body = (await res.json()) as { ok?: boolean; passkeyRequired?: boolean };
-      const csp = res.headers.get('content-security-policy') ?? '';
-      const xfo = res.headers.get('x-frame-options') ?? '';
-      return {
-        ok:
-          res.status === 200 &&
-          body.ok === true &&
-          body.passkeyRequired === true &&
-          xfo === 'DENY' &&
-          csp.includes("frame-ancestors 'none'"),
-        detail: `status=${res.status} xfo=${xfo}`,
+        ok,
+        detail: `status=${res.status} mimeType=${content?.mimeType ?? 'missing'}`,
       };
     },
   },
 ];
 
 function resolveService(raw: string | undefined): ServiceDescriptor {
-  if (raw === 'api' || raw === 'mcp' || raw === 'fx' || raw === 'ramp' || raw === 'approval') {
-    return SERVICES[raw];
+  if (raw === 'api') {
+    return SERVICES.api;
   }
-  console.error(`Unknown service "${raw ?? ''}". Available services: api, mcp, fx, ramp, approval`);
+  console.error(`Unknown service "${raw ?? ''}". Available services: api`);
   process.exit(1);
 }
 
@@ -474,16 +631,7 @@ function getUniqueRoutes(
 
 async function runSmokeSuite(service: ServiceDescriptor): Promise<boolean> {
   const app = await service.createApp();
-  const probes =
-    service.id === 'api'
-      ? API_SMOKE_PROBES
-      : service.id === 'mcp'
-        ? MCP_SMOKE_PROBES
-        : service.id === 'fx'
-          ? FX_SMOKE_PROBES
-          : service.id === 'ramp'
-            ? RAMP_SMOKE_PROBES
-            : APPROVAL_SMOKE_PROBES;
+  const probes = API_SMOKE_PROBES;
 
   console.log(`\nZero-server Hono smoke (${service.id} · ${probes.length} probes)\n`);
   const outcomes = await Promise.all(
@@ -519,10 +667,10 @@ function printUsage(): void {
 
 Usage:
   bun run hono:agent list
-  bun run hono:agent routes <api|mcp>
-  bun run hono:agent request <api|mcp> <path> [-X METHOD] [-d JSON_BODY] [-H "Key: Value"]
-  bun run hono:agent smoke <api|mcp>
-  bun run hono:agent verify <api|mcp>`);
+  bun run hono:agent routes api
+  bun run hono:agent request api <path> [-X METHOD] [-d JSON_BODY] [-H "Key: Value"]
+  bun run hono:agent smoke api
+  bun run hono:agent verify api`);
 }
 
 async function main(): Promise<void> {

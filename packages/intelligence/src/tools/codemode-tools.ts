@@ -1,28 +1,18 @@
 import {
-  CANONICAL_TOOL_BY_NAME,
   evaluateCodeModeSnippet,
-  FORBIDDEN_ARBITRARY_CALL_NAMES,
-  isWriteOrStagingToolName,
+  KNOWN_TOOLSETS,
+  parseCodeModeInput,
+  validateDecodedToolArgs,
 } from '@stellar-whatsapp/harness';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
+import { MEMORY_KINDS } from '../rust-memory-client';
+import { requireCanonicalToolCall } from '../tool-executor';
 
 const READ_ONLY_CODEMODE_EXECUTE_BRAND = new WeakSet<object>();
 
 const DEFAULT_SNIPPET_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_SNIPPET_CALLS = 25;
-const FORBIDDEN_ARG_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
-const EXTRA_UNKNOWN_WRITE_SEGMENTS = new Set([
-  'save',
-  'set',
-  'start',
-  'prepare',
-  'withdraw',
-  'deposit',
-  'redeem',
-  'claim',
-  'pay',
-]);
 
 export function isReadOnlyCodemodeExecuteTool(candidate: unknown): boolean {
   return (
@@ -55,11 +45,7 @@ export interface CodeModeToolsBackend {
   }): Promise<unknown>;
   executeBatch?(calls: readonly CodeModeBatchCall[]): Promise<readonly CodeModeBatchOutcome[]>;
   recallMemory(input: { readonly query: string; readonly limit?: number }): Promise<unknown>;
-  rememberMemory(input: {
-    readonly content: string;
-    readonly category?: string;
-    readonly tags?: readonly string[];
-  }): Promise<unknown>;
+  rememberMemory(input: { readonly content: string; readonly category?: string }): Promise<unknown>;
 }
 
 export interface RecordedToolInvocation {
@@ -107,57 +93,9 @@ function formatLogArg(value: unknown): string {
   }
 }
 
-function sanitizeToolArgs(raw: unknown): Record<string, unknown> {
-  if (raw === undefined || raw === null) {
-    return {};
-  }
-  if (typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new Error('Tool arguments must be a plain object.');
-  }
-  const clean: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (FORBIDDEN_ARG_KEYS.has(key)) {
-      continue;
-    }
-    clean[key] = value;
-  }
-  return clean;
-}
-
-function assertCodeModeToolAllowed(toolName: string, readOnly: boolean): string {
-  const normalized = toolName.trim();
-  if (!normalized) {
-    throw new Error('Tool name must be a non-empty string.');
-  }
-  const lower = normalized.toLowerCase();
-  if (FORBIDDEN_ARBITRARY_CALL_NAMES.has(lower)) {
-    throw new Error(`SECURITY_BLOCK: Tool "${normalized}" is forbidden in Code Mode execution.`);
-  }
-  if (readOnly) {
-    const canonical = CANONICAL_TOOL_BY_NAME.get(lower);
-    if (canonical) {
-      if (!canonical.readOnly) {
-        throw new Error(
-          `READ_ONLY_BLOCKED: Write tool "${normalized}" is blocked in read-only mode.`
-        );
-      }
-      return canonical.name;
-    }
-    if (isWriteOrStagingToolName(normalized)) {
-      throw new Error(
-        `READ_ONLY_BLOCKED: Write tool "${normalized}" is blocked in read-only mode.`
-      );
-    }
-    const segments = lower.split(/[._:-]+/).filter(Boolean);
-    for (const segment of segments) {
-      if (EXTRA_UNKNOWN_WRITE_SEGMENTS.has(segment)) {
-        throw new Error(
-          `READ_ONLY_BLOCKED: Write tool "${normalized}" is blocked in read-only mode.`
-        );
-      }
-    }
-  }
-  return normalized;
+function codeModeCall(toolName: string, input: unknown, readOnly: boolean): CodeModeBatchCall {
+  const { tool: descriptor, args } = requireCanonicalToolCall(toolName, input, { readOnly });
+  return { tool: descriptor.name, args, readOnly };
 }
 
 function parseCodeModeExecuteInput(input: {
@@ -168,14 +106,14 @@ function parseCodeModeExecuteInput(input: {
   const toolName = input.tool?.trim() ?? '';
   const code = input.code?.trim() ?? '';
 
-  if (toolName && code) {
+  if (code && (toolName || input.args !== undefined)) {
     throw new Error('Provide either "tool" or "code" to codemode_execute, not both.');
   }
   if (code) {
     return { kind: 'snippet', code };
   }
   if (toolName) {
-    return { kind: 'single', tool: toolName, args: sanitizeToolArgs(input.args) };
+    return { kind: 'single', tool: toolName, args: input.args === undefined ? {} : input.args };
   }
   throw new Error(
     'Provide either "tool" (catalog tool name) or "code" (async JS snippet) to codemode_execute.'
@@ -217,7 +155,7 @@ async function executeCodeModeSnippet(options: {
 
   interface QueuedCall {
     readonly tool: string;
-    readonly args: Record<string, unknown>;
+    readonly args: unknown;
     readonly resolve: (value: unknown) => void;
     readonly reject: (reason: Error) => void;
   }
@@ -231,26 +169,13 @@ async function executeCodeModeSnippet(options: {
     queue = [];
     if (batch.length === 0) return;
 
-    const validatedCalls: CodeModeBatchCall[] = [];
-    for (const entry of batch) {
-      try {
-        const safeTool = assertCodeModeToolAllowed(entry.tool, options.readOnly);
-        validatedCalls.push({
-          tool: safeTool,
-          args: entry.args,
-          readOnly: options.readOnly,
-        });
-      } catch (err) {
-        const securityError = err instanceof Error ? err : new Error(String(err));
-        for (const pending of batch) {
-          pending.reject(securityError);
-        }
-        return;
-      }
-    }
-
-    batchInvocations += 1;
     try {
+      const validatedCalls = batch.map(({ tool: name, args }) =>
+        codeModeCall(name, args, options.readOnly)
+      );
+      const check = validateDecodedToolArgs({ calls: validatedCalls });
+      if (!check.ok) throw new Error(`${check.code}: ${check.message}`);
+      batchInvocations += 1;
       const outcomes: readonly CodeModeBatchOutcome[] = options.backend.executeBatch
         ? await options.backend.executeBatch(validatedCalls)
         : await Promise.all(
@@ -291,12 +216,6 @@ async function executeCodeModeSnippet(options: {
           new Error('harness.call(tool, args) requires a non-empty string tool name.')
         );
       }
-      let cleanArgs: Record<string, unknown>;
-      try {
-        cleanArgs = sanitizeToolArgs(rawArgs);
-      } catch (err) {
-        return Promise.reject(err instanceof Error ? err : new Error(String(err)));
-      }
       totalCalls += 1;
       if (totalCalls > options.maxCalls) {
         return Promise.reject(
@@ -308,7 +227,7 @@ async function executeCodeModeSnippet(options: {
       return new Promise((resolve, reject) => {
         queue.push({
           tool: toolName.trim(),
-          args: cleanArgs,
+          args: rawArgs,
           resolve,
           reject,
         });
@@ -349,6 +268,47 @@ async function executeCodeModeSnippet(options: {
   };
 }
 
+const CODEMODE_SEARCH_INPUT_SCHEMA = z.strictObject({
+  query: z.string().min(1).max(500).describe('Keyword or intent to match catalog tools.'),
+  toolsets: z
+    .array(z.enum(KNOWN_TOOLSETS))
+    .min(1)
+    .max(10)
+    .optional()
+    .describe('Optional toolset filter list.'),
+  limit: z.number().int().min(1).max(25).optional().describe('Max tools to return.'),
+});
+
+const CODEMODE_EXECUTE_INPUT_SCHEMA = z.strictObject({
+  tool: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Exact catalog tool name for single-call execution (e.g. whatsapp.get_summary).'),
+  args: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe('Arguments object for the catalog tool in single-call mode.'),
+  code: z
+    .string()
+    .min(1)
+    .max(32_768)
+    .optional()
+    .describe(
+      'Multi-step async JS snippet using await harness.call(tool, args) and Promise.all for batched execution.'
+    ),
+});
+
+const KNOWLEDGE_RECALL_INPUT_SCHEMA = z.strictObject({
+  query: z.string().trim().min(1).describe('Search query for memory recall.'),
+  limit: z.number().int().min(1).max(20).optional().describe('Max memories to return.'),
+});
+
+const KNOWLEDGE_REMEMBER_INPUT_SCHEMA = z.strictObject({
+  content: z.string().trim().min(1).describe('Memory content to store.'),
+  category: z.enum(MEMORY_KINDS).optional().describe('Memory category. Defaults to fact.'),
+});
+
 export function createCodeModeTools(options: CreateCodeModeToolsOptions): ToolSet {
   const {
     backend,
@@ -361,20 +321,16 @@ export function createCodeModeTools(options: CreateCodeModeToolsOptions): ToolSe
 
   async function runTracked<T>(
     toolName: string,
+    schema: z.ZodObject,
     args: Record<string, unknown>,
     fn: () => Promise<T>
   ): Promise<T> {
     const start = Date.now();
+    let output: T;
     try {
-      const output = await fn();
-      onToolRecorded?.({
-        toolName,
-        args,
-        ok: true,
-        durationMs: Math.max(0, Date.now() - start),
-        output,
-      });
-      return output;
+      const checked = parseCodeModeInput(schema, args);
+      if (!checked.ok) throw new Error(`${checked.error.code}: ${checked.error.message}`);
+      output = await fn();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       onToolRecorded?.({
@@ -386,18 +342,22 @@ export function createCodeModeTools(options: CreateCodeModeToolsOptions): ToolSe
       });
       throw err;
     }
+    onToolRecorded?.({
+      toolName,
+      args,
+      ok: true,
+      durationMs: Math.max(0, Date.now() - start),
+      output,
+    });
+    return output;
   }
 
   const codemodeSearchTool = tool({
     description:
       'Search available WhatsApp, wallet, approvals, memory, and session catalog tools by multilingual keyword or intent. Read-only.',
-    inputSchema: z.object({
-      query: z.string().min(1).describe('Keyword or intent to match catalog tools.'),
-      toolsets: z.array(z.string()).optional().describe('Optional toolset filter list.'),
-      limit: z.number().int().min(1).max(25).optional().describe('Max tools to return.'),
-    }),
+    inputSchema: CODEMODE_SEARCH_INPUT_SCHEMA,
     execute: async (input) =>
-      runTracked('codemode_search', input as Record<string, unknown>, () =>
+      runTracked('codemode_search', CODEMODE_SEARCH_INPUT_SCHEMA, input, () =>
         backend.search({
           query: input.query,
           toolsets: input.toolsets,
@@ -410,29 +370,9 @@ export function createCodeModeTools(options: CreateCodeModeToolsOptions): ToolSe
     description: readOnly
       ? 'Execute a read-only catalog tool ({ tool, args }) or batched async JS snippet ({ code } using harness.call) in sandboxed read-only mode. Mutating tools are blocked.'
       : 'Execute a catalog tool ({ tool, args }) or batched async JS snippet ({ code } using harness.call and Promise.all). Read tools run immediately; high-impact writes stage HITL approvals.',
-    inputSchema: z.object({
-      tool: z
-        .string()
-        .min(1)
-        .optional()
-        .describe(
-          'Exact catalog tool name for single-call execution (e.g. whatsapp.list_threads).'
-        ),
-      args: z
-        .record(z.string(), z.unknown())
-        .optional()
-        .describe('Arguments object for the catalog tool in single-call mode.'),
-      code: z
-        .string()
-        .min(1)
-        .max(32_768)
-        .optional()
-        .describe(
-          'Multi-step async JS snippet using await harness.call(tool, args) and Promise.all for batched execution.'
-        ),
-    }),
+    inputSchema: CODEMODE_EXECUTE_INPUT_SCHEMA,
     execute: async (input) =>
-      runTracked('codemode_execute', input as Record<string, unknown>, async () => {
+      runTracked('codemode_execute', CODEMODE_EXECUTE_INPUT_SCHEMA, input, async () => {
         const parsed = parseCodeModeExecuteInput(input);
         if (parsed.kind === 'snippet') {
           return executeCodeModeSnippet({
@@ -444,12 +384,7 @@ export function createCodeModeTools(options: CreateCodeModeToolsOptions): ToolSe
             maxCalls: maxSnippetCalls,
           });
         }
-        const safeTool = assertCodeModeToolAllowed(parsed.tool, readOnly);
-        return backend.execute({
-          tool: safeTool,
-          args: parsed.args,
-          readOnly,
-        });
+        return backend.execute(codeModeCall(parsed.tool, parsed.args, readOnly));
       }),
   });
 
@@ -460,12 +395,9 @@ export function createCodeModeTools(options: CreateCodeModeToolsOptions): ToolSe
   const knowledgeRecallTool = tool({
     description:
       'Recall stored workspace or personal memories relevant to a query. Read-only and scope-fenced.',
-    inputSchema: z.object({
-      query: z.string().min(1).describe('Search query for memory recall.'),
-      limit: z.number().int().min(1).max(20).optional().describe('Max memories to return.'),
-    }),
+    inputSchema: KNOWLEDGE_RECALL_INPUT_SCHEMA,
     execute: async (input) =>
-      runTracked('knowledge_recall', input as Record<string, unknown>, () =>
+      runTracked('knowledge_recall', KNOWLEDGE_RECALL_INPUT_SCHEMA, input, () =>
         backend.recallMemory({ query: input.query, limit: input.limit })
       ),
   });
@@ -481,17 +413,12 @@ export function createCodeModeTools(options: CreateCodeModeToolsOptions): ToolSe
   const knowledgeRememberTool = tool({
     description:
       'Store a durable fact, decision, or preference in the active memory scope (personal or workspace).',
-    inputSchema: z.object({
-      content: z.string().min(1).describe('Memory content to store.'),
-      category: z.string().optional().describe('Optional category label.'),
-      tags: z.array(z.string()).optional().describe('Optional tags.'),
-    }),
+    inputSchema: KNOWLEDGE_REMEMBER_INPUT_SCHEMA,
     execute: async (input) =>
-      runTracked('knowledge_remember', input as Record<string, unknown>, () =>
+      runTracked('knowledge_remember', KNOWLEDGE_REMEMBER_INPUT_SCHEMA, input, () =>
         backend.rememberMemory({
           content: input.content,
           category: input.category,
-          tags: input.tags,
         })
       ),
   });

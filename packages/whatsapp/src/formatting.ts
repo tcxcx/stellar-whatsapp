@@ -19,9 +19,13 @@ const TABLE_SEPARATOR_CELL_RE = /^:?-{2,}:?$/;
 export const WHATSAPP_MAX_TEXT_LENGTH = 4096;
 
 function stripOuterAsterisks(value: string): string {
-  const trimmed = value.trim();
-  const match = /^\*{1,3}(.+?)\*{1,3}$/.exec(trimmed);
-  return match?.[1] ? match[1].trim() : trimmed;
+  return value.trim().replace(/^\*+/, '').replace(/\*+$/, '').trim();
+}
+
+export function waBold(value: string): string {
+  const cleaned = stripOuterAsterisks(value).replace(/\*{2,}/g, '*');
+  const bounded = stripOuterAsterisks(cleaned);
+  return bounded ? `*${bounded}*` : '';
 }
 
 function splitMarkdownTableRow(line: string): string[] | null {

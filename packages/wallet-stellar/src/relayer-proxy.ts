@@ -25,18 +25,38 @@ import {
   type StellarNetwork,
   type StellarYieldVaultDescriptor,
 } from './constants';
+import {
+  assembleSorobanSubmission,
+  stellarInvocationHash,
+  stellarEnvelopeInvocation,
+  type BeforeStellarBroadcast,
+  bytesToHex,
+  type RelayerSubmissionResult,
+  stellarSubmissionReceipt,
+  type StellarSubmissionReceipt,
+} from './submission';
+
+export {
+  stellarReceiptAccounts,
+  stellarEnvelopeDetails,
+  stellarEnvelopeInvocation,
+  type BeforeStellarBroadcast,
+} from './submission';
+export type { RelayerSubmissionResult, StellarSubmissionReceipt } from './submission';
 
 export interface StellarRelayerProxy {
   submitSorobanAuth(input: {
+    readonly beforeBroadcast?: BeforeStellarBroadcast;
     readonly network: StellarNetwork;
     readonly contractAddress: string;
     readonly intentHash: string;
     readonly unsignedPayload: string;
+    readonly recipientMemo?: string;
     readonly authMethod: 'passkey_webauthn' | 'scoped_session_key';
     readonly funcXdr?: string;
     readonly authXdrs?: readonly string[];
     readonly estimatedResourceFeeStroops?: bigint;
-  }): Promise<{ readonly txHash: string; readonly ledger?: number }>;
+  }): Promise<RelayerSubmissionResult>;
   submitHostFunction?(input: SubmitRelayerHostFunctionInput): Promise<RelayerSubmissionResult>;
 }
 
@@ -74,21 +94,15 @@ export interface ChannelsClientLike {
 }
 
 export interface SubmitRelayerHostFunctionInput {
+  readonly beforeBroadcast?: BeforeStellarBroadcast;
+  readonly recipientMemo?: string;
   readonly network: StellarNetwork;
   readonly funcXdr: string;
   readonly authXdrs: readonly string[];
   readonly estimatedResourceFeeStroops: bigint;
   readonly allowedSmartAccountAddress?: string;
   readonly allowCctpContracts?: boolean;
-  readonly skipWait?: boolean;
   readonly fundRelayerId?: string;
-}
-
-export interface RelayerSubmissionResult {
-  readonly txHash: string;
-  readonly ledger?: number;
-  readonly transactionId?: string;
-  readonly status?: string;
 }
 
 export interface OpenZeppelinChannelsRelayerProxyConfig {
@@ -103,31 +117,20 @@ export interface OpenZeppelinChannelsRelayerProxyConfig {
 }
 
 export interface OpenZeppelinChannelsRelayerProxy extends StellarRelayerProxy {
-  submitHostFunction(input: SubmitRelayerHostFunctionInput): Promise<RelayerSubmissionResult>;
+  submitHostFunction(input: SubmitRelayerHostFunctionInput): Promise<StellarSubmissionReceipt>;
 }
 
 export interface SorobanRpcRelayerProxyConfig {
   readonly feePayerSecret: string;
   readonly rpcUrl?: string;
   readonly allowCctpContracts?: boolean;
-  readonly pollAttempts?: number;
-  readonly pollIntervalMs?: number;
   readonly timeoutSeconds?: number;
-  readonly rpcServer?: Pick<
-    rpc.Server,
-    'getAccount' | 'simulateTransaction' | 'sendTransaction' | 'getTransaction'
-  >;
+  readonly rpcServer?: Pick<rpc.Server, 'getAccount' | 'simulateTransaction' | 'sendTransaction'>;
 }
 
 export interface SorobanRpcRelayerProxy extends StellarRelayerProxy {
   readonly feePayerPublicKey: string;
-  submitHostFunction(input: SubmitRelayerHostFunctionInput): Promise<RelayerSubmissionResult>;
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  submitHostFunction(input: SubmitRelayerHostFunctionInput): Promise<StellarSubmissionReceipt>;
 }
 
 function trimTrailingSlashes(url: string): string {
@@ -158,6 +161,32 @@ function assertNoMuxedContractScVal(val: xdr.ScVal): void {
       assertNoMuxedContractScVal(entry.key);
       assertNoMuxedContractScVal(entry.val);
     }
+  }
+}
+
+function assertPasskeySpendingRule(
+  args: readonly xdr.ScVal[],
+  net: ReturnType<typeof getStellarNetworkContracts>
+): void {
+  const signers = args[3]?.type === 'scvVec' ? args[3].vec : null;
+  const signer = signers?.[0]?.type === 'scvVec' ? signers[0].vec : null;
+  const policies = args[4]?.type === 'scvMap' ? args[4].map : null;
+  const policy = policies?.[0];
+  if (
+    args.length !== 5 ||
+    signers?.length !== 1 ||
+    signer?.length !== 3 ||
+    signer[0]?.type !== 'scvSymbol' ||
+    signer[0].sym.toString() !== 'External' ||
+    signer[1]?.type !== 'scvAddress' ||
+    Address.fromScAddress(signer[1].address).toString() !== net.webAuthnVerifier ||
+    signer[2]?.type !== 'scvBytes' ||
+    policies?.length !== 1 ||
+    policy?.key.type !== 'scvAddress' ||
+    Address.fromScAddress(policy.key.address).toString() !== net.spendingLimitPolicy ||
+    policy.val.type !== 'scvMap'
+  ) {
+    throw new Error('SECURITY_BLOCK: Only passkey spending rules can be added.');
   }
 }
 
@@ -351,6 +380,7 @@ export function validateRelayerHostFunction(
       contractAddress === input.allowedSmartAccountAddress &&
       (functionName === 'remove_context_rule' || functionName === 'add_context_rule')
     ) {
+      if (functionName === 'add_context_rule') assertPasskeySpendingRule(invoke.args, net);
       return { kind: 'invoke_contract', contractAddress, functionName };
     }
 
@@ -529,6 +559,7 @@ async function postChannelsRequest(
   const fetchFn = config.fetchImpl;
   const response = await fetchFn(endpoint, {
     method: 'POST',
+    redirect: 'manual',
     headers,
     body: JSON.stringify({ params: request }),
     signal: AbortSignal.timeout(config.timeoutMs),
@@ -538,18 +569,34 @@ async function postChannelsRequest(
     .json()
     .catch(() => null)) as ChannelsPluginResponse<ChannelsTransactionResponse> | null;
 
-  if (!body || typeof body !== 'object' || typeof body.success !== 'boolean') {
-    throw new Error(
-      `OpenZeppelin Channels relayer returned malformed response (HTTP ${response.status}).`
-    );
+  if (response.ok && body?.success === true) return body.data;
+  const data = body?.data;
+  if (data && typeof data === 'object' && 'hash' in data && typeof data.hash === 'string') {
+    return { hash: data.hash, status: 'pending', transactionId: null };
   }
-
-  if (!response.ok || !body.success) {
-    const errMsg = !body.success && body.error ? body.error : `HTTP ${response.status}`;
-    throw new Error(`OpenZeppelin Channels relayer rejected transaction: ${errMsg}`);
+  if (
+    data &&
+    typeof data === 'object' &&
+    'details' in data &&
+    'code' in data &&
+    (data.code === 'WAIT_TIMEOUT' || data.code === 'ONCHAIN_FAILED')
+  ) {
+    const details = data.details;
+    if (
+      details &&
+      typeof details === 'object' &&
+      'hash' in details &&
+      typeof details.hash === 'string'
+    )
+      return { hash: details.hash, status: 'pending', transactionId: null };
   }
+  throw new Error('Missing Channels transaction hash.');
+}
 
-  return body.data;
+export class StellarRelayQueued extends Error {
+  constructor(readonly transactionId: string) {
+    super('The relayer accepted the signed invocation.');
+  }
 }
 
 export function createOpenZeppelinChannelsRelayerProxy(
@@ -566,7 +613,14 @@ export function createOpenZeppelinChannelsRelayerProxy(
 
   async function submitHostFunction(
     input: SubmitRelayerHostFunctionInput
-  ): Promise<RelayerSubmissionResult> {
+  ): Promise<StellarSubmissionReceipt> {
+    if (
+      config.baseUrl &&
+      trimTrailingSlashes(config.baseUrl) === DEFAULT_OZ_CHANNELS_TESTNET_URL &&
+      input.network !== 'stellar-testnet'
+    ) {
+      throw new Error('Stellar mainnet requires a configured mainnet Channels endpoint.');
+    }
     validateRelayerHostFunction({
       network: input.network,
       funcXdrBase64: input.funcXdr,
@@ -575,63 +629,68 @@ export function createOpenZeppelinChannelsRelayerProxy(
       allowCctpContracts: input.allowCctpContracts ?? config.allowCctpContracts,
     });
 
+    if (input.recipientMemo !== undefined)
+      throw new Error(
+        'STELLAR_MEMO_UNSUPPORTED: Soroban payments cannot include a transaction memo.'
+      );
     const request: ChannelsFuncAuthRequest = {
       func: input.funcXdr,
       auth: [...input.authXdrs],
-      ...(input.skipWait !== undefined ? { skipWait: input.skipWait } : {}),
+      skipWait: true,
       ...(input.fundRelayerId !== undefined ? { fundRelayerId: input.fundRelayerId } : {}),
     };
 
-    const data = config.channelsClient
-      ? await config.channelsClient.submitSorobanTransaction(request)
-      : await postChannelsRequest(
-          {
-            baseUrl: config.baseUrl as string,
-            apiKey: config.apiKey as string,
-            pluginId: config.pluginId,
-            apiKeyHeader: config.apiKeyHeader,
-            timeoutMs,
-            fetchImpl,
-          },
-          request
-        );
+    await input.beforeBroadcast?.(stellarInvocationHash(input));
+    try {
+      const data = config.channelsClient
+        ? await config.channelsClient.submitSorobanTransaction(request)
+        : await postChannelsRequest(
+            {
+              baseUrl: config.baseUrl as string,
+              apiKey: config.apiKey as string,
+              pluginId: config.pluginId,
+              apiKeyHeader: config.apiKeyHeader,
+              timeoutMs,
+              fetchImpl,
+            },
+            request
+          );
 
-    const txHash = data.hash?.trim();
-    if (!txHash) {
-      throw new Error('OpenZeppelin Channels relayer response did not include a transaction hash.');
+      if (
+        data?.status === 'pending' &&
+        data.hash === null &&
+        typeof data.transactionId === 'string' &&
+        /^[A-Za-z0-9:_-]{1,128}$/.test(data.transactionId)
+      )
+        throw new StellarRelayQueued(data.transactionId);
+      const receipt = stellarSubmissionReceipt({
+        txHash: data?.hash ?? '',
+        transactionId: data?.transactionId ?? undefined,
+        status: data?.status ?? undefined,
+      });
+      // Relayer failure can describe a monitoring error after the envelope reached Stellar.
+      return receipt.status === 'failed' ? { ...receipt, status: 'submitted' } : receipt;
+    } catch (error) {
+      if (error instanceof StellarRelayQueued) throw error;
+      throw new Error('Unable to verify the Channels transaction hash.');
     }
-
-    return {
-      txHash,
-      ledger: data.latestLedger,
-      transactionId: data.transactionId ?? undefined,
-      status: data.status ?? undefined,
-    };
   }
 
   return {
     submitHostFunction,
     async submitSorobanAuth(input) {
       const { funcXdr, authXdrs } = resolveFuncAndAuthFromPayload(input);
-      const result = await submitHostFunction({
+      return submitHostFunction({
         network: input.network,
         funcXdr,
         authXdrs,
         estimatedResourceFeeStroops: input.estimatedResourceFeeStroops ?? 0n,
         allowedSmartAccountAddress: input.contractAddress,
+        recipientMemo: input.recipientMemo,
+        beforeBroadcast: input.beforeBroadcast,
       });
-      return {
-        txHash: result.txHash,
-        ledger: result.ledger,
-      };
     },
   };
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }
 
 export function createSorobanRpcRelayerProxy(
@@ -645,13 +704,11 @@ export function createSorobanRpcRelayerProxy(
     );
   }
 
-  const pollAttempts = config.pollAttempts ?? 20;
-  const pollIntervalMs = config.pollIntervalMs ?? 1_500;
   const timeoutSeconds = config.timeoutSeconds ?? 60;
 
   async function submitHostFunction(
     input: SubmitRelayerHostFunctionInput
-  ): Promise<RelayerSubmissionResult> {
+  ): Promise<StellarSubmissionReceipt> {
     validateRelayerHostFunction({
       network: input.network,
       funcXdrBase64: input.funcXdr,
@@ -668,6 +725,10 @@ export function createSorobanRpcRelayerProxy(
       xdr.SorobanAuthorizationEntry.fromXdr(entryXdr, 'base64')
     );
 
+    if (input.recipientMemo !== undefined)
+      throw new Error(
+        'STELLAR_MEMO_UNSUPPORTED: Soroban payments cannot include a transaction memo.'
+      );
     const sourceAccount = await server.getAccount(feePayerPublicKey);
     const tx = new TransactionBuilder(sourceAccount, {
       fee: BASE_FEE,
@@ -678,53 +739,24 @@ export function createSorobanRpcRelayerProxy(
       .build();
 
     const sim = await server.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) {
-      throw new Error(`Soroban RPC simulation failed: ${sim.error}`);
-    }
-
-    const minResourceFee = BigInt(sim.minResourceFee);
-    if (minResourceFee > MAX_RESOURCE_FEE_STROOPS) {
-      throw new Error(
-        `SECURITY_BLOCK: Live Soroban simulation fee ${minResourceFee.toString()} stroops exceeds MAX_RESOURCE_FEE_STROOPS (${MAX_RESOURCE_FEE_STROOPS.toString()}).`
-      );
-    }
-
-    const assembled = rpc.assembleTransaction(tx, sim).build();
+    const assembled = assembleSorobanSubmission(tx, sim);
     assembled.sign(feePayer);
 
-    const sendRes = await server.sendTransaction(assembled);
-    if (sendRes.status === 'ERROR') {
-      throw new Error(
-        `Soroban RPC sendTransaction failed: ${sendRes.errorResult?.toXdr('base64') ?? 'unknown error'}`
-      );
+    const txHash = bytesToHex(assembled.hash());
+    if (input.beforeBroadcast) {
+      const digest = stellarEnvelopeInvocation(input.network, txHash, assembled.toXDR());
+      if (!digest) throw new Error('Invalid Stellar invocation.');
+      await input.beforeBroadcast(digest, txHash);
     }
-
-    async function pollUntilSettled(attempt: number): Promise<RelayerSubmissionResult> {
-      const txRes = await server.getTransaction(sendRes.hash);
-      if (txRes.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-        return {
-          txHash: sendRes.hash,
-          ledger: txRes.ledger,
-          status: txRes.status,
-        };
-      }
-      if (txRes.status === rpc.Api.GetTransactionStatus.FAILED) {
-        throw new Error(
-          `Soroban transaction "${sendRes.hash}" failed on-chain: ${txRes.resultXdr?.toXdr('base64') ?? 'FAILED'}`
-        );
-      }
-      if (attempt + 1 >= pollAttempts) {
-        throw new Error(
-          `Soroban transaction "${sendRes.hash}" timed out waiting for confirmation.`
-        );
-      }
-      if (pollIntervalMs > 0) {
-        await sleep(pollIntervalMs);
-      }
-      return pollUntilSettled(attempt + 1);
-    }
-
-    return pollUntilSettled(0);
+    // The node may already have accepted this envelope when the response is lost.
+    const sendRes = await server.sendTransaction(assembled).catch(() => undefined);
+    const rejected =
+      sendRes?.hash?.toLowerCase() === txHash &&
+      (sendRes.status === 'ERROR' || sendRes.status === 'TRY_AGAIN_LATER');
+    return {
+      txHash,
+      status: rejected ? 'failed' : 'submitted',
+    };
   }
 
   return {
@@ -732,17 +764,15 @@ export function createSorobanRpcRelayerProxy(
     submitHostFunction,
     async submitSorobanAuth(input) {
       const { funcXdr, authXdrs } = resolveFuncAndAuthFromPayload(input);
-      const result = await submitHostFunction({
+      return submitHostFunction({
         network: input.network,
         funcXdr,
         authXdrs,
         estimatedResourceFeeStroops: input.estimatedResourceFeeStroops ?? 0n,
         allowedSmartAccountAddress: input.contractAddress,
+        recipientMemo: input.recipientMemo,
+        beforeBroadcast: input.beforeBroadcast,
       });
-      return {
-        txHash: result.txHash,
-        ledger: result.ledger,
-      };
     },
   };
 }

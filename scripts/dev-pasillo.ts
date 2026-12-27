@@ -1,18 +1,28 @@
+import { realpath } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Keypair } from '@stellar/stellar-sdk';
-import type { HarnessStore } from '@stellar-whatsapp/db';
+import { createD1HarnessStore, type D1DatabaseLike, type HarnessStore } from '@stellar-whatsapp/db';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
-import type { ModelConfig } from '@stellar-whatsapp/intelligence';
+import { whatsappNumber } from '@stellar-whatsapp/i18n';
+import { type ModelConfig, resolveLanguageModel } from '@stellar-whatsapp/intelligence';
+import { createArcSubmitter } from '@stellar-whatsapp/wallet-evm';
 import type { StellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import type { sendWhatsAppCloudReply, sendWhatsAppTextReceipt } from '@stellar-whatsapp/whatsapp';
-import { type ApiWorkerEnv, createApiApp, type ServiceBindingFetcher } from '../apps/api/src/app';
-import { createFxApp, type FxWorkerEnv } from '../apps/fx/src/app';
-import { createRampApp, type RampWorkerEnv } from '../apps/ramp/src/app';
-import { createWalletApprovalApp, type WalletApprovalEnv } from '../apps/wallet-approval/src/app';
-
-export type GatewayTarget = 'approval' | 'fx' | 'ramp' | 'api';
+import { type ApiWorkerEnv, createApiApp } from '../apps/api/src/app';
+import { parseLiveRpcFlag } from '../apps/api/src/balances';
+import { canRelay, stellarNetwork, stellarRpcOptions } from '../apps/api/src/chain-config';
+import { publicOrigin, relyingPartyId } from '../apps/api/src/public-origin';
+import { getRampHealthPayload } from '../apps/api/src/ramp/routes';
+import { walletSessionConfig } from '../apps/api/src/wallet-session';
+import {
+  mergeEnvWithAliases,
+  planWorkerSecrets,
+  WORKER_SECRET_SPECS,
+} from './sync-cloudflare-secrets';
 
 export interface UnifiedPasilloGatewayConfig {
-  readonly store?: HarnessStore;
+  readonly store?: HarnessStore & { readonly d1?: D1DatabaseLike };
+  readonly d1?: D1DatabaseLike;
   readonly dbPath?: string;
   readonly port?: number;
   readonly publicUrl?: string;
@@ -35,227 +45,166 @@ export interface UnifiedPasilloGateway {
   readonly publicUrl: string;
   readonly rpId: string;
   readonly apiApp: ReturnType<typeof createApiApp>;
-  readonly approvalApp: ReturnType<typeof createWalletApprovalApp>;
-  readonly fxApp: ReturnType<typeof createFxApp>;
-  readonly rampApp: ReturnType<typeof createRampApp>;
+  readonly configuration: Readonly<Record<string, string>>;
   readonly fetch: (request: Request) => Promise<Response>;
-}
-
-const APPROVAL_INTENT_SUBROUTE_RE = /^\/v1\/approvals\/[^/]+\/(?:prepare|authorize)$/;
-
-function readEnv(
-  env: Readonly<Record<string, string | undefined>>,
-  key: string
-): string | undefined {
-  const value = env[key];
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function parsePositivePort(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
-  const parsed = Number.parseInt(raw, 10);
+  const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 65_535) return undefined;
   return parsed;
 }
 
-export function resolveGatewayTarget(pathname: string): GatewayTarget {
-  if (
-    pathname === '/onboard' ||
-    pathname.startsWith('/onboard/') ||
-    pathname === '/approve' ||
-    pathname.startsWith('/approve/') ||
-    pathname.startsWith('/v1/onboarding/') ||
-    pathname.startsWith('/v1/accounts/') ||
-    pathname === '/v1/approvals/intents' ||
-    APPROVAL_INTENT_SUBROUTE_RE.test(pathname) ||
-    pathname.startsWith('/v1/recovery/')
-  ) {
-    return 'approval';
-  }
-  if (pathname === '/v1/fx' || pathname.startsWith('/v1/fx/')) {
-    return 'fx';
-  }
-  if (
-    pathname === '/v1/ramp' ||
-    pathname.startsWith('/v1/ramp/') ||
-    pathname.startsWith('/v1/customers/') ||
-    pathname.startsWith('/v1/kyc/') ||
-    pathname.startsWith('/v1/settle/')
-  ) {
-    return 'ramp';
-  }
-  return 'api';
+const publicDir = join(import.meta.dir, '../apps/api/public');
+const icons = /^\/(?:favicon\.ico|(?:apple-touch-icon|favicon-\d+|icon-\d+)\.png)$/;
+const bundles = /^\/wallet\/(?:app\.(?:js|css)|flight\.js)$/;
+const media =
+  /^\/wallet\/(?:media\/[a-z0-9-]+\.(?:mp4|png|svg|webp)|fonts\/[a-z0-9-]+\.woff2|banknotes\/[A-Z]{2,3}\.(?:svg|webp))$/;
+
+function missingAsset() {
+  return new Response('Not Found', { status: 404 });
 }
 
-function toServiceFetcher<TEnv>(
-  app: { fetch(request: Request, env?: TEnv): Response | Promise<Response> },
-  env: TEnv
-): ServiceBindingFetcher {
-  return {
-    fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-      const req = input instanceof Request ? input : new Request(input, init);
-      return Promise.resolve(app.fetch(req, env));
-    },
-  };
+async function builtAsset(request: Request, internal = false): Promise<Response> {
+  const { pathname } = new URL(request.url);
+  const shell = internal && pathname === '/wallet/';
+  if (!shell && !icons.test(pathname) && !bundles.test(pathname) && !media.test(pathname))
+    return missingAsset();
+  const path = join(publicDir, shell ? 'wallet/index.html' : pathname);
+  if ((await realpath(path).catch(() => null)) !== path) return missingAsset();
+  const file = Bun.file(path);
+  if (!(await file.exists())) return missingAsset();
+  const headers = new Headers({
+    'content-type': file.type,
+    'content-length': String(file.size),
+    'cache-control': 'no-cache',
+    'content-security-policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    'x-content-type-options': 'nosniff',
+    'accept-ranges': 'bytes',
+  });
+  if (request.method === 'HEAD') return new Response(null, { headers });
+  const range = request.headers.get('range')?.match(/^bytes=(\d*)-(\d*)$/i);
+  if (!range || (!range[1] && !range[2]) || request.headers.has('if-range'))
+    return new Response(file, { headers });
+  const start = range[1] ? Number(range[1]) : Math.max(0, file.size - Number(range[2]));
+  const end = range[1] && range[2] ? Math.min(file.size - 1, Number(range[2])) : file.size - 1;
+  if (start > end) {
+    headers.set('content-range', 'bytes */' + file.size);
+    headers.set('content-length', '0');
+    return new Response(null, { status: 416, headers });
+  }
+  headers.set('content-range', `bytes ${start}-${end}/${file.size}`);
+  headers.set('content-length', String(end - start + 1));
+  return new Response(file.slice(start, end + 1), { status: 206, headers });
 }
 
 export function createUnifiedPasilloGateway(
   config?: UnifiedPasilloGatewayConfig
 ): UnifiedPasilloGateway {
-  const env: Readonly<Record<string, string | undefined>> =
-    config?.env ?? (typeof process !== 'undefined' && process.env ? process.env : {});
-
-  const port = config?.port ?? parsePositivePort(readEnv(env, 'PORT')) ?? 8787;
-  const rawPublicUrl =
+  const env = mergeEnvWithAliases([config?.env ?? process.env]);
+  const spec = WORKER_SECRET_SPECS.find((s) => s.workerName === 'stellar-whatsapp-api');
+  if (!spec) throw new Error('Missing API Worker configuration.');
+  const { payload } = planWorkerSecrets(spec, env);
+  const port = config?.port ?? parsePositivePort(env.PORT) ?? 8787;
+  const publicUrl = publicOrigin(
     config?.publicUrl ??
-    readEnv(env, 'PASILLO_PUBLIC_URL') ??
-    readEnv(env, 'APPROVAL_ORIGIN') ??
-    `http://localhost:${port}`;
-  const publicUrl = rawPublicUrl.replace(/\/+$/, '');
-  const rpId = config?.rpId ?? readEnv(env, 'APPROVAL_RP_ID') ?? new URL(publicUrl).hostname;
-  const dbPath = config?.dbPath ?? readEnv(env, 'DATABASE_PATH') ?? './.local-pasillo.db';
+      env.PASILLO_PUBLIC_URL ??
+      env.PASILLO_WALLET_ORIGIN ??
+      env.APPROVAL_ORIGIN ??
+      env.APPROVAL_PUBLIC_URL ??
+      env.NEXT_PUBLIC_APP_URL ??
+      `http://localhost:${port}`,
+    env.ENVIRONMENT === 'production'
+  );
+  if (!publicUrl) throw new Error('Set a valid Pasillo origin. Use HTTPS outside localhost.');
+  const rpId = relyingPartyId(publicUrl, config?.rpId ?? env.APPROVAL_RP_ID);
+  const dbPath = config?.dbPath ?? env.DATABASE_PATH ?? './.local-pasillo.db';
+  const walletLimits = env.WALLET_LIMITS ? JSON.parse(env.WALLET_LIMITS) : undefined;
 
+  if (config?.store?.d1 && config.d1 && config.store.d1 !== config.d1)
+    throw new Error('The wallet and store must share one database.');
+  let d1 = config?.store?.d1 ?? config?.d1;
   let store: HarnessStore;
   let closeStore: (() => void) | undefined;
-  if (config?.store) {
-    store = config.store;
-  } else {
-    const sqliteStore = createSqliteHarnessStore(dbPath);
-    store = sqliteStore;
-    closeStore = () => sqliteStore.close();
+  if (config?.store) store = config.store;
+  else if (d1) store = createD1HarnessStore(d1);
+  else {
+    const sqlite = createSqliteHarnessStore(dbPath);
+    store = sqlite;
+    d1 = sqlite.d1;
+    closeStore = sqlite.close;
   }
-
-  const stableFxHmacSecret = readEnv(env, 'STABLEFX_HMAC_SECRET');
-  const fxEnv: FxWorkerEnv = {
-    ENVIRONMENT: readEnv(env, 'ENVIRONMENT') ?? 'development',
-    STABLEFX_ENVIRONMENT: readEnv(env, 'STABLEFX_ENVIRONMENT'),
-    STABLEFX_CHAIN_ID: readEnv(env, 'STABLEFX_CHAIN_ID'),
-    STABLEFX_BASE_URL: readEnv(env, 'STABLEFX_BASE_URL'),
-    STABLEFX_API_KEY: readEnv(env, 'STABLEFX_API_KEY'),
-    STABLEFX_HMAC_SECRET: stableFxHmacSecret,
-    STABLEFX_INSTITUTIONAL_KYB_APPROVED: readEnv(env, 'STABLEFX_INSTITUTIONAL_KYB_APPROVED'),
-    STABLEFX_ALLOW_PRINCIPAL_FLOW: readEnv(env, 'STABLEFX_ALLOW_PRINCIPAL_FLOW'),
-    ARC_FX_PAIRS_URL: readEnv(env, 'ARC_FX_PAIRS_URL'),
-    ARC_DEX_API_URL: readEnv(env, 'ARC_DEX_API_URL'),
-    ARC_DEX_API_KEY: readEnv(env, 'ARC_DEX_API_KEY'),
-    ARC_RPC_URL: readEnv(env, 'ARC_RPC_URL'),
-    ARC_SPONSOR_PRIVATE_KEY: readEnv(env, 'ARC_SPONSOR_PRIVATE_KEY'),
-    CCTP_LIVE: readEnv(env, 'CCTP_LIVE'),
-    IRIS_API_BASE_URL: readEnv(env, 'IRIS_API_BASE_URL'),
-  };
-
-  const fxApp = createFxApp({
-    store,
-    ...(stableFxHmacSecret ? { hmacSecret: stableFxHmacSecret } : {}),
-    ...(config?.now ? { now: config.now } : {}),
-    ...(config?.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
-  });
-  const fxService = toServiceFetcher(fxApp, fxEnv);
-
-  const rampEnv: RampWorkerEnv = {
-    ENVIRONMENT: readEnv(env, 'ENVIRONMENT') ?? 'development',
-    DIDIT_API_KEY: readEnv(env, 'DIDIT_API_KEY'),
-    DIDIT_WORKFLOW_ID: readEnv(env, 'DIDIT_WORKFLOW_ID'),
-    DIDIT_WEBHOOK_SECRET: readEnv(env, 'DIDIT_WEBHOOK_SECRET'),
-    FX: fxService,
-  };
-
-  const rampApp = createRampApp({
-    ...(readEnv(env, 'DIDIT_WEBHOOK_SECRET')
-      ? { diditWebhookSecret: readEnv(env, 'DIDIT_WEBHOOK_SECRET') }
-      : {}),
-    ...(config?.now ? { now: config.now } : {}),
-  });
-  const rampService = toServiceFetcher(rampApp, rampEnv);
-
-  const whatsappAppSecret = readEnv(env, 'WHATSAPP_APP_SECRET');
-  const whatsappVerifyToken = readEnv(env, 'WHATSAPP_VERIFY_TOKEN');
-  const whatsappAccessToken = readEnv(env, 'WHATSAPP_ACCESS_TOKEN');
-  const whatsappPhoneNumberId = readEnv(env, 'WHATSAPP_PHONE_NUMBER_ID');
-
-  const approvalEnv: WalletApprovalEnv = {
-    ENVIRONMENT: readEnv(env, 'ENVIRONMENT') ?? 'development',
+  const apiEnv: ApiWorkerEnv = {
+    ...payload,
+    DB: d1,
+    ASSETS: { fetch: (request) => builtAsset(request, true) },
+    ENVIRONMENT: env.ENVIRONMENT ?? 'development',
+    WALLET_LIMITS: walletLimits,
+    PASILLO_WALLET_ORIGIN: publicUrl,
+    PASILLO_WHATSAPP_NUMBER: env.PASILLO_WHATSAPP_NUMBER,
     APPROVAL_ORIGIN: publicUrl,
     APPROVAL_RP_ID: rpId,
-    STELLAR_LIVE_RPC: readEnv(env, 'STELLAR_LIVE_RPC'),
-    STELLAR_SOROBAN_RPC_URL: readEnv(env, 'STELLAR_SOROBAN_RPC_URL'),
-    STELLAR_SPONSOR_SECRET: readEnv(env, 'STELLAR_SPONSOR_SECRET'),
-    OZ_CHANNELS_API_KEY: readEnv(env, 'OZ_CHANNELS_API_KEY'),
-    OZ_CHANNELS_BASE_URL: readEnv(env, 'OZ_CHANNELS_BASE_URL'),
-    OZ_CHANNELS_PLUGIN_ID: readEnv(env, 'OZ_CHANNELS_PLUGIN_ID'),
-    FX: fxService,
-    RAMP: rampService,
-    WHATSAPP_ACCESS_TOKEN: whatsappAccessToken,
-    WHATSAPP_PHONE_NUMBER_ID: whatsappPhoneNumberId,
-    STABLEFX_HMAC_SECRET: stableFxHmacSecret,
-  };
-
-  const approvalApp = createWalletApprovalApp({
-    store,
-    origin: publicUrl,
-    rpId,
-    fxService,
-    rampService,
-    ...(config?.stellarAdapter ? { stellarAdapter: config.stellarAdapter } : {}),
-    ...(config?.modelConfig ? { modelConfig: config.modelConfig } : {}),
-    ...(whatsappAccessToken && whatsappPhoneNumberId
-      ? {
-          whatsappConfig: {
-            whatsappAccessToken,
-            whatsappPhoneNumberId,
-          },
-        }
-      : {}),
-    ...(config?.sendWhatsAppReceiptImpl
-      ? { sendWhatsAppReceiptImpl: config.sendWhatsAppReceiptImpl }
-      : {}),
-    ...(config?.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
-    ...(config?.now ? { now: config.now } : {}),
-  });
-  const approvalService = toServiceFetcher(approvalApp, approvalEnv);
-
-  const apiEnv: ApiWorkerEnv = {
-    APPROVAL: approvalService,
     APPROVAL_PUBLIC_URL: publicUrl,
-    FX: fxService,
-    RAMP: rampService,
-    HARNESS_HMAC_SECRET: readEnv(env, 'HARNESS_HMAC_SECRET'),
     NEXT_PUBLIC_APP_URL: publicUrl,
-    WHATSAPP_APP_SECRET: whatsappAppSecret,
-    WHATSAPP_VERIFY_TOKEN: whatsappVerifyToken,
-    WHATSAPP_ACCESS_TOKEN: whatsappAccessToken,
-    WHATSAPP_PHONE_NUMBER_ID: whatsappPhoneNumberId,
-    STELLAR_LIVE_RPC: readEnv(env, 'STELLAR_LIVE_RPC'),
-    STELLAR_SOROBAN_RPC_URL: readEnv(env, 'STELLAR_SOROBAN_RPC_URL'),
-    STELLAR_DEFAULT_TREASURY_ADDRESS: readEnv(env, 'STELLAR_DEFAULT_TREASURY_ADDRESS'),
-    ARC_RPC_URL: readEnv(env, 'ARC_RPC_URL'),
-    PASILLO_PASSKEY_ONBOARDING: readEnv(env, 'PASILLO_PASSKEY_ONBOARDING'),
+    WHATSAPP_FLOW_WALLET_SEND_ID: env.WHATSAPP_FLOW_WALLET_SEND_ID,
+    WHATSAPP_FLOW_FX_ID: env.WHATSAPP_FLOW_FX_ID,
+    WHATSAPP_FLOW_MODE: env.WHATSAPP_FLOW_MODE,
+    STELLAR_LIVE_RPC: env.STELLAR_LIVE_RPC,
+    STELLAR_NETWORK: env.STELLAR_NETWORK,
+    STELLAR_SOROBAN_RPC_URL: env.STELLAR_SOROBAN_RPC_URL,
+    STELLAR_HORIZON_URL: env.STELLAR_HORIZON_URL,
+    STELLAR_RAVEN_MCP_URL: env.STELLAR_RAVEN_MCP_URL,
+    STELLAR_DEFAULT_TREASURY_ADDRESS: env.STELLAR_DEFAULT_TREASURY_ADDRESS,
+    OZ_CHANNELS_BASE_URL: env.OZ_CHANNELS_BASE_URL,
+    OZ_CHANNELS_PLUGIN_ID: env.OZ_CHANNELS_PLUGIN_ID,
+    STABLEFX_ENVIRONMENT: env.STABLEFX_ENVIRONMENT,
+    STABLEFX_CHAIN_ID: env.STABLEFX_CHAIN_ID,
+    STABLEFX_BASE_URL: env.STABLEFX_BASE_URL,
+    STABLEFX_INSTITUTIONAL_KYB_APPROVED: env.STABLEFX_INSTITUTIONAL_KYB_APPROVED,
+    STABLEFX_ALLOW_PRINCIPAL_FLOW: env.STABLEFX_ALLOW_PRINCIPAL_FLOW,
+    ARC_RPC_URL: env.ARC_RPC_URL,
+    CCTP_LIVE: env.CCTP_LIVE,
+    STELLAR_ALLOW_CCTP_CONTRACTS: env.STELLAR_ALLOW_CCTP_CONTRACTS,
+    IRIS_API_BASE_URL: env.IRIS_API_BASE_URL,
+    LIFI_API_URL: env.LIFI_API_URL,
+    LIFI_ENABLED: env.LIFI_ENABLED,
+    REFERRAL_REWARD_CENTS: env.REFERRAL_REWARD_CENTS,
+    DIDIT_CALLBACK_URL: env.DIDIT_CALLBACK_URL,
+    DIDIT_TX_MONITORING: env.DIDIT_TX_MONITORING,
+    PASILLO_PASSKEY_ONBOARDING: env.PASILLO_PASSKEY_ONBOARDING,
+    MEMORY_BRAIN_URL: env.MEMORY_BRAIN_URL,
+    AI_PROVIDER: env.AI_PROVIDER,
+    AI_DEFAULT_MODEL: env.AI_DEFAULT_MODEL,
+    GOOGLE_VISION_MODEL: env.GOOGLE_VISION_MODEL,
+    OPENAI_VISION_MODEL: env.OPENAI_VISION_MODEL,
+    POSTHOG_HOST: env.POSTHOG_HOST,
   };
 
+  const modelConfig = {
+    env: {
+      AI_PROVIDER: apiEnv.AI_PROVIDER,
+      AI_DEFAULT_MODEL: apiEnv.AI_DEFAULT_MODEL,
+      GOOGLE_GENERATIVE_AI_API_KEY: apiEnv.GOOGLE_GENERATIVE_AI_API_KEY,
+      OPENAI_API_KEY: apiEnv.OPENAI_API_KEY,
+      ANTHROPIC_API_KEY: apiEnv.ANTHROPIC_API_KEY,
+    },
+    ...config?.modelConfig,
+  };
   const apiApp = createApiApp({
     store,
     appBaseUrl: publicUrl,
-    approvalService,
     approvalPublicUrl: publicUrl,
-    adapterConfig: {
-      whatsappAppSecret,
-      whatsappVerifyToken,
-      whatsappAccessToken,
-      whatsappPhoneNumberId,
-    },
-    ...(config?.stellarAdapter ? { stellarAdapter: config.stellarAdapter } : {}),
-    ...(config?.modelConfig ? { modelConfig: config.modelConfig } : {}),
-    ...(config?.dispatchOutboundWhatsApp !== undefined
-      ? { dispatchOutboundWhatsApp: config.dispatchOutboundWhatsApp }
-      : {}),
-    ...(config?.sendWhatsAppReplyImpl
-      ? { sendWhatsAppReplyImpl: config.sendWhatsAppReplyImpl }
-      : {}),
-    ...(config?.fetchImpl ? { fetchImpl: config.fetchImpl } : {}),
-    ...(config?.now ? { now: config.now } : {}),
+    approvalRpId: rpId,
+    modelConfig,
+    stellarAdapter: config?.stellarAdapter,
+    dispatchOutboundWhatsApp: config?.dispatchOutboundWhatsApp,
+    sendWhatsAppReplyImpl: config?.sendWhatsAppReplyImpl,
+    sendWhatsAppReceiptImpl: config?.sendWhatsAppReceiptImpl,
+    fetchImpl: config?.fetchImpl,
+    now: config?.now,
   });
+  apiApp.get('*', (c) => builtAsset(c.req.raw));
 
   return {
     store,
@@ -265,122 +214,106 @@ export function createUnifiedPasilloGateway(
     publicUrl,
     rpId,
     apiApp,
-    approvalApp,
-    fxApp,
-    rampApp,
-    async fetch(request: Request): Promise<Response> {
-      const pathname = new URL(request.url).pathname;
-      const target = resolveGatewayTarget(pathname);
-      switch (target) {
-        case 'approval':
-          return approvalApp.fetch(request, approvalEnv);
-        case 'fx':
-          return fxApp.fetch(request, fxEnv);
-        case 'ramp':
-          return rampApp.fetch(request, rampEnv);
-        case 'api':
-          return apiApp.fetch(request, apiEnv);
-      }
+    configuration: gatewayConfiguration(apiEnv, modelConfig),
+    fetch(request: Request): Promise<Response> {
+      return Promise.resolve(apiApp.fetch(request, apiEnv));
     },
   };
 }
 
-function summarizeAiStatus(env: Readonly<Record<string, string | undefined>>): string {
-  const provider = readEnv(env, 'AI_PROVIDER') ?? 'google';
-  const hasKey = Boolean(
-    readEnv(env, 'GOOGLE_GENERATIVE_AI_API_KEY') ||
-    readEnv(env, 'OPENAI_API_KEY') ||
-    readEnv(env, 'ANTHROPIC_API_KEY')
-  );
-  return hasKey ? `live (${provider})` : `unconfigured (${provider}, API key required)`;
+function configured(value: unknown) {
+  return value ? 'configured' : 'unavailable';
 }
 
-function summarizeStellarStatus(
-  env: Readonly<Record<string, string | undefined>>,
-  autoFundedPublicKey?: string
-): string {
-  if (readEnv(env, 'OZ_CHANNELS_API_KEY')) return 'live (Soroban RPC + OZ Channels)';
-  if (autoFundedPublicKey) {
-    return `live (Soroban RPC + Friendbot sponsor ${autoFundedPublicKey.slice(0, 8)}...)`;
+function check(resolve: () => string) {
+  try {
+    return resolve();
+  } catch {
+    return 'unavailable';
   }
-  if (readEnv(env, 'STELLAR_SPONSOR_SECRET')) return 'live (Soroban RPC + sponsor key)';
-  return 'live (Soroban RPC, no relayer)';
 }
 
-function summarizeArcStatus(env: Readonly<Record<string, string | undefined>>): string {
-  const hasArcSponsor = Boolean(readEnv(env, 'ARC_SPONSOR_PRIVATE_KEY'));
-  const hasDex = Boolean(readEnv(env, 'ARC_DEX_API_URL'));
-  const parts: string[] = [hasArcSponsor ? 'live Iris + Arc sponsor' : 'live Iris'];
-  if (hasDex) parts.push('live Arc DEX');
-  return parts.join(', ');
+function gatewayConfiguration(env: ApiWorkerEnv, model: ModelConfig) {
+  const ramp = getRampHealthPayload(env);
+  return {
+    'Wallet sessions': check(() => configured(walletSessionConfig(env))),
+    'WhatsApp links': configured(whatsappNumber(env.PASILLO_WHATSAPP_NUMBER)),
+    WhatsApp: configured(
+      env.WHATSAPP_APP_SECRET &&
+        env.WHATSAPP_VERIFY_TOKEN &&
+        env.WHATSAPP_ACCESS_TOKEN &&
+        env.WHATSAPP_PHONE_NUMBER_ID
+    ),
+    AI: check(() => 'configured (' + resolveLanguageModel(model).provider + ')'),
+    'Stellar RPC': check(() => {
+      if (parseLiveRpcFlag(env.STELLAR_LIVE_RPC) === false) return 'disabled';
+      const network = stellarNetwork(env);
+      stellarRpcOptions(network, env.STELLAR_SOROBAN_RPC_URL);
+      return 'enabled (' + network + ')';
+    }),
+    'Stellar relay': check(() => configured(canRelay(env, stellarNetwork(env)))),
+    'Arc submitter': check(() =>
+      configured(
+        createArcSubmitter({
+          url: env.ARC_SUBMITTER_URL ?? '',
+          token: env.ARC_SUBMITTER_TOKEN ?? '',
+        })
+      )
+    ),
+    'Goldsky webhook': configured(env.GOLDSKY_WEBHOOK_SECRET),
+    'Stellar webhook': configured(env.STELLAR_WEBHOOK_SECRET),
+    'Relay receipts': configured(env.TRANSACTION_RECEIPT_SECRET),
+    'SEP-24': configured(ramp.sep24AnchorsEnabled),
+    MoneyGram: configured(ramp.moneyGramReady),
+    Didit: configured(ramp.diditReady),
+    'Durable Objects':
+      'unavailable (wallet and MCP updates, merchant report schedules, claim returns)',
+    'Avatar uploads': 'require Worker Images',
+  };
 }
 
-function summarizeRampStatus(env: Readonly<Record<string, string | undefined>>): string {
-  const diditReady = Boolean(readEnv(env, 'DIDIT_API_KEY') && readEnv(env, 'DIDIT_WORKFLOW_ID'));
-  return diditReady
-    ? 'live (SEP-24 anchors + Didit KYC)'
-    : 'SEP-24 anchors ready (Didit KYC credentials unset)';
-}
-
-async function autoFundDisposableTestnetSponsor(): Promise<{
-  readonly publicKey: string;
-  readonly secret: string;
-}> {
+async function autoFundDisposableTestnetSponsor(): Promise<string> {
   const keypair = Keypair.random();
-  const publicKey = keypair.publicKey();
-  const res = await fetch(`https://friendbot.stellar.org?addr=${encodeURIComponent(publicKey)}`, {
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!res.ok) {
-    throw new Error(`Friendbot failed to fund disposable sponsor ${publicKey}: HTTP ${res.status}`);
-  }
-  return { publicKey, secret: keypair.secret() };
+  const res = await fetch(
+    `https://friendbot.stellar.org?addr=${encodeURIComponent(keypair.publicKey())}`,
+    {
+      signal: AbortSignal.timeout(15_000),
+    }
+  );
+  if (!res.ok) throw new Error(`Testnet sponsor funding failed. HTTP ${res.status}.`);
+  return keypair.secret();
 }
 
 async function main(): Promise<void> {
-  const runtimeEnv: Record<string, string | undefined> = { ...process.env };
-  let autoFundedPublicKey: string | undefined;
-
-  const shouldAutoFund =
-    readEnv(runtimeEnv, 'STELLAR_LIVE_RPC') === 'true' &&
-    readEnv(runtimeEnv, 'STELLAR_AUTO_FUND_SPONSOR') === 'true' &&
-    !readEnv(runtimeEnv, 'STELLAR_SPONSOR_SECRET') &&
-    !readEnv(runtimeEnv, 'OZ_CHANNELS_API_KEY');
-
-  if (shouldAutoFund) {
-    const sponsor = await autoFundDisposableTestnetSponsor();
-    runtimeEnv['STELLAR_SPONSOR_SECRET'] = sponsor.secret;
-    autoFundedPublicKey = sponsor.publicKey;
+  const env = mergeEnvWithAliases([process.env]);
+  if (
+    env.ENVIRONMENT !== 'production' &&
+    env.STELLAR_NETWORK === 'stellar-testnet' &&
+    env.STELLAR_LIVE_RPC === 'true' &&
+    env.STELLAR_AUTO_FUND_SPONSOR === 'true' &&
+    !env.STELLAR_SPONSOR_SECRET &&
+    !env.OZ_CHANNELS_API_KEY
+  ) {
+    env.STELLAR_SPONSOR_SECRET = await autoFundDisposableTestnetSponsor();
   }
 
-  const gateway = createUnifiedPasilloGateway({ env: runtimeEnv });
+  const gateway = createUnifiedPasilloGateway({ env });
   const server = Bun.serve({
     port: gateway.port,
     fetch: gateway.fetch,
   });
-
-  const waLive = Boolean(
-    readEnv(runtimeEnv, 'WHATSAPP_APP_SECRET') &&
-    readEnv(runtimeEnv, 'WHATSAPP_ACCESS_TOKEN') &&
-    readEnv(runtimeEnv, 'WHATSAPP_PHONE_NUMBER_ID')
-  );
-
   const rows: ReadonlyArray<readonly [string, string]> = [
-    ['Public URL', gateway.publicUrl],
     ['Listen', `http://localhost:${server.port}`],
-    ['Meta Webhook', `${gateway.publicUrl}/v1/channels/whatsapp/webhook`],
+    ['Wallet', `${gateway.publicUrl}/wallet/`],
+    ['MCP', `${gateway.publicUrl}/mcp`],
+    ['Meta webhook', `${gateway.publicUrl}/v1/channels/whatsapp/webhook`],
     ['WebAuthn rpId', gateway.rpId],
     ['SQLite DB', gateway.dbPath],
-    ['WhatsApp', waLive ? 'live (Meta Cloud API)' : 'simulated (credentials unset)'],
-    ['AI', summarizeAiStatus(runtimeEnv)],
-    ['Stellar', summarizeStellarStatus(runtimeEnv, autoFundedPublicKey)],
-    ['Iris / Arc', summarizeArcStatus(runtimeEnv)],
-    ['Stellar Ramp', summarizeRampStatus(runtimeEnv)],
+    ...Object.entries(gateway.configuration),
   ];
-
-  console.log('\nPasillo unified gateway running\n');
+  console.log('\nPasillo local gateway. Provider connections have not been tested.\n');
   for (const [label, value] of rows) {
-    console.log(`  ${label.padEnd(14)} ${value}`);
+    console.log(`  ${label.padEnd(16)} ${value}`);
   }
   console.log('');
 }

@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test';
-import { KNOWN_TOOLSETS, verifyMcpBearerToken } from '@stellar-whatsapp/harness';
+import { KNOWN_TOOLSETS } from '@stellar-whatsapp/harness';
 import { getLocaleBundle } from '@stellar-whatsapp/i18n';
 import {
+  buildOneClickInstallUrl,
+  buildScopedMcpUrl,
   isUiSpec,
   MCP_CLIENT_TARGETS,
   TOOLSET_METADATA,
@@ -10,228 +12,14 @@ import {
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import nextConfig from '../../next.config';
-import { POST as mintMcpTokenPost } from '../app/api/mcp-token/route';
+
 import { WorkspaceShell } from '../components/workspace-shell';
 import { adaptIntelligenceToUiSpec } from './chat-ui-adapter';
 import {
   buildAuthenticatedConnectorSnippet,
   buildAuthenticatedGrokBotManifest,
   doesTokenMatchScope,
-  safeBuildScopedMcpUrl,
 } from './mcp-snippets';
-
-async function withEnvSecrets<T>(
-  overrides: {
-    readonly AUTH_SESSION_SECRET?: string;
-    readonly HARNESS_HMAC_SECRET?: string;
-  },
-  fn: () => Promise<T>
-): Promise<T> {
-  const prevSession = process.env.AUTH_SESSION_SECRET;
-  const prevHmac = process.env.HARNESS_HMAC_SECRET;
-  if (overrides.AUTH_SESSION_SECRET === undefined) {
-    delete process.env.AUTH_SESSION_SECRET;
-  } else {
-    process.env.AUTH_SESSION_SECRET = overrides.AUTH_SESSION_SECRET;
-  }
-  if (overrides.HARNESS_HMAC_SECRET === undefined) {
-    delete process.env.HARNESS_HMAC_SECRET;
-  } else {
-    process.env.HARNESS_HMAC_SECRET = overrides.HARNESS_HMAC_SECRET;
-  }
-  try {
-    return await fn();
-  } finally {
-    if (prevSession === undefined) {
-      delete process.env.AUTH_SESSION_SECRET;
-    } else {
-      process.env.AUTH_SESSION_SECRET = prevSession;
-    }
-    if (prevHmac === undefined) {
-      delete process.env.HARNESS_HMAC_SECRET;
-    } else {
-      process.env.HARNESS_HMAC_SECRET = prevHmac;
-    }
-  }
-}
-
-describe('POST /api/mcp-token', () => {
-  test('fails closed with HTTP 503 when signing secrets are unset', async () => {
-    await withEnvSecrets({}, async () => {
-      const req = new Request('http://localhost:3000/api/mcp-token', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          origin: 'http://localhost:3000',
-        },
-        body: JSON.stringify({ readOnly: true, toolsets: ['wallet', 'approvals'] }),
-      });
-
-      const res = await mintMcpTokenPost(req);
-      expect(res.status).toBe(503);
-      expect(res.headers.get('cache-control')).toBe('no-store');
-      const body = (await res.json()) as { error?: string; token?: string };
-      expect(body.error).toBe('MCP_AUTH_SECRET_NOT_CONFIGURED');
-      expect(body.token).toBeUndefined();
-    });
-  });
-
-  test('rejects cross-origin and unauthenticated callers with HTTP 403', async () => {
-    await withEnvSecrets({ AUTH_SESSION_SECRET: 'test-session-secret-0123456789' }, async () => {
-      const noOriginReq = new Request('http://localhost:3000/api/mcp-token', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ readOnly: false }),
-      });
-      const noOriginRes = await mintMcpTokenPost(noOriginReq);
-      expect(noOriginRes.status).toBe(403);
-
-      const evilOriginReq = new Request('http://localhost:3000/api/mcp-token', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          origin: 'https://evil.example',
-        },
-        body: JSON.stringify({ readOnly: false }),
-      });
-      const evilOriginRes = await mintMcpTokenPost(evilOriginReq);
-      expect(evilOriginRes.status).toBe(403);
-    });
-  });
-
-  test('rejects invalid payloads with HTTP 400', async () => {
-    await withEnvSecrets({ AUTH_SESSION_SECRET: 'test-session-secret-0123456789' }, async () => {
-      const badCases = [
-        { raw: '{not-json', expectedError: 'INVALID_JSON_BODY' },
-        { raw: JSON.stringify({ toolsets: [] }), expectedError: 'INVALID_MCP_TOKEN_REQUEST' },
-        {
-          raw: JSON.stringify({ toolsets: ['whatsapp', 'unknown_toolset'] }),
-          expectedError: 'INVALID_MCP_TOKEN_REQUEST',
-        },
-        { raw: JSON.stringify({ ttlSeconds: 0 }), expectedError: 'INVALID_MCP_TOKEN_REQUEST' },
-        { raw: JSON.stringify({ ttlSeconds: 99_999 }), expectedError: 'INVALID_MCP_TOKEN_REQUEST' },
-        { raw: JSON.stringify({ ttlSeconds: 12.5 }), expectedError: 'INVALID_MCP_TOKEN_REQUEST' },
-        { raw: JSON.stringify({ extraKey: true }), expectedError: 'INVALID_MCP_TOKEN_REQUEST' },
-      ];
-
-      const results = await Promise.all(
-        badCases.map(async (testCase) => {
-          const req = new Request('http://localhost:3000/api/mcp-token', {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              origin: 'http://localhost:3000',
-            },
-            body: testCase.raw,
-          });
-          const res = await mintMcpTokenPost(req);
-          const body = (await res.json()) as { error?: string };
-          return {
-            status: res.status,
-            error: body.error,
-            expectedError: testCase.expectedError,
-          };
-        })
-      );
-
-      for (const result of results) {
-        expect(result.status).toBe(400);
-        expect(result.error).toBe(result.expectedError);
-      }
-    });
-  });
-
-  test('mints a verified HMAC-SHA256 Bearer token using AUTH_SESSION_SECRET with scoped claims', async () => {
-    const sessionSecret = 'session-secret-alpha-0123456789';
-    const hmacSecret = 'hmac-secret-beta-0123456789';
-
-    await withEnvSecrets(
-      { AUTH_SESSION_SECRET: sessionSecret, HARNESS_HMAC_SECRET: hmacSecret },
-      async () => {
-        const req = new Request('http://localhost:3000/api/mcp-token', {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            origin: 'http://localhost:3000',
-          },
-          body: JSON.stringify({
-            readOnly: true,
-            toolsets: ['wallet', 'whatsapp', 'wallet', 'session'],
-            ttlSeconds: 900,
-          }),
-        });
-
-        const res = await mintMcpTokenPost(req);
-        expect(res.status).toBe(200);
-        expect(res.headers.get('cache-control')).toBe('no-store');
-        const body = (await res.json()) as {
-          token: string;
-          expiresAt: string;
-          headerValue: string;
-          claims: {
-            sub: string;
-            workspaceId: string;
-            scope: string;
-            readOnly: boolean;
-            toolsets?: string[];
-            iat: number;
-            exp: number;
-            jti?: string;
-          };
-        };
-
-        expect(body.headerValue).toBe(`Bearer ${body.token}`);
-        expect(body.claims.readOnly).toBe(true);
-        expect(body.claims.toolsets).toEqual(['wallet', 'whatsapp', 'session']);
-        expect(body.claims.exp - body.claims.iat).toBe(900);
-        expect(body.claims.jti?.startsWith('mcpt_')).toBe(true);
-        expect(body.expiresAt).toBe(new Date(body.claims.exp * 1000).toISOString());
-
-        const verifiedWithSession = await verifyMcpBearerToken(body.headerValue, sessionSecret);
-        expect(verifiedWithSession.ok).toBe(true);
-        if (verifiedWithSession.ok) {
-          expect(verifiedWithSession.claims.readOnly).toBe(true);
-          expect(verifiedWithSession.claims.toolsets).toEqual(['wallet', 'whatsapp', 'session']);
-        }
-
-        const verifiedWithWrongSecret = await verifyMcpBearerToken(body.headerValue, hmacSecret);
-        expect(verifiedWithWrongSecret).toEqual({ ok: false, reason: 'invalid_signature' });
-      }
-    );
-  });
-
-  test('falls back to HARNESS_HMAC_SECRET when AUTH_SESSION_SECRET is unset', async () => {
-    const hmacSecret = 'hmac-fallback-secret-0123456789';
-    await withEnvSecrets({ HARNESS_HMAC_SECRET: hmacSecret }, async () => {
-      const req = new Request('http://localhost:3000/api/mcp-token', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          origin: 'http://localhost:3000',
-        },
-        body: JSON.stringify({
-          readOnly: false,
-          toolsets: [...KNOWN_TOOLSETS],
-        }),
-      });
-
-      const res = await mintMcpTokenPost(req);
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as {
-        token: string;
-        headerValue: string;
-        claims: { readOnly: boolean; toolsets?: string[] };
-      };
-
-      expect(body.claims.readOnly).toBe(false);
-      expect(body.claims.toolsets).toEqual([...KNOWN_TOOLSETS]);
-
-      const verified = await verifyMcpBearerToken(body.headerValue, hmacSecret);
-      expect(verified.ok).toBe(true);
-    });
-  });
-});
-
 describe('MCP client snippets and scope matching', () => {
   test('embeds Authorization Bearer header across all MCP client snippets and keeps WhatsApp webhook separate', () => {
     expect(TOOLSET_METADATA.map((item) => item.id)).toEqual([...KNOWN_TOOLSETS]);
@@ -250,9 +38,14 @@ describe('MCP client snippets and scope matching', () => {
       expect(snippet).toContain(authHeader);
       expect(snippet).toContain('read_only=true');
       expect(snippet).toContain('toolsets=wallet%2Capprovals');
+      expect(buildOneClickInstallUrl(target.id, options) ?? '').not.toContain('pas_mcp_v1.');
     }
 
     const manifest = buildAuthenticatedGrokBotManifest(options);
+    expect(manifest.auth.type).toBe('bearer');
+    expect(
+      buildAuthenticatedGrokBotManifest({ ...options, authorizationHeader: undefined }).auth.type
+    ).toBe('bearer');
     expect(manifest.headers?.Authorization).toBe(authHeader);
     expect(manifest.toolsets).toEqual(['wallet', 'approvals']);
 
@@ -287,12 +80,9 @@ describe('MCP client snippets and scope matching', () => {
       doesTokenMatchScope({ readOnly: false }, { readOnly: false, toolsets: [...KNOWN_TOOLSETS] })
     ).toBe(true);
 
-    expect(
-      safeBuildScopedMcpUrl(
-        { mcpUrl: 'not a valid url', readOnly: true, toolsets: ['wallet'] },
-        'http://localhost:8788/mcp'
-      )
-    ).toBe('http://localhost:8788/mcp?read_only=true&toolsets=wallet');
+    expect(doesTokenMatchScope({ readOnly: false }, { readOnly: false, toolsets: [] })).toBe(false);
+    expect(() => buildScopedMcpUrl({ mcpUrl: '' })).toThrow();
+    expect(() => buildScopedMcpUrl({ mcpUrl: 'not a valid url' })).toThrow();
   });
 });
 
@@ -389,32 +179,30 @@ describe('Desk Chat UiSpec adapter and renderer integration', () => {
     expect(markup).toContain('stl_123');
   });
 
-  test('WorkspaceShell labels Stellar Testnet references honestly without mock payout strings', () => {
+  test('the operation desk renders the active workspace without testnet transactions or fake balances', () => {
     const html = renderToStaticMarkup(
       createElement(WorkspaceShell, {
-        initialWorkspace: {
-          id: 'ws_test',
-          slug: 'test-desk',
-          name: 'Pasillo Test Desk',
-          plan: 'team',
-          currency: 'USD',
-          createdAt: '2026-12-25T00:00:00.000Z',
+        initialDesk: {
+          actorId: 'workspace-user',
+          workspace: { id: 'ws_live', name: 'Pasillo branch', plan: 'team', currency: 'EUR' },
+          role: 'admin',
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+          approvals: [],
+          mcpTokens: [],
+          opsItems: [],
+          auditEvents: [],
         },
-        initialApprovals: [],
-        initialOpsItems: [],
-        initialAuditEvents: [],
-        initialMcpUrl: 'http://localhost:8788/mcp',
-        initialAppUrl: 'http://localhost:3000',
-        aiProviderLabel: 'google · gemini-2.5-flash',
+        initialMcpUrl: 'https://wallet.example/mcp',
+        initialAppUrl: 'https://desk.example',
         initialLocale: 'en',
       })
     );
-
-    expect(html).toContain('Testnet Refs');
-    expect(html).toContain('not live user balances');
-    expect(html).not.toContain('Simulated RFQ');
-    expect(html).not.toContain('PB-STL_EC_869A8');
-    expect(html).not.toContain('CCTP v2 Live');
+    expect(html).toContain('Pasillo branch');
+    expect(html).toContain('What are my available balances?');
+    expect(html).toContain('Sign out');
+    expect(html).not.toMatch(
+      /Testnet|Simulator|~870 tokens|Wise FX|6424585|CBHJBQ|demo workspace/i
+    );
   });
 });
 
@@ -429,4 +217,124 @@ describe('next.config.ts security headers', () => {
     expect(headerMap.get('X-Frame-Options')).toBe('DENY');
     expect(headerMap.get('Content-Security-Policy')).toBe("frame-ancestors 'none'");
   });
+});
+
+test('desk cards show verified approval terms and never add amounts across currencies', () => {
+  const options = {
+    injectionFlagged: false,
+    stagedApprovals: [],
+    localeBundle: getLocaleBundle('en', 'en'),
+    defaultCurrency: 'USD',
+  };
+  const speculative = {
+    type: 'approval_card',
+    title: 'Pending',
+    props: { approvalId: 'missing' },
+  } as const;
+  expect(adaptIntelligenceToUiSpec([speculative], options)).toBeUndefined();
+  const valid = {
+    id: 'matched',
+    actionType: 'archive',
+    sourceChannel: 'whatsapp',
+    amountCents: 1850,
+    currency: 'EUR',
+    summary: 'Signed request',
+    status: 'pending',
+  } as const;
+  const card = adaptIntelligenceToUiSpec(
+    [{ ...speculative, props: { approvalId: 'matched', amountCents: 9999999 } }],
+    { ...options, stagedApprovals: [valid] }
+  );
+  expect(card?.blocks).toEqual([
+    expect.objectContaining({
+      type: 'ApprovalPreview',
+      approvalId: 'matched',
+      actionType: 'archive',
+      summary: 'Signed request',
+      sourceChannel: 'whatsapp',
+      amountDisplay: expect.stringContaining('18.50'),
+    }),
+  ]);
+  const line = {
+    title: 'Receipt',
+    kind: 'invoice',
+    counterparty: null,
+    status: 'pending',
+    amountCents: 100,
+  };
+  const subtotal = adaptIntelligenceToUiSpec(
+    [
+      {
+        type: 'ops_summary',
+        title: 'Totals',
+        props: {
+          items: [
+            { ...line, id: 'a', currency: 'EUR' },
+            { ...line, id: 'b', currency: 'USD' },
+          ],
+        },
+      },
+    ],
+    options
+  );
+  const grid = subtotal?.blocks[0];
+  expect(grid?.type).toBe('MetricGrid');
+  if (grid?.type === 'MetricGrid') {
+    expect(grid.items.map((entry) => entry.value)).toEqual(['€1.00', '$1.00']);
+  }
+});
+
+test('Desk replaces earlier receipts with the reversal and removes paid links', () => {
+  const base = {
+    receiptId: 'settlement',
+    referenceCode: 'PAS-419',
+    recipientName: 'Mateo',
+    sendAmountCents: 1750,
+    sendCurrency: 'USD',
+    receiveCurrency: 'USD',
+    feeCents: 0,
+    receiveAmountCents: 1750,
+    shareableUrl: 'https://example.com/cancelled.png',
+    createdAt: '2026-12-25T12:00:00Z',
+  };
+  const data = adaptIntelligenceToUiSpec([], {
+    localeBundle: getLocaleBundle('es', 'es'),
+    defaultCurrency: 'USD',
+    injectionFlagged: false,
+    stagedApprovals: [],
+    toolCalls: [
+      ...['paid', 'reversed'].map((status) => ({
+        toolName: 'codemode_execute',
+        args: { tool: 'wallet.get_receipt', args: { receiptId: 'settlement' } },
+        ok: true,
+        durationMs: 1,
+        output: {
+          found: true,
+          receipt: {
+            ...base,
+            status,
+            settledAt: '2026-12-25T12:01:00Z',
+            updatedAt: '2026-12-25T14:07:00Z',
+          },
+        },
+      })),
+      {
+        toolName: 'wallet.get_transfer_status',
+        args: { transferId: 'settlement' },
+        ok: true,
+        durationMs: 1,
+        output: {
+          found: true,
+          transferId: 'settlement',
+          status: 'reversed',
+          stageLabel: 'Envío revertido',
+        },
+      },
+    ],
+  });
+  expect(data?.blocks).toMatchObject([
+    { type: 'ReceiptCard', status: 'reversed', updatedAt: expect.any(String) },
+    { type: 'TransferTimeline', steps: [{ status: 'failed' }] },
+  ]);
+  expect(JSON.stringify(data)).not.toMatch(/cancelled.png|settledAt|Recipient payout/);
 });

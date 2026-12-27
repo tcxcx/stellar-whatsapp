@@ -1,7 +1,17 @@
-import type {
-  BeneficiaryRecord,
-  HarnessStore,
-  RemittanceSettlementRecord,
+import {
+  receiptHandoff,
+  UNCONFIRMED_RECEIPT,
+  receiptChannel,
+  META_WINDOW_EXPIRED_CODE,
+} from './whatsapp-template';
+import { openValue, sealValue } from './approval/finality';
+import { z } from 'zod';
+
+import {
+  hashSecretToken,
+  type BeneficiaryRecord,
+  type HarnessStore,
+  type RemittanceSettlementRecord,
 } from '@stellar-whatsapp/db';
 import {
   type RemittanceReceiptImageInput,
@@ -9,7 +19,11 @@ import {
   renderRemittanceReceiptSvg,
 } from '@stellar-whatsapp/harness';
 import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
-import { centsToDollarString } from '@stellar-whatsapp/ramp-core';
+import {
+  settlementSource,
+  settlementReversed,
+  centsToDollarString,
+} from '@stellar-whatsapp/intelligence';
 import {
   assertFiatCustomerCopy,
   buildPasilloTransferSettledTemplatePayload,
@@ -19,8 +33,184 @@ import {
   sendWhatsAppTemplateMessage,
 } from '@stellar-whatsapp/whatsapp';
 
-export const DEFAULT_REFERRAL_REWARD_CENTS = 500;
-const META_WINDOW_EXPIRED_CODE = 131047;
+const receiptGrant = z.strictObject({
+  customerId: z.string(),
+  workspaceId: z.string(),
+  settlementId: z.string(),
+  version: z.string(),
+  exp: z.number(),
+});
+type ReceiptOwner = Pick<RemittanceSettlementRecord, 'customerId' | 'workspaceId'>;
+
+const ownerReceipt = z.object({
+  status: z.literal('approved'),
+  txHash: z.string(),
+  network: z.string(),
+  settlement: z.object({
+    settlementId: z.string(),
+    referenceCode: z.string(),
+    sendCurrency: z.string(),
+    sendAmountCents: z.number(),
+    receiveCurrency: z.string(),
+    receiveAmountCents: z.number(),
+    feeCents: z.number(),
+  }),
+  whatsappReceipt: z
+    .object({ ok: z.boolean().optional(), pending: z.boolean().optional() })
+    .optional(),
+});
+
+export async function confirmedReceipt(store: HarnessStore, row: RemittanceSettlementRecord) {
+  const { sendCurrency, receiveCurrency, walletTxHash: txHash } = row;
+  if (
+    !['paid', 'completed', 'settled'].includes(row.status) ||
+    !txHash ||
+    (sendCurrency !== 'USD' && sendCurrency !== 'EUR') ||
+    !/^[A-Z]{3}$/.test(receiveCurrency) ||
+    ![row.sendAmountCents, row.receiveAmountCents, row.feeCents].every(Number.isSafeInteger) ||
+    row.sendAmountCents < 1 ||
+    row.receiveAmountCents < 1 ||
+    row.feeCents < 0 ||
+    !/^\d+(\.\d+)?$/.test(row.fxRate) ||
+    !(Number(row.fxRate) > 0) ||
+    !Number.isSafeInteger(Math.round(Number(row.fxRate) * 1_000_000)) ||
+    !Number.isSafeInteger(Math.round(row.sendAmountCents * Number(row.fxRate))) ||
+    !Number.isFinite(Date.parse(row.updatedAt))
+  )
+    return null;
+  const wallet = await store.getCustomerWallet(row.customerId);
+  if (!wallet || wallet.workspaceId !== row.workspaceId) return null;
+  const network = settlementSource(row, wallet);
+  if (!network || (await settlementReversed(store, row, network))) return null;
+  const intentId = row.metadata['intentId'];
+  if (intentId === undefined && !row.idempotencyKey.startsWith('approval:'))
+    return { origin: 'partner' as const, network, txHash, wallet, sendCurrency };
+  if (typeof intentId !== 'string' || !intentId) return null;
+  const session = await store.getWalletApprovalSession(intentId);
+  if (
+    !session ||
+    session.customerId !== row.customerId ||
+    session.workspaceId !== row.workspaceId ||
+    !['transfer', 'payment_request'].includes(session.sessionKind)
+  )
+    return null;
+  const execution = ownerReceipt.safeParse(session.executionResult);
+  if (
+    !execution.success ||
+    execution.data.network !== network ||
+    execution.data.txHash.toLowerCase() !== txHash.toLowerCase()
+  )
+    return null;
+  const { settlement, whatsappReceipt } = execution.data;
+  if (
+    settlement.settlementId !== row.settlementId ||
+    settlement.referenceCode !== row.referenceCode ||
+    settlement.sendCurrency !== row.sendCurrency ||
+    settlement.sendAmountCents !== row.sendAmountCents ||
+    settlement.receiveCurrency !== row.receiveCurrency ||
+    settlement.receiveAmountCents !== row.receiveAmountCents ||
+    settlement.feeCents !== row.feeCents
+  )
+    return null;
+  return { origin: 'approval' as const, whatsappReceipt };
+}
+
+export async function receiptLinks(
+  row: RemittanceSettlementRecord,
+  secret: string | undefined,
+  now: Date,
+  origin = ''
+) {
+  const code = encodeURIComponent(row.referenceCode);
+  const path = secret ? '/v1/receipts/' : '/v1/wallet/receipts/';
+  const grant = secret
+    ? await sealValue(secret, 'receipt:' + row.referenceCode, {
+        customerId: row.customerId,
+        workspaceId: row.workspaceId,
+        settlementId: row.settlementId,
+        version: row.updatedAt,
+        exp: now.getTime() + 15 * 60_000,
+      })
+    : null;
+  const url = (fmt: string) =>
+    origin.replace(/\/+$/, '') +
+    path +
+    code +
+    '.' +
+    fmt +
+    (grant ? '?grant=' + encodeURIComponent(grant) : '');
+  return { receiptPngUrl: url('png'), receiptSvgUrl: url('svg') };
+}
+
+export async function renderSavedReceipt(input: {
+  store: HarnessStore;
+  now: Date;
+  file: string;
+  owner?: ReceiptOwner;
+  secret?: string;
+  grant?: string;
+}) {
+  const missing = () =>
+    Response.json(
+      { ok: false, code: 'RECEIPT_NOT_FOUND' },
+      { status: 404, headers: { 'cache-control': 'no-store' } }
+    );
+  const { store, file, secret, grant, now } = input;
+  const parsed = /^([A-Za-z0-9_-]{1,160})\.(svg|png)$/.exec(file);
+  if (!parsed) return missing();
+  const [, code, format] = parsed;
+  let owner = input.owner;
+  let proof: z.infer<typeof receiptGrant> | undefined;
+  if (!owner) {
+    if (!secret || !grant || grant.length > 1600) return missing();
+    const raw = await openValue(secret, 'receipt:' + code, grant).catch(() => null);
+    const result = receiptGrant.safeParse(raw);
+    if (!result.success || result.data.exp <= now.getTime()) return missing();
+    proof = result.data;
+    owner = proof;
+  }
+  const settlement = await store.findRemittanceSettlement({
+    customerId: owner.customerId,
+    workspaceId: owner.workspaceId,
+    referenceOrId: code,
+  });
+  if (
+    !settlement ||
+    settlement.referenceCode !== code ||
+    !(await confirmedReceipt(store, settlement)) ||
+    (proof &&
+      (proof.version !== settlement.updatedAt || proof.settlementId !== settlement.settlementId))
+  )
+    return missing();
+  const recipient = settlement.beneficiaryId
+    ? await store.getBeneficiary(settlement.beneficiaryId)
+    : null;
+  const beneficiary =
+    recipient &&
+    recipient.customerId === owner.customerId &&
+    recipient.workspaceId === owner.workspaceId
+      ? recipient
+      : null;
+  const referral = await store.getOrCreateReferralCode(owner.workspaceId, owner.customerId);
+  const response = renderReceiptImageArtifact(
+    buildSettlementReceiptImageInput({
+      settlement,
+      beneficiary,
+      referralCode: referral.referralCode,
+    }),
+    format === 'png' ? 'png' : 'svg'
+  );
+  response.headers.set('referrer-policy', 'no-referrer');
+  response.headers.set('x-content-type-options', 'nosniff');
+  response.headers.set('x-robots-tag', 'noindex, nofollow, noarchive');
+  return response;
+}
+
+export function configuredReferralReward(value?: string) {
+  if (!value || !/^\d+$/.test(value)) return undefined;
+  const reward = Number(value);
+  return Number.isSafeInteger(reward) && reward > 0 && reward <= 50_000 ? reward : undefined;
+}
 
 export interface BuildSettlementReceiptImageInputParams {
   readonly settlement: RemittanceSettlementRecord;
@@ -34,12 +224,16 @@ export interface DeliverSettlementReceiptNotificationInput {
   readonly store: HarnessStore;
   readonly settlement: RemittanceSettlementRecord;
   readonly adapterConfig: ChannelAdapterConfig;
-  readonly recipientWaId?: string;
   readonly recipientName?: string;
   readonly bankName?: string;
   readonly locale?: string;
   readonly etaMinutes?: number;
   readonly receiptPublicBaseUrl?: string;
+  readonly receiptSecret?: string;
+  readonly receiptTemplate?: string;
+  readonly expectedRecipient?: string;
+  readonly callbackData?: string;
+  readonly now?: Date;
   readonly qualifyReferralRewardCents?: number;
   readonly sendWhatsAppImageImpl?: typeof sendWhatsAppImageMessage;
   readonly sendWhatsAppTemplateImpl?: typeof sendWhatsAppTemplateMessage;
@@ -48,7 +242,7 @@ export interface DeliverSettlementReceiptNotificationInput {
 
 export interface DeliverSettlementReceiptNotificationResult {
   readonly ok: boolean;
-  readonly delivered: boolean;
+  readonly accepted: boolean;
   readonly method: 'image' | 'template' | 'none';
   readonly messageId?: string;
   readonly fallbackAttempted: boolean;
@@ -59,6 +253,7 @@ export interface DeliverSettlementReceiptNotificationResult {
   readonly referralQualified: boolean;
   readonly caption: string;
   readonly error?: string;
+  readonly retryable?: boolean;
 }
 
 function readOptionalString(value: unknown): string | undefined {
@@ -163,12 +358,18 @@ export function buildSettlementReceiptImageInput(
     beneficiary?.pickupPartner ??
     settlement.providerName ??
     bankMeta.bankName;
-  const cityLabel = beneficiary?.city ?? bankMeta.city;
+  const cityLabel =
+    beneficiary?.city ??
+    bankMeta.city ??
+    readOptionalString(settlement.metadata['destinationCity']);
   const destinationParts = [bankLabel, cityLabel, settlement.corridor].filter(
     (part): part is string => typeof part === 'string' && part.trim().length > 0
   );
   const maskedAccount = maskReceiptAccountNumber(
-    beneficiary?.accountNumber ?? beneficiary?.phoneNumber ?? bankMeta.accountNumber
+    beneficiary?.accountNumber ??
+      beneficiary?.phoneNumber ??
+      bankMeta.accountNumber ??
+      readOptionalString(settlement.metadata['maskedAccount'])
   );
 
   return {
@@ -199,7 +400,7 @@ export function renderReceiptImageArtifact(
       status: 200,
       headers: {
         'content-type': 'image/png',
-        'cache-control': 'private, max-age=300',
+        'cache-control': 'private, no-store',
       },
     });
   }
@@ -208,7 +409,7 @@ export function renderReceiptImageArtifact(
     status: 200,
     headers: {
       'content-type': 'image/svg+xml; charset=utf-8',
-      'cache-control': 'private, max-age=300',
+      'cache-control': 'private, no-store',
     },
   });
 }
@@ -217,7 +418,7 @@ export async function deliverSettlementReceiptNotification(
   input: DeliverSettlementReceiptNotificationInput
 ): Promise<DeliverSettlementReceiptNotificationResult> {
   const { store, settlement, adapterConfig } = input;
-  const [wallet, beneficiary, referral] = await Promise.all([
+  const [wallet, recipient, referral] = await Promise.all([
     store.getCustomerWallet(settlement.customerId),
     settlement.beneficiaryId
       ? store.getBeneficiary(settlement.beneficiaryId)
@@ -225,10 +426,15 @@ export async function deliverSettlementReceiptNotification(
     store.getOrCreateReferralCode(settlement.workspaceId, settlement.customerId),
   ]);
 
+  const beneficiary =
+    recipient?.workspaceId === settlement.workspaceId &&
+    recipient.customerId === settlement.customerId
+      ? recipient
+      : null;
   const receiptStatus = mapSettlementReceiptStatus(settlement.status);
   let referralQualified = false;
-  if (receiptStatus === 'paid') {
-    const rewardCents = input.qualifyReferralRewardCents ?? DEFAULT_REFERRAL_REWARD_CENTS;
+  if (receiptStatus === 'paid' && input.qualifyReferralRewardCents) {
+    const rewardCents = input.qualifyReferralRewardCents;
     const qualified = await store.qualifyReferral(
       settlement.customerId,
       settlement.settlementId,
@@ -259,7 +465,6 @@ export async function deliverSettlementReceiptNotification(
     bankName: input.bankName,
     referralCode: referral.referralCode,
   });
-  const pngBytes = renderRemittanceReceiptPng(receiptInput);
 
   const locale = resolveLanguageCode(input.locale ?? wallet?.locale, 'es');
   const safeRecipientName = sanitizeReceiptCopyText(receiptInput.recipientName, 'Beneficiario');
@@ -272,30 +477,35 @@ export async function deliverSettlementReceiptNotification(
     settlement.providerName ??
     bankMeta.bankName;
   const safeBankName = rawBank ? sanitizeReceiptCopyText(rawBank, 'Pasillo') : undefined;
-  const etaMinutes = input.etaMinutes ?? (settlement.deliveryRail === 'cash_pickup' ? 15 : 5);
   const receiveAmountFormatted = receiptInput.receiveDisplay;
 
   const caption = buildSettlementReceiptCaption({
     locale,
     recipientName: safeRecipientName,
     referenceCode: settlement.referenceCode,
-    etaMinutes,
-    referralCode: referral.referralCode,
+    etaMinutes: input.etaMinutes,
+    ...(input.qualifyReferralRewardCents ? { referralCode: referral.referralCode } : {}),
     receiveAmountFormatted,
     ...(safeBankName ? { bankName: safeBankName } : {}),
   });
 
-  const baseOrigin = input.receiptPublicBaseUrl?.trim().replace(/\/+$/, '') ?? '';
-  const pngPath = `/v1/receipts/${encodeURIComponent(settlement.referenceCode)}.png`;
-  const svgPath = `/v1/receipts/${encodeURIComponent(settlement.referenceCode)}.svg`;
-  const receiptPngUrl = baseOrigin ? `${baseOrigin}${pngPath}` : pngPath;
-  const receiptSvgUrl = baseOrigin ? `${baseOrigin}${svgPath}` : svgPath;
+  const { receiptPngUrl, receiptSvgUrl } = await receiptLinks(
+    settlement,
+    input.receiptSecret,
+    input.now ?? new Date(),
+    input.receiptPublicBaseUrl
+  );
 
-  const to = input.recipientWaId?.trim() || wallet?.whatsappUserId?.trim() || '';
-  if (!to) {
+  const to =
+    wallet?.workspaceId === settlement.workspaceId ? wallet?.whatsappUserId?.trim() : undefined;
+  const channel =
+    to && (!input.expectedRecipient || to === input.expectedRecipient) && receiptStatus === 'paid'
+      ? await receiptChannel(store, wallet, to, input.now ?? new Date(), settlement.updatedAt)
+      : null;
+  if (!to || !channel) {
     return {
-      ok: false,
-      delivered: false,
+      ok: true,
+      accepted: false,
       method: 'none',
       fallbackAttempted: false,
       referenceCode: settlement.referenceCode,
@@ -304,11 +514,12 @@ export async function deliverSettlementReceiptNotification(
       referralCode: referral.referralCode,
       referralQualified,
       caption,
-      error: 'No WhatsApp recipient ID found for settlement customer.',
+      error: 'RECEIPTS_OFF',
     };
   }
 
   const dispatchOptions = {
+    callbackData: input.callbackData,
     accessToken: adapterConfig.whatsappAccessToken,
     phoneNumberId: adapterConfig.whatsappPhoneNumberId,
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
@@ -316,77 +527,95 @@ export async function deliverSettlementReceiptNotification(
   const sendImage = input.sendWhatsAppImageImpl ?? sendWhatsAppImageMessage;
   const sendTemplate = input.sendWhatsAppTemplateImpl ?? sendWhatsAppTemplateMessage;
 
-  const imageResult = await sendImage(
-    {
-      to,
-      bytes: pngBytes,
-      mimeType: 'image/png',
-      filename: `${settlement.referenceCode}.png`,
-      caption,
-    },
-    dispatchOptions
-  );
+  if (channel.kind === 'chat') {
+    const imageResult = await receiptHandoff(
+      sendImage(
+        {
+          to,
+          bytes: renderRemittanceReceiptPng(receiptInput),
+          mimeType: 'image/png',
+          filename: `${settlement.referenceCode}.png`,
+          caption,
+        },
+        dispatchOptions
+      )
+    );
 
-  if (imageResult.ok) {
-    await store.recordAuditEvent({
-      workspaceId: settlement.workspaceId,
-      actorUserId: settlement.customerId,
-      category: 'notifications',
-      action: 'settlement.receipt_notified',
-      targetType: 'remittance_settlement',
-      targetId: settlement.settlementId,
-      metadata: {
-        referenceCode: settlement.referenceCode,
+    if (imageResult.ok) {
+      await store.recordAuditEvent({
+        workspaceId: settlement.workspaceId,
+        actorUserId: settlement.customerId,
+        category: 'notifications',
+        action: 'settlement.receipt_notified',
+        targetType: 'remittance_settlement',
+        targetId: settlement.settlementId,
+        metadata: {
+          referenceCode: settlement.referenceCode,
+          method: 'image',
+          accepted: true,
+          fallbackAttempted: false,
+          referralQualified,
+          ...(imageResult.messageId
+            ? { messageHash: await hashSecretToken(imageResult.messageId) }
+            : {}),
+        },
+      });
+      return {
+        ok: true,
+        accepted: true,
         method: 'image',
-        delivered: true,
-        fallbackAttempted: false,
-        referralQualified,
         ...(imageResult.messageId ? { messageId: imageResult.messageId } : {}),
-      },
-    });
-    return {
-      ok: true,
-      delivered: true,
-      method: 'image',
-      ...(imageResult.messageId ? { messageId: imageResult.messageId } : {}),
-      fallbackAttempted: false,
-      referenceCode: settlement.referenceCode,
-      receiptPngUrl,
-      receiptSvgUrl,
-      referralCode: referral.referralCode,
-      referralQualified,
-      caption,
-    };
-  }
-
-  const hasCredentials = Boolean(
-    adapterConfig.whatsappAccessToken?.trim() && adapterConfig.whatsappPhoneNumberId?.trim()
-  );
-  const shouldAttemptTemplateFallback =
-    imageResult.classification?.code === META_WINDOW_EXPIRED_CODE ||
-    (imageResult.classification?.kind !== 'terminal_ops_outage' &&
-      (hasCredentials || Boolean(input.sendWhatsAppTemplateImpl)));
-
-  if (!shouldAttemptTemplateFallback) {
-    await store.recordAuditEvent({
-      workspaceId: settlement.workspaceId,
-      actorUserId: settlement.customerId,
-      category: 'notifications',
-      action: 'settlement.receipt_notified',
-      targetType: 'remittance_settlement',
-      targetId: settlement.settlementId,
-      metadata: {
-        referenceCode: settlement.referenceCode,
-        method: 'none',
-        delivered: false,
         fallbackAttempted: false,
+        referenceCode: settlement.referenceCode,
+        receiptPngUrl,
+        receiptSvgUrl,
+        referralCode: referral.referralCode,
         referralQualified,
-        error: imageResult.error,
-      },
-    });
+        caption,
+      };
+    }
+
+    if (imageResult.classification?.code !== META_WINDOW_EXPIRED_CODE) {
+      await store.recordAuditEvent({
+        workspaceId: settlement.workspaceId,
+        actorUserId: settlement.customerId,
+        category: 'notifications',
+        action: 'settlement.receipt_notified',
+        targetType: 'remittance_settlement',
+        targetId: settlement.settlementId,
+        metadata: {
+          referenceCode: settlement.referenceCode,
+          method: 'none',
+          accepted: false,
+          fallbackAttempted: false,
+          referralQualified,
+          status: imageResult.status,
+        },
+      });
+      return {
+        ok: false,
+        accepted: false,
+        method: 'none',
+        fallbackAttempted: false,
+        referenceCode: settlement.referenceCode,
+        receiptPngUrl,
+        receiptSvgUrl,
+        referralCode: referral.referralCode,
+        referralQualified,
+        caption,
+        retryable: imageResult.status === 429,
+        error:
+          imageResult.error === UNCONFIRMED_RECEIPT
+            ? UNCONFIRMED_RECEIPT
+            : 'WHATSAPP_IMAGE_REJECTED',
+      };
+    }
+  }
+  const templateName = input.receiptTemplate?.trim();
+  if (!templateName || !/^[a-z0-9_]{1,512}$/.test(templateName))
     return {
       ok: false,
-      delivered: false,
+      accepted: false,
       method: 'none',
       fallbackAttempted: false,
       referenceCode: settlement.referenceCode,
@@ -395,20 +624,19 @@ export async function deliverSettlementReceiptNotification(
       referralCode: referral.referralCode,
       referralQualified,
       caption,
-      error: imageResult.error,
+      retryable: true,
+      error: 'WHATSAPP_TEMPLATE_UNAVAILABLE',
     };
-  }
-
   const templatePayload = buildPasilloTransferSettledTemplatePayload({
+    templateName,
     to,
     recipientName: safeRecipientName,
     amountDisplay: receiveAmountFormatted,
     referenceCode: settlement.referenceCode,
-    ...(settlement.walletTxHash ? { txHashOrPath: settlement.walletTxHash } : {}),
     language: locale,
   });
 
-  const templateResult = await sendTemplate(templatePayload, dispatchOptions);
+  const templateResult = await receiptHandoff(sendTemplate(templatePayload, dispatchOptions));
   await store.recordAuditEvent({
     workspaceId: settlement.workspaceId,
     actorUserId: settlement.customerId,
@@ -419,23 +647,23 @@ export async function deliverSettlementReceiptNotification(
     metadata: {
       referenceCode: settlement.referenceCode,
       method: templateResult.ok ? 'template' : 'none',
-      delivered: templateResult.ok,
-      fallbackAttempted: true,
+      accepted: templateResult.ok,
+      fallbackAttempted: channel.kind === 'chat',
       referralQualified,
       ...(templateResult.ok && templateResult.messageId
-        ? { messageId: templateResult.messageId }
+        ? { messageHash: await hashSecretToken(templateResult.messageId) }
         : {}),
-      ...(!templateResult.ok ? { error: templateResult.error } : {}),
+      ...(!templateResult.ok ? { status: templateResult.status } : {}),
     },
   });
 
   if (templateResult.ok) {
     return {
       ok: true,
-      delivered: true,
+      accepted: true,
       method: 'template',
       ...(templateResult.messageId ? { messageId: templateResult.messageId } : {}),
-      fallbackAttempted: true,
+      fallbackAttempted: channel.kind === 'chat',
       referenceCode: settlement.referenceCode,
       receiptPngUrl,
       receiptSvgUrl,
@@ -447,15 +675,19 @@ export async function deliverSettlementReceiptNotification(
 
   return {
     ok: false,
-    delivered: false,
+    accepted: false,
     method: 'none',
-    fallbackAttempted: true,
+    fallbackAttempted: channel.kind === 'chat',
     referenceCode: settlement.referenceCode,
     receiptPngUrl,
     receiptSvgUrl,
     referralCode: referral.referralCode,
     referralQualified,
     caption,
-    error: templateResult.error || imageResult.error,
+    retryable: templateResult.status === 429,
+    error:
+      templateResult.error === UNCONFIRMED_RECEIPT
+        ? UNCONFIRMED_RECEIPT
+        : 'WHATSAPP_TEMPLATE_REJECTED',
   };
 }

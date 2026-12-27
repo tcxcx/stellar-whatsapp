@@ -1,98 +1,99 @@
-# Wallet SDK and Omnichannel Harness Architecture
+# Pasillo wallet SDK and Worker interfaces
 
-This document defines the chain-agnostic, channel-agnostic, model-agnostic Wallet SDK inside Omnichannel Harness (`stellar-whatsapp`), mapping all Section 10 interfaces, MCP tools, architectural decisions, implementation priorities, and open blockers.
+[Wallet core](../../packages/wallet-core/src/types.ts) defines the account,
+intent, simulation and adapter contracts. The [application Worker](../../apps/api/src/app.ts)
+supplies identity, policy, credentials, persistence and network configuration.
+An SDK method alone does not establish that a route is enabled.
 
-## 1. Layer boundaries
+## Package ownership
 
-```mermaid
-flowchart TB
-  subgraph Channels["Transport Adapters (Never Custody)"]
-    WA["packages/whatsapp (Meta Cloud API HMAC + wamid replay)"]
-    Web["apps/web (Operations Studio + WhatsApp Simulator)"]
-    MCP["apps/mcp (4-Tool Code Mode Gateway)"]
-  end
+| Area                 | Implementation                                                                                                                                                                             | Responsibility                                                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Accounts             | [WalletAdapter](../../packages/wallet-core/src/types.ts)                                                                                                                                   | Account creation, discovery, balances, preparation, simulation, submission and status reads                                         |
+| Intent               | [Canonical intent](../../packages/wallet-core/src/intent.ts)                                                                                                                               | Canonical serialization, intent hash, proof and integrity checks                                                                    |
+| Customer policy      | [Wallet policy](../../packages/wallet-core/src/policy.ts) and [approval limits](../../apps/api/src/approval/limits.ts)                                                                     | Authorization method, customer limits and required valuation                                                                        |
+| Stellar              | [Adapter](../../packages/wallet-stellar/src/adapter.ts), [Soroban XDR](../../packages/wallet-stellar/src/soroban-xdr.ts) and [relayer](../../packages/wallet-stellar/src/relayer-proxy.ts) | Pinned accounts and assets, simulation, passkey authorization and submission                                                        |
+| Arc                  | [EVM adapter](../../packages/wallet-evm/src/adapter.ts) and [submitter](../../packages/wallet-evm/src/arc-submitter.ts)                                                                    | Deployment checks, live balances and authorized operations. A missing execution provider fails with `EVM_SUBMITTER_NOT_CONFIGURED`. |
+| Cross-chain evidence | [CCTP helpers](../../packages/wallet-evm/src/cctp.ts) and [FX routes](../../apps/api/src/fx/routes.ts)                                                                                     | Bridge instructions, destination checks and event-triggered attestation reads                                                       |
+| Claim escrow         | [Claim payouts](../../packages/wallet-stellar/src/claim-payout.ts) and [claim state](../../apps/api/src/approval/claims.ts)                                                                | Funding proof, payout reservation and a separate escrow signer for redemption or return                                             |
+| Operator treasury    | [Treasury policy](../../packages/wallet-core/src/treasury-policy.ts) and [submission](../../apps/api/src/treasury-submission.ts)                                                           | Operator route, allowed asset, budget, passkey terms and receipt matching                                                           |
+| Activity             | [Cashflow](../../apps/api/src/cashflow.ts) and [insights](../../packages/intelligence/src/wallet-insights.ts)                                                                              | Confirmation, removal and weekly totals from active movements                                                                       |
+| Persistence          | [Store contract](../../packages/db/src/store.ts) and [D1 store](../../packages/db/src/d1-store.ts)                                                                                         | Approvals, one-use credentials, operations, evidence and delivery records                                                           |
+| Intelligence         | [Tool executor](../../packages/intelligence/src/tool-executor.ts) and [provider selection](../../packages/intelligence/src/providers.ts)                                                   | Scope checks, structured reads and preparation of financial actions                                                                 |
 
-  subgraph Runtime["Single Intelligence & Safety Runtime"]
-    Intel["packages/intelligence (BYOK: OpenAI, Anthropic, Google, Mock)"]
-    Harness["packages/harness (Bypass Fence, WeakSet Tool Stripping, Loop Guard)"]
-    Raven["packages/stellar-raven (Optional Read-Only Knowledge Provider)"]
-  end
+## Browser contract
 
-  subgraph WalletSDK["Modular Wallet SDK"]
-    Core["packages/wallet-core (14 Typed Interfaces, Canonical Intent, P-256 Verify)"]
-    Policy["packages/wallet-policy (3 Auth Modes, Session Caps, Replay Guard)"]
-    WMCP["packages/wallet-mcp (Fixed-Schema Fiat-First Tools)"]
-    Stellar["packages/wallet-stellar (OZ v0.8.0, preimage-v1, Channels Relayer Proxy)"]
-    Evm["packages/wallet-evm (Circle MSCA, Safe Fallback, CCTP v2 CctpForwarder)"]
-  end
+The Worker serves the [wallet client](../../prototypes/landing/wallet/wallet.tsx)
+at `/wallet/` on the configured HTTPS origin. Browser sessions and individual
+passkey ceremonies have separate lifetimes.
 
-  subgraph Trust["Isolated Trust & Settlement Workers"]
-    Approval["apps/wallet-approval (Non-Framed WebAuthn Passkeys)"]
-    Ramp["apps/ramp (Didit KYC + Circle Mint + Ecuador Banks)"]
-    Fx["apps/fx (Optional StableFX Arc Worker)"]
-  end
+| Method and path                                                      | Result                                                      |
+| -------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `GET /v1/wallet/session`                                             | Current connection state                                    |
+| `POST /v1/wallet/session`                                            | Redeems the single-use WhatsApp login code                  |
+| `DELETE /v1/wallet/session`                                          | Ends the browser session                                    |
+| `GET /v1/wallet/overview` and `GET /v1/wallet/activity`              | Owner snapshot, availability and recorded activity          |
+| `GET /v1/wallet/charges` and `GET /v1/wallet/reports`                | Authorized checkout details, filters and merchant reports   |
+| `GET /v1/wallet/webhooks` and `POST /v1/wallet/webhooks`             | Owner-scoped callback settings                              |
+| `GET /v1/wallet/cash` and `GET /v1/wallet/cash-terms`                | Cash sessions and supported provider terms                  |
+| `POST /v1/wallet/cash-estimate` and `POST /v1/wallet/cash-reference` | Provider estimate or private pickup reference               |
+| `GET /v1/wallet/preview` and `POST /v1/wallet/preview`               | The relevant payment or claim details                       |
+| `POST /v1/wallet/actions`                                            | A validated wallet command with an `Idempotency-Key` header |
+| `GET /v1/wallet/events`                                              | An authenticated WebSocket upgrade for owner changes        |
 
-  Channels --> Runtime
-  Runtime --> WMCP
-  WMCP --> Core
-  WMCP --> Policy
-  Core --> Stellar
-  Core --> Evm
-  WMCP --> Approval
-  Approval --> Stellar
-  Approval --> Evm
-  Stellar --> Ramp
-```
+The [action schema](../../apps/api/src/wallet/contract.ts) defines valid
+commands. The [operation store](../../apps/api/src/wallet/operations.ts)
+handles retries. A transfer draft returns a review step. The separate
+[signing ceremony](../security/SIGNING-ARCHITECTURE.md) binds the approved
+operation to the credential.
 
-## 2. Section 10 interface coverage map
+## MCP Code Mode
 
-Every agentic wallet interface required by the engineering handoff is implemented with strict TypeScript types across `packages/wallet-core`, `packages/wallet-policy`, `packages/wallet-stellar`, `packages/wallet-evm`, `packages/wallet-mcp`, and `apps/wallet-approval`:
+The [MCP gateway](../../apps/api/src/mcp/server.ts) runs inside the same
+Worker at `/mcp`. The [canonical catalog](../../packages/harness/src/tool-catalog.ts)
+has 33 tools in `whatsapp`, `wallet`, `approvals`, `memory` and `session`.
+The public interface has four tools.
 
-| Interface capability | Implementing symbol and file |
-| --- | --- |
-| Account provisioning | `WalletAdapter.createAccount`, `buildCreateContractV2HostFunction` (`packages/wallet-core/src/types.ts`, `packages/wallet-stellar/src/adapter.ts`) |
-| Wallet discovery | `WalletDiscoveryQuery`, `WalletDiscoveryResult`, `WalletAdapter.discoverWallet` (`packages/wallet-core/src/types.ts`) |
-| Balance queries | `WalletAdapter.getBalances`, `summarizeBalancesAsFiat` (`packages/wallet-core/src/intent.ts`, Soroban RPC `USDC_SAC.balance` in `packages/wallet-stellar/src/adapter.ts`) |
-| Transaction preparation | `CanonicalTransferIntent`, `computeIntentHash`, `WalletAdapter.prepareTransaction` (`packages/wallet-core`, `packages/wallet-stellar`, `packages/wallet-evm`) |
-| Transaction simulation | `TransactionSimulationResult`, `WalletAdapter.simulateTransaction` (Soroban recording auth mode `auth: []`) |
-| Authorization requests | `AuthorizationMode` (`read_only`, `explicit_user_approval`, `scoped_delegated`), `AuthorizationRequest`, `POST /v1/approvals/intents`, `GET /v1/approvals/:intentId/prepare` (`apps/wallet-approval/src/app.ts`) |
-| Signature verification | `verifyPasskeyAssertionForIntent`, `normalizeEcdsaP256SignatureToRaw`, `normalizeP256SignatureLowS` (`packages/wallet-core/src/intent.ts`, `packages/wallet-stellar/src/soroban-xdr.ts`) |
-| Transaction submission | `WalletAdapter.submitTransaction`, `createOpenZeppelinChannelsRelayerProxy`, `createSorobanRpcRelayerProxy` (`packages/wallet-stellar/src/relayer-proxy.ts`) |
-| Settlement monitoring | `TransactionStatusResult`, `WalletAdapter.getTransactionStatus` (Soroban RPC and Horizon lookup) |
-| Session-key delegation | `ScopedSessionKeyGrant`, `SessionKeyDelegationRequest`, `SessionKeyDelegationResult` (`packages/wallet-core/src/types.ts`, `packages/wallet-policy/src/index.ts`) |
-| Policy enforcement | `WalletPolicyConfig`, `PolicyDecision`, `evaluateWalletPolicy` (`packages/wallet-policy/src/index.ts`) |
-| Recovery | `RecoveryPlanRequest`, `RecoveryPlanResult`, `WalletAdapter.initiateRecovery`, `POST /v1/recovery/initiate` (minimum 24h timelock + guardian approvals) |
-| Revocation | `SessionKeyRevocationRequest`, `prepareSessionRuleRemoval`, `buildRemoveSessionContextRuleHostFunction` (`remove_context_rule` only; blocks `remove_policy` + enforces `assertAdminRuleSurvival`) |
-| Audit and reconciliation | `ReconciliationRecord`, `AuditTrailEntry`, `HarnessStore.recordAuditEvent`, PostHog zero-PII telemetry (`packages/wallet-core`, `packages/db`, `packages/intelligence`) |
+| Tool           | Access                                                                  |
+| -------------- | ----------------------------------------------------------------------- |
+| `search`       | Finds operations within the caller's grant                              |
+| `describe`     | Returns a permitted operation's signature and constraints               |
+| `execute_read` | Runs authorized reads                                                   |
+| `execute`      | Accepts authorized mutations, including drafts that need human approval |
 
-## 3. MCP tool surface and Stellar Raven knowledge boundary
+`?read_only=true` removes `execute`. A `toolsets` filter narrows the grant.
+Unknown toolsets return HTTP 400. The [argument and repetition guards](../../packages/harness/src/meta-guards.ts)
+bound decoded input and detect repeated results. Large outputs use
+D1-backed stashes and chunked `resources/read`. The budget for ordinary
+tool output is 32 KB.
 
-- **4-tool outer Code Mode budget preserved:** `apps/mcp` exposes `search`, `describe`, `execute_read`, and `execute` under `6,000` tokens (`~870` tokens default, `~586` tokens with `?read_only=true`).
-- **Fixed-schema financial tools (`wallet` toolset):** `wallet.get_fiat_balance`, `wallet.quote_remittance`, `wallet.prepare_remittance`, and `wallet.get_transfer_status`. Arbitrary contract execution tools (`wallet.call_contract`, `wallet.raw_transaction`, `wallet.sign_xdr`, `wallet.sign_raw_hash`, `wallet.export_private_key`) are permanently blocked in `FORBIDDEN_ARBITRARY_CALL_NAMES`.
-- **Optional Stellar Raven integration (`packages/stellar-raven`):** `createStellarRavenKnowledgeProvider` queries `https://raven.stellar.org/mcp` over Streamable HTTP as a strictly read-only knowledge provider. `assertReadOnlyKnowledgeToolName` and `assertReadOnlyKnowledgePayload` block any signing, transfer, custody, or secret-bearing query fail-closed, and every answer is tagged `{ trustLevel: 'untrusted_external', canAuthorizePayments: false }` capped at 32 KB.
-- **BYOK model providers with zero mandatory Vercel lock-in:** `packages/intelligence/src/providers.ts` supports `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, and zero-key deterministic `mock` mode across Cloudflare Workers.
+## MCP App resources
 
-## 4. Architectural decision records
+The [resource catalog](../../apps/api/src/mcp/resources-prompts.ts) checks
+the granted toolsets and ownership. `ui://pasillo/app` contains the App.
+Its [bridge](../../packages/ui/src/mcp-app-bridge.ts) renders approved
+[wallet cards](../../apps/api/src/mcp/wallet-cards.ts) and handles host
+capabilities. Private action URLs travel in `_meta`. The
+[model projection](../../packages/intelligence/src/tool-visibility.ts)
+removes private fields from ordinary tool output.
 
-- **ADR-SDK-01: Keep the workspace layout minimal and aligned to `stellar-whatsapp`.** Instead of splitting into 20 thin packages, keep 14 cohesive workspaces (`wallet-core`, `wallet-policy`, `wallet-stellar`, `wallet-evm`, `wallet-mcp`, `stellar-raven`, `didit`, `ramp-core`, `stablefx-client`, `whatsapp`, `intelligence`, `harness`, `db`, `ui`, `cli`) with one intelligence runtime and one `UiSpecRenderer`.
-- **ADR-SDK-02: Native on-chain WebAuthn P-256 over PRF-wrapped raw keys.** Following our Chipi Pay audit, native CAP-0051 Soroban verification avoids browser PRF incompatibility and keeps zero private keys in client memory.
-- **ADR-SDK-03: Strict `preimage-v1` challenge matching.** `apps/wallet-approval` serves `sorobanAuthDigestChallenge` directly as `webAuthnChallenge` for Soroban intents, and `packages/wallet-stellar` rejects mismatched `intentHash` proofs with HTTP `401` so no invalid assertion can reach a relayer.
-- **ADR-SDK-04: Worker-safe HTTP isolation for AGPL-3.0 relayer.** `createOpenZeppelinChannelsRelayerProxy` communicates over `fetch` using type-only imports from `@openzeppelin/relayer-plugin-channels/dist/client`, keeping Cloudflare Workers bundles clean and AGPL server code isolated.
+| Resource                        | Scope                                                 |
+| ------------------------------- | ----------------------------------------------------- |
+| `pasillo://whatsapp/wallet`     | Wallet overview, masked contacts or configured tools  |
+| `pasillo://wallet/charges`      | Merchant charge list or owned charge details          |
+| `pasillo://wallet/sales`        | Sales filters or the owner's `view=delivery` settings |
+| `pasillo://wallet/permissions`  | Scoped permissions and status                         |
+| `pasillo://wallet/verification` | Verification state                                    |
+| `pasillo://approvals/list`      | Authorized approval list                              |
 
-## 5. Prioritized implementation plan and current blockers
+A resource change prompts a fresh authorized read in a host that supports
+subscriptions. Returning to the app or selecting refresh can also initiate
+a read. A host with link support can open a private action in a separate
+browser. An embedded card cannot complete a passkey ceremony.
 
-### Completed for Stellar Hacks Full Orbit 2026
+## Operational evidence
 
-1. Audited all 45+ referenced repositories and recorded licenses, commit SHAs, and vulnerabilities.
-2. Shipped audited OZ `v0.8.0` Soroban smart accounts (`CreateContractV2`, `preimage-v1`, low-S WebAuthn, `remove_context_rule`, fail-closed relayer proxy) and proved live Stellar Testnet deployment and passkey-verified `USDC_SAC.transfer`.
-3. Wired live browser WebAuthn registration and assertion in `apps/wallet-approval` with pure-fiat Spanish UX.
-4. Implemented Circle CCTP V2 binary 88-byte `CctpForwarder` `hookData`, CRC16 StrKey decoding, and Iris v2 polling in `packages/wallet-evm`.
-5. Added read-only `@stellar-whatsapp/stellar-raven`, complete Section 10 wallet types, and the upgraded Operations Studio simulator and Agent Execution Trace view in `apps/web`.
-
-### Active blockers before production mainnet
-
-1. **External relayer credentials (`BLK-01`):** `OZ_CHANNELS_URL` and `OZ_CHANNELS_API_KEY` are required to exercise live hosted or self-hosted OpenZeppelin Channels instead of the fail-closed Soroban RPC proxy.
-2. **Funded Arc Testnet EVM key (`BLK-02`):** `ARC_TESTNET_PRIVATE_KEY` is required to broadcast Arc `MessageTransmitterV2.receiveMessage` and reverse `TokenMessengerV2.depositForBurnWithHook` on Arc Testnet (`5042002`).
-3. **Original SCF proposal export (`BLK-03`):** Not stored in accessible GitHub or local files; see `docs/scf/SCF-ALIGNMENT.md`.
-4. **External security audit and Ecuador regulatory sign-off (`BLK-04`):** Mandatory before any Mainnet deployment or live Ecuador bank production credentials.
-5. **Arc DEX live liquidity endpoint (`BLK-05`):** Set `ARC_DEX_API_URL` (permissionless Arc DEX router) or institutional `STABLEFX_API_KEY` under an authorized own-account entity to replace `simulated-rfq` on live networks; see `docs/architecture/STABLEFX-ACCESS-AND-FX-ENGINE.md`.
+The [event contracts](PASILLO-EVENTS.md) describe which receipts advance
+the operation and how removals affect activity. The [release checks](../handoff/PASILLO-RELEASE.md)
+list the bindings and credentials needed for each integration.
+[Guardian recovery](../security/RECOVERY.md) is unavailable.

@@ -21,6 +21,16 @@ export interface AppMessages {
       readonly rowSendDesc: string;
       readonly rowFxTitle: string;
       readonly rowFxDesc: string;
+      readonly rowInsightsTitle: string;
+      readonly rowInsightsDesc: string;
+      readonly rowSettingsTitle: string;
+      readonly rowSettingsDesc: string;
+      readonly rowRequestTitle: string;
+      readonly rowRequestDesc: string;
+      readonly rowMerchantTitle: string;
+      readonly rowMerchantDesc: string;
+      readonly rowMoneyGramTitle: string;
+      readonly rowMoneyGramDesc: string;
       readonly rowApprovalsTitle: string;
       readonly rowApprovalsDesc: string;
     };
@@ -50,6 +60,14 @@ export interface AppMessages {
       readonly fieldAmountReceived: string;
       readonly fieldBank: string;
       readonly fieldReference: string;
+      readonly receiptHeadings: Readonly<
+        Record<'processing' | 'pending' | 'failed' | 'reversed', string>
+      >;
+      readonly receiptStates: Readonly<
+        Record<'paid' | 'processing' | 'pending' | 'failed' | 'reversed', string>
+      >;
+      readonly fieldSettled: string;
+      readonly fieldUpdated: string;
       readonly viewReceiptAction: string;
     };
     readonly deposit: {
@@ -84,6 +102,10 @@ export interface AppMessages {
       readonly emptyFallback: string;
       readonly queryBalance: string;
       readonly queryDeposit: string;
+      readonly queryInsights: string;
+      readonly querySettings: string;
+      readonly queryMerchant: string;
+      readonly queryMoneyGram: string;
       readonly queryApprovals: string;
     };
     readonly otp: {
@@ -127,7 +149,9 @@ export interface AppMessages {
     readonly claimLinkHeading: string;
     readonly policyHeading: string;
     readonly guardianHeading: string;
+    readonly guardianUnavailable: string;
     readonly yieldHeading: string;
+    readonly yieldWithdrawHeading: string;
     readonly anchorHeading: string;
     readonly rowYouSend: string;
     readonly rowEstimatedFee: string;
@@ -199,6 +223,8 @@ export interface AppMessages {
     readonly guardianAddedSummary: string;
     readonly anchorReadySummary: string;
     readonly savingsSummary: string;
+    readonly savingsWithdrawalSummary: string;
+    readonly savingsUnavailable: string;
     readonly handleResolvedSummary: string;
     readonly rateAlertSet: string;
     readonly rateAlertTriggered: string;

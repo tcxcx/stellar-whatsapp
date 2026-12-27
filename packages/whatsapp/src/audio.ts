@@ -222,6 +222,7 @@ export function normalizeWhatsAppAudioMimeType(rawMime?: string): NormalizedWhat
 
 export interface DownloadWhatsAppMediaInput {
   readonly mediaId: string;
+  readonly phoneNumberId?: string;
   readonly accessToken: string;
   readonly apiVersion?: string;
   readonly maxBytes?: number;
@@ -354,7 +355,10 @@ export async function downloadWhatsAppMedia(
   const mediaLabel = input.mediaLabel?.trim() || 'Audio';
   const fetchFn = wrapFetch(input.fetchImpl);
 
-  const metaUrl = `${graphOrigin}/${encodeURIComponent(apiVersion)}/${encodeURIComponent(mediaId)}`;
+  const account = input.phoneNumberId
+    ? '?phone_number_id=' + encodeURIComponent(input.phoneNumberId)
+    : '';
+  const metaUrl = `${graphOrigin}/${encodeURIComponent(apiVersion)}/${encodeURIComponent(mediaId)}${account}`;
   if (!isAllowedWhatsAppMediaUrl(metaUrl, graphOrigin)) {
     return {
       ok: false,
@@ -379,7 +383,11 @@ export async function downloadWhatsAppMedia(
         };
       }
 
-      const metaJson: unknown = await metaRes.json().catch(() => null);
+      const metadata = await readResponseBytesWithLimit(metaRes, 32 * 1024, 'Media metadata');
+      if (!metadata.ok) return metadata;
+      const metaJson: unknown = await new Response(new Uint8Array(metadata.bytes))
+        .json()
+        .catch(() => null);
       if (!isRecord(metaJson)) {
         return {
           ok: false,
@@ -389,6 +397,14 @@ export async function downloadWhatsAppMedia(
       }
 
       const fileSize = metaJson.file_size;
+      if (
+        input.phoneNumberId &&
+        (metaJson.id !== mediaId ||
+          !Number.isSafeInteger(fileSize) ||
+          typeof metaJson.mime_type !== 'string')
+      ) {
+        return { ok: false, reason: 'download_failed', error: 'Invalid account media metadata.' };
+      }
       if (typeof fileSize === 'number' && Number.isFinite(fileSize) && fileSize > maxBytes) {
         return {
           ok: false,
@@ -416,7 +432,8 @@ export async function downloadWhatsAppMedia(
 
       const fetchWithVerifiedRedirects = async (
         currentUrl: string,
-        hop: number
+        hop: number,
+        sendAuth: boolean
       ): Promise<
         | { readonly ok: true; readonly response: Response }
         | {
@@ -435,7 +452,7 @@ export async function downloadWhatsAppMedia(
 
         const res = await fetchFn(currentUrl, {
           method: 'GET',
-          headers: { authorization: `Bearer ${accessToken}` },
+          headers: sendAuth ? { authorization: `Bearer ${accessToken}` } : undefined,
           redirect: 'manual',
           signal,
         });
@@ -460,9 +477,9 @@ export async function downloadWhatsAppMedia(
             error: 'Exceeded maximum media download redirects.',
           };
         }
-        let resolvedNext: string;
+        let resolvedNext: URL;
         try {
-          resolvedNext = new URL(location, currentUrl).toString();
+          resolvedNext = new URL(location, currentUrl);
         } catch {
           return {
             ok: false,
@@ -470,17 +487,20 @@ export async function downloadWhatsAppMedia(
             error: 'Invalid media redirect URL.',
           };
         }
-        if (!isAllowedWhatsAppMediaUrl(resolvedNext, graphOrigin)) {
+        const resolvedNextHref = resolvedNext.toString();
+        if (!isAllowedWhatsAppMediaUrl(resolvedNextHref, graphOrigin)) {
           return {
             ok: false,
             reason: 'ssrf_blocked',
             error: 'Blocked redirect to disallowed host.',
           };
         }
-        return fetchWithVerifiedRedirects(resolvedNext, hop + 1);
+        const sameHost =
+          resolvedNext.hostname.toLowerCase() === new URL(currentUrl).hostname.toLowerCase();
+        return fetchWithVerifiedRedirects(resolvedNextHref, hop + 1, sendAuth && sameHost);
       };
 
-      const hopResult = await fetchWithVerifiedRedirects(mediaUrl, 0);
+      const hopResult = await fetchWithVerifiedRedirects(mediaUrl, 0, true);
       if (!hopResult.ok) {
         return hopResult;
       }
@@ -501,6 +521,18 @@ export async function downloadWhatsAppMedia(
 
       const metaMime = typeof metaJson.mime_type === 'string' ? metaJson.mime_type : undefined;
       const headerMime = mediaRes.headers.get('content-type') ?? undefined;
+      const contentType = headerMime?.split(';')[0]?.trim().toLowerCase();
+      if (
+        input.phoneNumberId &&
+        (fileSize !== bodyResult.bytes.byteLength ||
+          (contentType !== 'application/octet-stream' && contentType !== metaMime))
+      ) {
+        return {
+          ok: false,
+          reason: 'download_failed',
+          error: 'Media does not match its metadata.',
+        };
+      }
       const rawMime = (metaMime ?? headerMime)?.split(';')[0]?.trim().toLowerCase() ?? '';
       const resolvedMimeType =
         normalizeMime === 'raw'

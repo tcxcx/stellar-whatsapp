@@ -4,7 +4,21 @@ import { EVM_PINNED_CONTRACTS } from './constants';
 export const ERC20_TRANSFER_EVENT_TOPIC =
   '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as const;
 
-export type ArcInboundDepositAsset = 'USDC' | 'EURC';
+export type ArcTransferAsset = 'USDC' | 'EURC';
+export type ArcInboundDepositAsset = ArcTransferAsset;
+
+export interface ArcTransferEvent {
+  readonly network: ArcNetwork;
+  readonly asset: ArcTransferAsset;
+  readonly decimals: 6;
+  readonly tokenAddress: `0x${string}`;
+  readonly senderAddress: `0x${string}` | null;
+  readonly recipientAddress: `0x${string}` | null;
+  readonly amountMinor: string;
+  readonly txHash: `0x${string}`;
+  readonly logIndex: number;
+  readonly blockNumber: number;
+}
 
 export interface ArcInboundDepositEvent {
   readonly network: ArcNetwork;
@@ -22,6 +36,14 @@ export interface ArcInboundDepositEvent {
 export interface ScanArcInboundDepositsInput {
   readonly network: ArcNetwork;
   readonly recipientAddresses: ReadonlyArray<string>;
+  readonly rpcUrl?: string;
+  readonly lookbackBlocks?: number;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface ScanArcWalletTransfersInput {
+  readonly network: ArcNetwork;
+  readonly walletAddresses: ReadonlyArray<string>;
   readonly rpcUrl?: string;
   readonly lookbackBlocks?: number;
   readonly fetchImpl?: typeof fetch;
@@ -128,12 +150,12 @@ function parseHexSafeNonNegativeInt(raw: unknown): number | null {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function parseArcDepositLog(
+function parseArcTransferLog(
   log: EvmRawLog,
   network: ArcNetwork,
-  recipientSet: ReadonlySet<`0x${string}`>,
-  assetByTokenAddress: ReadonlyMap<string, ArcInboundDepositAsset>
-): ArcInboundDepositEvent | null {
+  walletSet: ReadonlySet<`0x${string}`>,
+  assetByTokenAddress: ReadonlyMap<string, ArcTransferAsset>
+): ArcTransferEvent | null {
   if (log.removed === true) {
     return null;
   }
@@ -161,12 +183,16 @@ function parseArcDepositLog(
   }
 
   const senderRaw = decodeTopicAddress(log.topics[1]);
-  const recipientAddress = decodeTopicAddress(log.topics[2]);
-  if (!senderRaw || !recipientAddress || !recipientSet.has(recipientAddress)) {
+  const recipientRaw = decodeTopicAddress(log.topics[2]);
+  if (!senderRaw || !recipientRaw) {
     return null;
   }
   const senderAddress = senderRaw === ZERO_EVM_ADDRESS ? null : senderRaw;
-  if (senderAddress === recipientAddress) {
+  const recipientAddress = recipientRaw === ZERO_EVM_ADDRESS ? null : recipientRaw;
+  const matchesWallet =
+    (senderAddress !== null && walletSet.has(senderAddress)) ||
+    (recipientAddress !== null && walletSet.has(recipientAddress));
+  if (!matchesWallet) {
     return null;
   }
 
@@ -202,13 +228,124 @@ function parseArcDepositLog(
     asset,
     decimals: 6,
     tokenAddress,
-    recipientAddress,
     senderAddress,
+    recipientAddress,
     amountMinor: amount.toString(),
     txHash,
     logIndex,
     blockNumber,
   };
+}
+
+function parseArcDepositLog(
+  log: EvmRawLog,
+  network: ArcNetwork,
+  recipientSet: ReadonlySet<`0x${string}`>,
+  assetByTokenAddress: ReadonlyMap<string, ArcInboundDepositAsset>
+): ArcInboundDepositEvent | null {
+  const transfer = parseArcTransferLog(log, network, recipientSet, assetByTokenAddress);
+  if (
+    !transfer ||
+    transfer.recipientAddress === null ||
+    !recipientSet.has(transfer.recipientAddress)
+  ) {
+    return null;
+  }
+  if (transfer.senderAddress === transfer.recipientAddress) {
+    return null;
+  }
+  return {
+    network: transfer.network,
+    asset: transfer.asset,
+    decimals: transfer.decimals,
+    tokenAddress: transfer.tokenAddress,
+    recipientAddress: transfer.recipientAddress,
+    senderAddress: transfer.senderAddress,
+    amountMinor: transfer.amountMinor,
+    txHash: transfer.txHash,
+    logIndex: transfer.logIndex,
+    blockNumber: transfer.blockNumber,
+  };
+}
+
+export async function scanArcWalletTransfers(
+  input: ScanArcWalletTransfersInput
+): Promise<ReadonlyArray<ArcTransferEvent>> {
+  const wallets = normalizeEvmRecipients(input.walletAddresses).filter(
+    (addr) => addr !== ZERO_EVM_ADDRESS
+  );
+  if (wallets.length === 0) {
+    return [];
+  }
+
+  const fetchFn: typeof fetch =
+    input.fetchImpl ?? (((u, init) => globalThis.fetch(u, init)) as typeof fetch);
+  const net = EVM_PINNED_CONTRACTS.networks[input.network];
+  const rpcUrl = (input.rpcUrl ?? net.rpcUrl).trim();
+  if (!rpcUrl) {
+    throw new Error(`Missing RPC URL for Arc network "${input.network}".`);
+  }
+
+  const assetByTokenAddress = new Map<string, ArcTransferAsset>([
+    [net.usdcAddress.toLowerCase(), 'USDC'],
+    [net.eurcAddress.toLowerCase(), 'EURC'],
+  ]);
+
+  const latestHex = await callEvmJsonRpc<string>(fetchFn, rpcUrl, 'eth_blockNumber', []);
+  if (typeof latestHex !== 'string' || !HEX_QUANTITY_RE.test(latestHex.trim())) {
+    throw new Error('Arc RPC "eth_blockNumber" returned an invalid block number.');
+  }
+  const latestBlock = BigInt(latestHex.trim());
+  const lookbackBlocks = BigInt(
+    clampPositiveInt(input.lookbackBlocks, DEFAULT_LOOKBACK_BLOCKS, MAX_LOOKBACK_BLOCKS)
+  );
+  const fromBlock = latestBlock > lookbackBlocks ? latestBlock - lookbackBlocks : 0n;
+  const fromBlockHex = `0x${fromBlock.toString(16)}`;
+
+  const paddedWallets = wallets.map((addr) => `0x${addr.slice(2).padStart(64, '0')}`);
+  const [inboundLogs, outboundLogs] = await Promise.all([
+    callEvmJsonRpc<ReadonlyArray<EvmRawLog>>(fetchFn, rpcUrl, 'eth_getLogs', [
+      {
+        fromBlock: fromBlockHex,
+        toBlock: 'latest',
+        address: [net.usdcAddress, net.eurcAddress],
+        topics: [ERC20_TRANSFER_EVENT_TOPIC, null, paddedWallets],
+      },
+    ]),
+    callEvmJsonRpc<ReadonlyArray<EvmRawLog>>(fetchFn, rpcUrl, 'eth_getLogs', [
+      {
+        fromBlock: fromBlockHex,
+        toBlock: 'latest',
+        address: [net.usdcAddress, net.eurcAddress],
+        topics: [ERC20_TRANSFER_EVENT_TOPIC, paddedWallets, null],
+      },
+    ]),
+  ]);
+
+  const walletSet = new Set<`0x${string}`>(wallets);
+  const deduped = new Map<string, ArcTransferEvent>();
+  for (const logBatch of [inboundLogs, outboundLogs]) {
+    if (!Array.isArray(logBatch)) {
+      continue;
+    }
+    for (const rawLog of logBatch) {
+      const transfer = parseArcTransferLog(rawLog, input.network, walletSet, assetByTokenAddress);
+      if (!transfer) {
+        continue;
+      }
+      const key = `${transfer.txHash}:${transfer.logIndex}`;
+      if (!deduped.has(key)) {
+        deduped.set(key, transfer);
+      }
+    }
+  }
+
+  const sorted = Array.from(deduped.values());
+  sorted.sort(
+    (a, b) =>
+      a.blockNumber - b.blockNumber || a.logIndex - b.logIndex || a.txHash.localeCompare(b.txHash)
+  );
+  return sorted;
 }
 
 export async function scanArcInboundDeposits(

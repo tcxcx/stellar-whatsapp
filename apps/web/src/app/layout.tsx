@@ -1,7 +1,8 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { cookies, headers } from 'next/headers';
 import type { ReactNode } from 'react';
 import { PASILLO_LOCALE_COOKIE, resolveServerWebLocale } from '@/lib/locale';
+import { overview, site } from '@/lib/site';
 import './globals.css';
 
 async function getLayoutLocaleBundle() {
@@ -12,11 +13,27 @@ async function getLayoutLocaleBundle() {
   });
 }
 
+export const viewport: Viewport = { themeColor: '#05030D' };
+
 export async function generateMetadata(): Promise<Metadata> {
-  const bundle = await getLayoutLocaleBundle();
+  const { language } = await getLayoutLocaleBundle();
   return {
-    title: bundle.messages.web.metaTitle,
-    description: bundle.messages.web.metaDescription,
+    metadataBase: site,
+    applicationName: 'Pasillo',
+    title: `Pasillo · ${overview[language].title}`,
+    description: overview[language].description,
+    robots: { index: false, follow: false, noarchive: true },
+    icons: {
+      icon: [
+        { url: '/favicon.ico' },
+        ...[16, 32, 48, 64].map((n) => ({
+          url: `/favicon-${n}.png`,
+          type: 'image/png',
+          sizes: `${n}x${n}`,
+        })),
+      ],
+      apple: { url: '/apple-touch-icon.png', type: 'image/png', sizes: '180x180' },
+    },
   };
 }
 

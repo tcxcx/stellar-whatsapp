@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#080611" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta
+      name="description"
+      content="Explore Pasillo’s wallet, merchant checkout and cash journeys using sample funds."
+    />
+    <title>Pasillo · Glow wallet demo</title>
+    <link rel="icon" href="art/mark.png" />
+    <link rel="preload" href="fonts/bitcountsingle.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="fonts/manrope.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="fonts.css" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="studio.css" />
+    <link rel="stylesheet" href="home.css" />
+    <link rel="stylesheet" href="merchant.css" />
+    <link rel="stylesheet" href="moneygram.css" />
+    <link rel="stylesheet" href="abroad.css" />
+    <link rel="stylesheet" href="journey.css" />
+  </head>
+  <body>
+    <div id="vista" aria-hidden="true"></div>
+    <div id="tour" hidden></div>
+    <main>
+      <button class="discover" data-action="journey" aria-label="Explore Pasillo">
+        <img src="art/brand.svg" alt="Pasillo" /><span
+          >Explore
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3 13 13 3M4 3h9v9" stroke="currentColor" stroke-width="1.5" /></svg
+        ></span>
+      </button>
+      <article id="stage" aria-label="Pasillo wallet"></article>
+      <nav aria-label="Wallet tabs" id="tabs"></nav>
+      <nav aria-label="Prototype controls" id="controls" hidden>
+        <div id="scenarios" role="group" aria-label="Sample request"></div>
+        <button
+          data-action="compose"
+          aria-label="WhatsApp payment"
+          title="WhatsApp payment"
+        ></button
+        ><button data-action="reset" title="Restart demo (R)" aria-label="Restart demo"></button>
+      </nav>
+      <p class="notice">WhatsApp demo <span>·</span> No real funds</p>
+    </main>
+    <dialog aria-labelledby="title"></dialog>
+    <script src="icons.js"></script>
+    <script src="picker.js"></script>
+    <script src="assets.js"></script>
+    <script src="contacts.js"></script>
+    <script src="qr.js"></script>
+    <script src="merchant.js"></script>
+    <script src="moneygram.js"></script>
+    <script src="abroad.js"></script>
+    <script src="home.js"></script>
+    <script src="wallet.js"></script>
+    <script src="flight.js"></script>
+    <script src="wallet-tour.js"></script>
+    <script src="journey.js"></script>
+    <script src="flow.js"></script>
+  </body>
+</html>

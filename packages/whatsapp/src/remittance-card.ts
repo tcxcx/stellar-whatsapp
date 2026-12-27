@@ -1,4 +1,5 @@
-import type { BeneficiaryDeliveryRail, BeneficiaryRecord } from '@stellar-whatsapp/db';
+import type { PaymentContactChoice, RecentTransferAmount } from '@stellar-whatsapp/intelligence';
+import type { BeneficiaryDeliveryRail } from '@stellar-whatsapp/db';
 import {
   formatTemplate,
   getMessages,
@@ -6,7 +7,7 @@ import {
   resolveLanguageCode,
 } from '@stellar-whatsapp/i18n';
 import {
-  buildBeneficiaryActionId,
+  buildPaymentContactActionId,
   buildConfirmQuoteActionId,
   buildDeliveryRailActionId,
   buildEditQuoteActionId,
@@ -17,6 +18,7 @@ import {
   type WhatsAppListMenuRow,
   type WhatsAppListMenuSpec,
 } from './catalog';
+import { waBold } from './formatting';
 import { type CustomerFiatCurrency, formatFiatMinorUnits } from './money';
 import type { ChannelAction, ChannelCard, ChannelCardField } from './types';
 
@@ -76,12 +78,13 @@ export interface WelcomeMenuCardInput {
 export interface QuickAmountButtonsCardInput {
   readonly locale?: string;
   readonly liveRateLine?: string;
-  readonly corridorLabel?: string;
+  readonly contact: PaymentContactChoice;
+  readonly amounts: readonly RecentTransferAmount[];
 }
 
-export interface SavedBeneficiariesListMenuInput {
+export interface PaymentContactsListMenuInput {
   readonly locale?: string;
-  readonly beneficiaries: readonly BeneficiaryRecord[];
+  readonly contacts: readonly PaymentContactChoice[];
 }
 
 export interface DeliveryRailButtonsCardInput {
@@ -109,9 +112,7 @@ const CRYPTO_JARGON_RE =
 
 export function assertFiatCustomerCopy(text: string): void {
   if (CRYPTO_JARGON_RE.test(text)) {
-    throw new Error(
-      `Customer-facing WhatsApp copy leaked blockchain jargon or raw address: "${text.slice(0, 120)}"`
-    );
+    throw new Error('Customer-facing WhatsApp copy leaked blockchain jargon or raw address');
   }
 }
 
@@ -138,7 +139,7 @@ export function buildWelcomeMenuCard(input: WelcomeMenuCardInput = {}): ChannelC
   const lang = resolveLanguageCode(rawLocale, 'es');
   const felix = getFelixInteractiveCopy(lang);
   const liveRateLine = input.liveRateLine?.trim();
-  const body = liveRateLine ? `${liveRateLine}\n\n${felix.welcomeBody}` : felix.welcomeBody;
+  const body = liveRateLine ? `${waBold(liveRateLine)}\n\n${felix.welcomeBody}` : felix.welcomeBody;
 
   assertFiatCustomerCopy(body);
 
@@ -156,16 +157,28 @@ export function buildWelcomeMenuCard(input: WelcomeMenuCardInput = {}): ChannelC
   };
 }
 
-export function buildQuickAmountButtonsCard(input: QuickAmountButtonsCardInput = {}): ChannelCard {
+export function buildQuickAmountButtonsCard(input: QuickAmountButtonsCardInput): ChannelCard {
   const rawLocale = input.locale ?? 'es';
   const lang = resolveLanguageCode(rawLocale, 'es');
   const felix = getFelixInteractiveCopy(lang);
   const lines: string[] = [];
-  const corridor = input.corridorLabel?.trim();
+  const corridor = paymentContactLabel(input.contact);
   const liveRate = input.liveRateLine?.trim();
-  if (corridor) lines.push(`*${corridor}*`);
-  if (liveRate) lines.push(liveRate);
-  lines.push(felix.quickAmountBody);
+  if (corridor) lines.push(waBold(corridor));
+  if (liveRate) lines.push(waBold(liveRate));
+  const actions = input.amounts.slice(0, 3).flatMap(({ amountCents, currency }) => {
+    const label = formatFiatMinorUnits(amountCents, currency, lang, 'code');
+    return label.length > WHATSAPP_META_LIMITS.maxButtonLabelChars
+      ? []
+      : [
+          {
+            kind: 'reply' as const,
+            id: buildQuickAmountActionId(amountCents, input.contact.contactId, currency),
+            label,
+          },
+        ];
+  });
+  lines.push(actions.length ? felix.quickAmountHistory : felix.quickAmountBody);
 
   const body = lines.join('\n\n');
   assertFiatCustomerCopy(body);
@@ -176,39 +189,24 @@ export function buildQuickAmountButtonsCard(input: QuickAmountButtonsCardInput =
     footer: felix.quickAmountFooter,
     locale: lang,
     severity: 'info',
-    actions: [
-      { kind: 'reply', id: buildQuickAmountActionId(5_000), label: '$50 USD' },
-      { kind: 'reply', id: buildQuickAmountActionId(10_000), label: '$100 USD' },
-      { kind: 'reply', id: buildQuickAmountActionId(20_000), label: '$200 USD' },
-    ],
+    actions,
   };
 }
 
-function buildBeneficiaryRowDescription(record: BeneficiaryRecord, locale?: string): string {
-  const railLabel = formatDeliveryRailLabel(record.deliveryRail, locale);
-  const provider =
-    record.bankName?.trim() ||
-    record.walletProvider?.trim() ||
-    record.pickupPartner?.trim() ||
-    railLabel;
-  const location = record.city?.trim()
-    ? `${record.city.trim()}, ${record.countryCode.toUpperCase()}`
-    : record.countryCode.toUpperCase();
-  const parts = [provider];
-  if (provider !== railLabel) {
-    parts.push(railLabel);
-  }
-  parts.push(location);
-  const description = truncateClean(
-    parts.join(' · '),
-    WHATSAPP_META_LIMITS.maxListRowDescriptionChars
+function contactTitle(contact: PaymentContactChoice) {
+  const name = contact.name.replace(/[*_\x60~\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+  return truncateClean(
+    name && !CRYPTO_JARGON_RE.test(name) ? name : 'WhatsApp',
+    WHATSAPP_META_LIMITS.maxListRowTitleChars
   );
-  assertFiatCustomerCopy(description);
-  return description;
 }
 
-export function buildSavedBeneficiariesListMenu(
-  input: SavedBeneficiariesListMenuInput
+function paymentContactLabel(contact: PaymentContactChoice) {
+  return contactTitle(contact) + ' \u00B7 WhatsApp \u2022\u2022\u2022\u2022 ' + contact.last4;
+}
+
+export function buildPaymentContactsListMenu(
+  input: PaymentContactsListMenuInput
 ): WhatsAppListMenuSpec {
   const rawLocale = input.locale ?? 'es';
   const lang = resolveLanguageCode(rawLocale, 'es');
@@ -217,7 +215,7 @@ export function buildSavedBeneficiariesListMenu(
 
   const rows: WhatsAppListMenuRow[] = [
     {
-      id: PASILLO_ACTION_IDS.beneficiaryNew,
+      id: PASILLO_ACTION_IDS.contactNew,
       title: truncateClean(felix.beneficiariesNewTitle, WHATSAPP_META_LIMITS.maxListRowTitleChars),
       description: truncateClean(
         felix.beneficiariesNewDesc,
@@ -226,13 +224,11 @@ export function buildSavedBeneficiariesListMenu(
     },
   ];
 
-  for (const beneficiary of input.beneficiaries.slice(0, maxSavedRows)) {
-    const title = truncateClean(beneficiary.fullName, WHATSAPP_META_LIMITS.maxListRowTitleChars);
-    assertFiatCustomerCopy(title);
+  for (const contact of input.contacts.slice(0, maxSavedRows)) {
     rows.push({
-      id: buildBeneficiaryActionId(beneficiary.id).slice(0, WHATSAPP_META_LIMITS.maxListRowIdChars),
-      title,
-      description: buildBeneficiaryRowDescription(beneficiary, lang),
+      id: buildPaymentContactActionId(contact.contactId),
+      title: contactTitle(contact),
+      description: 'WhatsApp •••• ' + contact.last4,
     });
   }
 
@@ -255,7 +251,7 @@ export function buildDeliveryRailButtonsCard(input: DeliveryRailButtonsCardInput
   const lang = resolveLanguageCode(rawLocale, 'es');
   const felix = getFelixInteractiveCopy(lang);
   const body = formatTemplate(felix.railBodyTemplate, {
-    recipientName: input.recipientName.trim() || 'destinatario',
+    recipientName: waBold(input.recipientName.trim() || 'destinatario'),
   });
   assertFiatCustomerCopy(body);
 
@@ -301,11 +297,9 @@ export function buildEditQuoteCard(input: EditQuoteCardInput): ChannelCard {
     locale: lang,
     severity: 'info',
     actions: [
-      { kind: 'reply', id: buildQuickAmountActionId(5_000), label: '$50 USD' },
-      { kind: 'reply', id: buildQuickAmountActionId(10_000), label: '$100 USD' },
       {
         kind: 'reply',
-        id: PASILLO_ACTION_IDS.beneficiaryNew,
+        id: PASILLO_ACTION_IDS.contactNew,
         label: felix.editQuoteOtherRecipientButton,
       },
     ],
@@ -336,8 +330,8 @@ export function buildRemittanceConfirmSummaryCard(
     : input.destinationCountry;
 
   const body = formatTemplate(felix.confirmBodyTemplate, {
-    recipientName: input.recipientName,
-    destination: destinationLabel,
+    recipientName: waBold(input.recipientName),
+    destination: waBold(destinationLabel),
   });
   assertFiatCustomerCopy(body);
 
@@ -424,9 +418,9 @@ export function buildRemittanceQuoteCard(preview: CustomerRemittancePreview): Ch
     : preview.destinationCountry;
 
   const body = formatTemplate(copy.reviewBody, {
-    recipientName: preview.recipientName,
-    destination: destinationLabel,
-    expires,
+    recipientName: waBold(preview.recipientName),
+    destination: waBold(destinationLabel),
+    expires: waBold(String(expires)),
   });
 
   assertFiatCustomerCopy(body);
@@ -518,9 +512,9 @@ export function buildSettlementReceiptCard(receipt: CustomerSettlementReceipt): 
   const body = formatTemplate(
     receipt.stage === 'deposited' ? copy.receiptBodyDeposited : copy.receiptBodyProcessing,
     {
-      amount: amountFormatted,
-      bankName: receipt.bankName,
-      recipientName: receipt.recipientName,
+      amount: waBold(amountFormatted),
+      bankName: waBold(receipt.bankName),
+      recipientName: waBold(receipt.recipientName),
     }
   );
 
@@ -549,24 +543,22 @@ export function buildSettlementReceiptCard(receipt: CustomerSettlementReceipt): 
 export function buildSettlementReceiptCaption(input: SettlementReceiptCaptionInput): string {
   const rawLocale = input.locale ?? 'es';
   const lang = resolveLanguageCode(rawLocale, 'es');
-  const copy = getMessages(rawLocale, 'es').whatsapp.remittance;
+  const { remittance: copy, approvalCards } = getMessages(rawLocale, 'es').whatsapp;
   const felix = getFelixInteractiveCopy(lang);
 
-  const headlineParts = [`*${copy.receiptTitle}*`];
+  const headlineParts = [waBold(copy.receiptTitle)];
   if (input.receiveAmountFormatted?.trim()) {
-    headlineParts.push(isolateLtr(input.receiveAmountFormatted.trim(), rawLocale));
+    headlineParts.push(waBold(isolateLtr(input.receiveAmountFormatted.trim(), rawLocale)));
   }
-  const metaParts = [`${copy.fieldReference}: ${input.referenceCode.trim()}`];
+  const metaParts = [`${copy.fieldReference}: ${waBold(input.referenceCode.trim())}`];
   if (input.bankName?.trim()) {
-    metaParts.push(`${copy.fieldBank}: ${input.bankName.trim()}`);
+    metaParts.push(`${copy.fieldBank}: ${waBold(input.bankName.trim())}`);
   }
 
   const lines: string[] = [
     headlineParts.join(' · '),
     metaParts.join(' · '),
-    formatTemplate(felix.receiptProactivePromiseTemplate, {
-      recipientName: input.recipientName.trim(),
-    }),
+    `${approvalCards.fieldRecipient}: ${waBold(input.recipientName.trim())}`,
   ];
 
   if (
@@ -576,7 +568,7 @@ export function buildSettlementReceiptCaption(input: SettlementReceiptCaptionInp
   ) {
     lines.push(
       formatTemplate(felix.receiptEtaTemplate, {
-        etaMinutes: Math.round(input.etaMinutes),
+        etaMinutes: waBold(String(Math.round(input.etaMinutes))),
       })
     );
   }
@@ -584,7 +576,7 @@ export function buildSettlementReceiptCaption(input: SettlementReceiptCaptionInp
   if (input.referralCode?.trim()) {
     lines.push(
       formatTemplate(felix.receiptReferralTemplate, {
-        referralCode: input.referralCode.trim(),
+        referralCode: waBold(input.referralCode.trim()),
       })
     );
   }
