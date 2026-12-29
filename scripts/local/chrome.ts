@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { certificate } from './home';
@@ -14,8 +14,68 @@ interface Reply {
   readonly result?: Json;
 }
 
+// The next functions run inside the page, so they use nothing else from this file.
+declare const document: any, window: any;
+
+/** The words on the screen, or in the dialog that covers it, with plain spaces. */
+const screen = () =>
+  String((document.querySelector('dialog[open]') ?? document.body).innerText).replace(
+    /[^\S\n]/g,
+    ' '
+  );
+
+function keepCopies() {
+  const original = window.fetch as typeof fetch;
+  window.copies = [];
+  window.fetch = async (url: string, options?: RequestInit) => {
+    const answer = await original(url, options);
+    const body = await answer
+      .clone()
+      .json()
+      .catch(() => null);
+    const sent = options?.body && JSON.parse(String(options.body));
+    window.copies.push({ url: String(url), sent, body });
+    return answer;
+  };
+}
+
+const lastCopy = (path: string) => window.copies.findLast((copy: any) => copy.url.endsWith(path));
+
+async function middleOf(target: string) {
+  const named = target.startsWith('#')
+    ? [document.querySelector(target)]
+    : [...document.querySelectorAll('button, a')].filter(
+        (item) => item.innerText.trim().split('\n')[0] === target
+      );
+  for (const item of named.filter(Boolean)) {
+    item.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const before = item.getBoundingClientRect();
+    await new Promise((done) => setTimeout(done, 50));
+    const box = item.getBoundingClientRect();
+    const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const still = box.width && box.x === before.x && box.y === before.y && !item.disabled;
+    if (still && item.contains(document.elementFromPoint(middle.x, middle.y))) return middle;
+  }
+}
+
+function choose(selector: string) {
+  const field = document.querySelector(selector);
+  field?.focus();
+  field?.select();
+  return Boolean(field) && document.activeElement === field;
+}
+
+async function request(path: string, body?: object) {
+  const headers = { 'content-type': 'application/json', 'idempotency-key': crypto.randomUUID() };
+  const options = body ? { method: 'POST', headers, body: JSON.stringify(body) } : {};
+  const answer = await fetch(path, options);
+  return { status: answer.status, body: (await answer.json()) as any };
+}
+
 /** One headless Chrome. Each person gets a private profile and a passkey device of their own. */
 export async function openChrome() {
+  if (!existsSync(CHROME))
+    throw new Error(`Google Chrome is not at ${CHROME}. Install it, or set CHROME_PATH.`);
   const profile = mkdtempSync(join(tmpdir(), 'pasillo-chrome-'));
   const site = new X509Certificate(readFileSync(certificate.cert)).publicKey;
   const pin = new Bun.CryptoHasher('sha256')
@@ -37,6 +97,7 @@ export async function openChrome() {
     ],
     { stdin: 'ignore', stdout: 'ignore', stderr: 'pipe' }
   );
+  process.once('exit', () => child.kill());
   const reader = child.stderr.getReader();
   let printed = '';
   let endpoint: string | undefined;
@@ -83,7 +144,15 @@ export async function openChrome() {
     });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const page = (method: string, params?: Json) => send(method, params, sessionId);
-    await Promise.all([page('Page.enable'), page('Runtime.enable'), page('WebAuthn.enable')]);
+    await Promise.all([
+      page('Page.enable'),
+      page('Runtime.enable'),
+      page('WebAuthn.enable'),
+      page('Page.addScriptToEvaluateOnNewDocument', { source: `(${keepCopies})()` }),
+      page('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+      }),
+    ]);
     await page('WebAuthn.addVirtualAuthenticator', {
       options: {
         protocol: 'ctap2',
@@ -95,44 +164,63 @@ export async function openChrome() {
       },
     });
 
-    async function run<T>(expression: string): Promise<T> {
+    async function run<Given extends unknown[], T>(
+      work: (...given: Given) => T,
+      ...given: Given
+    ): Promise<Awaited<T>> {
       const { result, exceptionDetails } = await page('Runtime.evaluate', {
-        expression,
+        expression: `(${work})(...${JSON.stringify(given)})`,
         awaitPromise: true,
         returnByValue: true,
         userGesture: true,
       });
       if (exceptionDetails)
         throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-      return result.value as T;
+      return result.value;
     }
-    const text = () => run<string>('document.body?.innerText ?? ""');
+    const text = () => run(screen);
+
+    async function until<T>(what: string, look: () => Promise<T>, timeout = 30_000) {
+      const deadline = Date.now() + timeout;
+      while (Date.now() < deadline) {
+        // A page that is loading has no answer yet.
+        const found = await look().catch(() => undefined);
+        if (found) return found;
+        await Bun.sleep(100);
+      }
+      throw new Error(`Waited for ${what}. The page says:\n${await text()}`);
+    }
+
     return {
       run,
-      text,
+      until,
       open: (url: string) => page('Page.navigate', { url }),
-      /** Waits for something a person could see. The page updates itself. */
-      async until<T>(what: string, expression: string, timeout = 30_000): Promise<T> {
-        const deadline = Date.now() + timeout;
-        while (Date.now() < deadline) {
-          const value = await run<T>(expression).catch(() => undefined);
-          if (value) return value;
-          await Bun.sleep(100);
-        }
-        throw new Error(`Waited for ${what}. The page says:\n${await text()}`);
-      },
-      async click(selector: string) {
-        const at = await run<{ x: number; y: number } | null>(`(() => {
-          const target = document.querySelector(${JSON.stringify(selector)});
-          target?.scrollIntoView({ block: 'center', behavior: 'instant' });
-          const box = target?.getBoundingClientRect();
-          return box?.width ? { x: box.x + box.width / 2, y: box.y + box.height / 2 } : null;
-        })()`);
-        if (!at)
-          throw new Error(`Nothing to press at ${selector}. The page says:\n${await text()}`);
+      /** Waits until all of these words are on the screen. */
+      see: (...words: string[]) =>
+        until(words.join(' and '), async () => {
+          const seen = await text();
+          return words.every((word) => seen.includes(word)) && seen;
+        }),
+      /** Presses a button or a link by its words or its #id, once nothing covers it. */
+      async press(target: string) {
+        const middle = await until(target, () => run(middleOf, target));
         for (const type of ['mousePressed', 'mouseReleased'])
-          await page('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+          await page('Input.dispatchMouseEvent', {
+            type,
+            ...middle,
+            button: 'left',
+            clickCount: 1,
+          });
       },
+      async type(field: string, words: string) {
+        await until(field, () => run(choose, field));
+        await page('Input.insertText', { text: words });
+      },
+      /** Sends a request with this person's cookies, as the page itself does. */
+      request: (path: string, body?: object) => run(request, path, body),
+      /** What the page last sent to a path that ends like this, and what came back. */
+      sent: (path: string): Promise<{ sent: any; body: any }> =>
+        until('a request to ' + path, () => run(lastCopy, path)),
       async picture(path: string) {
         const { data } = await page('Page.captureScreenshot', { format: 'png' });
         await Bun.write(path, Buffer.from(data, 'base64'));

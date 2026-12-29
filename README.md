@@ -118,6 +118,13 @@ It reads no `.env` or `.dev.vars` file. WhatsApp messages stay on your Mac at
 prints how to trust its certificate on a simulated iPhone, open a wallet, add test
 dollars and sign in. `bun run local --help` explains a test with two real phones.
 
+`bun run local:prove` starts a separate copy and proves the whole path in about a
+minute. Two new people open wallets with passkeys in Google Chrome, pay each other
+from WhatsApp, with a payment link and with their phones side by side, and see it in
+their balance, history and messages. It also tries a used approval, an expired one,
+someone else's passkey and too large an amount. It prints the time and the public
+transaction of each step. Run it after a change to wallets, approvals or messages.
+
 ## Verification
 
 ```sh

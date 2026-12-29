@@ -241,6 +241,7 @@ export async function startLocal(options: {
     { cwd: home.dir, env: isolated(home), stdin: 'ignore', stdout: log, stderr: log }
   );
   closeSync(log);
+  process.once('exit', () => worker.kill('SIGINT'));
   const stopWorker = async () => {
     worker.kill('SIGINT');
     const forced = setTimeout(() => worker.kill('SIGKILL'), 5000);

@@ -26,7 +26,7 @@ const { USDC, EURC } = ALLOWED_SAC_ASSETS[network];
 const tokens = Object.values(ALLOWED_SAC_ASSETS[network]).map((asset) => asset.contractId);
 const dollar = new Asset('USDC', USDC.issuer);
 const euro = new Asset('EURC', EURC.issuer);
-const START_DOLLARS = '1000';
+const BANK_DOLLARS = 1000;
 
 type Operations = Parameters<TransactionBuilder['addOperation']>[0][];
 
@@ -50,8 +50,8 @@ async function balances(address: string) {
   }
 }
 
-const holds = (held: Awaited<ReturnType<typeof balances>>, asset: Asset) =>
-  held?.some(
+const lineOf = (held: Awaited<ReturnType<typeof balances>>, asset: Asset) =>
+  held?.find(
     (line) =>
       'asset_code' in line &&
       line.asset_code === asset.getCode() &&
@@ -71,30 +71,26 @@ export async function ensureAccounts({ accounts }: Keys) {
       if (!funded.ok) throw new Error('Friendbot answered ' + funded.status + '. Try again.');
       held = await balances(address);
     }
-    const missing = assets.filter((asset) => !holds(held, asset));
-    return { signer, missing };
+    const missing = assets.filter((asset) => !lineOf(held, asset));
+    return { signer, held, trust: missing.map((asset) => Operation.changeTrust({ asset })) };
   };
   await Promise.all([
     ensure(accounts.feePayer, []),
-    ensure(accounts.escrow, [dollar, euro]).then(async ({ signer, missing }) => {
-      if (missing.length)
-        await submit(
-          signer,
-          missing.map((asset) => Operation.changeTrust({ asset }))
-        );
+    ensure(accounts.escrow, [dollar, euro]).then(async ({ signer, trust }) => {
+      if (trust.length) await submit(signer, trust);
     }),
-    ensure(accounts.bank, [dollar]).then(async ({ signer, missing }) => {
-      if (missing.length)
-        await submit(signer, [
-          Operation.changeTrust({ asset: dollar }),
-          Operation.pathPaymentStrictReceive({
-            sendAsset: Asset.native(),
-            sendMax: '5000',
-            destination: signer.publicKey(),
-            destAsset: dollar,
-            destAmount: START_DOLLARS,
-          }),
-        ]);
+    ensure(accounts.bank, [dollar]).then(async ({ signer, held, trust }) => {
+      if (Number(lineOf(held, dollar)?.balance ?? 0) >= BANK_DOLLARS / 2) return;
+      await submit(signer, [
+        ...trust,
+        Operation.pathPaymentStrictReceive({
+          sendAsset: Asset.native(),
+          sendMax: '5000',
+          destination: signer.publicKey(),
+          destAsset: dollar,
+          destAmount: String(BANK_DOLLARS),
+        }),
+      ]);
     }),
   ]);
 }
@@ -124,7 +120,13 @@ export async function sendDollars({ accounts }: Keys, wallet: string, dollars: n
   return { txHash: hash };
 }
 
-function query<T>(home: Home, sql: string, ...params: string[]): T[] {
+/** What the public network says a wallet holds, in cents. */
+export async function centsOf(wallet: string) {
+  const { balanceEntry } = await soroban.getSACBalance(wallet, dollar, Networks.TESTNET);
+  return Number(BigInt(balanceEntry?.amount ?? 0) / 100_000n);
+}
+
+export function query<T>(home: Home, sql: string, ...params: string[]): T[] {
   const file = existsSync(home.database)
     ? readdirSync(home.database).find((name) => /^[a-f0-9]{64}\.sqlite$/.test(name))
     : undefined;
@@ -168,6 +170,13 @@ async function read(path: string) {
   const response = await fetch(horizonUrl + path, { signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error('Horizon answered ' + response.status);
   return response.json() as Promise<any>;
+}
+
+/** The transactions of an account after a known one, oldest first. Without one, only the newest. */
+export async function transactionsOf(account: string, after?: string) {
+  const range = after ? `order=asc&limit=200&cursor=${after}` : 'order=desc&limit=1';
+  const page = await read(`/accounts/${account}/transactions?${range}`);
+  return page._embedded.records as TransactionRecord[];
 }
 
 const symbol = (name: string) => xdr.ScVal.scvSymbol(name).toXdr('base64');
@@ -224,10 +233,7 @@ export function followNetwork(input: {
 
   async function transactions(account: string) {
     const last = cursor.transactions[account];
-    const page = last
-      ? await read(`/accounts/${account}/transactions?order=asc&limit=50&cursor=${last}`)
-      : await read(`/accounts/${account}/transactions?order=desc&limit=1`);
-    const records = page._embedded.records as TransactionRecord[];
+    const records = await transactionsOf(account, last);
     for (const record of last ? records : []) {
       const bump = record.fee_bump_transaction && record.inner_transaction;
       await deliver({
