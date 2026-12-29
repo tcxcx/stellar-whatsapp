@@ -1,8 +1,10 @@
+import { splitIn } from '@stellar-whatsapp/intelligence';
 import { MAX_SEATS, splitsReply, type HostView } from '@stellar-whatsapp/nearby';
 import { expect, spyOn, test } from 'bun:test';
 import { extractVisibleHtmlText } from '../approval/pages';
 import { dinnerPhoto, google, reader, row } from '../testing/photo';
 import { byName, origin, phones, said, tableFixture, type Name } from '../testing/table';
+import { answerHost, openPrepared } from './split';
 
 type Deps = NonNullable<Parameters<typeof tableFixture>[0]>;
 type Model = NonNullable<NonNullable<Deps['modelConfig']>['customModel']>;
@@ -86,6 +88,17 @@ const linkOf = (url: string | null) => {
   expect(pathname).toStartWith('/approve/');
   return { intentId: pathname.split('/').at(-1)!, token: searchParams.get('token')! };
 };
+/** What a server that finishes an approval again starts from. */
+async function approvedBy(f: Awaited<ReturnType<typeof chat>>, intentId: string) {
+  const { prepared } = f.sqlite
+    .query('SELECT prepared_json AS prepared FROM wallet_approval_sessions WHERE intent_id=?')
+    .get(intentId) as { prepared: string };
+  const wallet = (await f.store.getCustomerWallet(f.owners.ana.customerId))!;
+  return {
+    split: splitIn(JSON.parse(prepared).actionMetadata)!,
+    table: { db: f.d1, store: f.store, env: f.env, origin, now: f.now(), wallet, changed() {} },
+  };
+}
 const misread = {
   ...dinnerPhoto,
   rows: dinnerPhoto.rows.map(({ kind, text }) => row(kind, text.replace('18.50', '13.50'))),
@@ -245,6 +258,61 @@ test('declining, or a database that fails, asks nobody', async () => {
   expect(f.sqlite.query('SELECT * FROM split_seats').all()).toEqual([]);
   expect(f.requests('ana')).toEqual([]);
   expect(f.messages).toEqual([]);
+});
+
+test('a split whose server stopped halfway is finished by a second run, which tells only who has not heard', async () => {
+  using f = await chat();
+  await f.speaks({ maya: 'es', leo: 'es' });
+  f.model.says = { people: ['Maya', 'Leo'], amountCents: 6_000 };
+  const link = linkOf(said(await f.text('ana', 'Split 60 with Maya and Leo')).url);
+  f.messages.length = 0;
+  f.whatsAppTakes((message) => !message.includes(phones.maya));
+  f.before('INSERT INTO split_seats', () =>
+    f.before('update "wallet_approval_sessions"', () => {
+      throw new Error('The server stopped');
+    })
+  );
+  expect((await f.approve('ana', link)).ok).toBe(false);
+  expect(f.messages.map(({ to }) => to)).toEqual([phones.leo]);
+
+  const { split, table } = await approvedBy(f, link.intentId);
+  async function runAgain() {
+    const heard: unknown[] = [];
+    const woken: unknown[] = [];
+    await openPrepared(
+      {
+        ...table,
+        send: async ({ threadId }) => heard.push(threadId) > 0,
+        changed: (customerId) => woken.push(customerId),
+      },
+      split
+    );
+    return { heard, woken: woken.sort() };
+  }
+  const rows = () =>
+    ['splits', 'split_seats', 'claimable_payment_links'].map((name) =>
+      (f.sqlite.query(`SELECT * FROM ${name} ORDER BY id`).all() as object[]).map((row) => ({
+        ...row,
+        told_at: null,
+      }))
+    );
+  const before = rows();
+  const everyone = (['ana', 'leo', 'maya'] as const).map((who) => f.owners[who].customerId).sort();
+  expect(await runAgain()).toEqual({ heard: [phones.maya], woken: everyone });
+  expect((await runAgain()).heard).toEqual([]);
+  expect(rows()).toEqual(before);
+});
+
+test('an answer that reaches the host after everyone paid still says who was asked', async () => {
+  using f = await chat();
+  f.model.says = { people: ['Maya', 'Leo'], amountCents: 6_000 };
+  const link = linkOf(said(await f.text('ana', 'Split 60 with Maya and Leo')).url);
+  await f.approve('ana', link);
+  const { split, table } = await approvedBy(f, link.intentId);
+  for (const who of ['leo', 'maya'] as const) expect((await f.pay(who, split.id)).status).toBe(200);
+  const answers: string[] = [];
+  await answerHost(table, split.id, async (words) => void answers.push(words));
+  expect(answers).toEqual(['Done. I sent a request to *Maya* and *Leo*.']);
 });
 
 test('a name that fits nobody or several people is asked about, never guessed', async () => {
