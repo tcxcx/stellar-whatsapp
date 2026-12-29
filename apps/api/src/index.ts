@@ -1,6 +1,7 @@
 export { MerchantCallbacks } from './merchant/callbacks';
 import { createApiApp, evaluateActiveFxRateAlerts } from './app';
 export { ClaimReturns } from './approval/claim-expiry';
+export { CctpTransfers } from './cctp-transfers';
 export { WalletEvents } from './wallet-events';
 export { MerchantReports } from './merchant/reports';
 

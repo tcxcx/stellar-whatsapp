@@ -4,3 +4,4 @@ export * from './adapter';
 export * from './arc-live';
 export * from './arc-submitter';
 export * from './deposits';
+export * from './cctp-transport';

@@ -59,6 +59,8 @@ export interface IrisCctpV2AttestationResult {
   readonly eventNonce: string;
   readonly sourceDomain: number;
   readonly destinationDomain: number | undefined;
+  /** Set once Circle has seen the mint on the destination network. */
+  readonly mintTxHash?: string;
 }
 
 function parseHexBytes(value: string): `0x${string}` | null {
@@ -289,5 +291,9 @@ export async function readIrisCctpV2Attestation(
     eventNonce: eventNonce.trim(),
     sourceDomain,
     destinationDomain: parseOptionalDomain(first.destinationDomain ?? decoded?.destinationDomain),
+    ...(typeof first.destinationMintTxHash === 'string' &&
+    /^(?:0x)?(?!0{64}$)[0-9a-f]{64}$/i.test(first.destinationMintTxHash)
+      ? { mintTxHash: first.destinationMintTxHash }
+      : {}),
   };
 }

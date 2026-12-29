@@ -11,3 +11,4 @@ export * from './tx-explainer';
 export * from './handles';
 export * from './yield-vaults';
 export * from './claim-payout';
+export * from './cctp-transport';

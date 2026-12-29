@@ -270,6 +270,7 @@ export function evaluateRelease(
     MERCHANT_REPORTS: 'MerchantReports',
     MERCHANT_CALLBACKS: 'MerchantCallbacks',
     CLAIM_RETURNS: 'ClaimReturns',
+    CCTP_TRANSFERS: 'CctpTransfers',
   })) {
     if (!objects.some((binding) => binding.name === name && binding.class_name === kind))
       events.push(name);
