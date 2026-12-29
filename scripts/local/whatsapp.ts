@@ -83,6 +83,10 @@ export async function say(origin: string, keys: Keys, said: Said) {
     contacts: [{ wa_id: from, profile: { name: said.name ?? from } }],
     messages: [{ id, from, timestamp: seconds(), ...inbound(said) }],
   });
+  if (response.status === 503)
+    throw new Error(
+      'Pasillo could not answer. Free wording needs an AI model, and none runs here. Write "menu" instead.'
+    );
   if (!response.ok)
     throw new Error(`Pasillo answered ${response.status}. ${await response.text()}`);
   return id;

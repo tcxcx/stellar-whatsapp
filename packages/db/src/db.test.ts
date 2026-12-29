@@ -5960,6 +5960,24 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
     expect(effectiveTreasuryWeeklySpentUsdCents(policySpend, '2026-12-28T00:00:00.000Z')).toBe(0);
   });
 
+  test('0045 builds the same fee payer table as the runtime schema', async () => {
+    const migrated = new Database(':memory:');
+    const { d1, sqlite, close } = createSqliteBackedD1Shim();
+    try {
+      const file = new URL('../migrations/0045_fee_payer_turns.sql', import.meta.url);
+      migrated.exec(await Bun.file(file).text());
+      await ensureD1Schema(d1);
+      const table = (db: Database) => {
+        const query = "SELECT sql FROM sqlite_schema WHERE name='stellar_fee_payer_turns'";
+        return (db.query(query).get() as { sql: string }).sql.replace(/\s+/g, ' ');
+      };
+      expect(table(sqlite)).toBe(table(migrated));
+    } finally {
+      migrated.close();
+      close();
+    }
+  });
+
   test('0010_cross_chain_treasury.sql applies cleanly and idempotently on top of 0001-0009 migrations with constraints and indexes', async () => {
     const migrations = [
       '0001_initial.sql',
