@@ -2,10 +2,32 @@ import { useId } from 'react';
 
 const wing = 'M3 5 C53 -7 126 11 172 66 C158 85 148 98 137 108 C89 108 38 66 3 5 Z';
 
+function followControl(mark: SVGSVGElement | null) {
+  if (!mark) return;
+  const control = mark.closest('a, button');
+  if (!control) return;
+
+  const pointer = matchMedia('(hover: hover) and (pointer: fine)');
+  let hovering = pointer.matches && control.matches(':hover');
+  const sync = (event?: Event) => {
+    if (event?.type === 'pointerenter') hovering = pointer.matches;
+    if (event?.type === 'pointerleave') hovering = false;
+    const active = hovering || control.matches(':focus-visible');
+    for (const animation of mark.getAnimations({ subtree: true })) {
+      animation.updatePlaybackRate(active ? 1.7 : 1);
+    }
+  };
+  const events = ['pointerenter', 'pointerleave', 'focus', 'blur'];
+  events.forEach((event) => control.addEventListener(event, sync));
+  if (hovering || control.matches(':focus-visible')) sync();
+  return () => events.forEach((event) => control.removeEventListener(event, sync));
+}
+
 export function PasilloMark() {
   const id = useId();
   return (
     <svg
+      ref={followControl}
       viewBox="0 0 640 266"
       width="168"
       height="70"
@@ -47,9 +69,19 @@ export function PasilloMark() {
         </radialGradient>
       </defs>
       <g transform="translate(28 26)">
+        <ellipse
+          className="pasillo-ripple"
+          cx="301"
+          cy="45"
+          rx="16"
+          ry="11"
+          fill="none"
+          stroke="#dcafff"
+          strokeWidth="3"
+        />
         <g className="pasillo-nectar">
-          <circle cx="301" cy="45" r="40" fill={`url(#${id}-glow)`} />
-          <circle cx="301" cy="45" r="15" fill={`url(#${id}-nectar)`} />
+          <circle cx="301" cy="45" r="44" fill={`url(#${id}-glow)`} />
+          <circle cx="301" cy="45" r="16" fill={`url(#${id}-nectar)`} />
         </g>
         <g className="pasillo-bird">
           <g transform="translate(172 66) rotate(11) scale(.71 .74) translate(-172 -66)">
