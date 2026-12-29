@@ -1,4 +1,5 @@
 import {
+  type D1DatabaseLike,
   type HarnessStore,
   hashSecretToken,
   type MerchantChargeRecord,
@@ -95,13 +96,38 @@ export async function subscribeToChanges(
   );
 }
 
+/** A table is shared, so a change to one seat is news to everyone sitting there. */
+export async function customersAtTable(
+  db: D1DatabaseLike,
+  key: 'split_id' | 'request_id',
+  ids: readonly string[],
+  removedSeatId = ''
+) {
+  const statement = db
+    .prepare(
+      `SELECT DISTINCT wallet.customer_id AS id
+       FROM split_seats seat
+       JOIN customer_wallets wallet ON wallet.whatsapp_user_id IN (seat.phone,'+'||seat.phone)
+       WHERE seat.split_id IN (
+         SELECT split_id FROM split_seats WHERE ${key} IN (SELECT value FROM json_each(?))
+       ) AND (seat.state IN ('matching','seated') OR seat.id=?)`
+    )
+    .bind(JSON.stringify(ids), removedSeatId) as ReturnType<D1DatabaseLike['prepare']>;
+  const { results } = (await statement.all()) as { results: { id: string }[] };
+  return results.map(({ id }) => id);
+}
+
 const nearbyReceiver = z.object({ actionMetadata: z.object({ nearbyCustomerId: z.string() }) });
 
 export class WalletChanges {
   private readonly topics = new Set<WalletTopic>();
+  private readonly requests = new Set<string>();
   private readonly stores = new WeakMap<HarnessStore, HarnessStore>();
 
-  constructor(private readonly rooms: WalletEventRooms) {}
+  constructor(
+    private readonly rooms: WalletEventRooms,
+    private readonly db?: D1DatabaseLike
+  ) {}
 
   customer(id?: string | null) {
     if (id) this.topics.add(`customer:${id}`);
@@ -115,6 +141,14 @@ export class WalletChanges {
   }
 
   async publish() {
+    if (this.db && this.requests.size) {
+      try {
+        const asked = [...this.requests];
+        for (const id of await customersAtTable(this.db, 'request_id', asked)) this.customer(id);
+      } catch {
+        console.error('WALLET_EVENT_DELIVERY_FAILED');
+      }
+    }
     const deliveries = await Promise.allSettled(
       Array.from(this.topics, async (topic) => {
         const target = await room(this.rooms, topic);
@@ -150,6 +184,8 @@ export class WalletChanges {
     };
     const claim = <
       T extends {
+        readonly id: string;
+        readonly kind: string;
         readonly senderCustomerId: string;
         readonly claimedByCustomerId: string | null;
       } | null,
@@ -158,6 +194,7 @@ export class WalletChanges {
     ): T => {
       this.customer(record?.senderCustomerId);
       this.customer(record?.claimedByCustomerId);
+      if (record?.kind === 'payment_request') this.requests.add(record.id);
       return record;
     };
     const store: HarnessStore = {
@@ -192,7 +229,10 @@ export class WalletChanges {
         const record = ceremony(await source.updateWalletApprovalSessionExecution(...args));
         const effect = args[3];
         if (record && effect) {
-          if ('request' in effect) this.customer(effect.request?.senderCustomerId);
+          if ('request' in effect && effect.request) {
+            this.customer(effect.request.senderCustomerId);
+            this.requests.add(effect.request.id);
+          }
           if ('kind' in effect) {
             if (effect.kind === 'merchant') this.charge(effect.charge);
             else this.customer(effect.link.claimedByCustomerId);

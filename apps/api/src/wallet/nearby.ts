@@ -52,12 +52,12 @@ const paymentState: Record<ReturnType<typeof walletApprovalState>, Payment> = {
 
 const retentionMs = 24 * 60 * 60 * 1000;
 /** Long enough for both phones to hear of a confirmed payment before they show it cross. */
-const letGoLeadMs = 900;
+export const letGoLeadMs = 900;
 
 /** One answer for unknown, expired, taken and foreign meetings, so a caller cannot probe them. */
 const unavailable = () => new WalletFailure('MEETING_UNAVAILABLE', 404);
 
-function randomBelow(limit: number) {
+export function randomBelow(limit: number) {
   const ceiling = 2 ** 32 - (2 ** 32 % limit);
   let value: number;
   do value = crypto.getRandomValues(new Uint32Array(1))[0]!;
@@ -65,9 +65,12 @@ function randomBelow(limit: number) {
   return value % limit;
 }
 
-function drawNumbers() {
+export function drawNumbers(except: readonly number[] = []) {
   const drawn = new Set<number>();
-  while (drawn.size < 3) drawn.add(100 + randomBelow(900));
+  while (drawn.size < 3) {
+    const next = 100 + randomBelow(900);
+    if (!except.includes(next)) drawn.add(next);
+  }
   const choices = [...drawn];
   return { choices, number: choices[randomBelow(choices.length)]! };
 }

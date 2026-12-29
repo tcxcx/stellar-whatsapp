@@ -1542,7 +1542,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     c.set('trace', trace);
     const changes =
       c.env?.WALLET_EVENTS && !c.env[walletChanges]
-        ? new WalletChanges(c.env.WALLET_EVENTS)
+        ? new WalletChanges(c.env.WALLET_EVENTS, c.env.DB)
         : undefined;
     if (changes) c.env = { ...c.env, [walletChanges]: changes };
     try {
@@ -2643,6 +2643,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       '/v1/wallet/preview',
       '/v1/wallet/avatars/:id',
       '/v1/wallet/receipts/:file',
+      '/v1/wallet/splits',
+      '/v1/wallet/splits/:id',
     ],
     walletHandler
   );
@@ -2653,6 +2655,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   app.post('/v1/wallet/actions', walletHandler);
   app.post('/v1/wallet/nearby', walletHandler);
   app.get('/v1/wallet/nearby/:id', walletHandler);
+  app.post('/v1/wallet/splits', walletHandler);
 
   app.get('/v1/wallet/events', async (c) => {
     const config = walletSessionConfig(c.env);
