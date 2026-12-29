@@ -85,6 +85,9 @@ test('a bill cannot list the same item twice, and a request must carry the share
   };
   const twice = { ...base, items: [line('a', 1), line('a', 2)], totalCents: 3 };
   expect(bill.safeParse(twice).success).toBe(false);
+  const once = { ...base, items: [line('a', 1)], totalCents: 1 };
+  expect(bill.safeParse({ ...once, title: null }).success).toBe(true);
+  expect(bill.safeParse({ ...once, title: ' ' }).success).toBe(false);
   const splitId = 'sp_00000000-0000-4000-8000-000000000001';
   const request = { op: 'request', splitId, mode: 'equal', picks: {} };
   expect(splitCommand.safeParse(request).success).toBe(false);

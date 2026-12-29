@@ -1,3 +1,4 @@
+import { splitsReply, type HostView } from '@stellar-whatsapp/nearby';
 import { expect, test } from 'bun:test';
 import { signServiceRequest } from '../service-auth';
 import { byName, dinner, origin, phones, said, tableFixture } from '../testing/table';
@@ -145,8 +146,10 @@ test('the phones at the table still get the moment they share after the host has
   await f.pay('leo', splitId);
   await heard(f, () => lands(f, 'leo'));
   f.advance(5_000);
-  const { letGoAt } = byName(await f.asHost(f.read('ana', splitId)))['Leo']!;
+  const { splits } = splitsReply.parse(await (await f.get('ana', 'splits')).json());
+  const { letGoAt } = byName(splits[0] as HostView)['Leo']!;
   expect(Date.parse(letGoAt!) - f.now().getTime()).toBe(letGoLeadMs);
+  expect(byName(await f.asHost(f.read('ana', splitId)))['Leo']!.letGoAt).toBe(letGoAt);
 });
 
 test('it is said in the language of the host, with or without a name for the bill', async () => {
@@ -247,9 +250,13 @@ test('money that belongs to no split keeps the usual message', async () => {
   });
   expect(asked).toEqual([usual]);
 
-  // Leo's part goes to Ana, so what reaches Zoe in the same transaction is not a share of the bill.
+  // Leo's part goes to Ana. What reaches anyone else in the same transaction is not a share of the bill.
   expect((await f.pay('leo', splitId)).status).toBe(200);
-  f.messages.length = 0;
-  await f.moneyLands('zoe', 2_754, { from: f.addresses.leo });
-  expect(f.messages.map(({ to, text }) => [to, said(text).words])).toEqual([[phones.zoe, usual]]);
+  for (const who of ['zoe', 'maya'] as const) {
+    f.messages.length = 0;
+    await f.moneyLands(who, 2_754, { from: f.addresses.leo });
+    expect(f.messages.map(({ to, text }) => [to, said(text).words])).toEqual([
+      [phones[who], usual],
+    ]);
+  }
 });

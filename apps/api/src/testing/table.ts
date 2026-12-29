@@ -481,7 +481,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
             data: JSON.stringify({ i128: String(cents * 100_000) }),
             transaction_successful: true,
             in_successful_contract_call: true,
-            event_id: `6401-${txHash}-op-0-event-0`,
+            event_id: `6401-${txHash}-op-0-event-${Object.keys(addresses).indexOf(to)}`,
             tx_hash: txHash,
             ledger_sequence: 6_401,
             ledger_hash: 'b'.repeat(64),

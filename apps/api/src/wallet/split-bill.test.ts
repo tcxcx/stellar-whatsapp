@@ -166,6 +166,8 @@ test('a photo of a bill and two names become one split the host approves', async
     [phones.ana]: 'Done. I sent a request to *Maya* and *Leo*.',
   });
   expect(f.messages.at(-1)!.to).toBe(phones.ana);
+  const leos = f.messages.find(({ to }) => to === phones.leo)!;
+  expect(await f.page(said(leos.text).url!)).toContain('Mango &amp; Mint');
 
   for (const who of ['leo', 'maya'] as const)
     expect((await f.pay(who, split!.splitId)).status).toBe(200);
