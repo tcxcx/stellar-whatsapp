@@ -63,5 +63,8 @@
     "typescript": "^5.9.3",
     "wrangler": "4.160.1"
   },
-  "packageManager": "bun@1.4.4"
+  "packageManager": "bun@1.4.4",
+  "patchedDependencies": {
+    "@shopify/react-native-skia@2.14.0": "patches/@shopify%2Freact-native-skia@2.14.0.patch"
+  }
 }

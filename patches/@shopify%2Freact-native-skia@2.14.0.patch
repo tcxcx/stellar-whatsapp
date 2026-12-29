@@ -1,0 +1,69 @@
+diff --git a/cpp/api/JsiSkImage.h b/cpp/api/JsiSkImage.h
+index 1ed2f180aa964032005259c323e7b2882a5cf69e..080f2fff5e460c9ea9f1027b84c757c2a5699e27 100644
+--- a/cpp/api/JsiSkImage.h
++++ b/cpp/api/JsiSkImage.h
+@@ -409,13 +409,13 @@ public:
+       // on the same Thread they were created on, so in this case we schedule
+       // deletion to run on the Thread this Object was created on.
+       auto image = getObjectUnchecked();
++      releaseResources();
+       if (image && _dispatcher) {
+-        _dispatcher->run([image]() {
+-          // Image will be deleted when this lambda is destroyed, on the
+-          // original Thread.
+-        });
++        // The original Thread may run this before this Thread leaves the
++        // destructor. A copy kept here would then be the last one, and would
++        // be deleted on the wrong Thread.
++        _dispatcher->run([last = image.release()]() { last->unref(); });
+       }
+-      releaseResources();
+     }
+   }
+ 
+diff --git a/cpp/api/JsiSkPicture.h b/cpp/api/JsiSkPicture.h
+index 1761e292468a6717dd97897b3759d036333f905c..5de425dc873bf7c36c35988c57a7836e508a54c9 100644
+--- a/cpp/api/JsiSkPicture.h
++++ b/cpp/api/JsiSkPicture.h
+@@ -48,13 +48,13 @@ public:
+       // on the same Thread they were created on, so in this case we schedule
+       // deletion to run on the Thread this Object was created on.
+       auto picture = getObjectUnchecked();
++      releaseResources();
+       if (picture && _dispatcher) {
+-        _dispatcher->run([picture]() {
+-          // Picture will be deleted when this lambda is destroyed, on the
+-          // original Thread.
+-        });
++        // The original Thread may run this before this Thread leaves the
++        // destructor. A copy kept here would then be the last one, and would
++        // be deleted on the wrong Thread.
++        _dispatcher->run([last = picture.release()]() { last->unref(); });
+       }
+-      releaseResources();
+     }
+   }
+ 
+diff --git a/cpp/api/JsiSkSurface.h b/cpp/api/JsiSkSurface.h
+index 189af001b7e55ac862412276db144aa927e48dbe..42411d394b9af756c0365a3e1818cde0d886bf8b 100644
+--- a/cpp/api/JsiSkSurface.h
++++ b/cpp/api/JsiSkSurface.h
+@@ -57,13 +57,13 @@ public:
+       // on the same Thread they were created on, so in this case we schedule
+       // deletion to run on the Thread this Object was created on.
+       auto surface = getObjectUnchecked();
++      releaseResources();
+       if (surface && _dispatcher) {
+-        _dispatcher->run([surface]() {
+-          // Surface will be deleted when this lambda is destroyed, on the
+-          // original Thread.
+-        });
++        // The original Thread may run this before this Thread leaves the
++        // destructor. A copy kept here would then be the last one, and would
++        // be deleted on the wrong Thread.
++        _dispatcher->run([last = surface.release()]() { last->unref(); });
+       }
+-      releaseResources();
+     }
+   }
+ 
