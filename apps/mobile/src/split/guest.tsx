@@ -5,20 +5,20 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { GuestSplit } from '../api';
 import { newKey } from '../approval';
 import { money } from '../dots';
-import { Drop } from '../lava/drop';
 import { useMagnet } from '../lava/magnet';
+import { Lava } from '../lava/room';
 import { Logo } from '../logo';
 import { crossingWords } from '../meeting/words';
 import { Button, color, font, Panel, Row } from '../ui';
 import type { Event, State } from './machine';
 import type { SplitFlow } from './use-split';
-import { guestHold, guestWords } from './words';
+import { guestHold, guestWords, searchNote } from './words';
 
 const landed = () =>
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
 export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
-  const { state, send, closeness } = flow;
+  const { state, send, closeness, radioProblem } = flow;
   const { tooClose, ...magnet } = useMagnet(state.at !== 'stopped');
   const split = state.at === 'guest' ? state.split : null;
   const seat = split?.seat ?? null;
@@ -33,11 +33,11 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
     if (!paid) setArrived(false);
   }, [paid]);
   const crossing = paid && seat.letGoAt !== null && !arrived;
-  const hold = state.at === 'guest' ? guestHold(state) : 0;
+  const hold = guestHold(state);
   const [title, line] = crossing ? crossingWords.sender : guestWords(state);
   return (
     <View style={styles.screen}>
-      <Drop
+      <Lava
         role="sender"
         amount={
           split && owes && seat?.shareCents
@@ -55,7 +55,13 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
       <Panel
         title={title}
         line={line}
-        warning={tooClose ? 'Move the magnet a little farther away.' : null}
+        warning={
+          state.at === 'searching' && radioProblem
+            ? searchNote[radioProblem]
+            : tooClose
+              ? 'Move the magnet a little farther away.'
+              : null
+        }
       >
         {split && seat?.state === 'asked' ? <Had split={split} /> : null}
         <Actions state={state} crossing={crossing} send={send} />
@@ -161,7 +167,7 @@ function Actions(props: {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: color.night },
+  screen: { flex: 1 },
   had: {
     paddingVertical: 12,
     paddingHorizontal: 16,

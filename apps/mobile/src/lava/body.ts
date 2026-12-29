@@ -32,10 +32,15 @@ function neck(canvas: SkCanvas, paint: SkPaint, from: Point, to: Point, radius: 
     canvas.drawCircle(mix(from.x, to.x, k / 10), mix(from.y, to.y, k / 10), radius, paint);
 }
 
+/** Fast at first, then slower as it fills. */
+const wells = (full: number) => {
+  'worklet';
+  return 1 - (1 - full) ** 3;
+};
 /** White shapes that the blur melts into one body. Everything is in the sender's space. */
 export function shapes(canvas: SkCanvas, paint: SkPaint, frame: Frame, drops: SkPaint) {
   'worklet';
-  const { role, reach, since, time, calm } = frame;
+  const { role, reach, since, time, full, calm } = frame;
   const near = nearness(reach);
   // The other phone is turned to face this one, so its half of the scene is upside down.
   if (role === 'receiver') canvas.scale(-1, -1);
@@ -51,7 +56,7 @@ export function shapes(canvas: SkCanvas, paint: SkPaint, frame: Frame, drops: Sk
     const swell = Math.sin(time * 2.3) * mix(0.012, 0.035, near);
     const breath = 1 + swell;
     if (role === 'sender' || joined(near) > 0)
-      tube(canvas, paint, reach, near, hold * breath, lift);
+      tube(canvas, paint, reach, near, hold * breath * (role === 'sender' ? wells(full) : 1), lift);
     const { x, y } = reach.bead;
     const size = beadRadius(near) * hold * (1 - swell);
     const inward = 0.12 * size * (1 - joined(near));

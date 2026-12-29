@@ -1,12 +1,18 @@
+import { bluetooth } from '../../modules/nearby-beacon';
 import { type Api, ApiError, isRefusal } from '../api';
 import { newKey, openApproval } from '../approval';
 import { useMachine } from '../run-machine';
 import { useSense } from '../sense';
 import { useWatch } from '../watch';
-import { nearest } from './closeness';
+import { nearest, type Signals } from './closeness';
 import { type Effect, type Event, radioFor, START, step, watchedMeeting } from './machine';
 
-export function useMeeting(api: Api, onSignedOut: () => void) {
+export function useMeeting(
+  api: Api,
+  onSignedOut: () => void,
+  /** The tables this phone feels while nothing else is going on. */
+  onTables: (heard: Signals, now: number) => void
+) {
   function perform(effect: Effect, send: (event: Event) => void) {
     const failed = (error: unknown, event: Event) => {
       if (error instanceof ApiError && error.status === 401) onSignedOut();
@@ -51,14 +57,17 @@ export function useMeeting(api: Api, onSignedOut: () => void) {
   const [state, send] = useMachine(START, step, perform);
 
   const { closeness } = useSense({
-    radioFor: (toward) => radioFor(state, toward),
+    // Nobody is asked for Bluetooth just for opening the app.
+    radioFor: (toward) =>
+      state.at === 'home' && !bluetooth.isAllowed() ? null : radioFor(state, toward),
     partner: 'beacon' in state ? state.beacon : null,
     timed: 'expiresAt' in state,
     onSense(heard, now) {
+      if (state.at === 'home') return onTables(heard, now);
       send({ type: 'near', nearest: nearest(heard, now) });
       send({ type: 'tick', now });
     },
-    onBlocked: (problem) => send({ type: 'radio', problem }),
+    onRadio: (problem) => problem && send({ type: 'radio', problem }),
   });
 
   const meetingId = watchedMeeting(state);

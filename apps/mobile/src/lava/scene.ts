@@ -11,6 +11,8 @@ export type Frame = {
   readonly reach: Reach;
   /** Seconds since the confirmed payment was let go. Below zero it has not been. */
   readonly since: number;
+  /** How much lava a sender has on the glass, 0 to 1. It is less than all of it only as it fills. */
+  readonly full: number;
   /** Reduced motion replaces travel with a fade. */
   readonly calm: boolean;
 };

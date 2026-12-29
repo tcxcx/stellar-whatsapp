@@ -1,7 +1,7 @@
 import type { GuestSplit } from '../api';
 import { money } from '../dots';
 import type { RadioProblem } from '../radio';
-import type { Guest, ScanProblem, State, StopReason } from './machine';
+import type { ScanProblem, State, StopReason } from './machine';
 import type { HostSeat } from './people';
 
 export function scanProblem(problem: ScanProblem): string {
@@ -23,6 +23,16 @@ export const radioNote: Record<RadioProblem, string> = {
   unsupported: 'This phone cannot feel others nearby. Show them the code.',
   cannot_receive: 'This phone cannot call others over. Show them the code.',
   failed: 'Phones cannot be felt right now. Show them the code.',
+};
+
+/** The same, for someone who is looking for a table. */
+export const searchNote: Record<RadioProblem, string> = {
+  off: 'Bluetooth is off. Turn it on, or ask them for the link.',
+  denied: 'Pasillo cannot use Bluetooth. Ask them for the link instead.',
+  location_off: 'Location is off, so phones cannot be felt. Ask them for the link.',
+  unsupported: 'This phone cannot feel others nearby. Ask them for the link.',
+  cannot_receive: 'This phone cannot feel others nearby. Ask them for the link.',
+  failed: 'Phones cannot be felt right now. Ask them for the link.',
 };
 
 const REFUSED: Readonly<Record<string, string>> = {
@@ -72,6 +82,8 @@ const owed = ({ seat, currency }: GuestSplit) => money(seat?.shareCents ?? 0, cu
 /** The title and the line under it, on the phone of someone who was asked for a share. */
 export function guestWords(state: State): readonly [string, string] {
   if (state.at === 'stopped') return stopped[state.why];
+  if (state.at === 'searching')
+    return ['Hold your phone to theirs', 'Top edge to top edge, while they show the table.'];
   if (state.at !== 'guest') return ['Found a table', 'Keep the phones close.'];
   const { split, answer, payment } = state;
   const { host, seat, title } = split;
@@ -101,8 +113,11 @@ export function guestWords(state: State): readonly [string, string] {
   }
 }
 /** How strongly the lava reaches for the other phone. The money leaves from a drop that is linked. */
-export const guestHold = ({ split, payment }: Pick<Guest, 'split' | 'payment'>) => {
-  const { seat } = split;
-  if (seat?.state === 'submitted' || seat?.state === 'paid') return 1;
+export function guestHold(state: State): number {
+  if (state.at === 'joining') return 0.4;
+  if (state.at !== 'guest') return 0;
+  const { split, payment } = state;
+  if (split.state === 'matching') return 0.6;
+  if (split.seat?.state === 'submitted' || split.seat?.state === 'paid') return 1;
   return payment.kind === 'approving' ? 0.6 : 0;
-};
+}

@@ -27,6 +27,7 @@ const frame = (role: Role, over: Partial<Frame> = {}): Frame => ({
   time: 0,
   reach: lean(role, { x: 0, y: -1 }),
   since: -1,
+  full: 1,
   calm: false,
   ...over,
 });

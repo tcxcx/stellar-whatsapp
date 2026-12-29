@@ -2,6 +2,7 @@
 import { type Bill, sharesOf, type SplitCommand } from '@stellar-whatsapp/nearby';
 import type { GuestSplit, HostSplit, Split } from '../api';
 import { FILL, reachesAt } from '../lava/pour';
+import { nearest, type Signals } from '../meeting/closeness';
 import type { Radio } from '../radio';
 import { type Currency, isComplete, type Reading, typedBill } from './bill';
 import type { Photo } from './read';
@@ -47,7 +48,9 @@ export type Guest = {
   readonly payment: Payment;
 } & Attempt;
 export type State =
-  | ({ readonly at: 'home' } & Attempt)
+  /** `left` is the table this phone was just at. Lying beside it does not join it again. */
+  | ({ readonly at: 'home'; readonly left: string | null } & Attempt)
+  | ({ readonly at: 'searching' } & Attempt)
   | ({ readonly at: 'camera'; readonly problem: ScanProblem | null } & Attempt)
   /** The photo is null for the moment it takes to be taken. */
   | ({ readonly at: 'reading'; readonly photo: Photo | null } & Attempt)
@@ -63,7 +66,7 @@ export type State =
   | ({ readonly at: 'joining'; readonly beacon: string } & Attempt)
   | Hosting
   | Guest
-  | ({ readonly at: 'stopped'; readonly why: StopReason } & Attempt);
+  | ({ readonly at: 'stopped'; readonly why: StopReason; readonly left: string | null } & Attempt);
 
 export type Event =
   | { readonly type: 'scan' }
@@ -77,7 +80,10 @@ export type Event =
   | { readonly type: 'total'; readonly cents: number; readonly currency: Currency }
   | { readonly type: 'fix'; readonly bill: Bill; readonly currencyIsKnown: boolean }
   | { readonly type: 'accept' }
-  | { readonly type: 'join'; readonly beacon: string }
+  /** Looks for a friend's table instead of opening one. */
+  | { readonly type: 'search' }
+  /** The tables this phone can feel. */
+  | { readonly type: 'sense'; readonly heard: Signals; readonly now: number }
   | { readonly type: 'answer'; readonly number: number | null }
   | { readonly type: 'view'; readonly run: number; readonly split: Split }
   | { readonly type: 'call_failed'; readonly run: number; readonly code: string }
@@ -120,8 +126,12 @@ export type Effect =
   | { readonly do: 'cancel_approval'; readonly intentId: string };
 
 type Step = readonly [State, readonly Effect[]];
-export const START: State = { at: 'home', run: 0 };
+export const START: State = { at: 'home', run: 0, left: null };
 const stay = (state: State): Step => [state, []];
+const tableOf = (state: State) =>
+  'beacon' in state ? state.beacon : 'left' in state ? state.left : null;
+const goHome = (state: State): Step =>
+  stay({ at: 'home', run: state.run + 1, left: tableOf(state) });
 
 /** What everyone owes as the list stands. The server works it out again before it asks anyone. */
 export const sharesFor = ({ split, mode, picks }: Pick<Hosting, 'split' | 'mode' | 'picks'>) =>
@@ -181,7 +191,9 @@ export const watchedSplit = (state: State): string | null =>
       : null;
 
 /** The radio follows the state, so no way out can leave it running. */
-export function radioFor(state: State): Radio | null {
+export function radioFor(state: State, toward: string | null): Radio | null {
+  if (state.at === 'searching')
+    return { hear: 'table', say: toward ? { kind: 'echo', beacon: toward } : null };
   if (state.at === 'hosting' && state.page === 'table' && state.split.table)
     return { hear: 'echo', say: { kind: 'table', beacon: state.split.table.beacon } };
   if (state.at === 'joining') return { hear: 'table', say: { kind: 'echo', beacon: state.beacon } };
@@ -199,7 +211,7 @@ const load = (run: number, splitId: string): Step => [
   [{ do: 'load', run, splitId }],
 ];
 const stop = (state: State, why: StopReason): Step =>
-  stay({ at: 'stopped', why, run: state.run + 1 });
+  stay({ at: 'stopped', why, run: state.run + 1, left: tableOf(state) });
 
 function change(state: Hosting, command: SplitCommand): Step {
   return state.doing
@@ -210,7 +222,7 @@ function change(state: Hosting, command: SplitCommand): Step {
 function hosting(state: State, split: HostSplit): Step {
   const before = state.at === 'hosting' ? state : null;
   const wasDiscarded = split.state === 'closed' && split.mode === null;
-  if (wasDiscarded) return stay({ at: 'home', run: state.run + 1 });
+  if (wasDiscarded) return goHome(state);
   if (split.state !== 'gathering')
     return stay({
       at: 'hosting',
@@ -284,23 +296,21 @@ function cancel(state: State): Step {
     case 'checking':
       return stay({ at: 'camera', run: run + 1, problem: null });
     case 'opening':
-      return state.failed
-        ? stay({ at: 'camera', run: run + 1, problem: null })
-        : stay({ at: 'home', run: run + 1 });
+      return state.failed ? stay({ at: 'camera', run: run + 1, problem: null }) : goHome(state);
     case 'hosting':
       // Requests that are out stay out. Leaving the screen is not the same as calling them off.
       return state.page === 'list' && state.split.state === 'gathering'
         ? stay({ ...state, page: 'table' })
-        : stay({ at: 'home', run: run + 1 });
+        : goHome(state);
     case 'guest':
       return state.payment.kind === 'approving'
         ? [
             { ...state, payment: { kind: 'idle' } },
             [{ do: 'cancel_approval', intentId: state.payment.intentId }],
           ]
-        : stay({ at: 'home', run: run + 1 });
+        : goHome(state);
     default:
-      return stay({ at: 'home', run: run + 1 });
+      return goHome(state);
   }
 }
 
@@ -467,13 +477,20 @@ export function step(state: State, event: Event): Step {
         ? open(run + 1, state.bill)
         : stay(state);
     }
-    case 'join':
-      return state.at === 'home'
-        ? [
-            { at: 'joining', run: run + 1, beacon: event.beacon },
-            [{ do: 'command', run: run + 1, command: { op: 'join', beacon: event.beacon } }],
-          ]
-        : stay(state);
+    case 'search':
+      return state.at === 'camera' ? stay({ at: 'searching', run }) : stay(state);
+    case 'sense': {
+      if (state.at !== 'home' && state.at !== 'searching') return stay(state);
+      const near = nearest(event.heard, event.now);
+      const left = tableOf(state);
+      if (near.kind === 'one' && near.beacon !== left)
+        return [
+          { at: 'joining', run: run + 1, beacon: near.beacon },
+          [{ do: 'command', run: run + 1, command: { op: 'join', beacon: near.beacon } }],
+        ];
+      const isApart = left !== null && event.heard[left]?.closeSince === null;
+      return isApart && state.at === 'home' ? stay({ ...state, left: null }) : stay(state);
+    }
     case 'answer':
       return state.at === 'guest' && state.split.state === 'matching' && !state.answer
         ? [
@@ -503,7 +520,7 @@ export function step(state: State, event: Event): Step {
     case 'cancel':
       return cancel(state);
     case 'done':
-      return stay({ at: 'home', run: run + 1 });
+      return goHome(state);
     default:
       if (state.at === 'hosting') return host(state, event);
       return state.at === 'guest' ? pay(state, event) : stay(state);

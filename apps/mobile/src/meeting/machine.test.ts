@@ -116,7 +116,12 @@ test('both phones can feel each other from the first moment until the review', (
   for (const at of [received, showing]) expect(says(at)).toEqual(receiver);
   expect(radioFor(play(look).state, null)).toEqual({ hear: 'person', say: null });
   expect(says(approving)).toBeNull();
-  expect(says([])).toBeNull();
+});
+
+test('at rest the phone feels for a table, and a radio that is off is no trouble there', () => {
+  const { state } = play([]);
+  expect(radioFor(state, beacon)).toEqual({ hear: 'table', say: { kind: 'echo', beacon } });
+  expect(step(state, { type: 'radio', problem: 'off' })).toEqual([state, []]);
 });
 
 test('the lava holds on harder with each step the two people take', () => {

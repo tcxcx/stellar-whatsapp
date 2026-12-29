@@ -1,8 +1,9 @@
 import type { CameraView } from 'expo-camera';
 import { getLocales } from 'expo-localization';
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { type Api, ApiError, isRefusal } from '../api';
 import { newKey, openApproval } from '../approval';
+import type { Signals } from '../meeting/closeness';
 import type { RadioProblem } from '../radio';
 import { useMachine } from '../run-machine';
 import { useSense } from '../sense';
@@ -74,16 +75,22 @@ export function useSplit(api: Api, onSignedOut: () => void) {
   }
   const [state, send] = useMachine(START, step, perform);
 
+  const sense = useCallback(
+    (heard: Signals, now: number) => send({ type: 'sense', heard, now }),
+    [send]
+  );
   const { closeness } = useSense({
-    radioFor: () => radioFor(state),
+    radioFor: (toward) => radioFor(state, toward),
     partner:
       state.at === 'joining' || state.at === 'guest'
         ? state.beacon
         : state.at === 'hosting'
           ? (state.split.table?.beacon ?? null)
           : null,
+    seated: state.at === 'hosting' ? state.split.seats.length : 0,
+    onSense: state.at === 'searching' ? sense : undefined,
     // The code and the link still work, so this is a note on the screen and never a dead end.
-    onBlocked: setRadioProblem,
+    onRadio: setRadioProblem,
   });
 
   const splitId = watchedSplit(state);
@@ -101,6 +108,6 @@ export function useSplit(api: Api, onSignedOut: () => void) {
     onSignedOut,
   });
 
-  return { state, send, closeness, camera, radioProblem } as const;
+  return { state, send, sense, closeness, camera, radioProblem } as const;
 }
 export type SplitFlow = ReturnType<typeof useSplit>;

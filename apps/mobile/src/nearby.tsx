@@ -15,11 +15,12 @@ import type { Api, Overview } from './api';
 import { newKey } from './approval';
 import { money } from './dots';
 import { useAwake } from './awake';
-import { Drop } from './lava/drop';
 import { useMagnet } from './lava/magnet';
+import { Lava } from './lava/room';
 import { homeOf, scaleOf } from './lava/scene';
 import { RADIUS } from './lava/shape';
 import { Logo } from './logo';
+import type { Signals } from './meeting/closeness';
 import { type Event, holdFor, roleOf, type State } from './meeting/machine';
 import { useMeeting } from './meeting/use-meeting';
 import { crossingWords, wordsFor } from './meeting/words';
@@ -36,13 +37,14 @@ type NearbyProps = {
   readonly onPaid: () => void;
   readonly onTuning?: () => void;
   readonly onSplit: () => void;
+  readonly onTables: (heard: Signals, now: number) => void;
   readonly onHistory: () => void;
   /** Bills that are still open. They show only while nothing else is going on. */
   readonly children?: ReactNode;
 };
 export function Nearby(props: NearbyProps) {
   const { api, overview, onSignedOut, onPaid, onTuning } = props;
-  const { state, send, closeness } = useMeeting(api, onSignedOut);
+  const { state, send, closeness } = useMeeting(api, onSignedOut, props.onTables);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const role = roleOf(state);
@@ -89,9 +91,7 @@ export function Nearby(props: NearbyProps) {
 
   return (
     <View style={styles.screen}>
-      <Drop
-        // A new attempt starts from rest. The same attempt keeps one drop from start to finish.
-        key={role ?? 'home'}
+      <Lava
         role={role === 'receiver' ? 'receiver' : 'sender'}
         amount={amount}
         closeness={closeness}
@@ -309,7 +309,7 @@ function have(overview: Overview, currencies: readonly ('USD' | 'EUR')[]) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: color.night },
+  screen: { flex: 1 },
   history: { position: 'absolute', right: 24 },
   historyLabel: { color: color.iris, fontFamily: font.strong, fontSize: 15, lineHeight: 24 },
 });

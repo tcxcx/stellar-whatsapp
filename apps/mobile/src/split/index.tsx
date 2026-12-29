@@ -23,11 +23,15 @@ export function SplitScreen({ flow }: { readonly flow: SplitFlow }) {
     });
     return () => back.remove();
   }, [send]);
-  return state.at === 'joining' || state.at === 'guest' || state.at === 'stopped' ? (
-    <GuestScreen flow={flow} />
-  ) : (
-    <Host flow={flow} />
-  );
+  switch (state.at) {
+    case 'searching':
+    case 'joining':
+    case 'guest':
+    case 'stopped':
+      return <GuestScreen flow={flow} />;
+    default:
+      return <Host flow={flow} />;
+  }
 }
 
 const SHOWN = 2;

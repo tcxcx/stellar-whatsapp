@@ -176,11 +176,15 @@ export function roleOf(state: State): 'sender' | 'receiver' | null {
 /**
  * The radio follows the state, so no exit path can leave it running. `toward` is the nearest phone
  * heard while looking, and answering it lets that phone feel this one coming before either has joined.
+ * At rest, the phone feels for a friend's table, so holding it there is enough to join.
  */
 export function radioFor(state: State, toward: string | null): Radio | null {
+  const echo = toward ? ({ kind: 'echo', beacon: toward } as const) : null;
   switch (state.at) {
+    case 'home':
+      return { hear: 'table', say: echo };
     case 'looking':
-      return { hear: 'person', say: toward ? { kind: 'echo', beacon: toward } : null };
+      return { hear: 'person', say: echo };
     case 'joining':
     case 'choosing':
     case 'review':
@@ -379,7 +383,7 @@ export function step(state: State, event: Event): Step {
         ? stop(state, 'expired', [leave(state.run, state.meetingId)])
         : stay(state);
     case 'radio': {
-      if (!radioFor(state, null)) return stay(state);
+      if (state.at === 'home' || !radioFor(state, null)) return stay(state);
       const watched = watchedMeeting(state);
       return [
         {

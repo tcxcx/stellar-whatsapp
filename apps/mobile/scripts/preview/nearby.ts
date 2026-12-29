@@ -59,6 +59,7 @@ export function draw(seconds: number) {
       time: seconds,
       reach: history[role][Math.min(history[role].length - 1, Math.round(seconds * 60))]!,
       since: seconds - LET_GO,
+      full: 1,
       calm: false,
     };
     canvas.save();
@@ -76,6 +77,7 @@ export function draw(seconds: number) {
       frame,
       landing: role === 'receiver',
       text: role === 'sender' || seconds >= LET_GO ? text : null,
+      ink: 1,
       riders,
     });
     canvas.restore();
