@@ -8,7 +8,7 @@ import { merchantHistoryQuery } from '@stellar-whatsapp/intelligence';
 import { merchantReport } from '../merchant/reports';
 import { renderSavedReceipt } from '../receipts';
 import type { Context } from 'hono';
-import { meetingCommand } from '@stellar-whatsapp/nearby';
+import { meetingCommand, splitCommand } from '@stellar-whatsapp/nearby';
 import { z } from 'zod';
 import type { WalletContext } from './context';
 import { executeWalletAction, preview } from './actions';
@@ -17,6 +17,7 @@ import { commandKey, chargeLookup, walletActionSchema } from './contract';
 import { activity, cashHistory, walletCharges, walletOverview } from './overview';
 import { changeMeeting, readMeeting } from './nearby';
 import { runWalletCommand, WalletFailure } from './operations';
+import { changeSplit, listSplits, readSplit } from './split';
 
 const walletLocale = z.enum(['en', 'es', 'pt', 'ar']).optional();
 const cashPageQuery = z.union([
@@ -66,6 +67,14 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
       const command = meetingCommand.safeParse(await req.json().catch(() => null));
       if (!command.success) throw new WalletFailure('INVALID_REQUEST', 400);
       return c.json(await changeMeeting(ctx, command.data));
+    }
+    case '/v1/wallet/splits': {
+      if (req.method === 'GET') return c.json(await listSplits(ctx));
+      if (req.header('content-type')?.split(';')[0]?.trim() !== 'application/json')
+        throw new WalletFailure('JSON_REQUIRED', 400);
+      const command = splitCommand.safeParse(await req.json().catch(() => null));
+      if (!command.success) throw new WalletFailure('INVALID_REQUEST', 400);
+      return c.json(await changeSplit(ctx, command.data));
     }
     case '/v1/wallet/cash-reference': {
       if (req.header('content-type')?.split(';')[0]?.trim() !== 'application/json')
@@ -226,6 +235,8 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
         });
       if (req.path.startsWith('/v1/wallet/nearby/'))
         return c.json(await readMeeting(ctx, req.param('id') ?? ''));
+      if (req.path.startsWith('/v1/wallet/splits/'))
+        return c.json(await readSplit(ctx, req.param('id') ?? ''));
       if (req.path.startsWith('/v1/wallet/avatars/'))
         return getAvatar(ctx, req.param('id') ?? '', req.query('v'));
       throw new WalletFailure('NOT_FOUND', 404);
