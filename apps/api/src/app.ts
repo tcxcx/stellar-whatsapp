@@ -36,6 +36,8 @@ import { walletNetwork } from './wallet/context';
 import { respondToWallet } from './wallet/routes';
 import { WalletFailure } from './wallet/operations';
 import { MAX_RECEIPT_BYTES } from './wallet/receipt';
+import { walletOpened } from './wallet/split';
+import { joinByMessage, tableGreeting, type TableChat } from './wallet/split-chat';
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
 import { d1WhatsAppReplay, d1WhatsAppUsage } from './whatsapp-replay';
@@ -107,6 +109,7 @@ import {
   type sendWhatsAppImageMessage,
   type sendWhatsAppTemplateMessage,
   sendWhatsAppTextReceipt,
+  whatsappAdapter,
   type WebhookReplayStore,
   WHATSAPP_REDELIVERY_SECONDS,
   type WhatsAppAudioConfig,
@@ -1499,7 +1502,16 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           resolveSwapQuote: async ({ wallet, approval }) =>
             (await swaps(store, env, wallet)).forApproval(approval),
           secret: env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
-
+          tableGreeting: async (message) => {
+            const chat = tableChat(store, env);
+            return (
+              chat &&
+              tableGreeting(chat, message).catch(() => {
+                console.error('TABLE_GREETING_UNAVAILABLE');
+                return null;
+              })
+            );
+          },
           fetchImpl: deps?.fetchImpl,
           now: nowFn,
         })
@@ -1515,6 +1527,33 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       return (payload, options) => sendWhatsAppCloudReply(payload, { ...options, fetchImpl });
     }
     return undefined;
+  }
+
+  function chatSender(env: ApiWorkerEnv | undefined): TableChat['send'] {
+    const { whatsappAccessToken, whatsappPhoneNumberId } = resolveAdapterConfig(env);
+    if (!whatsappAccessToken?.trim() || !whatsappPhoneNumberId?.trim()) return undefined;
+    const send = deps?.sendWhatsAppReplyImpl ?? sendWhatsAppCloudReply;
+    const request = deps?.fetchImpl ?? fetch;
+    const fetchImpl = ((url: string, init?: RequestInit) =>
+      request(url, { ...init, signal: AbortSignal.timeout(5_000) })) as typeof fetch;
+    return async (reply) => {
+      const payload = whatsappAdapter.renderReply(reply);
+      return (await send(payload, { whatsappAccessToken, whatsappPhoneNumberId, fetchImpl })).ok;
+    };
+  }
+
+  function tableChat(store: HarnessStore, env: ApiWorkerEnv | undefined): TableChat | undefined {
+    const config = walletSessionConfig(env);
+    if (!env || !config) return undefined;
+    return {
+      db: config.db,
+      origin: config.origin,
+      store,
+      env,
+      now: nowFn(),
+      send: chatSender(env),
+      changed: (id) => env[walletChanges]?.customer(id),
+    };
   }
 
   const onboardingCache = new WeakMap<HarnessStore, ChannelOnboardingCore>();
@@ -1751,6 +1790,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       resolveMcpTokenSecret(env as ApiWorkerEnv | undefined),
     resolveStore: (env) => resolveStore(env as ApiWorkerEnv | undefined),
     skipSharedRoutes: true,
+    async onWalletOpened(wallet, env) {
+      const { DB: db, [walletChanges]: changes } = (env ?? {}) as ApiWorkerEnv;
+      if (db) await walletOpened({ db, changed: (id) => changes?.customer(id) }, wallet);
+    },
     ...((deps?.approvalPublicUrl ?? deps?.appBaseUrl)
       ? { origin: deps?.approvalPublicUrl ?? deps?.appBaseUrl }
       : {}),
@@ -2506,8 +2549,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       privateWebhookAck: !deps || c.env?.ENVIRONMENT === 'production',
       appBaseUrl: resolveAppBaseUrl(c.env),
       adapterConfig,
-      receiveNoticeCommand: (message) =>
-        receiveNoticeCommand(
+      receiveNoticeCommand: async (message) => {
+        const notice = await receiveNoticeCommand(
           {
             store,
             env: c.env,
@@ -2515,7 +2558,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
             changed: (id) => c.env?.[walletChanges]?.customer(id),
           },
           message
-        ),
+        );
+        const chat = tableChat(store, c.env);
+        return notice ?? (chat ? joinByMessage(chat, message) : null);
+      },
       handleAvatar: (message) =>
         handleWalletAvatar(
           {
@@ -2608,6 +2654,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         fetchImpl: deps?.fetchImpl,
         tools,
         changed: (id = customerId) => env[walletChanges]?.customer(id),
+        send: chatSender(env),
         canSubmit,
         canFundClaim: !!fundingAddress(env),
         swaps: () => (exchange ??= swaps(store, env, wallet, config.db)),

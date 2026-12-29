@@ -158,7 +158,7 @@ function Seat(props: {
       ) : (
         <>
           {messageUrl ? (
-            <Button label="Remind them on WhatsApp" onPress={() => openLink(messageUrl)} />
+            <Button label="Send it on WhatsApp" onPress={() => openLink(messageUrl)} />
           ) : null}
           <Button kind="quiet" label="They paid me in cash" onPress={cash} />
         </>
