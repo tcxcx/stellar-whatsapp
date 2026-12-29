@@ -30,34 +30,15 @@ import { parseStoredApprovalSession } from '../approval/routes';
 import { sharedClaimCode, claimUrl, matchesClaimCode } from '../approval/claim-code';
 import { addressedPhone } from '../approval/claims';
 import { resolveLiveCustomerBalances } from '../balances';
-import { receiptState, walletActivity } from '@stellar-whatsapp/intelligence';
+import { receiptState } from '@stellar-whatsapp/intelligence';
 import { readCustomerWalletInsights } from '../cashflow';
-import {
-  walletCashPage,
-  cashSummary,
-  cashTimeline,
-  type ActivityQuery,
-} from '@stellar-whatsapp/intelligence';
+import { walletCashPage, cashSummary, cashTimeline } from '@stellar-whatsapp/intelligence';
+import { activity } from './activity';
 import { readAnchorWithdrawal } from '../ramp/settlement';
 import { readContacts } from './contacts';
 import type { WalletAction, WalletCharge, WalletChargePage, WalletView } from './contract';
 import type { WalletContext } from './context';
 import { WalletFailure } from './operations';
-
-export async function activity(ctx: WalletContext, query: ActivityQuery = {}) {
-  const page = await walletActivity(ctx, query);
-  if (!page) throw new WalletFailure('INVALID_CURSOR', 400);
-  if ('id' in query && !page.activity.length) throw new WalletFailure('RECEIPT_UNAVAILABLE', 404);
-  return {
-    ...page,
-    activity: page.activity.map((row) => ({
-      ...row,
-      receiptUrl: row.referenceCode
-        ? '/v1/wallet/receipts/' + encodeURIComponent(row.referenceCode) + '.png'
-        : undefined,
-    })),
-  };
-}
 
 export async function cashHistory(
   ctx: WalletContext,

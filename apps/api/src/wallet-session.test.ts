@@ -990,7 +990,7 @@ test('MoneyGram pickup reference is revealed on demand after confirmed Stellar f
     nextCursor: null,
   });
   expect(await page('activity')).toMatchObject({
-    activity: [{ reversed: false, amountCents: 3600 }],
+    activity: [{ kind: 'cash_out', status: 'waiting', state: 'pickup', amountCents: 3600 }],
     uiSpec: { blocks: [{ type: 'StatusTable' }] },
   });
   expect(
@@ -1067,8 +1067,11 @@ test('MoneyGram pickup reference is revealed on demand after confirmed Stellar f
   expect(updated._meta['pasillo.app/actions']).toBeUndefined();
   expect(updated.text).not.toContain('"id":"pickup_ready"');
   expect(updated.text).toContain('reversed');
-  expect(await page('activity')).toMatchObject({
-    activity: [{ reversed: true, amountCents: 3600 }],
+  expect((await page('activity')).activity[0]).toMatchObject({
+    kind: 'cash_out',
+    status: 'failed',
+    state: 'reversed',
+    amountCents: 3600,
   });
 });
 
@@ -2178,7 +2181,7 @@ test('an incoming payment shows its WhatsApp receipt state in authenticated acti
     await hashSecretToken('customer:' + wallet.customerId, 'pasillo:wallet-events:v1'),
   ]);
   expect((await read()).activity).toMatchObject([
-    { amountCents: 100, reversed: false, receiptDelivery: 'failed' },
+    { amountCents: 100, status: 'completed', receiptDelivery: 'failed' },
   ]);
   await push('delivered');
   const current = await read();
@@ -2188,7 +2191,7 @@ test('an incoming payment shows its WhatsApp receipt state in authenticated acti
   );
   await post({ ...event, removed: true });
   const correction = (await read()).activity[0]!;
-  expect(correction.reversed).toBe(true);
+  expect(correction).toMatchObject({ status: 'failed', state: 'reversed' });
   expect(correction).not.toHaveProperty('receiptDelivery');
   expect(sent).toHaveLength(1);
 });
@@ -3220,29 +3223,31 @@ test('activity filters apply before paging and a receipt follows one owner row a
   const incoming = await seed(1, { direction: 'inflow', kind: 'income_inflow' });
   await seed(2, { direction: 'inflow', kind: 'swap_neutral', provenance: 'claimable_link' });
   for (let i = 3; i <= 29; i++) await seed(i);
-  const filtered = await page('direction=inflow');
-  expect(filtered.activity.map((row) => row.id)).toEqual([incoming.id]);
-  const first = await page('direction=outflow');
+  const lineId = 'movement:' + incoming.id;
+  const filtered = await page('flow=in');
+  expect(filtered.activity.map((row) => row.id)).toEqual([lineId]);
+  const first = await page('flow=out');
   expect(first.activity).toHaveLength(25);
-  const second = await page('direction=outflow&cursor=' + first.nextCursor);
+  const second = await page('flow=out&cursor=' + first.nextCursor);
   expect(second.activity).toHaveLength(2);
   expect(second.nextCursor).toBeNull();
-  expect((await page('')).activity.some((row) => row.id === incoming.id)).toBe(false);
+  expect((await page('')).activity.some((row) => row.id === lineId)).toBe(false);
   const outsider = await seed(30, { workspaceId: 'other' });
-  expect((await read('id=' + outsider.id)).status).toBe(404);
+  expect((await read('id=movement:' + outsider.id)).status).toBe(404);
   for (const bad of [
-    'id=' + incoming.id + '&id=a',
-    'id=' + incoming.id + '&direction=outflow',
-    'direction=all',
-    'direction=inflow&direction=outflow',
+    'id=' + lineId + '&id=a',
+    'id=' + lineId + '&flow=out',
+    'flow=all',
+    'flow=in&flow=out',
+    'customerId=' + wallet.customerId,
     'cursor=bad',
     'cursor=',
     'id=',
     'other=a',
   ])
     expect((await read(bad)).status).toBe(400);
-  expect((await page('id=' + incoming.id)).activity).toMatchObject([
-    { id: incoming.id, reversed: false },
+  expect((await page('id=' + lineId)).activity).toMatchObject([
+    { id: lineId, status: 'completed' },
   ]);
   await f.store.tombstoneWalletCashflowEvents({
     network: incoming.network,
@@ -3250,8 +3255,8 @@ test('activity filters apply before paging and a receipt follows one owner row a
     logIndex: 1,
     reorgedAtIso: '2026-12-19T23:00:00Z',
   });
-  const after = await page('id=' + incoming.id);
-  expect(after.activity).toMatchObject([{ id: incoming.id, reversed: true }]);
+  const after = await page('id=' + lineId);
+  expect(after.activity).toMatchObject([{ id: lineId, status: 'failed', state: 'reversed' }]);
   expect(after.nextCursor).toBeNull();
 });
 

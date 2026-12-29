@@ -76,6 +76,7 @@ arrives. The app uses no periodic chain reads or scheduled provider checks.
 | `apps/memory` | Rust/WASM memory and credential storage |
 | `packages/db` | Store implementations and ordered SQL migrations |
 | `packages/harness` and `packages/intelligence` | Tool discovery, capability checks, staging, turn execution and cashflow analysis |
+| `packages/activity` and `packages/nearby` | Shapes shared by the API and its clients |
 | `packages/ui` | Shared UI catalog and MCP App surfaces |
 | `packages/whatsapp` and `packages/i18n` | Message parsing, localization, templates and media |
 | `packages/wallet-core`, `packages/wallet-stellar` and `packages/wallet-evm` | Intent validation, passkey verification, chain adapters and provider proofs |

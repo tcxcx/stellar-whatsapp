@@ -1521,8 +1521,70 @@ export interface ListWalletCashflowByTransactionInput extends WalletCashflowLoca
   readonly includeReorged?: boolean;
 }
 
+export type WalletHistorySource = 'approval' | 'link' | 'sale' | 'cash' | 'movement';
+
+export interface WalletHistoryQuery {
+  readonly customerId: string;
+  readonly workspaceId: string;
+  /** Digits of the customer's own WhatsApp number. Requests sent to it are theirs to see. */
+  readonly phone: string | null;
+  readonly sources?: readonly WalletHistorySource[];
+  readonly ids?: readonly string[];
+  readonly after?: { readonly atMs: number; readonly id: string };
+  readonly limit: number;
+}
+
+type HistorySettlement = Pick<
+  RemittanceSettlementRecord,
+  'customerId' | 'status' | 'referenceCode'
+>;
+type HistoryDeposit = Pick<InboundDepositRecord, 'whatsappStatus' | 'notifiedAt'>;
+
+export type WalletHistoryRow = {
+  /** The source and the record's own id, such as `link:cpl_1`. */
+  readonly id: string;
+  /** When the money moved. Until it does, when the record was made. */
+  readonly atMs: number;
+  /** Another row owns this event and its status. */
+  readonly covered: boolean;
+} & (
+  | {
+      readonly source: 'approval';
+      readonly approval: WalletApprovalSessionRecord;
+      readonly conversionStatus: string | null;
+      /** Who gets the money back, when this is a shop's refund. */
+      readonly payerName: string | null;
+    }
+  | {
+      readonly source: 'link';
+      readonly link: ClaimablePaymentLinkRecord;
+      readonly ownerName: string | null;
+      readonly payerName: string | null;
+      readonly settlement: HistorySettlement | null;
+      readonly deposit: HistoryDeposit | null;
+      /** The payer's WhatsApp receipt, as their approval keeps it. */
+      readonly receipt: unknown;
+    }
+  | {
+      readonly source: 'sale';
+      readonly charge: MerchantChargeRecord;
+      readonly payerName: string | null;
+    }
+  | { readonly source: 'cash'; readonly cash: AnchorSessionRecord }
+  | {
+      readonly source: 'movement';
+      readonly movement: WalletCashflowEventRecord;
+      readonly settlement: HistorySettlement | null;
+      readonly deposit: HistoryDeposit | null;
+      /** From the approval of the person who sent it. */
+      readonly note: string | null;
+      readonly nearby: boolean;
+      /** The shop whose charge this paid or refunded. */
+      readonly shop: { readonly customerId: string; readonly name: string | null } | null;
+    }
+);
+
 export interface ListWalletCashflowEventsInput {
-  readonly id?: string;
   readonly displayDirection?: 'inflow' | 'outflow';
   readonly customerId: string;
   readonly workspaceId?: string;
@@ -2137,15 +2199,8 @@ export interface HarnessStore {
     input: ListWalletCashflowByTransactionInput
   ): Promise<readonly WalletCashflowEventRecord[]>;
   isWalletCashflowRemoved(input: WalletCashflowLocation): Promise<boolean>;
-  activityReceipts(query: {
-    customerId: string;
-    workspaceId: string;
-    txHashes: readonly string[];
-  }): Promise<{
-    deposits: InboundDepositRecord[];
-    settlements: RemittanceSettlementRecord[];
-    approvals: Pick<WalletApprovalSessionRecord, 'intentId' | 'executionResult'>[];
-  }>;
+  /** Everything that happened in one wallet, newest first. Fewer rows than `limit` is the end. */
+  listWalletHistory(query: WalletHistoryQuery): Promise<readonly WalletHistoryRow[]>;
   listWalletCashflowEvents(
     input: ListWalletCashflowEventsInput
   ): Promise<readonly WalletCashflowEventRecord[]>;

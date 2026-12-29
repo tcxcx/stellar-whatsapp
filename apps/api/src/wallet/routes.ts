@@ -1,4 +1,4 @@
-import { activityQuery } from '@stellar-whatsapp/intelligence';
+import { activityQuery } from '@stellar-whatsapp/activity';
 import { webhookSettings, changeWebhook } from './webhooks';
 import { MERCHANT_REPORT_CADENCES } from '@stellar-whatsapp/db';
 import { readPickupReference } from '../ramp/settlement';
@@ -14,7 +14,8 @@ import type { WalletContext } from './context';
 import { executeWalletAction, preview } from './actions';
 import { getAvatar } from './contacts';
 import { commandKey, chargeLookup, walletActionSchema } from './contract';
-import { activity, cashHistory, walletCharges, walletOverview } from './overview';
+import { activity } from './activity';
+import { cashHistory, walletCharges, walletOverview } from './overview';
 import { changeMeeting, readMeeting } from './nearby';
 import { runWalletCommand, WalletFailure } from './operations';
 

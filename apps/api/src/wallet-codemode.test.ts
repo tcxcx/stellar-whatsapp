@@ -1029,7 +1029,7 @@ test('Code Mode exposes a matching paid reference for each outgoing payment, nev
   const history = async () =>
     (
       await run('wallet.get_transfer_status', { view: 'activity' }, { readOnly: true })
-    ).json() as Promise<{ data: { activity: { referenceCode?: string; reversed: boolean }[] } }>;
+    ).json() as Promise<{ data: { activity: { referenceCode?: string; state: string }[] } }>;
   const first = await history();
   expect(first).toMatchObject({
     data: {
@@ -1063,7 +1063,7 @@ test('Code Mode exposes a matching paid reference for each outgoing payment, nev
     reorgedAtIso: new Date().toISOString(),
   });
   const next = await history();
-  expect(next.data.activity[1]?.reversed).toBe(true);
+  expect(next.data.activity[1]?.state).toBe('reversed');
   expect(next.data.activity[1]?.referenceCode).toBeUndefined();
   expect(JSON.stringify(next)).not.toContain('PAS-RV1231');
 });

@@ -1,3 +1,4 @@
+import type { ActivityEntry } from '@stellar-whatsapp/activity';
 import {
   type CashProvider,
   fxAlertFields,
@@ -192,9 +193,6 @@ export type WalletChargePage = {
 };
 export const chargeLookup = z.strictObject({ id });
 export type WalletReceiptStatus = import('@stellar-whatsapp/intelligence').WalletReceiptStatus;
-export type WalletActivity = import('@stellar-whatsapp/intelligence').WalletActivity & {
-  receiptUrl?: string;
-};
 export type WalletQuote = {
   quoteId: string;
   fromCurrency: string;
@@ -229,7 +227,7 @@ export interface WalletView extends WalletChargePage {
     | null;
   insights: WalletInsightsSnapshot;
   insightsSpec?: WalletInsightsUiSpec;
-  activity: WalletActivity[];
+  activity: ActivityEntry[];
   nextCursor: string | null;
   approvals: {
     id: string;

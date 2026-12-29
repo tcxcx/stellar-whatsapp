@@ -32,7 +32,8 @@ passkey ceremonies have separate lifetimes.
 | `GET /v1/wallet/session`                                             | Current connection state                                    |
 | `POST /v1/wallet/session`                                            | Redeems the single-use WhatsApp login code                  |
 | `DELETE /v1/wallet/session`                                          | Ends the browser session                                    |
-| `GET /v1/wallet/overview` and `GET /v1/wallet/activity`              | Owner snapshot, availability and recorded activity          |
+| `GET /v1/wallet/overview`                                            | Owner snapshot and availability                             |
+| `GET /v1/wallet/activity`                                            | Filtered history, one page at a time                        |
 | `GET /v1/wallet/charges` and `GET /v1/wallet/reports`                | Authorized checkout details, filters and merchant reports   |
 | `GET /v1/wallet/webhooks` and `POST /v1/wallet/webhooks`             | Owner-scoped callback settings                              |
 | `GET /v1/wallet/cash` and `GET /v1/wallet/cash-terms`                | Cash sessions and supported provider terms                  |
@@ -42,6 +43,12 @@ passkey ceremonies have separate lifetimes.
 | `POST /v1/wallet/nearby`                                             | Opens, joins, confirms or leaves a meeting of two phones    |
 | `GET /v1/wallet/nearby/:id`                                          | Meeting state, readable only by the two people in it        |
 | `GET /v1/wallet/events`                                              | An authenticated WebSocket upgrade for owner changes        |
+
+The [activity schema](../../packages/activity/src/index.ts) defines the history
+lines and the filters. The
+[history reader](../../packages/intelligence/src/activity.ts) shows one line per
+event and takes its status from the approval, request, charge, cash order or
+movement that owns it. The session decides whose records are read.
 
 The [action schema](../../apps/api/src/wallet/contract.ts) defines valid
 commands. The [meeting schema](../../packages/nearby/src/index.ts) defines the

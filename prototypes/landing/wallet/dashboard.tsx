@@ -1,12 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { UiSpecRenderer } from '@stellar-whatsapp/ui/json-render';
-import { toWalletUrl } from './api';
 import {
   useLocale,
   useWallet,
   useExpired,
   Action,
-  Banknote,
   Blank,
   Chat,
   Copy,
@@ -16,15 +14,10 @@ import {
   Metrics,
   Money,
   Row,
-  ReceiptDelivery,
   Share,
   Status,
   money,
   when,
-  useWalletPage,
-  PageControls,
-  type Screen,
-  type WalletActivity,
   type WalletView,
 } from './ui';
 
@@ -450,165 +443,6 @@ export function Insights({ savings }: { savings: boolean }) {
   );
 }
 
-function activityItem(item: WalletActivity) {
-  if (item.kind === 'link_hold' || item.kind === 'link_return')
-    return {
-      description: item.kind,
-      icon: item.kind === 'link_hold' ? ('timer' as const) : ('reset' as const),
-    };
-  return {
-    description: item.category,
-    icon:
-      item.direction === 'inflow'
-        ? ('withdraw' as const)
-        : item.direction === 'outflow'
-          ? ('send' as const)
-          : ('swap' as const),
-  };
-}
-export function Activity({ screen }: { screen: Extract<Screen, { name: 'activity' }> }) {
-  const { view, api, go } = useWallet();
-  const { t, description, lang } = useLocale();
-  const { direction, pages } = screen;
-  const cursor = pages?.at(-1);
-  const query = useMemo(
-    () => (cursor || direction ? { cursor, direction } : undefined),
-    [cursor, direction]
-  );
-  const { page, feedback, refreshing } = useWalletPage(api.page, query);
-  const current = query ? page : view;
-  const entries = current?.activity ?? [];
-  const filter = direction === 'inflow' ? 'in' : direction === 'outflow' ? 'out' : 'all';
-  const pending = view.approvals.filter((a) => actionable(a) || a.status === 'submitted');
-  return (
-    <>
-      <Group>
-        <Row
-          open={() => go({ name: 'approvals' })}
-          title={t('approvals')}
-          leading={<Icon name="shield" />}
-          side={pending.length || null}
-        />
-        <Row open={() => go({ name: 'links' })} title={t('links')} leading={<Icon name="chat" />} />
-      </Group>
-      <div className="w-segment">
-        {(['all', 'in', 'out'] as const).map((id) => (
-          <button
-            type="button"
-            key={id}
-            aria-pressed={filter === id}
-            onClick={() => {
-              if (filter !== id)
-                go(
-                  {
-                    name: 'activity',
-                    direction: id === 'in' ? 'inflow' : id === 'out' ? 'outflow' : undefined,
-                  },
-                  true
-                );
-            }}
-          >
-            {t(id)}
-          </button>
-        ))}
-      </div>
-      {feedback ??
-        (entries.length ? (
-          <Group>
-            {entries.map((entry) => (
-              <Row
-                key={entry.id}
-                open={() => go({ name: 'receipt', id: entry.id })}
-                title={
-                  <bdi>
-                    {entry.label || description(activityItem(entry).description, 'payment')}
-                  </bdi>
-                }
-                detail={when(lang, entry.occurredAtMs)}
-                leading={<Icon name={activityItem(entry).icon} />}
-                side={
-                  entry.reversed ? (
-                    <Status value="reversed" />
-                  ) : (
-                    <Money
-                      cents={entry.amountCents}
-                      currency={entry.currency}
-                      negative={entry.direction === 'outflow'}
-                    />
-                  )
-                }
-              />
-            ))}
-          </Group>
-        ) : (
-          <Blank>{t('noActivity')}</Blank>
-        ))}
-      <PageControls
-        pages={pages}
-        next={current?.nextCursor}
-        disabled={refreshing}
-        change={(pages) => go({ name: 'activity', pages, direction }, true)}
-      />
-    </>
-  );
-}
-
-export function Receipt({ id }: { id: string }) {
-  const { view, api, tab } = useWallet();
-  const { t, description, lang } = useLocale();
-  const newest = view.activity.find((row) => row.id === id);
-  const query = useMemo(() => (newest ? undefined : { id }), [id, newest]);
-  const { page, feedback, refreshing } = useWalletPage(api.page, query);
-  if (feedback) return feedback;
-  if (refreshing) return <p role="status">{t('working')}</p>;
-  const item = newest ?? page?.activity[0];
-  if (!item)
-    return (
-      <>
-        <Blank>{t('refreshFailed')}</Blank>
-        <Action onClick={() => tab('activity')}>{t('activity')}</Action>
-      </>
-    );
-  const url = toWalletUrl(item.receiptUrl, location.origin, true);
-  return (
-    <>
-      <div className="w-hero w-receipt">
-        <Banknote key={item.currency} currency={item.currency} />
-        <Icon name={activityItem(item).icon} />
-        <Money
-          code={false}
-          cents={item.amountCents}
-          currency={item.currency}
-          negative={item.direction === 'outflow'}
-        />
-        <bdi>{item.label || description(activityItem(item).description, 'payment')}</bdi>
-        {item.reversed && <Status value="reversed" />}
-      </div>
-      <Group>
-        <Row
-          title={t('currency')}
-          side={
-            <span className="w-receipt-currency">
-              <bdi>{item.currency}</bdi>
-              <Flag currency={item.currency} />
-            </span>
-          }
-        />
-        <Row title={t('date')} side={when(lang, item.occurredAtMs)} />
-        {!item.reversed && <ReceiptDelivery value={item.receiptDelivery} />}
-        {item.referenceCode && (
-          <Row title={t('reference')} detail={<bdi>{item.referenceCode}</bdi>} />
-        )}
-      </Group>
-      {url && !item.reversed && (
-        <a className="w-submit" href={url} target="_blank" rel="noopener noreferrer">
-          {t('openReceipt')} <Icon name="send" />
-        </a>
-      )}
-    </>
-  );
-}
-
 export function Links() {
   const { view, go } = useWallet();
   const { t } = useLocale();
@@ -629,11 +463,38 @@ export function Links() {
   );
 }
 
-function PaymentLink({ link }: { link: WalletView['links'][number] }) {
+type PaymentLinkView = WalletView['links'][number];
+function useLink({ status, expiresAt }: PaymentLinkView) {
+  const expired = useExpired(expiresAt);
+  const active = !expired && ['open', 'funded'].includes(status);
+  return { expired, active };
+}
+
+export function LinkActions({ link }: { link: PaymentLinkView }) {
   const { submit } = useWallet();
+  const { t } = useLocale();
+  const { expired, active } = useLink(link);
+  return (
+    <>
+      {active && link.url && <Share href={link.url} phone={link.phone} />}
+      {link.kind === 'claimable_link' &&
+        (link.status === 'expired' || (expired && link.status === 'funded')) && (
+          <Action subtle onClick={() => submit({ kind: 'return_link', id: link.id })}>
+            {t('returnLink')}
+          </Action>
+        )}
+      {active && link.kind === 'payment_request' && (
+        <Action subtle onClick={() => submit({ kind: 'cancel_request', id: link.id })}>
+          {t('cancelRequest')}
+        </Action>
+      )}
+    </>
+  );
+}
+
+function PaymentLink({ link }: { link: PaymentLinkView }) {
   const { t, lang } = useLocale();
-  const expired = useExpired(link.expiresAt);
-  const active = !expired && ['open', 'funded'].includes(link.status);
+  const { active } = useLink(link);
   return (
     <Group>
       <Row
@@ -650,18 +511,7 @@ function PaymentLink({ link }: { link: WalletView['links'][number] }) {
           />
         }
       />
-      {active && link.url && <Share href={link.url} phone={link.phone} />}
-      {link.kind === 'claimable_link' &&
-        (link.status === 'expired' || (expired && link.status === 'funded')) && (
-          <Action subtle onClick={() => submit({ kind: 'return_link', id: link.id })}>
-            {t('returnLink')}
-          </Action>
-        )}
-      {active && link.kind === 'payment_request' && (
-        <Action subtle onClick={() => submit({ kind: 'cancel_request', id: link.id })}>
-          {t('cancelRequest')}
-        </Action>
-      )}
+      <LinkActions link={link} />
     </Group>
   );
 }

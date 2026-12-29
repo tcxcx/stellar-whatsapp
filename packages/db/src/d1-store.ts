@@ -8,6 +8,7 @@ import { receiptStatusOrder } from './schema';
 import { draftPeriod, editedTerms } from './preparation';
 import { auditFields } from './privacy';
 import { matchesMerchantRefund } from './merchant-refunds';
+import { readWalletHistory } from './wallet-history';
 import {
   merchantPaymentFailure,
   merchantReceiptTransition,
@@ -4092,53 +4093,8 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
       return rows.map(toWalletCashflowEventRecord);
     },
 
-    async activityReceipts({ customerId, workspaceId, txHashes }) {
-      if (!txHashes.length) return { deposits: [], settlements: [], approvals: [] };
-      const d = inboundDeposits,
-        s = remittanceSettlements,
-        a = walletApprovalSessions;
-      const hashes = sql`(SELECT value FROM json_each(${JSON.stringify(txHashes.map((h) => h.toLowerCase()))}))`;
-      const [deposits, settlements, approvals] = await db.batch([
-        db
-          .select()
-          .from(d)
-          .where(
-            and(
-              eq(d.workspaceId, workspaceId),
-              eq(d.customerId, customerId),
-              sql`${d.txHash} IN ${hashes}`,
-              currentDeposit(d)
-            )
-          ),
-        db
-          .select()
-          .from(s)
-          .where(
-            and(
-              eq(s.workspaceId, workspaceId),
-              eq(s.customerId, customerId),
-              sql`lower(${s.walletTxHash}) IN ${hashes}`
-            )
-          ),
-        db
-          .select({ intentId: a.intentId, execution: a.executionResultJson })
-          .from(a)
-          .where(
-            and(
-              eq(a.workspaceId, workspaceId),
-              eq(a.customerId, customerId),
-              sql`lower(json_extract(${a.executionResultJson},'$.txHash')) IN ${hashes}`
-            )
-          ),
-      ]);
-      return {
-        deposits: deposits.map(toInboundDepositRecord),
-        settlements: settlements.map(toRemittanceSettlementRecord),
-        approvals: approvals.map(({ intentId, execution }) => ({
-          intentId,
-          executionResult: execution ? JSON.parse(execution) : null,
-        })),
-      };
+    listWalletHistory(query) {
+      return readWalletHistory(db, query);
     },
 
     async listWalletCashflowEvents(input) {
@@ -4149,7 +4105,6 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         gte(walletCashflowEvents.occurredAtMs, input.fromMs),
         lte(walletCashflowEvents.occurredAtMs, input.toMs),
       ];
-      if (input.id !== undefined) conditions.push(eq(walletCashflowEvents.id, input.id));
       if (input.displayDirection)
         conditions.push(
           eq(walletCashflowEvents.direction, input.displayDirection),

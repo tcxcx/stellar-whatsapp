@@ -30,6 +30,7 @@
       "version": "1.0.0",
       "dependencies": {
         "@simplewebauthn/server": "^14.2.1",
+        "@stellar-whatsapp/activity": "workspace:*",
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
         "@stellar-whatsapp/i18n": "workspace:*",
@@ -111,6 +112,17 @@
         "typescript": "^5.9.3",
       },
     },
+    "packages/activity": {
+      "name": "@stellar-whatsapp/activity",
+      "version": "1.0.0",
+      "dependencies": {
+        "zod": "^4.0.0",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+        "typescript": "^5.9.3",
+      },
+    },
     "packages/db": {
       "name": "@stellar-whatsapp/db",
       "version": "1.0.0",
@@ -145,6 +157,7 @@
         "@ai-sdk/google": "^4.0.27",
         "@ai-sdk/openai": "^4.0.23",
         "@ai-sdk/provider": "^4.0.4",
+        "@stellar-whatsapp/activity": "workspace:*",
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
         "@stellar-whatsapp/i18n": "workspace:*",
@@ -1069,6 +1082,8 @@
     "@speed-highlight/core": ["@speed-highlight/core@1.2.24", "", {}, "sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw=="],
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
+
+    "@stellar-whatsapp/activity": ["@stellar-whatsapp/activity@workspace:packages/activity"],
 
     "@stellar-whatsapp/api": ["@stellar-whatsapp/api@workspace:apps/api"],
 
