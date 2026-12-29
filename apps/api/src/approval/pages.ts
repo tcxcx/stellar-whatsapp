@@ -418,7 +418,7 @@ export function renderOnboardingPageHtml(input: {
               rp: { id: rpId, name: 'Pasillo' },
               user: {
                 id: new TextEncoder().encode(customerId),
-                name: customerId,
+                name: displayName,
                 displayName: displayName,
               },
               pubKeyCredParams: [{ type: 'public-key', alg: -7 }],

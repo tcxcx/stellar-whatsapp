@@ -157,10 +157,15 @@ test('activation listens for finality, ignores duplicate events after completion
     { getElementById },
     {
       credentials: {
-        create: async () => ({
-          rawId: bytes,
-          response: { attestationObject: bytes, clientDataJSON: bytes },
-        }),
+        create: async ({ publicKey }: CredentialCreationOptions) => {
+          // Phones show `name` when they ask for the passkey, so it must be the person's own.
+          expect(publicKey?.user.name).toBe('Olivia');
+          expect(new TextDecoder().decode(publicKey?.user.id)).toBe('customer');
+          return {
+            rawId: bytes,
+            response: { attestationObject: bytes, clientDataJSON: bytes },
+          };
+        },
       },
     },
     serve
