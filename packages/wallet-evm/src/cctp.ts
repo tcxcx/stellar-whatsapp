@@ -61,6 +61,8 @@ export interface IrisCctpV2AttestationResult {
   readonly destinationDomain: number | undefined;
   /** Set once Circle has seen the mint on the destination network. */
   readonly mintTxHash?: string;
+  /** Circle was asked to mint and gave up. It does not try again. */
+  readonly deliveryFailed?: true;
 }
 
 function parseHexBytes(value: string): `0x${string}` | null {
@@ -295,5 +297,6 @@ export async function readIrisCctpV2Attestation(
     /^(?:0x)?(?!0{64}$)[0-9a-f]{64}$/i.test(first.destinationMintTxHash)
       ? { mintTxHash: first.destinationMintTxHash }
       : {}),
+    ...(first.forwardState === 'FAILED' ? { deliveryFailed: true as const } : {}),
   };
 }

@@ -48,8 +48,16 @@ const FORWARD = '636374702d666f7277617264';
 const CCTP = parseAbi([
   'function depositForBurnWithHook(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold, bytes hookData)',
   'function usedNonces(bytes32 nonce) view returns (uint256)',
+  'function receiveMessage(bytes message, bytes attestation) returns (bool)',
   'event DepositForBurn(address indexed burnToken, uint256 amount, address indexed depositor, bytes32 mintRecipient, uint32 destinationDomain, bytes32 destinationTokenMessenger, bytes32 destinationCaller, uint256 maxFee, uint32 indexed minFinalityThreshold, bytes hookData)',
 ]);
+
+/** What Circle answered for a burn on its test network that paid 0.005 when delivery cost 0.044. */
+const REFUSED = {
+  forwardState: 'FAILED',
+  forwardErrorCode: 'INSUFFICIENT_FEE',
+  forwardErrorDetails: 'Fee provided insufficient for forwarding',
+};
 
 interface Burn {
   readonly amount: bigint;
@@ -100,6 +108,8 @@ interface Attested {
   readonly nonce: Hex;
   readonly message: Hex;
   readonly received: bigint;
+  /** What became of the delivery Circle was asked for, or null when it was not asked. */
+  readonly delivery: 'refused' | 'accepted' | null;
   mintTxHash?: string;
 }
 
@@ -183,12 +193,17 @@ export function simulateCctp() {
     const target = to && getTreasuryChainSpec(to.id).cctp;
     if (!source || !to || !target) throw new Error('unknown destination');
     const nonce = keccak256(`0x${hash.replace('0x', '')}`);
-    const forwarded = burn.hookData.slice(2).startsWith(FORWARD);
-    const fee = forwarded
-      ? burn.maxFee
-      : burn.finality === 1000
-        ? (burn.amount * 130n) / 1_000_000n
-        : 0n;
+    const delivery = !burn.hookData.slice(2).startsWith(FORWARD)
+      ? null
+      : burn.maxFee < controls.forwardFee.low
+        ? 'refused'
+        : 'accepted';
+    const fee =
+      delivery === 'accepted'
+        ? burn.maxFee
+        : burn.finality === 1000
+          ? (burn.amount * 130n) / 1_000_000n
+          : 0n;
     const message = `0x${int(1)}${int(source.domain)}${int(target.domain)}${nonce.slice(2)}${[
       addressWord(source.tokenMessenger),
       addressWord(target.tokenMessenger),
@@ -206,7 +221,15 @@ export function simulateCctp() {
     ]
       .map(word)
       .join('')}${burn.hookData.slice(2)}` as Hex;
-    messages.set(hash, { burn, from, to, nonce, message, received: burn.amount - fee });
+    messages.set(hash, {
+      burn,
+      from,
+      to,
+      nonce,
+      message,
+      received: burn.amount - fee,
+      delivery,
+    });
   }
 
   function mint(entry: Attested, recipient: string, hash: string) {
@@ -253,7 +276,7 @@ export function simulateCctp() {
     const call =
       to === cctp?.usdcContract.toLowerCase()
         ? decodeFunctionData({ abi: erc20Abi, data: tx.data ?? '0x' })
-        : to === cctp?.tokenMessenger.toLowerCase()
+        : to === cctp?.tokenMessenger.toLowerCase() || to === cctp?.messageTransmitter.toLowerCase()
           ? decodeFunctionData({ abi: CCTP, data: tx.data ?? '0x' })
           : null;
     at.broadcasts.push({ hash, kind: call?.functionName ?? 'empty' });
@@ -264,6 +287,11 @@ export function simulateCctp() {
       if (nonce !== (at.sequences.get(sender) ?? 0)) return at.outcomes.delete(hash);
       at.sequences.set(sender, nonce + 1);
       if (call?.functionName === 'approve') at.allowances.set(sender, call.args[1] as bigint);
+      if (call?.functionName === 'receiveMessage') {
+        const entry = messageOf(Buffer.from(call.args[0].slice(2), 'hex'));
+        if (at.usedNonces.has(entry.nonce)) throw new Error('Nonce already used');
+        mint(entry, `0x${entry.burn.mintRecipient.slice(26)}`, hash);
+      }
       if (call?.functionName === 'depositForBurnWithHook') {
         const [amount, domain, recipient, , caller, maxFee, finality, hookData] = call.args;
         const terms = {
@@ -309,8 +337,15 @@ export function simulateCctp() {
         return toHex(spec.evmChainId ?? 0);
       case 'eth_blockNumber':
         return toHex(at.height);
-      case 'eth_estimateGas':
+      case 'eth_estimateGas': {
+        const { to, data } = params[0];
+        if (to.toLowerCase() === spec.cctp?.messageTransmitter.toLowerCase()) {
+          const [message] = decodeFunctionData({ abi: CCTP, data }).args;
+          if (at.usedNonces.has(messageOf(Buffer.from(String(message).slice(2), 'hex')).nonce))
+            throw new Error('execution reverted: Nonce already used');
+        }
         return toHex(120_000);
+      }
       case 'eth_maxPriorityFeePerGas':
         return toHex(1_000_000_000);
       case 'eth_getBlockByNumber':
@@ -505,11 +540,19 @@ export function simulateCctp() {
     }
   }
 
+  /** Mints what nobody has minted yet, as anyone may. */
+  function deliver() {
+    for (const entry of messages.values()) {
+      if (entry.mintTxHash) continue;
+      entry.to.height += 1;
+      mint(entry, `0x${entry.burn.mintRecipient.slice(26)}`, keccak256(entry.nonce));
+    }
+  }
+
   /** Circle mints what it was paid to mint and has not minted yet. */
   function forward() {
     for (const entry of messages.values()) {
-      const asked = entry.burn.hookData.slice(2).startsWith(FORWARD);
-      if (!controls.forwards || entry.mintTxHash || !asked) continue;
+      if (!controls.forwards || entry.mintTxHash || entry.delivery !== 'accepted') continue;
       entry.to.height += 1;
       mint(entry, `0x${entry.burn.mintRecipient.slice(26)}`, keccak256(entry.nonce));
     }
@@ -561,6 +604,7 @@ export function simulateCctp() {
             nonce: entry.nonce,
           },
           status: 'complete',
+          ...(entry.delivery === 'refused' ? REFUSED : {}),
           ...(entry.mintTxHash ? { destinationMintTxHash: entry.mintTxHash } : {}),
         },
       ],
@@ -594,7 +638,7 @@ export function simulateCctp() {
   return Object.assign(controls, {
     fetch: fetch as typeof globalThis.fetch,
     network,
-    forward,
+    deliver,
     fund: (id: TreasuryChainId, owner: string, usdc: bigint) => add(network(id), owner, usdc),
     balance: (id: TreasuryChainId, owner: string) =>
       network(id).balances.get(owner.toLowerCase()) ?? 0n,

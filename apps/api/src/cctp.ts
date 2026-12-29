@@ -26,7 +26,9 @@
  * cctp-transfers.ts.
  *
  * Into Stellar this Worker pays for the mint, so it needs STELLAR_SPONSOR_SECRET or a Channels key.
- * Into an EVM network Circle mints for a fee taken from the amount, so no key is needed there.
+ * Into an EVM network Circle mints for a fee taken from the amount, so no key is needed there. When
+ * Circle gives up, which it does if its price rises too late for us to see, or takes too long, this
+ * Worker mints with the key CCTP_KEYS names for that network. Without one it stays `checking`.
  */
 import { ProviderNotConfiguredError } from '@stellar-whatsapp/intelligence';
 import {
@@ -52,6 +54,7 @@ import {
   readIrisCctpV2Attestation,
   sendEvmTransaction,
   signEvmBurn,
+  signEvmMint,
 } from '@stellar-whatsapp/wallet-evm';
 import {
   buildCctpForwarderMintAndForwardHostFunction,
@@ -112,7 +115,7 @@ export type CctpBurnSource =
 
 export type CctpProgress =
   | { readonly at: 'waiting'; readonly fromBlock: number }
-  | { readonly at: 'signing'; readonly before: number }
+  | { readonly at: 'signing'; readonly before: number; readonly priceRose?: true }
   | {
       readonly at: 'burning';
       readonly burnTxHash: string;
@@ -137,7 +140,6 @@ export type CctpProgress =
       readonly message: Hex;
       readonly attestation: Hex;
       readonly mintSentAt?: number;
-      readonly mintTxHash?: string;
     }
   | {
       readonly at: 'done';
@@ -482,7 +484,7 @@ export async function openCctpTransfer(
 interface Step {
   readonly progress: CctpProgress;
   /** Runs only after `progress` is saved, so a crash can lose a broadcast but never repeat one. */
-  readonly broadcast?: () => Promise<CctpProgress | void>;
+  readonly broadcast?: () => Promise<void>;
 }
 
 const failed = (reason: Extract<CctpProgress, { at: 'failed' }>['reason']): Step => ({
@@ -497,20 +499,21 @@ async function signBurn(
   maySign: AskPermission
 ): Promise<Step | null> {
   const { terms } = transfer;
-  if (now > progress.before) return failed('too_late');
+  if (now > progress.before) return failed(progress.priceRose ? 'fee_rose' : 'too_late');
   const allowed = await maySign(transfer);
   if (allowed !== 'yes') return allowed === 'no' ? failed('refused') : null;
   const { key, address } = signerOf(env, terms.purpose, terms.from);
   if (!key || address !== terms.sender) throw new Error('CCTP_SENDER_MISMATCH');
-  // Circle leaves an underpaid transfer unminted, so stop while the money is still here.
+  const waitForPrice: Step = { progress: { ...progress, priceRose: true } };
+  // Circle does not deliver an underpaid transfer, so it stays here until the price is right again.
   const { minimumFee } = await quoteCctp(terms);
-  if (BigInt(minimumFee) > BigInt(terms.maxFee)) return failed('fee_rose');
+  if (BigInt(minimumFee) > BigInt(terms.maxFee)) return waitForPrice;
   const maxCost = terms.maxNetworkCost === undefined ? undefined : BigInt(terms.maxNetworkCost);
   if (cctpSpec(terms.from).family === 'stellar') {
     const network = stellarNetwork(env, terms.from);
     const signed = await signStellarBurn(network, key, burnOf(terms), maxCost);
     if (signed === 'balance_too_low') return failed(signed);
-    if (signed === 'cost_too_high') return failed('fee_rose');
+    if (signed === 'cost_too_high') return waitForPrice;
     if (signed === 'allowance_raised') return null;
     return {
       progress: { at: 'burning', burnTxHash: signed.txHash, expiresAt: signed.expiresAt },
@@ -520,7 +523,7 @@ async function signBurn(
   const network = evmNetwork(env, terms.from);
   const signed = await signEvmBurn(network, key, burnOf(terms), maxCost);
   if (signed === 'balance_too_low') return failed(signed);
-  if (signed === 'cost_too_high') return failed('fee_rose');
+  if (signed === 'cost_too_high') return waitForPrice;
   if (signed === 'allowance_raised') return null;
   return {
     progress: { at: 'burning', burnTxHash: signed.txHash, nonce: signed.nonce },
@@ -595,25 +598,17 @@ async function mint(
   const used = intoStellar
     ? await isStellarMessageUsed(stellarNetwork(env, terms.to), nonce)
     : await isEvmMessageUsed(evmNetwork(env, terms.to), nonce);
+  const askCircle = () =>
+    readIrisCctpV2Attestation({
+      irisApiBaseUrl: from.irisApiBaseUrl,
+      sourceDomain: from.domain,
+      transactionHash: burnTxHash,
+    });
   if (used) {
-    const own =
-      progress.mintTxHash &&
-      (await readStellarTransaction(stellarNetwork(env, terms.to), {
-        txHash: progress.mintTxHash,
-      })) === 'confirmed';
-    const mintTxHash = own
-      ? progress.mintTxHash
-      : (
-          await readIrisCctpV2Attestation({
-            irisApiBaseUrl: from.irisApiBaseUrl,
-            sourceDomain: from.domain,
-            transactionHash: burnTxHash,
-          })
-        )?.mintTxHash;
+    const mintTxHash = (await askCircle())?.mintTxHash;
     if (!mintTxHash && now - since < lateAfter(terms, progress)) return null;
     return { progress: { at: 'done', burnTxHash, mintTxHash: mintTxHash ?? null, received } };
   }
-  if (!intoStellar) return null;
   if (progress.expires && now - since > REATTEST_AFTER) {
     await globalThis.fetch(`${from.irisApiBaseUrl}/v2/reattest/${nonce}`, {
       method: 'POST',
@@ -626,13 +621,21 @@ async function mint(
     return null;
   // The network refuses a second mint of the same message, so trying again cannot pay twice.
   const trying = { ...progress, mintSentAt: now };
+  if (!intoStellar) {
+    const { key } = signerOf(env, terms.purpose, terms.to);
+    const late = now - since > lateAfter(terms, progress);
+    if (!key || !(late || (await askCircle())?.deliveryFailed)) return null;
+    const network = evmNetwork(env, terms.to);
+    const { raw } = await signEvmMint(network, key, progress.message, progress.attestation);
+    return { progress: trying, broadcast: () => sendEvmTransaction(network, raw) };
+  }
   return {
     progress: trying,
     broadcast: async () => {
       const relayer = createStellarRelayerFromEnv(env);
       if (!relayer) throw new ProviderNotConfiguredError('CCTP', ['STELLAR_SPONSOR_SECRET']);
       const network = terms.to as StellarNetwork;
-      const { txHash } = await relayer.submitHostFunction({
+      await relayer.submitHostFunction({
         network,
         funcXdr: buildCctpForwarderMintAndForwardHostFunction({
           network,
@@ -643,7 +646,6 @@ async function mint(
         estimatedResourceFeeStroops: 0n,
         allowCctpContracts: true,
       });
-      return { ...trying, mintTxHash: txHash };
     },
   };
 }
@@ -721,8 +723,7 @@ export async function advanceCctpTransfer(
     const next = await step(env, current, Date.now(), maySign);
     if (!next) return current;
     const moved = keep(next.progress);
-    const after = await next.broadcast?.();
-    if (after) keep(after);
+    await next.broadcast?.();
     if (!moved) return current;
   }
 }
