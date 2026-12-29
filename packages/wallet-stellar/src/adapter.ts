@@ -37,6 +37,7 @@ import {
   MAX_RESOURCE_FEE_STROOPS,
   STELLAR_LEDGERS_PER_DAY,
   STELLAR_PINNED_CONTRACTS,
+  STELLAR_SIGNATURE_LEDGERS,
   STELLAR_USDC_DECIMALS,
   type StellarNetwork,
   type StellarYieldVaultAction,
@@ -328,7 +329,6 @@ const READ_ONLY_DUMMY_PUBLIC_KEY = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 function createReadOnlyDummyAccount(): Account {
   return new Account(READ_ONLY_DUMMY_PUBLIC_KEY, '0');
 }
-const SIGNATURE_EXPIRATION_LEDGER_WINDOW = 720;
 const ARC_CCTP_DESTINATION_DOMAIN = 26;
 
 function assertNoRawPrivateKeysSafe(payload: unknown): void {
@@ -541,7 +541,7 @@ export function createStellarWalletAdapter(
     if (typeof latest.sequence !== 'number' || !Number.isInteger(latest.sequence)) {
       throw new Error('Soroban RPC "getLatestLedger" returned an invalid sequence.');
     }
-    return latest.sequence + SIGNATURE_EXPIRATION_LEDGER_WINDOW;
+    return latest.sequence + STELLAR_SIGNATURE_LEDGERS;
   }
 
   async function resolveDefaultWebAuthnSigner(

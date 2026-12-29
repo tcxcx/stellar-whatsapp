@@ -122,6 +122,7 @@ import {
   type WalletApprovalEnv,
 } from './approval/routes';
 import { finalityMessage } from './approval/finality';
+import type { WatchedPayment } from './approval/payment-checks';
 import { isStellarTransactionRow, readStellarReceipt } from './stellar-receipts';
 import { parseLiveRpcFlag, resolveLiveCustomerBalances } from './balances';
 import {
@@ -3946,7 +3947,19 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     return c.json(partner ? { ok: true } : result, 200);
   });
 
-  return app;
+  return Object.assign(app, {
+    async runPaymentCheck(payment: WatchedPayment, armedAt: number, env: ApiWorkerEnv) {
+      const changes = env.WALLET_EVENTS && new WalletChanges(env.WALLET_EVENTS);
+      try {
+        return await approvalRoutes.checkPayment(payment, armedAt, {
+          ...env,
+          [walletChanges]: changes,
+        } as ApiWorkerEnv);
+      } finally {
+        await changes?.publish();
+      }
+    },
+  });
 }
 
 export type ApiAppType = ReturnType<typeof createApiApp>;

@@ -9,15 +9,19 @@ once and tells each authorized view which data changed.
 Persist the intent before submission. Treat a transaction hash as a way to
 locate a transaction. Treat confirmation as a separate fact. When a provider
 returns a confirmed transaction, run the same settlement logic in the request.
-When it returns a submission, wait for a signed push that matches the stored
-operation. Do not ask a client to check the chain on a timer.
+When it returns a submission, a signed push that matches the stored operation
+is the fast path. A durable check on the server is the safety net. It asks the
+network about the recorded transaction until the payment is final or can no
+longer be included. Both use the same settlement logic. A client never checks
+the chain.
 
 ```mermaid
 flowchart TD
   A["Owner approves an intent"] --> B["Submit once and persist the result"]
   B -->|Confirmed| C["Verify the transfer and update its operation"]
-  B -->|Submitted| D["Wait for a matching event"]
+  B -->|Submitted| D["Wait for a matching event or the next check"]
   E["Authenticated relay, chain or provider"] --> D
+  K["Payment check reads a Stellar node"] --> D
   D --> C
   E -->|Removed inclusion| F["Record the tombstone and reconcile affected proofs"]
   F --> G["Project the active cashflow and status"]
@@ -100,6 +104,46 @@ Removing a deployment disables the linked wallet without deleting the
 owner’s passkey or lowering its counter. A surviving confirmation restores
 the same account. Transfer reversals follow the inclusion rules below.
 
+## When no event arrives
+
+The person who paid and the person who waits both need an answer, even when a
+push is lost. Before an approval is consumed, a claim is paid out or an account
+is deployed, the Worker arms one [payment check](../../apps/api/src/approval/payment-checks.ts)
+in the `PAYMENT_CHECKS` Durable Object. In production an approval is refused,
+and stays usable, when the check cannot be armed.
+
+The first check runs after 3 seconds. Each later wait is half the age of the
+broadcast, from 3 seconds up to 6 hours. The checks stop after 7 days, because
+Stellar nodes keep transactions for that long. A payment without an answer by
+then stays unresolved and visible as stuck. A new step of the same approval
+starts the short waits again.
+
+A check reads the recorded hash with `getTransaction`. When a relay accepted a
+job without naming its transaction, the check asks the relay for the hash of
+that job first. It never sends a transaction.
+
+| What the check finds                                      | What it does                                                                                                       |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| The transaction is in a ledger, successful or failed      | Files the result through `onTransactionFinality`, like a push. A second report of the same result changes nothing. |
+| The transaction can no longer be included                 | Marks the payment as failed and releases what it reserved.                                                         |
+| The approval was taken up 2 minutes ago and never sent    | Marks the payment as failed. The journal then refuses a late broadcast.                                            |
+| The payment failed and still holds a request or a charge  | Releases it again. The release is safe to repeat.                                                                  |
+| No answer, or a node that does not hold the whole history | Leaves the payment open and checks again later.                                                                    |
+
+A missing transaction alone never proves a failure. The proof depends on who
+built the envelope:
+
+- The Worker built it. The envelope has a time bound of 60 seconds. The proof is
+  a node that holds every ledger of that window, has closed a ledger after it
+  and does not know the hash.
+- A relay built it. The relay may wrap one signed approval in several envelopes,
+  so its own "failed" status is not proof. The approval works once and expires
+  after 360 ledgers, about 30 minutes. Using it leaves a nonce entry on the
+  ledger for at least the network's minimum time. The proof is an expired
+  approval without that entry, read while the entry would still be visible.
+
+Arc payments have no such check. They need their push.
+
 ## What counts as paid
 
 | Journey                  | Evidence and projection                                                                                                                                                            |
@@ -135,9 +179,9 @@ proof needed to resolve that ordering.
   was lost.
 - The claim deadline and an opted-in merchant report use Durable Object alarms
   for the exact due event. Merchant webhooks can schedule a bounded retry of
-  an unsuccessful delivery. None of these alarms checks a chain or polls a provider.
-  A blocked or missed provider event requires redelivery or an explicit
-  authorized recovery action. There is no background sweep.
+  an unsuccessful delivery. Only the payment check reads a chain, and only for a
+  payment that Pasillo sent. A blocked or missed event from any other provider
+  requires redelivery or an explicit authorized recovery action.
 
 ## Merchant reporting and callback delivery
 

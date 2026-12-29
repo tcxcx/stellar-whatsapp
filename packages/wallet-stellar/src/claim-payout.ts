@@ -12,6 +12,7 @@ import {
 import {
   ALLOWED_SAC_ASSETS,
   getStellarNetworkContracts,
+  STELLAR_ENVELOPE_SECONDS,
   STELLAR_PINNED_CONTRACTS,
   type StellarNetwork,
 } from './constants';
@@ -204,7 +205,7 @@ export async function submitStellarClaimPayout(
     fee: BASE_FEE,
   })
     .addOperation(Operation.invokeHostFunction({ func, auth: [auth] }))
-    .setTimeout(60)
+    .setTimeout(STELLAR_ENVELOPE_SECONDS)
     .build();
   const raw = await callSorobanJsonRpc<rpc.Api.RawSimulateTransactionResponse>(
     fetchImpl,

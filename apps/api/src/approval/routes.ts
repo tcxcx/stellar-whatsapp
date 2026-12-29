@@ -8,6 +8,15 @@ import {
 } from './broadcast';
 import { recordPaymentCashflow } from './payment-cashflow';
 import {
+  openApproval,
+  type PaymentCheckBindings,
+  readOutcome,
+  type SentPayment,
+  STALLED_AFTER_MS,
+  type WatchedPayment,
+  watchPayment,
+} from './payment-checks';
+import {
   receiptChannel,
   sendActivityReceipt,
   UNCONFIRMED_RECEIPT,
@@ -114,7 +123,10 @@ import {
   getStellarNetworkContracts,
   findPinnedStellarYieldVault,
   type PreparedSorobanStep,
+  type BeforeStellarBroadcast,
+  type StellarOutcome,
   type StellarWalletAdapter,
+  STELLAR_ENVELOPE_SECONDS,
 } from '@stellar-whatsapp/wallet-stellar';
 import {
   type ChannelAdapterConfig,
@@ -214,7 +226,7 @@ export type InProcessServiceRequestHandler = (
   input: InProcessJsonRequest
 ) => Promise<InProcessJsonResponse | Response>;
 
-export interface WalletApprovalEnv extends ClaimReturnBindings, FxNetworkEnv {
+export interface WalletApprovalEnv extends ClaimReturnBindings, PaymentCheckBindings, FxNetworkEnv {
   readonly WALLET_LIMITS?: unknown;
   readonly WALLET_EVENTS?: WalletEventRooms;
   readonly PASILLO_WALLET_ORIGIN?: string;
@@ -1388,6 +1400,7 @@ export function mountApprovalRoutes<
     if (!passkey) return c.json({ ok: false, code: 'INVALID_REGISTRATION' }, 401);
     if (await store.getCustomerWallet(session.customerId))
       return c.json({ ok: false, code: 'WALLET_EXISTS' }, 409);
+    await watchPayment(c.env, { kind: 'approval', id: sessionId });
     const consumed = await store.consumeWalletApprovalSession({
       intentId: sessionId,
       tokenHash: providedHash,
@@ -1454,7 +1467,11 @@ export function mountApprovalRoutes<
           null,
       };
 
-      const beforeBroadcast = async (invocationHash: string, expectedHash?: string) => {
+      const beforeBroadcast: BeforeStellarBroadcast = async (
+        invocationHash,
+        expectedHash,
+        limit
+      ) => {
         const saved = await store.updateWalletApprovalSessionExecution(
           sessionId,
           {
@@ -1462,6 +1479,7 @@ export function mountApprovalRoutes<
             invocationHash,
             expectedHash,
             startedAt: nowIso,
+            broadcast: { ...limit, startedAt: nowFn().toISOString() },
             network: stellarNetwork,
             profile,
           },
@@ -1512,6 +1530,7 @@ export function mountApprovalRoutes<
         network: stellarNetwork,
         txHash: deployment.txHash,
         startedAt: nowIso,
+        broadcast: broadcasting.executionResult?.['broadcast'],
       },
       broadcasting.executionResult
     );
@@ -2960,6 +2979,9 @@ export function mountApprovalRoutes<
       verifiedOffchainSignCount = verified.signCount;
     }
 
+    const broadcastsOnStellar =
+      hasSorobanSteps || (isDirectBroadcastBranch && intent.family === 'stellar');
+    if (broadcastsOnStellar) await watchPayment(c.env, { kind: 'approval', id: intentId });
     const consumed = await store.consumeWalletApprovalSession({
       intentId,
       tokenHash: providedHash,
@@ -3069,7 +3091,7 @@ export function mountApprovalRoutes<
       return c.json({ ok: false, code: 'CHARGE_UNAVAILABLE' }, 409);
     }
 
-    if (hasSorobanSteps || (isDirectBroadcastBranch && intent.family === 'stellar')) {
+    if (broadcastsOnStellar) {
       return submitStellar({
         store,
         env: c.env,
@@ -3204,22 +3226,12 @@ export function mountApprovalRoutes<
       return Response.json({ ok: false, code: 'UNVERIFIED_SUBMISSION' }, { status: 503 });
     if (outcome.kind === 'preflight') {
       const { code } = outcome;
-      const failed = await store.updateWalletApprovalSessionExecution(
-        record.intentId,
-        {
-          status: 'failed',
-          code,
-          failedAt: nowFn().toISOString(),
-          stepSubmissions: input.stepSubmissions,
-        },
-        record.executionResult
-      );
-      if (!failed)
+      const { stepSubmissions } = input;
+      if (!(await failApproval(store, session, { code, stepSubmissions }, env)))
         return Response.json(
           { ok: true, status: 'processing', intentId: record.intentId },
           { status: 202 }
         );
-      await releaseReservation(store, session, env);
       return Response.json(
         { ok: false, code },
         { status: code === 'SIMULATION_FAILED' ? 422 : 503 }
@@ -3307,6 +3319,7 @@ export function mountApprovalRoutes<
       ...(stepSubmissions ? { stepSubmissions } : {}),
       ...(complianceScreening ? { complianceScreening } : {}),
       ...(sealed ? { sealed } : {}),
+      broadcast: record.executionResult?.['broadcast'],
     };
     const pending = await store.updateWalletApprovalSessionExecution(
       intentId,
@@ -3371,6 +3384,21 @@ export function mountApprovalRoutes<
       submitted,
       location: verifiedLocation ?? input.location,
     });
+  }
+
+  async function failApproval(
+    store: HarnessStore,
+    session: ParsedApprovalSession,
+    result: Record<string, unknown>,
+    env?: WalletApprovalEnv
+  ) {
+    const failed = await store.updateWalletApprovalSessionExecution(
+      session.record.intentId,
+      { ...result, status: 'failed', failedAt: nowFn().toISOString() },
+      session.record.executionResult
+    );
+    if (failed) await releaseReservation(store, session, env);
+    return failed;
   }
 
   async function releaseReservation(
@@ -3735,6 +3763,7 @@ export function mountApprovalRoutes<
         complianceScreening: state['complianceScreening'],
         sealed: state['sealed'],
         sealBinding: state['invocationHash'],
+        broadcast: state['broadcast'],
       },
       state
     );
@@ -4171,6 +4200,94 @@ export function mountApprovalRoutes<
       );
     }
     await restoreStellarReceipts(store, event, env);
+  }
+
+  /** Files a result that this server asked for exactly like one that an event reported. */
+  async function fileOutcome(
+    sent: SentPayment,
+    outcome: Extract<StellarOutcome, { kind: 'included' }>,
+    env?: WalletApprovalEnv
+  ) {
+    const { status, ledger: blockOrLedger } = outcome;
+    const { network, txHash, relayTransactionId } = sent;
+    await onTransactionFinality(
+      status === 'failed' && txHash
+        ? { network, status, blockOrLedger, txHash }
+        : {
+            network,
+            status,
+            blockOrLedger,
+            txHash: outcome.txHash,
+            envelopeXdr: outcome.envelopeXdr,
+            relayTransactionId,
+          },
+      env
+    );
+  }
+
+  async function checkApproval(store: HarnessStore, id: string, env?: WalletApprovalEnv) {
+    const record = await store.getWalletApprovalSession(id);
+    if (!record?.consumedAt) return;
+    const state = record.executionResult;
+    const onboarding = record.sessionKind === 'onboarding';
+    const session = onboarding ? null : parseStoredApprovalSession(record);
+    if (session && state?.['status'] === 'failed') await releaseReservation(store, session, env);
+    const open = openApproval(record);
+    if (!open || (session && session.prepared.intent.family !== 'stellar')) return null;
+
+    const abandon = async (code: 'NOT_SENT' | 'NOT_INCLUDED') => {
+      if (session) await failApproval(store, session, { ...state, code, sealed: undefined }, env);
+      else if (onboarding)
+        await store.updateWalletApprovalSessionExecution(
+          id,
+          { status: 'deploy_failed', code, network: state?.['network'], txHash: state?.['txHash'] },
+          state
+        );
+    };
+    const { sent, busySince } = open;
+    if (!busySince || nowFn().getTime() - Date.parse(busySince) > STALLED_AFTER_MS) {
+      const outcome = sent && (await readOutcome(sent, env, options.fetchImpl));
+      if (!outcome) await abandon('NOT_SENT');
+      else if (outcome.kind === 'included') await fileOutcome(sent, outcome, env);
+      else if (outcome.kind === 'impossible') await abandon('NOT_INCLUDED');
+    }
+    const next = await store.getWalletApprovalSession(id);
+    return (next && openApproval(next)?.startedAt) ?? null;
+  }
+
+  async function checkClaim(store: HarnessStore, id: string, env?: WalletApprovalEnv) {
+    const link = await store.getClaimablePaymentLink(id);
+    if (link?.status === 'funded') return;
+    const network = link && (await store.getCustomerWallet(link.senderCustomerId))?.stellarNetwork;
+    if (
+      !link?.claimTxHash ||
+      (link.status !== 'redeeming' && link.status !== 'returning') ||
+      (network !== 'stellar-testnet' && network !== 'stellar-mainnet')
+    )
+      return null;
+    const { claimTxHash: txHash, updatedAt: startedAt } = link;
+    const maxTime = Math.floor(Date.parse(startedAt) / 1000) + STELLAR_ENVELOPE_SECONDS;
+    const sent: SentPayment = { network, txHash, broadcast: { startedAt, maxTime } };
+    const outcome = await readOutcome(sent, env, options.fetchImpl);
+    if (outcome.kind === 'included') await fileOutcome(sent, outcome, env);
+    if (outcome.kind === 'impossible')
+      await settleClaim(store, { network, txHash, status: 'failed' }, nowFn(), (held) =>
+        scheduleClaimReturn(env, held, txHash)
+      );
+    const next = await store.getClaimablePaymentLink(id);
+    return next?.status === link.status ? startedAt : null;
+  }
+
+  /**
+   * The safety net under the event feed. It never sends anything a second time. It asks the network
+   * what became of what was sent, and files the answer through `onTransactionFinality`.
+   */
+  async function checkPayment(payment: WatchedPayment, armedAt: number, env?: WalletApprovalEnv) {
+    const store = await resolveStore(env);
+    const check = payment.kind === 'claim' ? checkClaim : checkApproval;
+    const since = await check(store, payment.id, env);
+    if (since === undefined) return nowFn().getTime() - armedAt < STALLED_AFTER_MS ? armedAt : null;
+    return since === null ? null : Date.parse(since);
   }
 
   async function onConversionReceipt(
@@ -5419,6 +5536,7 @@ export function mountApprovalRoutes<
     onTransferRemoval,
     onTransactionFinality,
     onConversionReceipt,
+    checkPayment,
   });
 }
 

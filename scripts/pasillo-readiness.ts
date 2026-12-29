@@ -267,6 +267,7 @@ export function evaluateRelease(
   const objects = profile.api.durable_objects?.bindings ?? [];
   for (const [name, kind] of Object.entries({
     WALLET_EVENTS: 'WalletEvents',
+    PAYMENT_CHECKS: 'PaymentChecks',
     MERCHANT_REPORTS: 'MerchantReports',
     MERCHANT_CALLBACKS: 'MerchantCallbacks',
     CLAIM_RETURNS: 'ClaimReturns',

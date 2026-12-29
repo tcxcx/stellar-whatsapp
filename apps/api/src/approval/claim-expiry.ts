@@ -9,12 +9,12 @@ import {
 } from '@stellar-whatsapp/wallet-stellar';
 import { WalletChanges, type WalletEventRooms } from '../wallet-events';
 import { returnExpiredClaim } from './claims';
+import type { PaymentCheckBindings } from './payment-checks';
 
-export interface ClaimReturnBindings extends StellarClaimEscrowEnv {
+export interface ClaimReturnBindings extends StellarClaimEscrowEnv, PaymentCheckBindings {
   readonly DB?: D1DatabaseLike;
   readonly CLAIM_HOLD_DAYS?: string;
   readonly STELLAR_NETWORK?: string;
-  readonly ENVIRONMENT?: string;
   readonly WALLET_EVENTS?: WalletEventRooms;
   readonly CLAIM_RETURNS?: {
     idFromName(name: string): unknown;

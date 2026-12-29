@@ -8,6 +8,7 @@ import type {
 import {
   StellarRelayQueued,
   getStellarNetworkContracts,
+  type BeforeStellarBroadcast,
   type StellarWalletAdapter,
   type StellarNetwork,
 } from '@stellar-whatsapp/wallet-stellar';
@@ -119,7 +120,7 @@ export async function submitStellarApproval(input: ApprovalAttempt): Promise<Att
     'getRegisteredPasskey' in stellar
       ? stellar.getRegisteredPasskey(intent.walletAddress)?.counter
       : undefined;
-  const beforeBroadcast = async (invocationHash: string, expectedHash?: string) => {
+  const beforeBroadcast: BeforeStellarBroadcast = async (invocationHash, expectedHash, limit) => {
     const sealed =
       remaining?.length && input.secret
         ? await sealAssertions(input.secret, intentHash + ':' + invocationHash, remaining)
@@ -135,6 +136,7 @@ export async function submitStellarApproval(input: ApprovalAttempt): Promise<Att
         invocationHash,
         expectedHash,
         startedAt,
+        broadcast: { ...limit, startedAt },
         walletAddress: intent.walletAddress,
         credentialId: passkey.credentialId,
         signCount: counter(),
