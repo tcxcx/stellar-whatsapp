@@ -72,8 +72,8 @@ export const landingCopy = {
       soon: 'Próximamente en',
     },
     trailer: {
-      title: 'Mira el tráiler de Pasillo',
-      play: 'Reproducir el tráiler de Pasillo',
+      title: 'Mira la demo de Pasillo',
+      play: 'Reproducir la demo de Pasillo',
       fallback: 'Abrir el video',
     },
     safetyTitle: 'La última palabra es tuya',
@@ -144,8 +144,8 @@ export const landingCopy = {
       soon: 'Coming soon on',
     },
     trailer: {
-      title: 'Watch the Pasillo trailer',
-      play: 'Play the Pasillo trailer',
+      title: 'Watch the Pasillo demo',
+      play: 'Play the Pasillo demo',
       fallback: 'Open the video',
     },
     safetyTitle: 'You have the final say',
@@ -216,8 +216,8 @@ export const landingCopy = {
       soon: 'Em breve',
     },
     trailer: {
-      title: 'Assista ao trailer do Pasillo',
-      play: 'Reproduzir o trailer do Pasillo',
+      title: 'Veja a demo do Pasillo',
+      play: 'Reproduzir a demo do Pasillo',
       fallback: 'Abrir o vídeo',
     },
     safetyTitle: 'A decisão é sua',
@@ -285,8 +285,8 @@ export const landingCopy = {
       soon: 'قريبًا على',
     },
     trailer: {
-      title: 'شاهد المقطع التعريفي لـ Pasillo',
-      play: 'تشغيل المقطع التعريفي لـ Pasillo',
+      title: 'شاهد عرض Pasillo التوضيحي',
+      play: 'تشغيل عرض Pasillo التوضيحي',
       fallback: 'فتح الفيديو',
     },
     safetyTitle: 'القرار لك',
