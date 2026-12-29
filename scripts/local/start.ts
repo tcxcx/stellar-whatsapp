@@ -64,7 +64,7 @@ export function configure(home: Home, keys: Keys, origin: string, whatsapp: stri
         compatibility_date: api.compatibility_date,
         compatibility_flags: api.compatibility_flags,
         images: api.images,
-        assets: { ...api.assets, directory: join(root, 'apps/api/public') },
+        assets: { ...api.assets, directory: home.site },
         durable_objects: api.durable_objects,
         migrations: api.migrations,
         d1_databases: [
@@ -194,11 +194,19 @@ export async function startLocal(options: {
 
   await Promise.all([
     ensureAccounts(keys),
+    // Its own copy, so that starting a second Pasillo does not reload the first one.
     finish(
       'The wallet build',
-      [process.execPath, '--no-env-file', join(root, 'prototypes/landing/export.ts'), '--assets'],
+      [
+        process.execPath,
+        '--no-env-file',
+        join(root, 'prototypes/landing/export.ts'),
+        '--assets',
+        home.site,
+      ],
       home
     ),
+    Bun.write(join(home.site, '_headers'), Bun.file(join(root, 'apps/api/public/_headers'))),
     finish('The database update', wrangler('d1', 'migrations', 'apply', 'DB', '--local'), home),
   ]);
 
