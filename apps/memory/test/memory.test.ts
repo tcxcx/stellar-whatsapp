@@ -4,7 +4,6 @@ import {
   createLocalMemoryRuntime,
   MemoryBrainDO,
   MemoryVaultDO,
-  SIGNATURE_HEADER_NAME,
   signMemoryRequest,
   WasmMemoryBridge,
   type MemoryWorkerEnv,
@@ -43,7 +42,7 @@ async function signedRequest(
   );
   const headers = new Headers({
     authorization: `Bearer ${opts?.apiKey ?? TEST_ENV.MEMORY_API_KEY ?? ''}`,
-    [SIGNATURE_HEADER_NAME]: sig,
+    'X-Memory-Signature': sig,
   });
   if (rawBody.length > 0) {
     headers.set('content-type', 'application/json');
@@ -56,6 +55,33 @@ async function signedRequest(
   const res = await runtime.fetch(req, opts?.env ?? TEST_ENV);
   const json = (await res.json()) as WasmDispatchResponse<Record<string, unknown>>;
   return { status: res.status, json };
+}
+
+async function startWorker() {
+  const { Miniflare, convertV4MiniflareOptions } = await import(
+    Bun.resolveSync('miniflare', Bun.resolveSync('wrangler', import.meta.dir))
+  );
+  const file = (path: string) => Bun.file(new URL('../' + path, import.meta.url));
+  return new Miniflare(
+    convertV4MiniflareOptions({
+      modules: [
+        { type: 'ESModule', path: 'shim.mjs', contents: await file('shim.mjs').text() },
+        {
+          type: 'CompiledWasm',
+          path: 'wasm/memory_core.wasm',
+          contents: await file('wasm/memory_core.wasm').bytes(),
+        },
+      ],
+      cf: false,
+      compatibilityDate: '2026-04-01',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: TEST_ENV,
+      durableObjects: {
+        MEMORY_BRAIN: { className: 'MemoryBrainDO', useSQLite: true },
+        MEMORY_VAULT: { className: 'MemoryVaultDO', useSQLite: true },
+      },
+    })
+  );
 }
 
 function createSqliteDoCtx(db: Database) {
@@ -87,6 +113,16 @@ function createSqliteDoCtx(db: Database) {
 }
 
 describe('memory-core compiled WASM and Cloudflare Worker host', () => {
+  test('the Worker starts in the Workers runtime', async () => {
+    const worker = await startWorker();
+    try {
+      const health = await fetch(new URL('/health', await worker.ready));
+      expect(health.status).toBe(200);
+    } finally {
+      await worker.dispose();
+    }
+  }, 30_000);
+
   test('compiled wasm binary initializes, serves /health, and schema DDL runs on real SQLite with immutability triggers', async () => {
     const runtime = createLocalMemoryRuntime({ nowSecs: () => BASE_TS });
     const healthRes = await runtime.fetch(new Request('https://memory.local/health'), TEST_ENV);

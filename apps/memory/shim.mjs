@@ -3,9 +3,9 @@ import wasmAsset from './wasm/memory_core.wasm';
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 
-export const MEMORY_AUTH_DOMAIN = 'memory:brain:v1';
-export const SIGNATURE_HEADER_NAME = 'X-Memory-Signature';
-export const DEFAULT_MAX_AUTH_SKEW_SECS = 300;
+const MEMORY_AUTH_DOMAIN = 'memory:brain:v1';
+const SIGNATURE_HEADER_NAME = 'X-Memory-Signature';
+const DEFAULT_MAX_AUTH_SKEW_SECS = 300;
 
 const SNAPSHOT_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS _wasm_engine_state (
