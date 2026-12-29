@@ -5,6 +5,7 @@ import {
   createOpenZeppelinChannelsRelayerProxy,
   createSorobanRpcRelayerProxy,
   STELLAR_PINNED_CONTRACTS,
+  StellarRelayRefused,
 } from './index';
 
 const wallet = StrKey.encodeContract(new Uint8Array(32).fill(0x31));
@@ -93,6 +94,30 @@ describe('Stellar relay receipts', () => {
         status: 'submitted',
       });
       expect(params).toMatchObject({ skipWait: true });
+    }
+  );
+
+  test.each([
+    ['POOL_CAPACITY', true],
+    ['SIMULATION_SIGNED_AUTH_VALIDATION_FAILED', true],
+    ['WAIT_TIMEOUT', false],
+    ['ONCHAIN_FAILED', false],
+    ['SOMETHING_NEW', false],
+  ] as const)(
+    'treats %s as never sent only when the relayer stops before the network (%s)',
+    async (code, neverSent) => {
+      const proxy = createOpenZeppelinChannelsRelayerProxy({
+        baseUrl: 'https://channels.example.org',
+        apiKey: 'test',
+        fetchImpl: (async () =>
+          Response.json(
+            { success: false, data: { code, details: {} } },
+            { status: 503 }
+          )) as unknown as typeof fetch,
+      });
+      const error = await proxy.submitSorobanAuth(request).catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof StellarRelayRefused).toBe(neverSent);
     }
   );
 
