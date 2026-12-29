@@ -146,6 +146,8 @@ describe('a transfer', () => {
   } as const;
   const burns = (id: TreasuryChainId) =>
     lab.world.network(id).broadcasts.filter(({ kind }) => kind.startsWith('deposit'));
+  const deliveries = () =>
+    lab.world.network('arc-testnet').broadcasts.filter(({ kind }) => kind === 'receiveMessage');
   const mints = () =>
     lab.world
       .network('stellar-testnet')
@@ -272,6 +274,64 @@ describe('a transfer', () => {
     expect(lab.world.balance('stellar-testnet', customer)).toBe(25_000_000n);
   });
 
+  test('is delivered by this Worker only when Circle takes too long over it', async () => {
+    lab.world.forwards = false;
+    const terms = await begin(toArc);
+    expect((await lab.pass(terms.id, 240)).progress.at).toBe('minting');
+    expect(deliveries()).toHaveLength(0);
+    expect((await lab.pass(terms.id, 600)).progress).toMatchObject({
+      at: 'done',
+      received: '24981862',
+      mintTxHash: deliveries()[0]?.hash,
+    });
+    expect(lab.world.balance('arc-testnet', arcRecipient)).toBe(24_981_862n);
+  });
+
+  describe('that Circle refuses to deliver, because its price rose after the burn was signed', () => {
+    const dearer = { low: 90_000, med: 95_000, high: 99_000 };
+    async function refused() {
+      const stellar = lab.world.network('stellar-testnet');
+      stellar.allowances.set(treasury.stellar.toLowerCase(), 25_000_000n);
+      stellar.hold = true;
+      const terms = await begin(toArc);
+      expect((await lab.pass(terms.id, 6)).progress.at).toBe('burning');
+      lab.world.forwardFee = dearer;
+      lab.world.mine('stellar-testnet');
+      return terms;
+    }
+
+    test.each([null, 'requests', 'answers'] as const)(
+      'is delivered by this Worker and arrives whole, once, with %s lost',
+      async (lose) => {
+        const terms = await refused();
+        lab.world.network('arc-testnet').lose = lose;
+        await lab.pass(terms.id, 60);
+        lab.world.network('arc-testnet').lose = null;
+        const { progress } = await lab.pass(terms.id, 240);
+        expect(progress).toMatchObject({
+          at: 'done',
+          received: '25000000',
+          mintTxHash: deliveries().at(-1)?.hash,
+        });
+        expect(lab.world.balance('arc-testnet', arcRecipient)).toBe(25_000_000n);
+      }
+    );
+
+    test('stays open, and arrives as soon as somebody else delivers it', async () => {
+      lab.restore();
+      const treasuryOwner = { maySign: async () => maySign() };
+      lab = openCctp({ TREASURY_EVM_PRIVATE_KEY: undefined }, { treasury: treasuryOwner });
+      lab.world.fund('stellar-testnet', treasury.stellar, 100_000_000n);
+      const terms = await refused();
+      const waiting = await lab.pass(terms.id, 3600);
+      expect(waiting.progress.at).toBe('minting');
+      expect(cctpStatus(waiting)).toBe('checking');
+      lab.world.deliver();
+      expect((await lab.pass(terms.id, 3600)).progress.at).toBe('done');
+      expect(deliveries()).toHaveLength(0);
+    });
+  });
+
   test('says it is checking when Circle takes too long, and still finishes', async () => {
     lab.world.attests = false;
     const terms = await begin(toArc);
@@ -302,9 +362,10 @@ describe('a transfer', () => {
     expect(lab.world.balance('ethereum-sepolia', arcRecipient)).toBe(24_981_862n);
     expect([seen.progress.at, cctpStatus(seen)]).toEqual(['minting', 'moving']);
     lab.world.takeBack('ethereum-sepolia');
-    expect((await lab.pass(terms.id, 900)).progress.at).toBe('minting');
+    lab.world.forwards = false;
+    expect((await lab.pass(terms.id, 300)).progress.at).toBe('minting');
     expect(lab.world.balance('ethereum-sepolia', arcRecipient)).toBe(0n);
-    lab.world.forward();
+    lab.world.forwards = true;
     ethereum.settles = true;
     expect((await lab.pass(terms.id, 900)).progress).toMatchObject({
       at: 'done',
@@ -366,10 +427,13 @@ describe('a transfer', () => {
     ['stellar-testnet', toArc],
     ['arc-testnet', toStellar],
   ] as const)(
-    'is not signed on %s when the network costs more than was agreed',
+    'is not signed on %s while the network costs more than was agreed',
     async (_, route) => {
       const terms = await begin(route, { maxNetworkCost: '1000' });
-      expect((await lab.pass(terms.id, 60)).progress).toEqual({ at: 'failed', reason: 'fee_rose' });
+      expect((await lab.pass(terms.id, 1200)).progress).toEqual({
+        at: 'failed',
+        reason: 'fee_rose',
+      });
       expect(lab.world.network(route.from).broadcasts).toHaveLength(0);
     }
   );
@@ -419,9 +483,22 @@ describe('a transfer', () => {
     await expect(stellar()).rejects.toThrow();
   });
 
+  test('waits for a price that rose to come back down, inside the time it was given', async () => {
+    const terms = await begin(toArc);
+    const agreed = lab.world.forwardFee;
+    lab.world.forwardFee = { low: 90_000, med: 95_000, high: 99_000 };
+    expect((await lab.pass(terms.id, 180)).progress.at).toBe('signing');
+    expect(lab.world.network('stellar-testnet').broadcasts).toHaveLength(0);
+    lab.world.forwardFee = agreed;
+    expect((await lab.pass(terms.id, 90)).progress).toMatchObject({
+      at: 'done',
+      received: '24981862',
+    });
+  });
+
   test.each<[string, 'fee_rose' | 'balance_too_low' | 'too_late', () => void]>([
     [
-      'the price rose since it was agreed',
+      'the price rose since it was agreed and stays up',
       'fee_rose',
       () => void (lab.world.forwardFee = { low: 90_000, med: 95_000, high: 99_000 }),
     ],

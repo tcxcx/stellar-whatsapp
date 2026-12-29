@@ -21,6 +21,7 @@ const DEPOSIT_FOR_BURN = parseAbiItem(
 );
 const MESSAGE_TRANSMITTER_V2 = parseAbi([
   'function usedNonces(bytes32 nonce) view returns (uint256)',
+  'function receiveMessage(bytes message, bytes attestation) returns (bool)',
 ]);
 
 export interface EvmCctpNetwork {
@@ -51,7 +52,7 @@ export interface EvmCall {
   readonly data: Hex;
 }
 
-export interface SignedEvmBurn {
+export interface SignedEvmTransaction {
   readonly txHash: Hex;
   readonly raw: Hex;
   readonly nonce: number;
@@ -113,7 +114,7 @@ async function sign(
   privateKey: string,
   call: EvmCall,
   nonce?: number
-): Promise<SignedEvmBurn> {
+): Promise<SignedEvmTransaction> {
   const account = privateKeyToAccount(privateKey as Hex);
   const client = connect(network);
   if ((await client.getChainId()) !== network.chainId) throw new Error('EVM_CHAIN_MISMATCH');
@@ -175,7 +176,7 @@ export async function signEvmBurn(
   privateKey: string,
   burn: CctpBurn,
   maxCost?: bigint
-): Promise<SignedEvmBurn | 'allowance_raised' | 'balance_too_low' | 'cost_too_high'> {
+): Promise<SignedEvmTransaction | 'allowance_raised' | 'balance_too_low' | 'cost_too_high'> {
   const owner = evmAddress(privateKey);
   const [held, allowance] = await Promise.all([
     readEvmBalances(network, owner),
@@ -197,6 +198,27 @@ export async function signEvmBurn(
   if (!raise) return signed;
   await sendEvmTransaction(network, signed.raw);
   return 'allowance_raised';
+}
+
+/**
+ * Delivers an attested message, which any account may do. The network refuses a message it has seen,
+ * so this throws instead of paying twice.
+ * https://developers.circle.com/cctp/howtos/retry-failed-mint.md
+ */
+export function signEvmMint(
+  network: EvmCctpNetwork,
+  privateKey: string,
+  message: Hex,
+  attestation: Hex
+): Promise<SignedEvmTransaction> {
+  return sign(network, privateKey, {
+    to: network.messageTransmitter,
+    data: encodeFunctionData({
+      abi: MESSAGE_TRANSMITTER_V2,
+      functionName: 'receiveMessage',
+      args: [message, attestation],
+    }),
+  });
 }
 
 /** `replaced` means another transaction used this nonce, so this one can never be mined. */
