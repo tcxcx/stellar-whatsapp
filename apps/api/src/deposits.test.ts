@@ -43,6 +43,8 @@ const STELLAR_SENDER_ADDRESS = 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4M
 const ARC_CUSTOMER_ADDRESS = '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01';
 const ARC_SENDER_ADDRESS = '0x9999888877776666555544443333222211110000';
 const ARC_UNKNOWN_ADDRESS = '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+/** Arc logs every dollar movement here with 18 decimals, and repeats some in the token contract. */
+const ARC_SYSTEM_LOG = '0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE';
 const FIXED_NOW = () => new Date('2026-12-25T20:00:00.000Z');
 const FIXED_NOW_SECONDS = Math.floor(FIXED_NOW().getTime() / 1000);
 const DETERMINISTIC_ENV: ApiWorkerEnv = { STELLAR_LIVE_RPC: 'false' };
@@ -320,19 +322,23 @@ describe('deposit helpers and formatting', () => {
         `INSERT INTO ${arcTable} VALUES (?, ?, ?, ?, ?, ?, ?, 100, ?, ?, 'i')`
       );
       const assets = getCanonicalArcRegistry(chainId).assetList;
-      for (const [i, asset] of assets.entries()) {
+      const log = (i: number, address: string, amount: bigint) =>
         erc20.run(
           `log_0x${tx}_${i}`,
-          asset.address,
+          address,
           ARC_SENDER_ADDRESS,
           ARC_CUSTOMER_ADDRESS,
-          (10n ** BigInt(asset.decimals)).toString(),
+          amount.toString(),
           '0x' + tx,
           i,
           '0x' + hash,
           FIXED_NOW_SECONDS
         );
-      }
+      for (const [i, { symbol, address, decimals }] of assets.entries())
+        if (symbol === 'USDC') {
+          log(i, ARC_SYSTEM_LOG, 10n ** 18n);
+          log(100, address, 10n ** 6n);
+        } else log(i, address, 10n ** BigInt(decimals));
       const arcRows = database.query(pipeline.transforms.pasillo_arc_deposits.sql).all();
       const deposits = parseGoldskyDepositWebhookPayload(arcRows);
       expect(deposits).toHaveLength(assets.length);
@@ -434,6 +440,37 @@ describe('deposit helpers and formatting', () => {
     expect(parseEventLogIndexFromId('log_0xdeadbeef1234_7')).toBe(7);
     expect(parseEventLogIndexFromId('no-trailing-digits-here')).toBe(0);
     expect(parseEventLogIndexFromId(undefined)).toBe(0);
+  });
+
+  test('dollars sent plainly on the second network arrive once, in the amount that was sent', () => {
+    const { usdcAddress } = EVM_PINNED_CONTRACTS.networks['arc-testnet'];
+    const received = (rows: { address: string; amount_minor: string; tx: string }[]) =>
+      parseGoldskyDepositWebhookPayload(
+        rows.map(({ tx, ...row }, i) => ({
+          event_id: 'log_0x' + tx.repeat(32) + '_' + i,
+          network: 'arc-testnet',
+          recipient_address: ARC_CUSTOMER_ADDRESS.toLowerCase(),
+          sender_address: ARC_SENDER_ADDRESS,
+          tx_hash: '0x' + tx.repeat(32),
+          _gs_op: 'i',
+          ...row,
+        }))
+      ).map(({ asset, amountMinor, amountDisplayCents }) => [
+        asset,
+        amountMinor,
+        amountDisplayCents,
+      ]);
+    const system = ARC_SYSTEM_LOG.toLowerCase();
+    const plain = { address: system, amount_minor: '12500000999999999999', tx: 'a1' };
+    expect(received([plain])).toEqual([['USDC', '12500000', 1250]]);
+    // A transfer through the token contract is logged twice.
+    expect(
+      received([
+        { address: system, amount_minor: '3000000000000000000', tx: 'a2' },
+        { address: usdcAddress.toLowerCase(), amount_minor: '3000000', tx: 'a2' },
+      ])
+    ).toEqual([['USDC', '3000000', 300]]);
+    expect(received([{ address: system, amount_minor: '999999999999', tx: 'a3' }])).toEqual([]);
   });
 
   test('parses Goldsky Turbo payloads across data wrappers, Arc contract addresses, zero senders, decimals, and reorg deletions', () => {

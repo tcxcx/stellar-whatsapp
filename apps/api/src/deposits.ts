@@ -16,7 +16,7 @@ import {
   isolateLtr,
 } from '@stellar-whatsapp/i18n';
 import type { WalletPortfolioSummary } from '@stellar-whatsapp/intelligence';
-import { getCanonicalArcRegistry } from './fx/stablefx/registry';
+import { arcTransferLog, getCanonicalArcRegistry } from './fx/stablefx/registry';
 import { type ArcNetwork } from '@stellar-whatsapp/wallet-evm';
 import {
   ALLOWED_SAC_ASSETS,
@@ -550,7 +550,7 @@ function sacEventIndex(
 function tokenForEntry(
   entry: Record<string, unknown>,
   network: InboundDepositNetwork
-): DepositAssetMeta | null {
+): (DepositAssetMeta & { readonly loggedDecimals: number }) | null {
   const contract = asNonEmptyString(
     entry['contractId'] ??
       entry['contract_id'] ??
@@ -576,16 +576,22 @@ function tokenForEntry(
         (!raw || asset.asset === raw.toUpperCase()) &&
         (!issuer || ('issuer' in asset && asset.issuer === issuer))
     );
-    return known ? resolveDepositAssetMeta(network, known.asset) : null;
+    if (!known) return null;
+    const meta = resolveDepositAssetMeta(network, known.asset);
+    return { ...meta, loggedDecimals: meta.decimals };
   }
   const known = ARC_ASSETS[network].find(
     (asset) =>
-      (!contract || contract.toLowerCase() === asset.address.toLowerCase()) &&
+      (!contract || contract.toLowerCase() === arcTransferLog(asset).address) &&
       (!raw ||
         raw.toUpperCase() === asset.symbol ||
         raw.toLowerCase() === asset.address.toLowerCase())
   );
-  return known ? resolveDepositAssetMeta(network, known.symbol) : null;
+  if (!known) return null;
+  return {
+    ...resolveDepositAssetMeta(network, known.symbol),
+    loggedDecimals: contract ? arcTransferLog(known).decimals : known.decimals,
+  };
 }
 
 function party(
@@ -613,7 +619,7 @@ function decodedTransfer(
 ) {
   const meta = tokenForEntry(entry, network);
   if (!meta) return null;
-  const { asset, currency, decimals } = meta;
+  const { asset, currency, decimals, loggedDecimals } = meta;
   let senderAddress: string | null | undefined;
   let recipientAddress: string | null | undefined;
   let amountMinor: string | null;
@@ -681,7 +687,9 @@ function decodedTransfer(
             network,
             'recipient'
           );
-    amountMinor = parseGoldskyAmountMinor(entry, decimals);
+    const logged = parseGoldskyAmountMinor(entry, loggedDecimals);
+    amountMinor =
+      logged && parseIntegerMinorValue(BigInt(logged) / 10n ** BigInt(loggedDecimals - decimals));
   }
   if (recipientAddress?.startsWith('M')) {
     const memoType = entry['memo_type'] ?? entry['memoType'];

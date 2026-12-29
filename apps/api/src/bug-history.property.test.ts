@@ -139,7 +139,7 @@ import { resolveLiveCustomerBalances } from './balances';
 import { parseGoldskyDepositWebhookPayload, processInboundDepositNotification } from './deposits';
 import { createDiditKycClient } from './didit';
 import { exchangeNonce, exchangeStroops, priceExchange } from './fx/exchange';
-import { getCanonicalArcRegistry } from './fx/stablefx/registry';
+import { arcTransferLog, getCanonicalArcRegistry } from './fx/stablefx/registry';
 import { sliceUtf8Chunk } from './mcp/resources-prompts';
 import { createMcpApp } from './mcp/routes';
 import { hashSnippetSha256, runInLocalSandbox, runInWorkerLoaderSandbox } from './mcp/sandbox';
@@ -1973,18 +1973,20 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
       const network: InboundDepositNetwork = chainId === 5042 ? 'arc-mainnet' : 'arc-testnet';
       const registry = getCanonicalArcRegistry(chainId);
       for (const asset of registry.assetList) {
+        const log = arcTransferLog(asset);
         const parsed = parseGoldskyDepositWebhookPayload(
           {
             network,
-            address: asset.address,
+            address: log.address,
             recipientAddress: `0x${'a'.repeat(40)}`,
             senderAddress: '0x0000000000000000000000000000000000000000',
-            amount: '1000000',
+            amount: (10n ** BigInt(log.decimals)).toString(),
             txHash: `0x${'f'.repeat(64)}`,
           },
           network
         );
         expect(parsed.length).toBe(1);
+        expect(parsed[0]?.amountDisplayCents).toBe(100);
         expect(parsed[0]?.asset).toBe(asset.symbol);
         expect(parsed[0]?.senderAddress).toBeNull();
       }

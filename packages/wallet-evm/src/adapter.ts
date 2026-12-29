@@ -16,10 +16,10 @@ import {
   parseHexSafeNonNegativeInt,
   TransferRejected,
 } from './rpc';
-import { ERC20_TRANSFER_EVENT_TOPIC } from './deposits';
 import { readArcErc20Balance } from './arc-live';
 import { evmTransfer, InvalidTransfer, isEvmNetwork, trackedTokens } from './transfer';
 import {
+  ERC20_TRANSFER_EVENT_TOPIC,
   assertSafeEvmConfiguration,
   EVM_PINNED_CONTRACTS,
   type EvmSupportedNetwork,

@@ -58,6 +58,8 @@ const EXTERNAL_STELLAR = 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ
 const ALICE_ARC = '0x1111111111111111111111111111111111111111';
 const BOB_ARC = '0x2222222222222222222222222222222222222222';
 const EXTERNAL_ARC = '0x9999888877776666555544443333222211110000';
+/** Where Arc logs every dollar movement, with 18 decimals. */
+const ARC_SYSTEM_LOG = '0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE';
 const DEFINDEX_VAULT = STELLAR_YIELD_VAULTS['stellar-testnet'][0]!.contractId;
 
 const ANCHOR_DATE = new Date('2026-12-26T18:00:00.000Z');
@@ -616,17 +618,17 @@ describe('event-driven cashflow ingestion, insights endpoint, and MCP App resour
       log_index: '0x5',
       block_number: 500,
       block_timestamp: ANCHOR_MS / 1000,
-      address: EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress,
+      address: ARC_SYSTEM_LOG,
       from: ALICE_ARC,
       to: BOB_ARC,
-      amount_minor: '1500000',
+      amount_minor: '1500000000000000000',
       _gs_op: 'i',
     };
     const removal = { ...row, _gs_op: 'd' };
     const payload = {
       data: [
         row,
-        { ...row, log_index: 6, amount_minor: '2000000' },
+        { ...row, log_index: 6, amount_minor: '2000000000000000000' },
         { ...row, log_index: 7, transaction_successful: false },
         { ...row, log_index: 8, asset: 'EURC' },
         { ...row, log_index: 9, address: EXTERNAL_ARC },
@@ -831,7 +833,7 @@ describe('event-driven cashflow ingestion, insights endpoint, and MCP App resour
       {
         event_id: 'gs-arc-swap-6',
         network: 'arc-testnet',
-        address: EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress,
+        address: ARC_SYSTEM_LOG,
         from: ALICE_ARC,
         to: ARC_TESTNET_FX_ESCROW,
         amount: '300.00',

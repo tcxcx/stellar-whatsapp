@@ -217,6 +217,18 @@ export function isStableFxAsset(symbol: string) {
   return stablecoins.has(symbol);
 }
 
+/**
+ * Where Arc logs the transfers of a token, and the decimals of the amounts there. Every dollar
+ * movement is logged at a system address, plain sends included. The dollar contract logs a second
+ * copy of some of them, so a reader must follow this address and not both.
+ * https://docs.arc.io/arc/references/usdc-system-events.md
+ */
+export function arcTransferLog({ symbol, address, decimals }: ArcFxAsset) {
+  return symbol === 'USDC'
+    ? { address: '0xfffffffffffffffffffffffffffffffffffffffe', decimals: 18 }
+    : { address: address.toLowerCase(), decimals };
+}
+
 /** The tokens a second account can hold, by Arc network. */
 export function getCanonicalArcRegistry(chainId: ArcChainId) {
   const assetList: readonly ArcFxAsset[] =

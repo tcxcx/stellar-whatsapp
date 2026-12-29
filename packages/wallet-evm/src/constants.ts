@@ -5,6 +5,9 @@ export type EvmSupportedNetwork =
   | 'avalanche-fuji'
   | 'avalanche-mainnet';
 
+export const ERC20_TRANSFER_EVENT_TOPIC =
+  '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as const;
+
 export const EVM_PINNED_CONTRACTS = {
   entryPointV07: '0x0000000071727De22E5E9d8BAf0edAc6f37da032',
   rip7212Precompile: '0x0000000000000000000000000000000000000100',

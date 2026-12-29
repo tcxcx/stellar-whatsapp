@@ -2,7 +2,7 @@
 
 Use one Goldsky Turbo pipeline per environment. The renderer fills the
 [shared template](../goldsky/pasillo-deposits.pipeline.yaml) with the active
-Stellar SAC contracts and the Arc ERC-20 addresses from the same registry the
+Stellar SAC contracts and the Arc log addresses from the same registry the
 wallet uses. The checked-in YAML contains placeholders and cannot be deployed as-is.
 It keeps the pipeline name and source names so an update can reuse
 [Turbo checkpoints](https://docs.goldsky.com/turbo-pipelines/guides/operating-pipelines).
@@ -45,12 +45,13 @@ for the callback contract.
 ## Render and check
 
 Set `API_ORIGIN` to the HTTPS origin of the target Worker. Use `testnet` with
-`STELLAR_NETWORK=stellar-testnet` and `STABLEFX_CHAIN_ID=5042002`. Use `mainnet`
-with `STELLAR_NETWORK=stellar-mainnet` and `STABLEFX_CHAIN_ID=5042`.
+`STELLAR_NETWORK=stellar-testnet`. Use `mainnet` with
+`STELLAR_NETWORK=stellar-mainnet`. Render and apply the file again whenever the
+asset registry or the template changes.
 From the repository root, run the local tests and generate the file.
 
 ```sh
-bun --no-env-file test apps/api/src/stellar-events.test.ts apps/api/src/stellar-receipts.test.ts apps/api/src/cashflow.test.ts
+bun --no-env-file test apps/api/src/deposits.test.ts apps/api/src/stellar-events.test.ts apps/api/src/stellar-receipts.test.ts apps/api/src/cashflow.test.ts
 stage=testnet
 file="pasillo-deposits-${stage}.yaml"
 bun --no-env-file infra/stellar/render.ts "$stage" "$API_ORIGIN" > "$file"
@@ -75,8 +76,11 @@ not identify a text memo.
 Check a known linked wallet on testnet. An incoming credit should appear once in
 wallet activity. Check `cashflow.recorded` in the webhook response. A successful
 HTTP response alone can mean that the batch contained only unrelated wallets.
-The Arc source uses `erc20_transfers` version `1.1.0`. Check both sides
-of a known transfer, including token address and log index. Missing contract
+The Arc source uses `erc20_transfers` version `1.1.0`. Arc logs every dollar
+movement at a [system address](https://docs.arc.io/arc/references/usdc-system-events.md)
+with 18 decimals. The dollar contract repeats some of them with 6. The renderer
+follows the system address only. Send one plain payment and one through the
+contract. Each must appear once, in the amount that was sent. Missing contract
 metadata must never be substituted with another asset.
 
 For each configured sponsor verify a deployment without a transfer, a failed
