@@ -1,5 +1,4 @@
 import { afterEach, expect, setSystemTime, test } from 'bun:test';
-import { Database } from 'bun:sqlite';
 import {
   Account,
   type FeeBumpTransaction,
@@ -14,6 +13,7 @@ import {
   createSorobanRpcRelayerProxy,
   STELLAR_PINNED_CONTRACTS,
 } from './index';
+import { turnsDatabase } from './testing/turns-database';
 
 const contract = (byte: number) => StrKey.encodeContract(new Uint8Array(32).fill(byte));
 const wallet = contract(0x31);
@@ -81,23 +81,12 @@ function testNetwork() {
   };
 }
 
-async function database() {
-  const sqlite = new Database(':memory:');
-  const migration = new URL('../../db/migrations/0045_fee_payer_turns.sql', import.meta.url);
-  sqlite.exec(await Bun.file(migration).text());
-  return {
-    prepare: (sql: string) => ({
-      bind: (...values: string[]) => ({ first: async () => sqlite.query(sql).get(...values) }),
-    }),
-  };
-}
-
 afterEach(() => void setSystemTime());
 
 test('people who approve at the same moment are all paid', async () => {
   const network = testNetwork();
   const feePayerSecret = Keypair.random().secret();
-  const db = await database();
+  const db = await turnsDatabase();
   const worker = () =>
     createSorobanRpcRelayerProxy({
       feePayerSecret,
@@ -121,7 +110,7 @@ test('a payment that cannot get a turn is never recorded as sent, and works late
   const relayer = createSorobanRpcRelayerProxy({
     feePayerSecret: Keypair.random().secret(),
     rpcServer: network.server,
-    db: await database(),
+    db: await turnsDatabase(),
     wait: async (ms) => void setSystemTime(new Date(Date.now() + ms)),
   });
   setSystemTime(new Date('2026-12-29T12:00:00Z'));
@@ -143,7 +132,7 @@ test('a payment that is not sent gives its turn to the next one at once', async 
   const relayer = createSorobanRpcRelayerProxy({
     feePayerSecret: Keypair.random().secret(),
     rpcServer: network.server,
-    db: await database(),
+    db: await turnsDatabase(),
     wait: async () => {
       throw new Error('Nobody should wait');
     },
@@ -198,7 +187,7 @@ test('an envelope that no node takes has failed, and the next payment has its tu
   const relayer = createSorobanRpcRelayerProxy({
     feePayerSecret: Keypair.random().secret(),
     rpcServer: network.server,
-    db: await database(),
+    db: await turnsDatabase(),
     wait: async () => {},
   });
   expect((await relayer.submitSorobanAuth(payment('100000000'))).status).toBe('failed');

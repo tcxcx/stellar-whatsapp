@@ -10,6 +10,7 @@ import {
   toWalletUrl,
   walletApi,
 } from './wallet/api';
+import { labels } from './wallet/i18n';
 
 test('a link names only the payment preview until the customer submits', () => {
   expect(parseIncoming('#pay?id=pr_15')).toEqual({ kind: 'payment_request', id: 'pr_15' });
@@ -88,6 +89,12 @@ test('a dropped response can be explicitly retried once with the same key while 
   expect(calls[0]?.key).not.toEqual(calls[2]?.key);
   expect(calls[0]?.url).toBe('/v1/wallet/actions');
   expect(calls[0]?.body).toEqual(payment);
+});
+
+test('someone who could not be paid yet learns that the link still holds the money', () => {
+  expect(labels('es').problem('PAYOUT_UNAVAILABLE', 503)).toBe(
+    'El dinero todavía no salió y sigue en el enlace. Inténtalo de nuevo en un momento.'
+  );
 });
 
 test('claim preview keeps the credential out of the URL and only a confirmed result can report money received', async () => {
