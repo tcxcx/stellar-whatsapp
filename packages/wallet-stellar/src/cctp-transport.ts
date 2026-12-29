@@ -35,7 +35,12 @@ export interface SignedStellarBurn {
   readonly raw: string;
   /** Unix seconds. After a ledger closes past this, the network will never accept it. */
   readonly expiresAt: number;
+  /** The most the network can charge for it, in stroops. */
+  readonly cost: bigint;
 }
+
+/** A burn and its allowance cost about 21,500 stroops together on the test network. */
+export const STELLAR_BURN_MAX_COST = 500_000n;
 
 interface StellarCctpNetwork {
   readonly network: StellarNetwork;
@@ -111,6 +116,7 @@ async function sign(at: StellarCctpNetwork, secret: string, contract: string, ca
     txHash: bytesToHex(signed.hash()),
     raw: signed.toXDR(),
     expiresAt: Number(signed.timeBounds?.maxTime),
+    cost: BigInt(signed.fee),
   };
 }
 
@@ -129,8 +135,9 @@ export async function sendStellarTransaction(at: StellarCctpNetwork, raw: string
 export async function signStellarBurn(
   at: StellarCctpNetwork,
   secret: string,
-  burn: StellarCctpBurn
-): Promise<SignedStellarBurn | 'allowance_raised' | 'balance_too_low'> {
+  burn: StellarCctpBurn,
+  maxCost?: bigint
+): Promise<SignedStellarBurn | 'allowance_raised' | 'balance_too_low' | 'cost_too_high'> {
   const owner = new Address(stellarAddress(secret)).toScVal();
   const { usdcSac, tokenMessengerMinter } = getStellarNetworkContracts(at.network);
   const minter = new Address(tokenMessengerMinter).toScVal();
@@ -140,6 +147,7 @@ export async function signStellarBurn(
     read(at, usdcSac, { method: 'allowance', args: [owner, minter] }),
   ]);
   if (balance < amount) return 'balance_too_low';
+  const tooHigh = ({ cost }: SignedStellarBurn) => maxCost !== undefined && cost > maxCost;
   if (BigInt(allowance as bigint) < amount) {
     const { sequence } = await callSorobanJsonRpc<{ readonly sequence: number }>(
       globalThis.fetch,
@@ -147,11 +155,12 @@ export async function signStellarBurn(
       'getLatestLedger'
     );
     const args = [owner, minter, i128(amount), u32(sequence + ALLOWANCE_LEDGERS)];
-    const { raw } = await sign(at, secret, usdcSac, { method: 'approve', args });
-    await sendStellarTransaction(at, raw);
+    const raised = await sign(at, secret, usdcSac, { method: 'approve', args });
+    if (tooHigh(raised)) return 'cost_too_high';
+    await sendStellarTransaction(at, raised.raw);
     return 'allowance_raised';
   }
-  return sign(at, secret, tokenMessengerMinter, {
+  const signed = await sign(at, secret, tokenMessengerMinter, {
     method: 'deposit_for_burn_with_hook',
     args: [
       owner,
@@ -165,6 +174,7 @@ export async function signStellarBurn(
       fixed(burn.hookData),
     ],
   });
+  return tooHigh(signed) ? 'cost_too_high' : signed;
 }
 
 /** `expired` is proof. The node has closed a ledger past the deadline and still knows that time. */

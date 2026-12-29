@@ -65,13 +65,13 @@ interface Burn {
 /** One network. Balances are USDC with 6 decimals. Tests change its switches directly. */
 export interface SimulatedNetwork {
   readonly id: TreasuryChainId;
-  readonly balances: Map<string, bigint>;
-  readonly allowances: Map<string, bigint>;
-  readonly sequences: Map<string, number>;
-  readonly usedNonces: Set<string>;
-  readonly outcomes: Map<string, 'success' | 'failed'>;
+  balances: Map<string, bigint>;
+  allowances: Map<string, bigint>;
+  sequences: Map<string, number>;
+  usedNonces: Set<string>;
+  outcomes: Map<string, 'success' | 'failed'>;
   readonly waiting: Map<string, () => void>;
-  readonly logs: { hash: string; block: number; data: Hex; topics: readonly unknown[] }[];
+  logs: { hash: string; block: number; data: Hex; topics: readonly unknown[] }[];
   /** What this Worker or a wallet put on the wire, in order. */
   readonly broadcasts: { readonly hash: string; readonly kind: string }[];
   height: number;
@@ -79,8 +79,17 @@ export interface SimulatedNetwork {
   lose: 'requests' | 'answers' | null;
   /** Keeps accepted transactions out of the ledger. */
   hold: boolean;
+  /** While false, new blocks are not final yet and `world.takeBack` can still drop them. */
+  settles: boolean;
+  /** How things stood at the last final block, while later blocks can still be dropped. */
+  final: LedgerState | null;
   offline: boolean;
 }
+
+type LedgerState = Pick<
+  SimulatedNetwork,
+  'balances' | 'allowances' | 'sequences' | 'usedNonces' | 'outcomes' | 'logs'
+>;
 
 interface Attested {
   readonly burn: Burn;
@@ -116,6 +125,8 @@ export function simulateCctp() {
       height: 10_000,
       lose: null,
       hold: false,
+      settles: true,
+      final: null,
       offline: false,
     });
   const messages = new Map<string, Attested>();
@@ -139,6 +150,20 @@ export function simulateCctp() {
     const key = owner.toLowerCase();
     at.balances.set(key, (at.balances.get(key) ?? 0n) + change);
   };
+
+  /** Remembers the last final state before a block that can still be dropped changes it. */
+  function changing(at: SimulatedNetwork) {
+    if (at.settles) at.final = null;
+    else
+      at.final ??= {
+        balances: new Map(at.balances),
+        allowances: new Map(at.allowances),
+        sequences: new Map(at.sequences),
+        usedNonces: new Set(at.usedNonces),
+        outcomes: new Map(at.outcomes),
+        logs: [...at.logs],
+      };
+  }
 
   function attest(from: SimulatedNetwork, hash: string, burn: Burn) {
     const source = getTreasuryChainSpec(from.id).cctp;
@@ -175,6 +200,7 @@ export function simulateCctp() {
   }
 
   function mint(entry: Attested, recipient: string, hash: string) {
+    changing(entry.to);
     entry.to.usedNonces.add(entry.nonce);
     entry.mintTxHash = hash;
     add(entry.to, recipient, entry.received);
@@ -185,6 +211,7 @@ export function simulateCctp() {
     const run = () => {
       at.waiting.delete(hash);
       at.height += 1;
+      changing(at);
       try {
         apply();
         at.outcomes.set(hash, 'success');
@@ -321,7 +348,8 @@ export function simulateCctp() {
         const { to, data } = params[0];
         if (to.toLowerCase() === spec.cctp?.messageTransmitter.toLowerCase()) {
           const { args } = decodeFunctionData({ abi: CCTP, data });
-          return `0x${word(at.usedNonces.has(args[0] as string) ? 1 : 0)}`;
+          const { usedNonces } = (params[1] === 'finalized' && !at.settles && at.final) || at;
+          return `0x${word(usedNonces.has(args[0] as string) ? 1 : 0)}`;
         }
         const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data });
         const owner = String(args?.[0]).toLowerCase();
@@ -456,6 +484,16 @@ export function simulateCctp() {
     }
   }
 
+  /** Circle mints what it was paid to mint and has not minted yet. */
+  function forward() {
+    for (const entry of messages.values()) {
+      const asked = entry.burn.hookData.slice(2).startsWith(FORWARD);
+      if (!controls.forwards || entry.mintTxHash || !asked) continue;
+      entry.to.height += 1;
+      mint(entry, `0x${entry.burn.mintRecipient.slice(26)}`, keccak256(entry.nonce));
+    }
+  }
+
   function circle(url: URL): Response {
     const fees = url.pathname.match(/^\/v2\/burn\/USDC\/fees\/(\d+)\/(\d+)$/);
     if (fees) {
@@ -507,14 +545,7 @@ export function simulateCctp() {
       ],
       sourceTxHash: hash,
     });
-    if (
-      controls.forwards &&
-      !entry.mintTxHash &&
-      entry.burn.hookData.slice(2).startsWith(FORWARD)
-    ) {
-      entry.to.height += 1;
-      mint(entry, `0x${entry.burn.mintRecipient.slice(26)}`, keccak256(entry.nonce));
-    }
+    forward();
     return answer;
   }
 
@@ -542,6 +573,7 @@ export function simulateCctp() {
   return Object.assign(controls, {
     fetch: fetch as typeof globalThis.fetch,
     network,
+    forward,
     fund: (id: TreasuryChainId, owner: string, usdc: bigint) => add(network(id), owner, usdc),
     balance: (id: TreasuryChainId, owner: string) =>
       network(id).balances.get(owner.toLowerCase()) ?? 0n,
@@ -562,6 +594,16 @@ export function simulateCctp() {
         )
       );
       for (const raw of raws) await sendEvm(at, raw);
+    },
+    /** Drops every block that was not final, and all that happened in them. */
+    takeBack(id: TreasuryChainId) {
+      const at = network(id);
+      if (!at.final) throw new Error(`Everything on ${id} is final`);
+      Object.assign(at, at.final, { final: null });
+      for (const [hash, entry] of messages) {
+        if (entry.from === at && !at.outcomes.has(hash)) messages.delete(hash);
+        if (entry.to === at && !at.usedNonces.has(entry.nonce)) entry.mintTxHash = undefined;
+      }
     },
     /** Lets held transactions into the ledger. */
     mine: (id: TreasuryChainId) => {

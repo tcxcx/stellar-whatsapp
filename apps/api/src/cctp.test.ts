@@ -284,6 +284,63 @@ describe('a transfer', () => {
     expect((await lab.pass(terms.id, 3600)).progress.at).toBe('done');
   });
 
+  test('is not reported as arrived while the network can still take the money back', async () => {
+    const ethereum = lab.world.network('ethereum-sepolia');
+    ethereum.settles = false;
+    const terms = await begin({ ...toArc, to: 'ethereum-sepolia' });
+    const seen = await lab.pass(terms.id, 900);
+    expect(lab.world.balance('ethereum-sepolia', arcRecipient)).toBe(24_981_862n);
+    expect([seen.progress.at, cctpStatus(seen)]).toEqual(['minting', 'moving']);
+    lab.world.takeBack('ethereum-sepolia');
+    expect((await lab.pass(terms.id, 900)).progress.at).toBe('minting');
+    expect(lab.world.balance('ethereum-sepolia', arcRecipient)).toBe(0n);
+    lab.world.forward();
+    ethereum.settles = true;
+    expect((await lab.pass(terms.id, 900)).progress).toMatchObject({
+      at: 'done',
+      received: '24981862',
+    });
+    expect(lab.world.balance('ethereum-sepolia', arcRecipient)).toBe(24_981_862n);
+  });
+
+  test('a burn the network takes back before Circle vouches for it ends failed', async () => {
+    const base = lab.world.network('base-sepolia');
+    lab.world.fund('base-sepolia', treasury.evm, 50_000_000n);
+    base.allowances.set(treasury.evm, 25_000_000n);
+    base.settles = false;
+    lab.world.attests = false;
+    const terms = await begin({ ...toStellar, from: 'base-sepolia' });
+    expect((await lab.pass(terms.id, 60)).progress.at).toBe('burned');
+    lab.world.takeBack('base-sepolia');
+    lab.world.attests = true;
+    expect((await lab.pass(terms.id, 1800)).progress).toEqual({
+      at: 'failed',
+      reason: 'never_sent',
+    });
+    expect(lab.world.balance('base-sepolia', treasury.evm)).toBe(50_000_000n);
+    expect(burns('base-sepolia')).toHaveLength(1);
+  });
+
+  test('a payment from a wallet that the network takes back can be made again', async () => {
+    const from = 'base-sepolia';
+    lab.world.fund(from, outsideWallet.address, 30_000_000n);
+    lab.world.network(from).settles = false;
+    lab.world.attests = false;
+    const terms = await begin(
+      { from, to: 'stellar-testnet', sender: outsideWallet.address, recipient: customer },
+      { purpose: 'deposit', burn: { by: 'wallet' } }
+    );
+    const { approve, burn } = cctpBurnCalls(terms);
+    await lab.world.pay(from, outsideWallet, [approve, burn]);
+    expect((await lab.pass(terms.id, 60)).progress.at).toBe('burned');
+    lab.world.takeBack(from);
+    expect((await lab.pass(terms.id, 600)).progress.at).toBe('waiting');
+    lab.world.attests = true;
+    await lab.world.pay(from, outsideWallet, [approve, burn]);
+    expect((await lab.pass(terms.id, 900)).progress.at).toBe('done');
+    expect(lab.world.balance('stellar-testnet', customer)).toBeGreaterThan(24_990_000n);
+  });
+
   test('never mints a message that differs from what was agreed', async () => {
     lab.world.tamper = (message) =>
       message.replace(/0+17d7840/, (amount) =>
@@ -294,6 +351,28 @@ describe('a transfer', () => {
     expect(progress.at).toBe('burned');
     expect(mints()).toHaveLength(0);
   });
+
+  test.each([
+    ['stellar-testnet', toArc],
+    ['arc-testnet', toStellar],
+  ] as const)(
+    'is not signed on %s when the network costs more than was agreed',
+    async (_, route) => {
+      const { maxFee, finality } = await quoteCctp({ ...route, amount: '25000000' });
+      const terms = await cctpTerms({
+        id: 'transfer_cost',
+        purpose: 'treasury',
+        ...route,
+        amount: '25000000',
+        maxFee,
+        finality,
+        maxNetworkCost: '1000',
+      });
+      await startCctpTransfer(lab.env, terms, { by: 'worker', before: Date.now() + 600_000 });
+      expect((await lab.pass(terms.id, 60)).progress).toEqual({ at: 'failed', reason: 'fee_rose' });
+      expect(lab.world.network(route.from).broadcasts).toHaveLength(0);
+    }
+  );
 
   test.each<[string, 'fee_rose' | 'balance_too_low' | 'too_late', () => void]>([
     [
