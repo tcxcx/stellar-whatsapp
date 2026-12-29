@@ -25,11 +25,11 @@ export const origin = 'https://wallet.example';
 const rpId = 'wallet.example';
 const pasillo = '15550100599';
 export const phones = {
-  ana: '15550100001',
-  leo: '15550100042',
-  maya: '15550100077',
-  sam: '15550100088',
-  zoe: '5215550100099',
+  ana: '12125550101',
+  leo: '12125550142',
+  maya: '12125550177',
+  sam: '12125550188',
+  zoe: '14165550199',
 };
 export type Name = keyof typeof phones;
 export const names = Object.keys(phones) as Name[];

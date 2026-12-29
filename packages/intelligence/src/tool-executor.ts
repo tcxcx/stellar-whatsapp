@@ -1,6 +1,7 @@
 import { WALLET_SECTIONS } from '@stellar-whatsapp/harness';
 import { scrubPii } from './telemetry/posthog';
 import { walletActivity } from './activity';
+import { paysInDollars } from './pays-in-dollars';
 import {
   ownsAnchorSession,
   walletCashPage,
@@ -1866,12 +1867,6 @@ async function stageWalletAction(
   return presentApproval(ctx, approval, sessionKind);
 }
 
-/**
- * Many countries print "$" for their own money. A bill that does not name its currency is taken as
- * dollars only for a number from the United States, El Salvador, Panama or Ecuador, as on the phone.
- */
-const PAYS_IN_DOLLARS = /^(?:1|503|507|593)/;
-
 /** A model never gives a photographed bill its total. It can only repeat what the photo says. */
 function billToSplit(
   ctx: ToolExecutorContext,
@@ -1909,7 +1904,7 @@ function billToSplit(
       409,
       'AMOUNT_MISMATCH'
     );
-  const named = lines.currency ?? currency ?? (PAYS_IN_DOLLARS.test(ownPhone) ? 'USD' : null);
+  const named = lines.currency ?? currency ?? (paysInDollars(ownPhone) ? 'USD' : null);
   if (!named)
     throw new ToolExecutionError(
       'Ask whether the bill is in US dollars or euros.',

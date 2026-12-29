@@ -324,12 +324,12 @@ test('a name that fits nobody or several people is asked about, never guessed', 
 
   await f.save('Maya Soto', phones.zoe);
   const several = await f.asksBecause({ ...total, people: ['Leo', 'Maya'] });
-  for (const words of ['Maya (ending 0077)', 'Maya Soto (ending 0099)', 'Ask which one'])
+  for (const words of ['Maya (ending 0177)', 'Maya Soto (ending 0199)', 'Ask which one'])
     expect(several).toContain(words);
 
   const id = f.sqlite.query('SELECT id FROM wallet_contacts WHERE name=?').values('Maya')[0]![0];
-  f.model.says = { ...total, people: [id, 'maya soto', '+1 555-010-0088'] };
-  const review = said(await f.text('ana', 'Split 60 with both Mayas and +1 555-010-0088'));
+  f.model.says = { ...total, people: [id, 'maya soto', '+1 212-555-0188'] };
+  const review = said(await f.text('ana', 'Split 60 with both Mayas and +1 212-555-0188'));
   expect(review.words).toEndWith(
     'Maya •• 77: *$15.00*\nMaya Soto •• 99: *$15.00*\n•• 88: *$15.00*\nYour part: *$15.00*'
   );
@@ -372,7 +372,7 @@ test('a photo is the only thing that says what its bill comes to', async () => {
 
 test('a bill that does not name its currency is dollars only where people pay in dollars', async () => {
   using f = await chat();
-  // Zoe's number is from Mexico, where "$" is on every bill and means pesos.
+  // Zoe's number is from Toronto. It starts with +1 too, and "$" on a bill there is Canadian money.
   await f.act('zoe', { kind: 'save_contact', name: 'Maya', phone: '+' + phones.maya });
   const asks = 'Ask whether the bill is in US dollars or euros';
   expect(await f.asksBecause({ people: ['Maya'] }, dinnerPhoto, 'zoe')).toContain(asks);
@@ -440,7 +440,7 @@ test('the host gets a message to send to everyone Pasillo may not write to', asy
     [phones.leo]
   );
   f.model.says = { people: ['Maya', 'Leo', '+' + phones.sam], amountCents: 8_000, memo: 'Pizza' };
-  const review = said(await f.text('ana', 'Split 80 for pizza with Maya, Leo and +15550100088'));
+  const review = said(await f.text('ana', 'Split 80 for pizza with Maya, Leo and +' + phones.sam));
   f.messages.length = 0;
   await f.approve('ana', linkOf(review.url));
 
@@ -485,7 +485,7 @@ test('names stay bold in the Arabic answer, where a joining word would touch the
 test('a message to pass on that does not arrive changes nothing about the split', async () => {
   using f = await chat();
   f.model.says = { people: ['+' + phones.sam], amountCents: 8_000 };
-  const review = said(await f.text('ana', 'Split 80 with +15550100088'));
+  const review = said(await f.text('ana', 'Split 80 with +' + phones.sam));
   f.messages.length = 0;
   f.whatsAppTakes((text) => !text.includes('Open chat'));
   expect((await f.approve('ana', linkOf(review.url))).status).toBe(200);
@@ -499,7 +499,7 @@ test('a message to pass on that does not arrive changes nothing about the split'
 test('an owner whose chat has closed is not written to, and their guests are', async () => {
   using f = await chat();
   f.model.says = { people: ['Maya', '+' + phones.sam], amountCents: 9_000 };
-  const review = said(await f.text('ana', 'Split 90 with Maya and +15550100088'));
+  const review = said(await f.text('ana', 'Split 90 with Maya and +' + phones.sam));
   f.messages.length = 0;
   f.sqlite.run('UPDATE channel_identities SET last_inbound_at=? WHERE external_user_id=?', [
     '2026-12-18T00:00:00.000Z',
