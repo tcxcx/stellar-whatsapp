@@ -4,7 +4,6 @@ import type {
   ChannelsXdrRequest,
 } from '@openzeppelin/relayer-plugin-channels/dist/client';
 import {
-  type Account,
   Address,
   BASE_FEE,
   Keypair,
@@ -37,7 +36,8 @@ import {
   stellarSubmissionReceipt,
   type StellarSubmissionReceipt,
 } from './submission';
-import { type FeePayerDatabase, feePayerTurns } from './fee-payer-turns';
+import { type FeePayerDatabase, sendInTurn } from './fee-payer-turns';
+import { pause, type Wait } from './stellar-rpc';
 
 export {
   stellarReceiptAccounts,
@@ -134,7 +134,7 @@ export interface SorobanRpcRelayerProxyConfig {
   readonly rpcServer?: StellarNode;
   /** Shared by everything that sends from this fee payer. */
   readonly db?: FeePayerDatabase;
-  readonly wait?: (ms: number) => Promise<void>;
+  readonly wait?: Wait;
 }
 
 export interface SorobanRpcRelayerProxy extends StellarRelayerProxy {
@@ -702,9 +702,9 @@ export function createOpenZeppelinChannelsRelayerProxy(
   };
 }
 
-// A turn lasts one ledger, about 5 seconds. Both waits together must end within the 45 seconds that
-// the approval page gives a request.
-const TURN = { tries: 15, waitMs: 2_000 };
+// Both waits together, 28 and 7 seconds, must end within the 45 seconds that the approval page gives a
+// request.
+const TURN_TRIES = 15;
 const OFFER = { tries: 8, waitMs: 1_000 };
 
 export function createSorobanRpcRelayerProxy(
@@ -720,17 +720,7 @@ export function createSorobanRpcRelayerProxy(
 
   const timeoutSeconds = config.timeoutSeconds ?? 60;
 
-  const turns = config.db && feePayerTurns(config.db);
-  const wait = config.wait ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
-
-  async function takeTurn(server: StellarNode, build: (account: Account) => Transaction) {
-    for (let tries = 1; ; tries++) {
-      const tx = build(await server.getAccount(feePayerPublicKey));
-      if (!turns || (await turns.take(tx))) return tx;
-      if (tries === TURN.tries) throw new Error('STELLAR_FEE_PAYER_BUSY');
-      await wait(TURN.waitMs);
-    }
-  }
+  const { db, wait = pause } = config;
 
   /** False when the network refused the envelope. The same envelope can only be included once. */
   async function offer(server: StellarNode, envelope: Transaction, txHash: string) {
@@ -769,21 +759,18 @@ export function createSorobanRpcRelayerProxy(
       throw new Error(
         'STELLAR_MEMO_UNSUPPORTED: Soroban payments cannot include a transaction memo.'
       );
-    const tx = await takeTurn(server, (account) =>
-      new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: net.networkPassphrase,
-      })
-        .addOperation(Operation.invokeHostFunction({ func, auth }))
-        .setTimeout(timeoutSeconds)
-        .build()
+    return sendInTurn(
+      { db, wait, tries: TURN_TRIES },
+      async () =>
+        new TransactionBuilder(await server.getAccount(feePayerPublicKey), {
+          fee: BASE_FEE,
+          networkPassphrase: net.networkPassphrase,
+        })
+          .addOperation(Operation.invokeHostFunction({ func, auth }))
+          .setTimeout(timeoutSeconds)
+          .build(),
+      (tx) => broadcast(input, server, tx)
     );
-    const receipt = await broadcast(input, server, tx).catch(async (error: unknown) => {
-      await turns?.giveBack(tx);
-      throw error;
-    });
-    if (receipt.status === 'failed') await turns?.giveBack(tx);
-    return receipt;
   }
 
   /** Rejects only when nothing was sent. */

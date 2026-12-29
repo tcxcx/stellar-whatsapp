@@ -82,7 +82,8 @@ metadata must never be substituted with another asset.
 A sponsor account sends one payment per ledger, about 5 seconds each. The others
 wait for their turn in `stellar_fee_payer_turns`. A payment that waits longer
 than 30 seconds is refused and never sent. Use the Channels service when many
-people pay at the same moment.
+people pay at the same moment. The claim escrow account pays links out in the
+same way, and refuses one that waits longer than 18 seconds.
 
 For each configured sponsor verify a deployment without a transfer, a failed
 operation and a transaction wrapped by a fee payer. Send one transaction per
