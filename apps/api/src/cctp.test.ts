@@ -520,6 +520,22 @@ describe('a transfer', () => {
     expect(burns('stellar-testnet')).toHaveLength(0);
   });
 
+  test('says in the logs what a node answered, and never its address, which can hold a key', async () => {
+    lab.restore();
+    const treasuryOwner = { maySign: async () => maySign() };
+    const node = { ARC_RPC_URL: 'https://rpc.testnet.arc.io/v2/a-secret-key' };
+    lab = openCctp(node, { treasury: treasuryOwner });
+    const fromWallet = { ...toStellar, sender: outsideWallet.address };
+    const start = begin(fromWallet, { purpose: 'deposit', burn: { by: 'wallet' } });
+    const refusal = await start.then(String, (error: Error) => error.message);
+    const terms = await begin(toStellar);
+    await lab.pass(terms.id, 60);
+    for (const said of [refusal, JSON.stringify(warn.mock.calls)]) {
+      expect(said).toContain('Unexpected request to');
+      expect(said).not.toContain('a-secret-key');
+    }
+  });
+
   test('gives up on a wallet that never pays, after a week', async () => {
     const terms = await begin(toStellar, { purpose: 'deposit', burn: { by: 'wallet' } });
     expect((await lab.pass(terms.id, 6 * 86_400)).progress.at).toBe('waiting');

@@ -25,6 +25,14 @@ const stepOf =
       ? axelarStep(env, { terms, ...rest }, now, maySign)
       : cctpStep(env, { terms, ...rest }, now, maySign);
 
+/** What went wrong, in one line. A node's address can hold a key, so none reaches the logs. */
+function describe(error: unknown): string {
+  if (!(error instanceof Error)) return 'unknown';
+  const answered = 'details' in error && typeof error.details === 'string' && error.details;
+  const [line = ''] = (answered || error.message).split('\n', 1);
+  return line.replace(/\w+:\/\/\S+/g, '(address)').slice(0, 200);
+}
+
 /** What the feature behind a transfer adds to it. */
 export interface CctpOwner {
   /** Asked before this Worker signs. Without it, a transfer is signed as soon as it starts. */
@@ -89,7 +97,7 @@ export class CctpTransfers {
     try {
       progress = await openCctpTransfer(this.env, terms, burn);
     } catch (error) {
-      return new Response(error instanceof Error ? error.message : null, { status: 503 });
+      return new Response(describe(error), { status: 503 });
     }
     const raced = storage.kv.get('transfer');
     if (raced) return answer(raced);
@@ -132,7 +140,7 @@ export class CctpTransfers {
       console.warn('cctp_retry', {
         purpose: terms.purpose,
         at: progress.at,
-        error: error instanceof Error ? error.message.slice(0, 200) : 'unknown',
+        error: describe(error),
       });
     }
   }
