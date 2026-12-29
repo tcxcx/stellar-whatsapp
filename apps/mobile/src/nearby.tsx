@@ -7,20 +7,22 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Text,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Api, Overview } from './api';
 import { money } from './dots';
-import { Drop } from './drop/drop';
-import { useMagnet } from './drop/magnet';
-import { DROP_RADIUS, homeOf } from './drop/scene';
-import { type Event, pullFor, roleOf, type State } from './meeting/machine';
+import { useAwake } from './awake';
+import { Drop } from './lava/drop';
+import { useMagnet } from './lava/magnet';
+import { homeOf, scaleOf } from './lava/scene';
+import { RADIUS } from './lava/shape';
+import { type Event, holdFor, roleOf, type State } from './meeting/machine';
 import { newKey, useMeeting } from './meeting/use-meeting';
 import { wordsFor } from './meeting/words';
-import { Button, color, Copy, font, Keypad, Title } from './ui';
+import { NumberPill } from './pill';
+import { Button, color, Copy, Keypad, Title } from './ui';
 
 const arrive = () =>
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -33,24 +35,27 @@ type NearbyProps = {
   readonly onTuning?: () => void;
 };
 export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyProps) {
-  const [state, send] = useMeeting(api, onSignedOut);
+  const { state, send, closeness } = useMeeting(api, onSignedOut);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const role = roleOf(state);
   // The kit takes its zero when it starts, so it starts while the phones are still apart.
   const inFlow = role !== null && state.at !== 'stopped';
   const { tooClose, ...magnet } = useMagnet(inFlow);
+  useAwake(inFlow);
 
-  const joined = state.at === 'choosing' || state.at === 'review' || state.at === 'showing';
+  const hold = holdFor(state);
   useEffect(() => {
-    if (joined) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-  }, [joined]);
+    if (hold > 0) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+  }, [hold]);
   const paid = state.at === 'sent' || state.at === 'received';
   const refresh = useRef(onPaid);
   refresh.current = onPaid;
+  // Someone may close the screen before the payment is confirmed, so going home checks too.
+  const settled = paid || (state.at === 'home' && state.run > 0);
   useEffect(() => {
-    if (paid) refresh.current();
-  }, [paid]);
+    if (settled) refresh.current();
+  }, [settled]);
   useEffect(() => {
     if (state.at === 'home') return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -67,11 +72,14 @@ export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyP
   useEffect(() => {
     if (!paid) setArrived(false);
   }, [paid]);
-  // The neck and the crossing drop pass through the space the logo uses.
-  const logo = !(state.at === 'approving' || state.at === 'settling' || (paid && !arrived));
+  // The lava and the number use the space around the logo from the moment two phones are linked.
+  const logo = hold === 0 && !(paid && !arrived);
+  const letGoAt = 'letGoAt' in state ? state.letGoAt : null;
+  const number = !paid && 'number' in state ? state.number : null;
 
-  const [title, line] = wordsFor(state);
-  const below = height - homeOf(0, height).y - DROP_RADIUS;
+  const landing = state.at === 'received' && !arrived;
+  const [title, line] = landing ? ['Here it comes', ''] : wordsFor(state);
+  const below = height - homeOf(0, height).y - RADIUS * scaleOf(height);
   const amount = role === 'sender' || paid ? ('amount' in state ? state.amount : null) : null;
 
   return (
@@ -81,11 +89,11 @@ export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyP
         key={role ?? 'home'}
         role={role === 'receiver' ? 'receiver' : 'sender'}
         amount={amount}
-        pull={pullFor(state)}
-        landing={role === 'receiver' && !(state.at === 'showing' && state.number !== null)}
+        closeness={closeness}
+        hold={hold}
+        landing={role === 'receiver' && state.at !== 'stopped'}
         magnet={magnet}
-        strained={state.at === 'approving' || state.at === 'settling' || state.at === 'incoming'}
-        confirmed={paid}
+        letGoAt={letGoAt}
         onArrive={onArrive}
       />
       <Pressable
@@ -96,13 +104,8 @@ export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyP
       >
         <Image source={require('../assets/brand.png')} style={styles.lockup} resizeMode="contain" />
       </Pressable>
-      {state.at === 'showing' && state.number !== null ? (
-        <Text
-          style={[styles.number, { top: homeOf(0, height).y - 60 }]}
-          accessibilityLabel={`Your number is ${[...String(state.number)].join(' ')}`}
-        >
-          {state.number}
-        </Text>
+      {number !== null ? (
+        <NumberPill number={number} matched={hold === 1} top={insets.top + 8} />
       ) : null}
       <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }]}>
         <View style={styles.words} accessibilityLiveRegion="polite">
@@ -197,7 +200,7 @@ function Actions(props: {
                 key={number}
                 kind="choice"
                 label={String(number)}
-                disabled={state.answered}
+                disabled={state.answer !== null}
                 onPress={() => send({ type: 'answer', number })}
               />
             ))}
@@ -205,7 +208,7 @@ function Actions(props: {
           <Button
             kind="quiet"
             label="None of these"
-            disabled={state.answered}
+            disabled={state.answer !== null}
             onPress={() => send({ type: 'answer', number: null })}
           />
         </>
@@ -229,10 +232,14 @@ function Actions(props: {
         </>
       );
     case 'settling':
-      return null;
+      return <Button kind="quiet" label="Close" onPress={() => send({ type: 'cancel' })} />;
     case 'incoming':
-      return state.approved ? null : (
-        <Button kind="quiet" label="Stop waiting" onPress={() => send({ type: 'cancel' })} />
+      return (
+        <Button
+          kind="quiet"
+          label={state.approved ? 'Close' : 'Stop waiting'}
+          onPress={() => send({ type: 'cancel' })}
+        />
       );
     case 'sent':
     case 'received':
@@ -276,16 +283,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.night },
   brand: { position: 'absolute', alignSelf: 'center' },
   lockup: { width: 108, height: 45 },
-  number: {
-    position: 'absolute',
-    alignSelf: 'center',
-    color: color.cloud,
-    fontFamily: font.strong,
-    fontSize: 104,
-    lineHeight: 120,
-    letterSpacing: 4,
-    fontVariant: ['tabular-nums'],
-  },
   panel: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 24, gap: 12 },
   words: { gap: 8, paddingBottom: 12 },
   warning: { color: color.warning },

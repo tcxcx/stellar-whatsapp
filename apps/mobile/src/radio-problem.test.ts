@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import type { BeaconErrorCode } from '../../modules/nearby-beacon';
+import type { BeaconErrorCode } from '../modules/nearby-beacon';
 import { type RadioProblem, radioProblem } from './radio-problem';
-import { wordsFor } from './words';
+import { wordsFor } from './meeting/words';
 
 const sending: Record<BeaconErrorCode, RadioProblem | null> = {
   ERR_BEACON_BAD_UUID: 'failed',

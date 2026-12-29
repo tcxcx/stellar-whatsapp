@@ -1,17 +1,26 @@
 import { randomUUID } from 'expo-crypto';
-import { beaconToUuid, uuidToBeacon } from '@stellar-whatsapp/nearby';
 import * as WebBrowser from 'expo-web-browser';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import * as Bluetooth from '../../modules/nearby-beacon';
+import { useSharedValue } from 'react-native-reanimated';
 import { type Api, ApiError, isRefusal } from '../api';
-import { radioProblem, type RadioProblem } from './radio-problem';
-import { type Effect, type Event, radioFor, START, step, watchedMeeting } from './machine';
+import { useRadio } from '../radio';
+import { forget, hear, nearest, pullOf, type Signals, strongest } from './closeness';
+import {
+  type Effect,
+  type Event,
+  radioFor,
+  START,
+  type State,
+  step,
+  watchedMeeting,
+} from './machine';
 
 const RETURN_URL = 'pasillo://nearby';
 const TICK_MS = 500;
 
 export const newKey = () => randomUUID();
+const beaconOf = (state: State) => ('beacon' in state ? state.beacon : null);
 
 /** Runs the machine's effects. Every rule about what may happen next lives in machine.ts. */
 export function useMeeting(api: Api, onSignedOut: () => void) {
@@ -79,45 +88,43 @@ export function useMeeting(api: Api, onSignedOut: () => void) {
     [api, onSignedOut]
   );
 
-  const radio = radioFor(state);
-  const beacon = radio.mode === 'advertise' ? radio.beacon : null;
-  useEffect(() => {
-    if (radio.mode === 'off') return;
-    let live = true;
-    const blocked = (problem: RadioProblem | null) => {
-      if (live && problem) send({ type: 'radio', problem });
-    };
-    const access = Bluetooth.addAccessListener((next) => blocked(next === 'ready' ? null : next));
-    const sightings = Bluetooth.addSightingListener(({ uuid, rssi }) => {
-      const heard = uuidToBeacon(uuid);
-      if (live && heard) send({ type: 'heard', beacon: heard, rssi, now: Date.now() });
-    });
-    void (async () => {
-      try {
-        const answer = await Bluetooth.requestAccess();
-        if (!live) return;
-        if (answer !== 'ready') return blocked(answer);
-        await (beacon
-          ? Bluetooth.startAdvertising(beaconToUuid(beacon))
-          : Bluetooth.startScanning());
-      } catch (error) {
-        blocked(radioProblem(error, beacon !== null));
-      }
-    })();
-    return () => {
-      live = false;
-      access.remove();
-      sightings.remove();
-      void (beacon ? Bluetooth.stopAdvertising() : Bluetooth.stopScanning());
-    };
-  }, [beacon, radio.mode, send]);
+  // Sightings come many times a second, so they move the lava without drawing the screen again.
+  const signals = useRef<Signals>({});
+  const closeness = useSharedValue(0);
+  const [toward, setToward] = useState<string | null>(null);
+  const sense = useCallback(
+    (heard: Signals, now: number) => {
+      signals.current = heard;
+      const beacon = beaconOf(current.current) ?? strongest(heard);
+      closeness.value = pullOf(heard, beacon);
+      setToward(beacon);
+      send({ type: 'near', nearest: nearest(heard, now) });
+    },
+    [closeness, send]
+  );
+  const radio = radioFor(state, toward);
+  useRadio(radio, {
+    onHeard(beacon, rssi) {
+      if (radio?.hear === 'echo' && beacon !== radio.say?.beacon) return;
+      const now = Date.now();
+      sense(hear(signals.current, beacon, rssi, now), now);
+    },
+    onBlocked: (problem) => send({ type: 'radio', problem }),
+  });
 
-  const timed = 'signals' in state || 'expiresAt' in state;
+  const timed = radio !== null || 'expiresAt' in state;
   useEffect(() => {
-    if (!timed) return;
-    const timer = setInterval(() => send({ type: 'tick', now: Date.now() }), TICK_MS);
+    if (!timed) {
+      sense({}, Date.now());
+      return;
+    }
+    const timer = setInterval(() => {
+      const now = Date.now();
+      sense(forget(signals.current, now), now);
+      send({ type: 'tick', now });
+    }, TICK_MS);
     return () => clearInterval(timer);
-  }, [send, timed]);
+  }, [send, sense, timed]);
 
   const meetingId = watchedMeeting(state);
   const { run } = state;
@@ -131,10 +138,7 @@ export function useMeeting(api: Api, onSignedOut: () => void) {
           if (!live) return;
           // Nothing announces an approval that ran out of time, so read once more when it does.
           clearTimeout(expiry);
-          expiry = setTimeout(
-            read,
-            Math.max(5_000, Date.parse(meeting.expiresAt) - Date.now() + 500)
-          );
+          expiry = setTimeout(read, Math.max(5_000, meeting.expiresAt - Date.now() + 500));
           send({ type: 'view', run, meeting });
         },
         (error: unknown) => {
@@ -152,5 +156,5 @@ export function useMeeting(api: Api, onSignedOut: () => void) {
     };
   }, [api, meetingId, onSignedOut, run, send]);
 
-  return [state, send] as const;
+  return { state, send, closeness } as const;
 }

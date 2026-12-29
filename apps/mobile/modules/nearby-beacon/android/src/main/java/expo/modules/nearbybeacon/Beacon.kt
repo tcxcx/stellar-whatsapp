@@ -44,7 +44,8 @@ enum class BeaconFailure(val code: String, val message: String) {
 class Beacon(
   private val context: Context,
   private val onSighting: (uuid: String, rssi: Int) -> Unit,
-  private val onAccess: (BeaconAccess) -> Unit
+  private val onAccess: (BeaconAccess) -> Unit,
+  private val onScanFailed: () -> Unit
 ) {
   private val adapter: BluetoothAdapter? =
     context.getSystemService(BluetoothManager::class.java)?.adapter
@@ -121,7 +122,7 @@ class Beacon(
   private fun readAccess(): BeaconAccess = when {
     adapter == null ||
       !context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE) -> BeaconAccess.UNSUPPORTED
-    permissions.any { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED } -> BeaconAccess.DENIED
+    !isAllowed(context) -> BeaconAccess.DENIED
     !adapter.isEnabled -> BeaconAccess.OFF
     else -> BeaconAccess.READY
   }
@@ -234,13 +235,17 @@ class Beacon(
 
     override fun onScanFailed(errorCode: Int) {
       Log.w(TAG, "Scanning failed with code $errorCode")
-      if (scan === this) scan = null
+      if (scan !== this) return
+      scan = null
+      wantsScan = false
+      onScanFailed()
     }
   }
 
   companion object {
     private const val TAG = "NearbyBeacon"
-    private const val PREFIX = "50415349"
+    /** The fourth byte says what kind of signal it is, and JavaScript reads that. */
+    private const val PREFIX = "504153"
     private const val RSSI_UNAVAILABLE = 127
     private val canonicalUuid = Regex("[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 
@@ -253,8 +258,8 @@ class Beacon(
 
     private val prefixFilter: ScanFilter = ScanFilter.Builder()
       .setServiceUuid(
-        ParcelUuid.fromString("$PREFIX-0000-0000-0000-000000000000"),
-        ParcelUuid.fromString("ffffffff-0000-0000-0000-000000000000")
+        ParcelUuid.fromString("${PREFIX}00-0000-0000-0000-000000000000"),
+        ParcelUuid.fromString("ffffff00-0000-0000-0000-000000000000")
       )
       .build()
 
@@ -269,6 +274,9 @@ class Beacon(
       .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
       .setConnectable(false)
       .build()
+
+    fun isAllowed(context: Context): Boolean =
+      permissions.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     /** [UUID.fromString] accepts short groups, so the shape is checked first. */
     private fun parse(uuid: String): UUID? =

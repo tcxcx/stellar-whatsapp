@@ -1827,4 +1827,5 @@ export const SCHEMA_MIGRATION_ALTER_STATEMENTS: readonly string[] = [
   `ALTER TABLE customer_wallets ADD COLUMN locale TEXT;`,
   `ALTER TABLE customer_wallets ADD COLUMN onchain_policy_json TEXT NOT NULL DEFAULT '{}';`,
   `ALTER TABLE wallet_approval_sessions ADD COLUMN locale TEXT;`,
+  `ALTER TABLE nearby_meetings ADD COLUMN let_go_at INTEGER;`,
 ];

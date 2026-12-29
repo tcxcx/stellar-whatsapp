@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { uuidToBeacon } from '@stellar-whatsapp/nearby';
+import { uuidToSignal } from '@stellar-whatsapp/nearby';
 import * as Bluetooth from '../../modules/nearby-beacon';
-import { hasMagnetKit, listenToMagnet } from '../drop/magnet';
-import { FEEL } from '../drop/tuning';
+import { hasMagnetKit, listenToMagnet } from '../lava/magnet';
+import { FEEL } from '../lava/tuning';
 import { GUESS, hear, type Signals } from '../meeting/closeness';
 import { Button, color, font, Title } from '../ui';
 import { createTrace } from './trace';
@@ -55,7 +55,7 @@ export function Tuning({ onClose }: { readonly onClose: () => void }) {
     );
     let signals: Signals = {};
     const sightings = Bluetooth.addSightingListener(({ uuid, rssi }) => {
-      const beacon = uuidToBeacon(uuid);
+      const beacon = uuidToSignal(uuid)?.beacon;
       if (!beacon) return;
       const now = Date.now();
       signals = hear(signals, beacon, rssi, now);

@@ -21,6 +21,19 @@ const overview = z.looseObject({
 });
 export type Overview = z.infer<typeof overview>;
 
+/** The server's instants as milliseconds on this phone's clock, which may be minutes off. */
+type Local<T> = T extends string ? number : T;
+type OnThisPhone<T> = T extends unknown
+  ? { readonly [K in keyof T]: K extends 'expiresAt' | 'letGoAt' ? Local<T[K]> : T[K] }
+  : never;
+export type Meeting = OnThisPhone<MeetingView>;
+
+/** `askedAt` and `heardAt` bracket the reply, so half the trip is taken out of the difference. */
+export function clockOf(serverNow: string, askedAt: number, heardAt: number) {
+  const ahead = (askedAt + heardAt) / 2 - Date.parse(serverNow);
+  return (instant: string) => Date.parse(instant) + ahead;
+}
+
 export class ApiError extends Error {
   constructor(
     readonly code: string,
@@ -43,7 +56,12 @@ export function parseOrigin(raw: unknown): string | null {
   return url.protocol === 'https:' ? url.origin : null;
 }
 
-export function createApi(origin: string, fetchImpl: typeof fetch = fetch) {
+export function createApi(
+  origin: string,
+  fetchImpl: typeof fetch = fetch,
+  /** This phone's clock. It is compared with the server's on every reply. */
+  clock: () => number = Date.now
+) {
   async function call<T>(path: string, reply: z.ZodType<T>, init: RequestInit = {}): Promise<T> {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
@@ -76,6 +94,15 @@ export function createApi(origin: string, fetchImpl: typeof fetch = fetch) {
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
+  async function meetingCall(path: string, init?: RequestInit): Promise<Meeting> {
+    const askedAt = clock();
+    const { now, meeting } = await call(path, meetingReply, init);
+    const local = clockOf(now, askedAt, clock());
+    const expiresAt = local(meeting.expiresAt);
+    return meeting.state === 'paying'
+      ? { ...meeting, expiresAt, letGoAt: meeting.letGoAt === null ? null : local(meeting.letGoAt) }
+      : { ...meeting, expiresAt };
+  }
   const review = z.looseObject({
     intentId: z.string().min(1),
     approvalUrl: z.url().refine((url) => new URL(url).origin === origin),
@@ -91,12 +118,8 @@ export function createApi(origin: string, fetchImpl: typeof fetch = fetch) {
         ? whatsappNumber.replace('+', '')
         : null;
     },
-    async meeting(command: MeetingCommand): Promise<MeetingView> {
-      return (await call('/v1/wallet/nearby', meetingReply, post(command))).meeting;
-    },
-    async readMeeting(id: string): Promise<MeetingView> {
-      return (await call(`/v1/wallet/nearby/${id}`, meetingReply)).meeting;
-    },
+    meeting: (command: MeetingCommand) => meetingCall('/v1/wallet/nearby', post(command)),
+    readMeeting: (id: string) => meetingCall(`/v1/wallet/nearby/${id}`),
     /** Stages a review. The approval page and its passkey decide whether money moves. */
     prepare(meetingId: string, amount: Amount, key: string) {
       const recipient: z.infer<typeof nearbyRecipient> = { kind: 'nearby', meetingId };

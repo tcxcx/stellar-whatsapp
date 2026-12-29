@@ -18,7 +18,10 @@ export type BeaconErrorCode =
 declare class NearbyBeaconModule extends NativeModule<{
   onSighting(sighting: Sighting): void;
   onAccess(event: { access: Access }): void;
+  /** Android can refuse a scan after accepting it. iOS never says so. */
+  onScanFailed(event: object): void;
 }> {
+  isAllowed(): boolean;
   requestAccess(): Promise<Access>;
   startAdvertising(uuid: string): Promise<void>;
   stopAdvertising(): Promise<void>;
@@ -28,6 +31,8 @@ declare class NearbyBeaconModule extends NativeModule<{
 
 const native = requireNativeModule<NearbyBeaconModule>('NearbyBeacon');
 
+/** Whether Bluetooth can be used without showing the permission prompt. */
+export const isAllowed = (): boolean => native.isAllowed();
 export const requestAccess = (): Promise<Access> => native.requestAccess();
 export const startAdvertising = (uuid: string): Promise<void> => native.startAdvertising(uuid);
 export const stopAdvertising = (): Promise<void> => native.stopAdvertising();
@@ -36,6 +41,9 @@ export const stopScanning = (): Promise<void> => native.stopScanning();
 
 export const addSightingListener = (listener: (sighting: Sighting) => void): Subscription =>
   native.addListener('onSighting', listener);
+
+export const addScanFailedListener = (listener: () => void): Subscription =>
+  native.addListener('onScanFailed', listener);
 
 export const addAccessListener = (listener: (access: Access) => void): Subscription =>
   native.addListener('onAccess', ({ access }) => listener(access));

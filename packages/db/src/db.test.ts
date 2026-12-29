@@ -6263,13 +6263,12 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
     }
   });
 
-  test('0037 creates the same meeting table as the runtime schema and rejects impossible states', async () => {
+  test('0037 and 0038 build the same meeting table as the runtime schema and reject impossible states', async () => {
     const migrated = new Database(':memory:');
     const { d1, sqlite, close } = createSqliteBackedD1Shim();
     try {
-      migrated.exec(
-        await Bun.file(new URL('../migrations/0037_nearby_meetings.sql', import.meta.url)).text()
-      );
+      for (const name of ['0037_nearby_meetings', '0038_nearby_let_go'])
+        migrated.exec(await Bun.file(new URL(`../migrations/${name}.sql`, import.meta.url)).text());
       await ensureD1Schema(d1);
       const shape = (db: Database) =>
         (
