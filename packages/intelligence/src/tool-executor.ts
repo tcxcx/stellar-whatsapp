@@ -152,6 +152,8 @@ import {
 } from './wallet-insights';
 import {
   loadPersonalWalletProfile,
+  nameFits,
+  normalizeMatchToken,
   type PersonalWalletMemoryStore,
   type PersonalWalletProfile,
 } from './wallet-profile';
@@ -1527,11 +1529,8 @@ const sendInput = z.strictObject({
 });
 function normalizePaymentPhone(value: string | undefined) {
   if (!value) return undefined;
-  return walletPhone.safeParse(value).success ? value.replace(/^\+/, '') : undefined;
-}
-
-function contactName(value: string) {
-  return value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  const phone = value.startsWith('+') ? value.replace(/[\s().-]/g, '') : value;
+  return walletPhone.safeParse(phone).success ? phone.replace(/^\+/, '') : undefined;
 }
 
 function selectedCurrency(ctx: ToolExecutorContext, currency: string | undefined) {
@@ -1639,13 +1638,13 @@ export type PaymentContactChoice = {
 };
 
 export async function paymentContactChoices(ctx: ToolExecutorContext, query?: string) {
-  const filter = contactName(query ?? '');
+  const filter = normalizeMatchToken(query ?? '');
   const found: PaymentContactChoice[] = [];
   for (const item of await paymentContacts(ctx)) {
     const phone = normalizePaymentPhone(item.phone);
     if (!item.id || !phone || !z.uuid().safeParse(item.id).success) continue;
     const last4 = phone.slice(-4);
-    if (filter && last4 !== filter && !contactName(item.name).includes(filter)) continue;
+    if (filter && last4 !== filter && !normalizeMatchToken(item.name).includes(filter)) continue;
     found.push({ contactId: item.id, name: scrubPii(item.name), last4 });
     if (found.length > 10) break;
   }
@@ -1734,6 +1733,46 @@ async function savedContactById(ctx: ToolExecutorContext, id: string, ambiguous:
       'CONTACT_NOT_FOUND'
     );
   return { phone, name: saved.name };
+}
+
+interface SavedPerson {
+  readonly name: string;
+  readonly phone?: string;
+  readonly address?: string;
+}
+
+async function savedPeople(
+  ctx: ToolExecutorContext,
+  profile: PersonalWalletProfile | null,
+  asked: string
+): Promise<SavedPerson[]> {
+  const contacts = ctx.capabilities?.paymentContacts
+    ? await ctx.capabilities.paymentContacts(await connectedOwner(ctx))
+    : [];
+  return [
+    ...contacts.flatMap((item) => {
+      const phone = normalizePaymentPhone(item.phone);
+      return phone && nameFits(asked, item.name) ? [{ name: item.name, phone }] : [];
+    }),
+    ...(profile?.contacts ?? []).flatMap((item) =>
+      item.stellarAddress && nameFits(asked, item.alias + ' ' + item.displayName)
+        ? [{ name: item.displayName, address: item.stellarAddress }]
+        : []
+    ),
+  ];
+}
+
+function whichPerson(people: readonly SavedPerson[]) {
+  const names = people
+    .slice(0, 10)
+    .map(
+      ({ name, phone, address }) => `${scrubPii(name)} (ending ${(phone ?? address)?.slice(-4)})`
+    );
+  return new ToolExecutionError(
+    `Several saved people have this name: ${names.join(', ')}${people.length > 10 ? ' and more' : ''}. Ask which one. Then use the full name, or the contactId from contacts.`,
+    400,
+    'RECIPIENT_AMBIGUOUS'
+  );
 }
 
 async function paymentOwner(ctx: ToolExecutorContext, signsTransfer = true) {
@@ -3203,13 +3242,31 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       throw new ToolExecutionError('Choose one recipient.', 400, 'RECIPIENT_AMBIGUOUS');
     }
     const named = !asPhone && !asAddress && !asHandle;
-    if (
-      named &&
-      data.recipientDisplayName &&
-      contactName(data.recipientDisplayName) !== contactName(rawCounterparty)
-    )
-      throw new ToolExecutionError('Choose one recipient.', 400, 'RECIPIENT_AMBIGUOUS');
-    const rawRecipientDisplayName = selected?.name ?? data.recipientDisplayName ?? rawCounterparty;
+    const label = data.recipientDisplayName;
+    const names = named && label ? [rawCounterparty, label] : [label ?? rawCounterparty];
+    const asked = names.find((name) => names.every((other) => nameFits(other, name)));
+    if (!asked) throw new ToolExecutionError('Choose one recipient.', 400, 'RECIPIENT_AMBIGUOUS');
+    let person: SavedPerson | undefined = selected;
+    if (named || label) {
+      const people = await savedPeople(ctx, profile, asked);
+      if (phone || rawRecipientAddress || rawHandle) {
+        const sameName = normalizeMatchToken(asked);
+        person = people.find((item) => item.phone && item.phone === phone);
+        if (
+          !person &&
+          people.some((item) => item.phone && normalizeMatchToken(item.name) === sameName)
+        )
+          throw new ToolExecutionError(
+            'The saved contact does not match this destination.',
+            409,
+            'CONTACT_MISMATCH'
+          );
+      } else {
+        if (people.length > 1) throw whichPerson(people);
+        person = people[0];
+        phone = person?.phone;
+      }
+    }
     const defaultNetwork = getDefaultStellarNetwork(ctx);
     const network = data.network ?? defaultNetwork;
     const transferEndpoints = resolveScopedStellarEndpoints({
@@ -3222,13 +3279,10 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       profile,
       address: rawRecipientAddress,
       handle: rawHandle,
-      counterparty: rawRecipientDisplayName,
+      counterparty: person?.name ?? asked,
       amountCents,
       currency: transferCurrency,
-      memo:
-        rawCounterparty !== rawRecipientDisplayName
-          ? [memo, rawCounterparty].filter(Boolean).join(' ')
-          : memo,
+      memo: [memo, rawCounterparty, label].filter(Boolean).join(' '),
       locale: activeLang,
       network,
       runRavenWhenNoAddress: false,
@@ -3260,37 +3314,10 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       };
     }
 
-    let savedName = selected?.name;
-    if ((named || data.recipientDisplayName) && ctx.capabilities?.paymentContacts) {
-      const owner = await connectedOwner(ctx);
-      const contacts = await ctx.capabilities.paymentContacts(owner);
-      const matches = contacts.filter(
-        (item) => contactName(item.name) === contactName(rawRecipientDisplayName)
-      );
-      if (matches.length > 1)
-        throw new ToolExecutionError(
-          'Several contacts share this name. Use the WhatsApp number with country code.',
-          400,
-          'RECIPIENT_AMBIGUOUS'
-        );
-      const saved = matches[0];
-      if (saved) {
-        const savedPhone = normalizePaymentPhone(saved.phone);
-        if (!savedPhone || rawRecipientAddress || rawHandle || (phone && phone !== savedPhone))
-          throw new ToolExecutionError(
-            'The saved contact does not match this destination.',
-            409,
-            'CONTACT_MISMATCH'
-          );
-        phone = savedPhone;
-        savedName = saved.name;
-      }
-    }
-    const savedAddress = matchedContact?.stellarAddress;
+    const savedAddress = person ? undefined : matchedContact?.stellarAddress;
     if (
-      matchedContact?.trust === 'blocked' ||
-      (savedAddress && phone) ||
-      (savedAddress && screening.resolvedAddress && savedAddress !== screening.resolvedAddress)
+      savedAddress &&
+      (phone || (screening.resolvedAddress && savedAddress !== screening.resolvedAddress))
     ) {
       throw new ToolExecutionError(
         'The saved contact does not match this destination.',
@@ -3298,10 +3325,10 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         'CONTACT_MISMATCH'
       );
     }
-    const recipientAddress = screening.resolvedAddress ?? (!rawHandle ? savedAddress : undefined);
+    const recipientAddress = screening.resolvedAddress ?? person?.address;
     if (!phone && (!recipientAddress || !isSep24Recipient(recipientAddress))) {
       throw new ToolExecutionError(
-        'Ask for the recipient’s WhatsApp number with country code or wallet.',
+        'Look for this name in contacts, or ask for the recipient’s WhatsApp number with country code or wallet.',
         400,
         'RECIPIENT_REQUIRED'
       );
@@ -3323,9 +3350,8 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     ) {
       throw new ToolExecutionError('Choose a different recipient.', 400, 'SELF_PAYMENT');
     }
-    const recipientDisplayName = phone
-      ? (savedName ?? '••••' + phone.slice(-4))
-      : matchedContact?.displayName;
+    const recipientDisplayName =
+      person?.name ?? (phone ? '••••' + phone.slice(-4) : matchedContact?.displayName);
     const staged = await stageWalletAction(ctx, 'transfer', {
       actionType: 'whatsapp.execute_transfer',
       amountCents,
