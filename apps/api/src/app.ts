@@ -35,12 +35,12 @@ import { walletSwapRuntime } from './wallet/swap';
 import { walletNetwork } from './wallet/context';
 import { respondToWallet } from './wallet/routes';
 import { WalletFailure } from './wallet/operations';
-import { MAX_RECEIPT_BYTES, readInboundPhoto } from './wallet/receipt';
+import { MAX_RECEIPT_BYTES } from './wallet/receipt';
 import { walletOpened } from './wallet/split';
 import { joinByMessage, tableGreeting, type TableChat } from './wallet/split-chat';
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
-import { d1WhatsAppReplay } from './whatsapp-replay';
+import { d1WhatsAppReplay, d1WhatsAppUsage } from './whatsapp-replay';
 import { requiresServiceAccess, serviceRequestPayload, signServiceRequest } from './service-auth';
 import {
   createMemoryHarnessStore,
@@ -111,6 +111,7 @@ import {
   sendWhatsAppTextReceipt,
   whatsappAdapter,
   type WebhookReplayStore,
+  WHATSAPP_REDELIVERY_SECONDS,
   type WhatsAppAudioConfig,
   type WhatsAppVisionConfig,
   type WorkersAiRunner,
@@ -192,7 +193,6 @@ import { isUiSpec } from '@stellar-whatsapp/ui/json-render';
 import { handleDesk, existingPasskeyLink, requiresWalletPasskey } from './desk';
 
 export const DEFAULT_APPROVAL_INTENT_TTL_SECONDS = 300;
-export const DEFAULT_WHATSAPP_REPLAY_TOLERANCE_SECONDS = 300;
 const BUFI_HARNESS_SIGNATURE_HEADER = 'x-bufi-harness-signature';
 function signedIdentity(...values: (string | undefined)[]) {
   const identities = new Set(values.map((v) => v?.trim()).filter((v): v is string => Boolean(v)));
@@ -335,7 +335,6 @@ export interface CreateApiAppDeps {
   readonly authSessionSecret?: string;
   readonly appBaseUrl?: string;
   readonly adapterConfig?: ChannelAdapterConfig;
-  readonly replayToleranceSeconds?: number;
   readonly audioConfig?: WhatsAppAudioConfig;
   readonly visionConfig?: WhatsAppVisionConfig;
   readonly flowIds?: PasilloFlowIdsConfig;
@@ -758,13 +757,9 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       whatsappAccessToken: readEnvValue(env, 'WHATSAPP_ACCESS_TOKEN'),
       whatsappPhoneNumberId: readEnvValue(env, 'WHATSAPP_PHONE_NUMBER_ID'),
     };
-    const replayToleranceSeconds =
-      deps?.replayToleranceSeconds ??
-      base.replayToleranceSeconds ??
-      DEFAULT_WHATSAPP_REPLAY_TOLERANCE_SECONDS;
     return {
       ...base,
-      replayToleranceSeconds,
+      replayToleranceSeconds: base.replayToleranceSeconds ?? WHATSAPP_REDELIVERY_SECONDS,
       nowSeconds: base.nowSeconds ?? Math.floor(nowFn().getTime() / 1000),
     };
   }
@@ -1028,6 +1023,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       now: nowFn,
       origin: resolveApprovalPublicUrl(env),
       config: resolveAdapterConfig(env),
+      callbackSecret: env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
       send: resolveSendWhatsAppReply(),
     });
   }
@@ -2542,12 +2538,13 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         });
         return (await paymentContactChoices(context)).contacts;
       },
-      handleStatus: (event) =>
+      handleStatus: (event, first) =>
         applyReceiptStatus(
           store,
           c.env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(c.env),
           adapterConfig.whatsappPhoneNumberId,
-          event
+          event,
+          first ? messagesFor(store, c.env).reportUndelivered : undefined
         ),
       privateWebhookAck: !deps || c.env?.ENVIRONMENT === 'production',
       appBaseUrl: resolveAppBaseUrl(c.env),
@@ -2579,15 +2576,13 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         ),
       ...(audioConfig ? { audioConfig } : {}),
       ...(visionConfig ? { visionConfig } : {}),
-      ...(visionConfig && c.env?.DB
-        ? { extractInboundVisionImpl: readInboundPhoto(c.env.DB, nowFn) }
-        : {}),
       ...(flowIds ? { flowIds } : {}),
       deliverOtp: deps?.deliverOtp,
       now: nowFn,
       runTurn: turnRunner,
       issueWalletLogin: walletConfig ? walletLoginIssuer(walletConfig, store, nowFn) : undefined,
       replayStore,
+      ...(c.env?.DB ? { takeUse: d1WhatsAppUsage(c.env.DB, nowFn) } : {}),
       ...(deps?.dispatchOutboundWhatsApp !== undefined
         ? { dispatchOutboundReply: deps.dispatchOutboundWhatsApp }
         : {}),

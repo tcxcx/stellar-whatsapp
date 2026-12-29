@@ -260,7 +260,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         },
         counterparty: {
           type: 'string',
-          description: 'Exact saved name, phone, wallet address or handle.',
+          description: 'Saved name as the owner says it, phone, wallet address or handle.',
         },
         amountCents: { type: 'integer', minimum: 1, description: 'Amount in integer cents.' },
         currency: {

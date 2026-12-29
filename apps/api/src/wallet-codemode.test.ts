@@ -802,6 +802,104 @@ test('saved WhatsApp contacts are resolved only when unique for this owner and c
   expect(await store.listPendingApprovals(owner.workspaceId, 'pending')).toHaveLength(4);
 });
 
+test('part of a saved name finds one person, and two people become a question that names both', async () => {
+  const { store } = await setup();
+  const contacts = [{ id: crypto.randomUUID(), name: 'Maya López', phone: '+15550100002' }];
+  const sofia = Keypair.random().publicKey();
+  const remembered = (alias: string, displayName: string, stellarAddress: string) => ({
+    id: 'memory_' + alias,
+    content: `wp_slot contact:${alias.toLowerCase()} :: ${JSON.stringify({ alias, displayName, stellarAddress })}`,
+    updatedAt: '2026-07-16T12:00:00.000Z',
+    isOwnerCorrection: true,
+  });
+  const memories = [
+    remembered('Ana', 'Ana Ruiz', Keypair.random().publicKey()),
+    remembered('Sofi', 'Sofía Vega', sofia),
+  ];
+  const ctx: ToolExecutorContext = {
+    store,
+    workspaceId: owner.workspaceId,
+    actorId: owner.customerId,
+    scope: 'personal',
+    channel: 'whatsapp',
+    readOnly: false,
+    personalWalletStore: {
+      userId: owner.customerId,
+      listActiveRecords: async () => memories,
+      upsertSlotRecord: async () => {
+        throw new Error('unused');
+      },
+      deleteRecord: async () => false,
+    },
+    capabilities: {
+      paymentContacts: async () => contacts,
+      createApprovalElicitation: async ({ approval }) => ({
+        mode: 'url',
+        ceremony: 'webauthn_passkey',
+        intentId: approval.id,
+        expiresAt: approval.expiresAt,
+        url: domain + '/approve/' + approval.id,
+      }),
+    },
+  };
+  const send = (counterparty: string, args: Record<string, unknown> = {}) =>
+    executeCanonicalTool(ctx, 'whatsapp.stage_transfer', {
+      amountCents: 100,
+      counterparty,
+      ...args,
+    });
+  const maya = {
+    approval: { payload: { recipientPhone: '15550100002', recipientDisplayName: 'Maya López' } },
+  };
+  for (const name of ['Maya', 'maya lopez', 'LÓPEZ', 'López, Maya'])
+    expect(await send(name), name).toMatchObject(maya);
+  expect(await send('Maya', { recipientDisplayName: 'Maya López' })).toMatchObject(maya);
+  expect(await send('Maya', { recipientWaId: '15550100002' })).toMatchObject(maya);
+  for (const [name, recipientWaId] of [['Maya', '15550100099'], ['+1 (555) 010-0099']])
+    expect(await send(name!, recipientWaId ? { recipientWaId } : {}), name).toMatchObject({
+      approval: { payload: { recipientPhone: '15550100099', recipientDisplayName: '••••0099' } },
+    });
+  expect(await send('Sofia')).toMatchObject({
+    approval: { payload: { recipientAddress: sofia, recipientDisplayName: 'Sofía Vega' } },
+  });
+  for (const name of ['May', 'Maya Pérez', 'Mariana', 'Ana Paz'])
+    await expect(send(name), name).rejects.toMatchObject({ code: 'RECIPIENT_REQUIRED' });
+  const prepared = (await store.listPendingApprovals(owner.workspaceId, 'pending')).length;
+
+  contacts.push(
+    { id: crypto.randomUUID(), name: 'Maya Pérez', phone: '+15550100004' },
+    { id: crypto.randomUUID(), name: 'Sofía Paz', phone: '+15550100005' }
+  );
+  const question = (name: string) =>
+    send(name).then(
+      () => 'nobody was asked',
+      (error: { code: string; message: string }) => error.code + ' ' + error.message
+    );
+  const which = await question('Maya');
+  expect(which).toStartWith('RECIPIENT_AMBIGUOUS');
+  expect(which).toContain('Maya López (ending 0002)');
+  expect(which).toContain('Maya Pérez (ending 0004)');
+  expect(which).not.toContain('15550100');
+  expect(await question('Sofía')).toMatch(/Sofía Paz \(ending 0005\).*Sofía Vega/);
+  expect(await store.listPendingApprovals(owner.workspaceId, 'pending')).toHaveLength(prepared);
+  expect(await send('Maya Perez')).toMatchObject({
+    approval: { payload: { recipientPhone: '15550100004' } },
+  });
+  memories.push({
+    id: 'memory_blocked',
+    content: 'wp_slot block:maya_perez :: ' + JSON.stringify({ term: 'maya perez' }),
+    updatedAt: '2026-07-16T12:00:00.000Z',
+    isOwnerCorrection: true,
+  });
+  expect(await send('Pérez')).toMatchObject({ blocked: true });
+  expect(
+    await executeCanonicalTool({ ...ctx, readOnly: true }, 'whatsapp.get_wallet', {
+      view: 'contacts',
+      query: 'perez',
+    })
+  ).toMatchObject({ contacts: [{ name: 'Maya Pérez' }] });
+});
+
 test('a named limit applies to WhatsApp drafts and never authorizes a payment by itself', async () => {
   const { run, store } = await setup();
   const peer = {

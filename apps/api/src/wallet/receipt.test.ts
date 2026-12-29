@@ -61,7 +61,7 @@ const scan = (f: Fixture, who: Name | null, photo: BodyInit, headers: object = {
     { method: 'POST', body: photo, headers: { origin, ...f.cookie(who), ...headers } },
     f.env
   );
-const scans = (f: Fixture) => f.sqlite.query('SELECT scans FROM receipt_scans').values().flat();
+const scans = (f: Fixture) => f.sqlite.query('SELECT used FROM whatsapp_usage').values().flat();
 
 test('a photo of a bill comes back as dishes, tax and a total that add up', async () => {
   using f = await tableFixture();
@@ -164,7 +164,7 @@ test('only photos of a sensible size are read, whatever the phone calls them', a
   expect(asked).toHaveLength(2);
 });
 
-test('a person can scan thirty photos a day, also when they arrive at once', async () => {
+test('a person can scan thirty photos in six hours, also when they arrive at once', async () => {
   using f = await tableFixture();
   const { asked } = reader(f, { [google]: bill });
   const all = await Promise.all(Array.from({ length: 33 }, () => scan(f, 'ana', JPEG)));
@@ -174,10 +174,9 @@ test('a person can scan thirty photos a day, also when they arrive at once', asy
   expect(asked).toHaveLength(30);
   expect((await scan(f, 'leo', JPEG)).status).toBe(200);
 
-  f.advance(24 * 60 * 60_000);
+  f.advance(6 * 60 * 60_000);
   await f.login('ana');
   expect((await scan(f, 'ana', JPEG)).status).toBe(200);
-  expect(scans(f)).toEqual([1, 1]);
 });
 
 test('nothing on the bill is stored or logged', async () => {
@@ -256,6 +255,5 @@ test('photos sent on WhatsApp count against the same limit', async () => {
   for (let i = 0; i < 29; i += 1) expect((await scan(f, 'ana', JPEG)).status).toBe(200);
   await send('and this?');
   expect(asked).toHaveLength(30);
-  expect(turns.at(-1)).toContain('and this?');
-  expect(turns.at(-1)).not.toContain('70.20');
+  expect(turns).toHaveLength(1);
 });

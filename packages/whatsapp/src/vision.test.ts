@@ -577,6 +577,6 @@ describe('WhatsApp Vision OCR Gemini primary and OpenAI fallback', () => {
       timestamp: new Date().toISOString(),
     });
     expect(res.reply.text).toBe('Recibí tu mensaje.');
-    expect(seenMessage).toBe('Pagar esta planilla');
+    expect(seenMessage).toBe('Pagar esta planilla\n\n[The attached file could not be read]');
   });
 });

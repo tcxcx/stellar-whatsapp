@@ -20,26 +20,31 @@ export function Shell(props: {
 }) {
   const insets = useSafeAreaInsets();
   return (
-    <KeyboardAvoidingView
-      behavior="padding"
-      style={[
-        styles.screen,
-        { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 20) },
-      ]}
-    >
-      <Pressable
-        accessibilityRole="image"
-        accessibilityLabel="Pasillo"
-        onLongPress={props.onTuning}
+    <KeyboardAvoidingView behavior="padding" style={styles.screen}>
+      <View
+        style={[
+          styles.page,
+          { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 20) },
+        ]}
       >
-        <Image source={require('../assets/brand.png')} style={styles.lockup} resizeMode="contain" />
-      </Pressable>
-      <View style={styles.space} />
-      <View style={styles.words}>
-        <Title>{props.title}</Title>
-        <Copy>{props.line}</Copy>
+        <Pressable
+          accessibilityRole="image"
+          accessibilityLabel="Pasillo"
+          onLongPress={props.onTuning}
+        >
+          <Image
+            source={require('../assets/brand.png')}
+            style={styles.lockup}
+            resizeMode="contain"
+          />
+        </Pressable>
+        <View style={styles.space} />
+        <View style={styles.words}>
+          <Title>{props.title}</Title>
+          <Copy>{props.line}</Copy>
+        </View>
+        {props.children}
       </View>
-      {props.children}
     </KeyboardAvoidingView>
   );
 }
@@ -130,7 +135,8 @@ export function Connect(props: {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: color.night, paddingHorizontal: 24, gap: 12 },
+  screen: { flex: 1, backgroundColor: color.night },
+  page: { flex: 1, paddingHorizontal: 24, gap: 12 },
   lockup: { width: 108, height: 45, alignSelf: 'center' },
   space: { flex: 1 },
   words: { gap: 8, paddingBottom: 12 },

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { ExpoConfig } from 'expo/config';
 
 const id = 'app.pasillo.wallet';
+const cameraPermission = 'Pasillo uses the camera to read a bill you want to split.';
 const night = '#05030d';
 /** Licensed, gitignored and optional. scripts/add-magnetkit.ts installs it. */
 const magnetKit = './modules/react-native-magnetkit';
@@ -41,6 +42,19 @@ const config: ExpoConfig = {
   plugins: [
     'expo-font',
     'expo-web-browser',
+    [
+      'expo-camera',
+      {
+        cameraPermission,
+        microphonePermission: false,
+        recordAudioAndroid: false,
+        barcodeScannerEnabled: false,
+      },
+    ],
+    [
+      'expo-image-picker',
+      { cameraPermission, photosPermission: false, microphonePermission: false },
+    ],
     ['expo-dev-client', { launchMode: 'most-recent' }],
     ...withMagnet,
   ],

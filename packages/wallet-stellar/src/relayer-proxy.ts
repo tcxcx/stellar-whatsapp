@@ -590,7 +590,41 @@ async function postChannelsRequest(
     )
       return { hash: details.hash, status: 'pending', transactionId: null };
   }
+  if (
+    body?.success === false &&
+    data &&
+    typeof data === 'object' &&
+    'code' in data &&
+    typeof data.code === 'string' &&
+    REFUSED_BEFORE_SEND.has(data.code)
+  )
+    throw new StellarRelayRefused(data.code);
   throw new Error('Missing Channels transaction hash.');
+}
+
+// The Channels plugin raises these before it hands the envelope to the network.
+const REFUSED_BEFORE_SEND: ReadonlySet<string> = new Set([
+  'ACCOUNT_NOT_FOUND',
+  'API_KEY_REQUIRED',
+  'ASSEMBLY_FAILED',
+  'AUTH_EXPIRY_TOO_SHORT',
+  'FAILED_TO_GET_SEQUENCE',
+  'FEE_LIMIT_EXCEEDED',
+  'INVALID_PARAMS',
+  'INVALID_SIGNATURE',
+  'NO_CHANNELS_CONFIGURED',
+  'POOL_CAPACITY',
+  'RELAYER_UNAVAILABLE',
+  'SIMULATION_FAILED',
+  'SIMULATION_NETWORK_ERROR',
+  'SIMULATION_RPC_FAILURE',
+  'SIMULATION_SIGNED_AUTH_VALIDATION_FAILED',
+]);
+
+export class StellarRelayRefused extends Error {
+  constructor(readonly code: string) {
+    super('The relayer refused the signed invocation before sending it.');
+  }
 }
 
 export class StellarRelayQueued extends Error {
@@ -671,7 +705,7 @@ export function createOpenZeppelinChannelsRelayerProxy(
       // Relayer failure can describe a monitoring error after the envelope reached Stellar.
       return receipt.status === 'failed' ? { ...receipt, status: 'submitted' } : receipt;
     } catch (error) {
-      if (error instanceof StellarRelayQueued) throw error;
+      if (error instanceof StellarRelayQueued || error instanceof StellarRelayRefused) throw error;
       throw new Error('Unable to verify the Channels transaction hash.');
     }
   }

@@ -8,11 +8,11 @@ public final class NearbyBeaconModule: Module {
     Name("NearbyBeacon")
     Events("onSighting", "onAccess", "onScanFailed")
 
-    OnCreate {
-      beacon.onSighting = { [weak self] uuid, rssi in
+    OnCreate { [weak self, beacon] in
+      beacon.onSighting = { uuid, rssi in
         self?.sendEvent("onSighting", ["uuid": uuid, "rssi": rssi])
       }
-      beacon.onAccess = { [weak self] access in
+      beacon.onAccess = { access in
         self?.sendEvent("onAccess", ["access": access.rawValue])
       }
     }

@@ -2237,16 +2237,20 @@ test('receipt consent is a signed customer decision, not an LLM tool or a forwar
       },
       env
     );
-  expect(await read()).toBe(false);
+  const consented = async () =>
+    (await f.store.getActiveChannelIdentity('whatsapp', sender))?.receiptOptIn;
+  expect(await read()).toBe(true);
+  expect(await consented()).toBe(false);
   expect((await set(true, 'https://another.example')).status).toBe(403);
   expect(changes).toEqual([]);
   const opt = { id: 'notice.enable', text: { body: '/receipts on' } };
   await f.webhook([opt], 'wrong key');
   await f.webhook([{ ...opt, id: 'notice.forwarded', context: { forwarded: true } }]);
-  expect(await read()).toBe(false);
+  expect(await consented()).toBe(false);
   f.advance(2000);
   await f.webhook([opt]);
   expect(await read()).toBe(true);
+  expect(await consented()).toBe(true);
   const prior = await f.store.getActiveChannelIdentity('whatsapp', sender);
   f.advance(1000);
   await f.webhook([{ id: 'notice.stop', text: { body: 'STOP' } }]);
@@ -2273,7 +2277,7 @@ test('receipt consent is a signed customer decision, not an LLM tool or a forwar
   );
 });
 
-test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
+test.each(['unset', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
   'a confirmed payment remains visible with receipt preference %s and an expired conversation',
   async (mode) => {
     const requests: Record<string, unknown>[] = [];
@@ -2296,7 +2300,7 @@ test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
       WHATSAPP_ACTIVITY_TEMPLATE: mode === 'missing' ? undefined : 'wallet_notice_approved',
     };
     await f.store.ensurePersonalWorkspace(wallet);
-    if (mode !== 'off') await f.webhook([{ id: 'opt', text: { body: '/receipts on' } }]);
+    if (mode !== 'unset') await f.webhook([{ id: 'opt', text: { body: '/receipts on' } }]);
     if (mode === 'revoked') {
       f.advance(2000);
       await f.webhook([{ id: 'cancel', text: { body: '/receipts off' } }]);
@@ -2343,9 +2347,10 @@ test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
       env.WHATSAPP_ACTIVITY_TEMPLATE = 'wallet_notice_approved';
       expect((await post()).status).toBe(200);
     }
-    if (mode === 'off') {
+    if (mode === 'unset') {
+      expect(requests).toHaveLength(0);
       f.advance(1000);
-      await f.webhook([{ id: 'opt.later', text: { body: '/receipts on' } }]);
+      await f.webhook([{ id: 'wrote.again', text: { body: '/receipts' } }]);
     }
     expect((await post()).status).toBe(200);
     if (mode === 'expired' || mode === 'missing') {
@@ -2363,7 +2368,8 @@ test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
       });
       expect(requests[0]?.['biz_opaque_callback_data']).toMatch(/^pasillo:v1:/);
       expect(JSON.stringify(requests)).not.toContain(event.txHash);
-    } else expect(requests).toHaveLength(0);
+    } else if (mode === 'unset') expect(requests).toMatchObject([{ to: sender, type: 'text' }]);
+    else expect(requests).toHaveLength(0);
   }
 );
 

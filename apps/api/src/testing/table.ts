@@ -208,7 +208,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
       createdAt: '2026-11-01T00:00:00.000Z',
       ...over,
     });
-    await connectWalletOwner(store, wallet);
+    await connectWalletOwner(store, wallet, wallet.createdAt);
   }
   async function text(who: Name, body: string) {
     const raw = JSON.stringify({

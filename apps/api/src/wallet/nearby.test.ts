@@ -783,7 +783,7 @@ test('two phones with wrong clocks meet, are lifted to read the number, and pay 
   const pair: [Phone, Phone] = [ana, beto];
   await beto.send({ type: 'receive' });
   await ana.send({ type: 'send', currency: 'USD' });
-  await ana.send({ type: 'pick', cents: 500 });
+  await ana.send({ type: 'pick', amount: { cents: 500, currency: 'USD' } });
   await ana.send({ type: 'look' });
 
   await together(f, pair, ACROSS_A_TABLE, 3_000);
@@ -835,7 +835,7 @@ test('the mobile app reaches the approval page through this server, and cancelli
 
   await beto.send({ type: 'receive' });
   await ana.send({ type: 'send', currency: 'USD' });
-  await ana.send({ type: 'pick', cents: 500 });
+  await ana.send({ type: 'pick', amount: { cents: 500, currency: 'USD' } });
   await ana.send({ type: 'look' });
   await together(f, [ana, beto], TOUCHING, 2_000);
   ana.at('choosing');

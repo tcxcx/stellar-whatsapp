@@ -48,6 +48,7 @@ import {
   type PasilloFlowKey,
 } from './catalog';
 import { classifyWhatsAppDeliveryError } from './delivery-errors';
+import { limitReachedText, type TakeWhatsAppUse, type WhatsAppUse } from './limits';
 import { formatFiatMinorUnits } from './money';
 import { waBold } from './formatting';
 import {
@@ -64,6 +65,7 @@ import {
 } from './remittance-card';
 import {
   createMemoryWebhookReplayStore,
+  replayLeaseSeconds,
   type WebhookReplayStore,
   type DurableWebhookReplayStore,
   type WhatsAppStatusEvent,
@@ -81,6 +83,7 @@ import type {
   OutboundDeliveryResult,
   OutboundVoiceNote,
   PasilloFlowIdsConfig,
+  SharedContact,
   WhatsAppAudioConfig,
   WhatsAppVisionConfig,
   WhatsAppVoiceLocale,
@@ -170,7 +173,8 @@ export type PasilloOnboardingOutcome =
     }
   | {
       readonly kind: 'needs_onboarding';
-      readonly reply: OutboundChannelReply;
+      /** Opens a session, so call it only when the invitation will be sent. */
+      readonly invite: () => Promise<OutboundChannelReply>;
     };
 
 export interface PasilloChannelHooks {
@@ -216,8 +220,10 @@ export interface ChannelBotDeps {
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
   readonly replayStore?: WebhookReplayStore | DurableWebhookReplayStore;
-  readonly replayTtlSeconds?: number;
-  readonly handleStatus?: (event: WhatsAppStatusEvent) => Promise<void>;
+  /** Meta can repeat a status. `first` is true once, so a reply to it is never sent twice. */
+  readonly handleStatus?: (event: WhatsAppStatusEvent, first: boolean) => Promise<void>;
+  /** Without it nothing is limited. */
+  readonly takeUse?: TakeWhatsAppUse;
   readonly dispatchOutboundReply?: boolean;
   readonly privateWebhookAck?: boolean;
   readonly sendReplyImpl?: typeof sendWhatsAppCloudReply;
@@ -350,12 +356,16 @@ interface ResolvedChannelCaller {
   readonly locale?: string;
 }
 
+export interface ChannelBotAnswer {
+  readonly reply: OutboundChannelReply;
+  readonly rendered: WhatsAppInteractiveReplyPayload;
+  /** The reply says what happened but is not delivered. */
+  readonly silent?: boolean;
+}
+
 export interface ChannelBot {
   readonly onboarding: ChannelOnboardingCore;
-  handleMessage(message: InboundChannelMessage): Promise<{
-    readonly reply: OutboundChannelReply;
-    readonly rendered: WhatsAppInteractiveReplyPayload;
-  }>;
+  handleMessage(message: InboundChannelMessage): Promise<ChannelBotAnswer>;
   handleWebhookRequest(channel: ChannelType, request: Request): Promise<Response>;
 }
 
@@ -411,6 +421,14 @@ async function defaultTranscribeInboundAudio(
     mimeType: downloaded.mimeType || input.attachment.mimeType,
     config: input.audioConfig,
   });
+}
+
+const MAX_SHARED_CONTACTS = 30;
+
+function sharedContactsText(contacts: readonly SharedContact[]): string {
+  const shown = contacts.slice(0, MAX_SHARED_CONTACTS);
+  const count = contacts.length > shown.length ? ` (${shown.length} of ${contacts.length})` : '';
+  return `Shared contact cards${count}: ${JSON.stringify(shown)}`;
 }
 
 const WHATSAPP_HISTORY_LIMIT = 8;
@@ -517,7 +535,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
   const runTurn: AgentTurnRunner = deps.runTurn ?? ((input) => runAgentTurn(input));
   const nowFn = deps.now ?? (() => new Date());
   const replayStore = deps.replayStore ?? createMemoryWebhookReplayStore();
-  const replayTtlSeconds = deps.replayTtlSeconds ?? 86_400;
+  const replayTtlSeconds = replayLeaseSeconds(adapterConfig.replayToleranceSeconds);
   const sendReply = deps.sendReplyImpl ?? sendWhatsAppCloudReply;
   const transcribeInboundAudio = deps.transcribeInboundAudioImpl ?? defaultTranscribeInboundAudio;
   const extractInboundVision = deps.extractInboundVisionImpl ?? defaultExtractInboundVision;
@@ -582,10 +600,37 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     }
   }
 
-  async function handleMessage(message: InboundChannelMessage): Promise<{
-    readonly reply: OutboundChannelReply;
-    readonly rendered: WhatsAppInteractiveReplyPayload;
-  }> {
+  /** A count that is unavailable costs nobody an answer. */
+  async function limitReached(use: WhatsAppUse, message: InboundChannelMessage) {
+    try {
+      return (await deps.takeUse?.(use, message.externalUserId)) ?? null;
+    } catch {
+      console.error('[whatsapp.limit] unavailable', { use });
+      return null;
+    }
+  }
+
+  async function answerAtLimit(
+    use: Exclude<WhatsAppUse, 'voice'>,
+    message: InboundChannelMessage,
+    locale: SupportedLanguageCode
+  ): Promise<ChannelBotAnswer | null> {
+    const limit = await limitReached(use, message);
+    if (!limit) return null;
+    console.warn('[whatsapp.limit] reached', { use });
+    const reply: OutboundChannelReply = {
+      channel: message.channel,
+      threadId: message.threadId,
+      text: limitReachedText(use, limit.until.getTime() - nowFn().getTime(), locale),
+      locale,
+      outcomeReaction: 'clarify',
+      outcomeReactionEmoji: OUTCOME_EMOJI_MAP.clarify,
+    };
+    const rendered = getChannelAdapter(message.channel).renderReply(reply);
+    return { reply, rendered, silent: limit.silent };
+  }
+
+  async function handleMessage(message: InboundChannelMessage): Promise<ChannelBotAnswer> {
     const adapter = getChannelAdapter(message.channel);
     const reactionPlan = classifyInboundReaction({
       text: message.text,
@@ -605,14 +650,16 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         locale: preDetectedLocale,
       });
       if (pasilloStep.kind === 'needs_onboarding') {
-        const outcome = pasilloStep.reply.outcomeReaction ?? 'clarify';
+        const limited = await answerAtLimit('invitation', message, preDetectedLocale);
+        if (limited) return limited;
+        const invitation = await pasilloStep.invite();
+        const outcome = invitation.outcomeReaction ?? 'clarify';
         const reply: OutboundChannelReply = {
-          ...pasilloStep.reply,
-          locale: pasilloStep.reply.locale ?? preDetectedLocale,
-          receiveReactionEmoji: pasilloStep.reply.receiveReactionEmoji ?? reactionPlan.receiveEmoji,
+          ...invitation,
+          locale: invitation.locale ?? preDetectedLocale,
+          receiveReactionEmoji: invitation.receiveReactionEmoji ?? reactionPlan.receiveEmoji,
           outcomeReaction: outcome,
-          outcomeReactionEmoji:
-            pasilloStep.reply.outcomeReactionEmoji ?? OUTCOME_EMOJI_MAP[outcome],
+          outcomeReactionEmoji: invitation.outcomeReactionEmoji ?? OUTCOME_EMOJI_MAP[outcome],
         };
         return {
           reply,
@@ -653,11 +700,29 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     let inboundText = message.text;
     const trimmedInboundText = inboundText.trim();
     const defaultCallerLocale = resolveLanguageCode(caller.locale, 'es');
+    const answerWithoutTurn = (
+      text: string,
+      locale: SupportedLanguageCode,
+      outcomeReaction: ChannelReactionOutcome = 'error'
+    ) => {
+      const reply: OutboundChannelReply = {
+        channel: message.channel,
+        threadId: message.threadId,
+        text,
+        locale,
+        receiveReactionEmoji: reactionPlan.receiveEmoji,
+        outcomeReaction,
+        outcomeReactionEmoji: OUTCOME_EMOJI_MAP[outcomeReaction],
+      };
+      return { reply, rendered: adapter.renderReply(reply) };
+    };
 
     if (
       audioAttachment &&
       (!trimmedInboundText || AUDIO_PLACEHOLDER_TEXT_RE.test(trimmedInboundText))
     ) {
+      const limited = await answerAtLimit('audio', message, defaultCallerLocale);
+      if (limited) return limited;
       const transcribed = await transcribeInboundAudio({
         message,
         attachment: audioAttachment,
@@ -671,75 +736,57 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
             ? resolveMessageLocale(inboundText, defaultCallerLocale)
             : defaultCallerLocale;
         const botCopy = getMessages(locale, 'es').whatsapp.bot;
-        const errorText =
+        return answerWithoutTurn(
           !transcribed.ok && transcribed.reason === 'too_large'
             ? botCopy.audioTooLarge
-            : botCopy.audioUnheard;
-        const errorReply: OutboundChannelReply = {
-          channel: message.channel,
-          threadId: message.threadId,
-          text: errorText,
-          locale,
-          receiveReactionEmoji: reactionPlan.receiveEmoji,
-          outcomeReaction: 'error',
-          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.error,
-        };
-        return {
-          reply: errorReply,
-          rendered: adapter.renderReply(errorReply),
-        };
+            : botCopy.audioUnheard,
+          locale
+        );
       }
 
       inboundText = transcribed.transcript.trim();
-    }
-
-    const visionAttachment = message.attachments.find(
-      (att) =>
-        (att.kind === 'image' || att.kind === 'pdf' || att.kind === 'file') &&
-        Boolean(att.mediaId?.trim())
-    );
-    const hasVisionProvider = Boolean(
-      deps.extractInboundVisionImpl ||
-      effectiveVisionConfig?.googleApiKey?.trim() ||
-      effectiveVisionConfig?.openaiApiKey?.trim()
-    );
-    if (visionAttachment && hasVisionProvider) {
-      const visionResult = await extractInboundVision({
-        message,
-        attachment: visionAttachment,
-        adapterConfig,
-        visionConfig: effectiveVisionConfig,
-      });
-      if (visionResult.ok) {
-        inboundText = formatVisionExtractionContext(visionResult.extraction, inboundText);
-      } else if (visionResult.reason === 'too_large' && !inboundText.trim()) {
-        const errorLocale = defaultCallerLocale;
-        const tooLargeText =
-          errorLocale === 'es'
-            ? 'La imagen o documento supera el límite de 5 MB. Envíalo más ligero o escribe los datos directamente.'
-            : errorLocale === 'pt'
-              ? 'A imagem ou documento excede o limite de 5 MB. Envie um arquivo menor ou digite os dados.'
-              : 'That image or document exceeds the 5 MB limit. Send a smaller file or type the details directly.';
-        const errorReply: OutboundChannelReply = {
-          channel: message.channel,
-          threadId: message.threadId,
-          text: tooLargeText,
-          locale: errorLocale,
-          receiveReactionEmoji: reactionPlan.receiveEmoji,
-          outcomeReaction: 'error',
-          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.error,
-        };
-        return {
-          reply: errorReply,
-          rendered: adapter.renderReply(errorReply),
-        };
-      }
     }
 
     const inboundLocale =
       message.walletDraft === undefined
         ? resolveMessageLocale(inboundText, defaultCallerLocale)
         : defaultCallerLocale;
+    const { unread } = getMessages(inboundLocale, 'es').whatsapp.bot;
+
+    const visionAttachment = message.attachments.find((att) => att.kind !== 'audio');
+    const hasVisionProvider = Boolean(
+      deps.extractInboundVisionImpl ||
+      effectiveVisionConfig?.googleApiKey?.trim() ||
+      effectiveVisionConfig?.openaiApiKey?.trim()
+    );
+    if (visionAttachment) {
+      const canRead = hasVisionProvider && visionAttachment.mediaId?.trim();
+      const limited = canRead && (await answerAtLimit('file', message, inboundLocale));
+      if (limited) return limited;
+      const vision = canRead
+        ? await extractInboundVision({
+            message,
+            attachment: visionAttachment,
+            adapterConfig,
+            visionConfig: effectiveVisionConfig,
+          })
+        : undefined;
+      if (vision?.ok) inboundText = formatVisionExtractionContext(vision.extraction, inboundText);
+      else if (inboundText.trim()) inboundText += '\n\n[The attached file could not be read]';
+      else if (vision?.reason === 'too_large')
+        return answerWithoutTurn(unread.tooLarge, inboundLocale);
+      else if (vision?.reason === 'unsupported_mime_type')
+        return answerWithoutTurn(unread.fileType, inboundLocale);
+      else
+        return answerWithoutTurn(
+          visionAttachment.kind === 'image' ? unread.photo : unread.document,
+          inboundLocale
+        );
+    }
+
+    const attachedText = message.sharedContacts && sharedContactsText(message.sharedContacts);
+    if (!inboundText.trim() && !attachedText)
+      return answerWithoutTurn(unread[message.unreadable ?? 'other'], inboundLocale, 'clarify');
     const parsedAction = parsePasilloInteractiveAction(message.interactiveActionId);
     const customerId = caller.customerId ?? caller.userId;
     const felixCopy = getFelixInteractiveCopy(inboundLocale);
@@ -1029,10 +1076,11 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       caller.customerId &&
       previous?.role === 'assistant'
     ) {
-      const age = nowFn().getTime() - Date.parse(previous.createdAt);
+      const age = Date.parse(message.timestamp) - Date.parse(previous.createdAt);
       const id = previous.metadata['interactiveActionId'];
       const picked = typeof id === 'string' ? parsePasilloInteractiveAction(id) : undefined;
-      if (age >= 0 && age < CONTACT_REPLY_WINDOW_MS && picked?.kind === 'contact_select')
+      // WhatsApp stamps whole seconds, so a quick answer can look up to a second older.
+      if (age > -1000 && age < CONTACT_REPLY_WINDOW_MS && picked?.kind === 'contact_select')
         walletDraft = contactAmountReply(inboundText, picked.contactId);
     }
     const history = walletDraft
@@ -1042,9 +1090,12 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
           content: turnRecord.content,
         }));
 
+    const limited = walletDraft ? null : await answerAtLimit('message', message, inboundLocale);
+    if (limited) return limited;
     const turn = await runTurn({
       ...(walletDraft ? { walletDraft } : {}),
       message: effectiveMessageText,
+      ...(attachedText ? { attachedText } : {}),
       locale: inboundLocale,
       store: deps.store,
       workspaceId: caller.workspaceId,
@@ -1106,8 +1157,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     const cards = [...reviews.values()];
 
     const notice = approvalNotice(turn, activeLocale, cards.length, stagedIds.length);
+    const turnText = withoutReviewLink(turn.text);
     const outcome =
-      notice && !cards.length
+      !cards.length && (notice || !turnText)
         ? 'error'
         : mapTurnOutcomeToChannelReaction(turn.reactionOutcome, cards.length > 0);
     const followUpTexts = new Set<string>();
@@ -1121,9 +1173,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     const useSummary = Boolean(notice) || cards.length > 1;
     const replyText = useSummary
       ? summary.join('\n\n')
-      : withoutReviewLink(turn.text) ||
-        summary[0] ||
-        getMessages(activeLocale).whatsapp.bot.emptyFallback;
+      : turnText || summary[0] || getMessages(activeLocale).whatsapp.bot.unfinished;
 
     const trimmedVoiceHint = useSummary ? undefined : withoutReviewLink(turn.voiceReplyText);
     const detectedReplyLocale = resolveMessageLocale(
@@ -1167,7 +1217,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     await persistTurnPairBestEffort({
       workspaceId: caller.workspaceId,
       threadId: message.threadId,
-      userContent: parsedAction ? effectiveMessageText : inboundText.trim() || effectiveMessageText,
+      userContent: parsedAction
+        ? effectiveMessageText
+        : [inboundText.trim() || effectiveMessageText, attachedText].filter(Boolean).join('\n\n'),
       assistantContent: replyText,
       externalMessageId: message.externalMessageId,
       interactiveActionId: message.interactiveActionId,
@@ -1236,7 +1288,10 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       locale,
     });
     if (customer.kind === 'needs_onboarding') {
-      return deliverReplies([whatsappAdapter.renderReply(customer.reply)], lease);
+      const limited = await answerAtLimit('invitation', inbound, locale);
+      if (limited?.silent) return undefined;
+      const rendered = limited?.rendered ?? whatsappAdapter.renderReply(await customer.invite());
+      return deliverReplies([rendered], lease);
     }
     const code = await deps.issueWalletLogin?.({
       customerId: customer.customerId,
@@ -1376,14 +1431,20 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       ]);
     }
 
-    const { reply, rendered } = await handleMessage(inbound);
+    const { reply, rendered, silent } = await handleMessage(inbound);
+    if (silent) return { duplicate: false, externalMessageId: inbound.externalMessageId };
     const parts = [rendered, ...whatsappAdapter.renderFollowUps(reply)];
     const baseDelivery = await deliverReplies(parts, lease);
     let voiceDelivered = false;
     let voiceProvider: string | null = null;
     let voiceLocaleUsed: string | null = null;
     const voiceDispatchOptions = resolveDispatchOptions();
-    if (voiceDispatchOptions && reply.voiceNote && baseDelivery?.delivered) {
+    if (
+      voiceDispatchOptions &&
+      reply.voiceNote &&
+      baseDelivery?.delivered &&
+      !(await limitReached('voice', inbound))
+    ) {
       try {
         const synthesized = await synthesizeVoiceNote({
           text: reply.voiceNote.text,
@@ -1505,13 +1566,13 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         );
       }
       for (const event of batch.statuses ?? []) {
-        if (event.callbackData && deps.handleStatus) await deps.handleStatus(event);
-        if ('claim' in replayStore) {
-          const source = event.receivingPhoneNumberId ?? adapterConfig.whatsappPhoneNumberId ?? '';
-          if (await replayStore.status(source, event.id, event.status, replayTtlSeconds))
-            processedCount++;
-          else duplicateCount++;
-        }
+        const source = event.receivingPhoneNumberId ?? adapterConfig.whatsappPhoneNumberId ?? '';
+        const durable = 'claim' in replayStore;
+        const first =
+          durable && (await replayStore.status(source, event.id, event.status, replayTtlSeconds));
+        if (event.callbackData) await deps.handleStatus?.(event, first);
+        if (first) processedCount++;
+        else if (durable) duplicateCount++;
       }
       inboundMessages = batch.messages;
     } else {

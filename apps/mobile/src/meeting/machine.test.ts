@@ -43,7 +43,7 @@ const seen =
   });
 const look: Event[] = [
   { type: 'send', currency: 'USD' },
-  { type: 'pick', cents: 2_500 },
+  { type: 'pick', amount: { cents: 2_500, currency: 'USD' } },
   { type: 'look' },
 ];
 const joined = [...look, near];

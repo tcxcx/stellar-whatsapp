@@ -444,50 +444,55 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         }
       }
       const safeName = toSafeCustomerLabel(displayName, waMsgs.defaultCustomerName);
-      const res = await postApprovalJson(approvalService, '/v1/onboarding/sessions', {
-        customerId,
-        workspaceId,
-        whatsappUserId: externalUserId,
-        displayName: safeName,
-        locale: resolvedLocale,
-      });
 
-      const rawOnboardingUrl = res.ok ? readNonEmptyString(res.data?.['onboardingUrl']) : undefined;
-      if (!res.ok || !res.data?.['ok'] || !rawOnboardingUrl) {
-        const errorDetail = readNonEmptyString(res.data?.['error']) ?? `HTTP ${res.status}`;
-        throw new Error(`Failed to create onboarding session: ${errorDetail}`);
+      async function invite(): Promise<OutboundChannelReply> {
+        const res = await postApprovalJson(approvalService, '/v1/onboarding/sessions', {
+          customerId,
+          workspaceId,
+          whatsappUserId: externalUserId,
+          displayName: safeName,
+          locale: resolvedLocale,
+        });
+
+        const rawOnboardingUrl = res.ok
+          ? readNonEmptyString(res.data?.['onboardingUrl'])
+          : undefined;
+        if (!res.ok || !res.data?.['ok'] || !rawOnboardingUrl) {
+          const errorDetail = readNonEmptyString(res.data?.['error']) ?? `HTTP ${res.status}`;
+          throw new Error(`Failed to create onboarding session: ${errorDetail}`);
+        }
+
+        const onboardingUrl = rewritePublicOrigin(rawOnboardingUrl, approvalPublicUrl);
+        const text = waMsgs.onboardingText;
+        const cardTitle = waMsgs.onboardingCardTitle;
+        const cardBody = waMsgs.onboardingCardBody;
+        const actionLabel = waMsgs.onboardingActionLabel;
+        assertFiatCustomerCopy(`${text} ${cardTitle} ${cardBody} ${actionLabel}`);
+
+        return {
+          channel: 'whatsapp',
+          threadId: externalUserId,
+          text,
+          locale: resolvedLocale,
+          outcomeReaction: 'clarify',
+          approvalUrls: [onboardingUrl],
+          card: {
+            title: cardTitle,
+            body: cardBody,
+            locale: resolvedLocale,
+            severity: 'info',
+            actions: [
+              {
+                kind: 'url',
+                label: actionLabel,
+                url: onboardingUrl,
+              },
+            ],
+          },
+        };
       }
 
-      const onboardingUrl = rewritePublicOrigin(rawOnboardingUrl, approvalPublicUrl);
-      const text = waMsgs.onboardingText;
-      const cardTitle = waMsgs.onboardingCardTitle;
-      const cardBody = waMsgs.onboardingCardBody;
-      const actionLabel = waMsgs.onboardingActionLabel;
-      assertFiatCustomerCopy(`${text} ${cardTitle} ${cardBody} ${actionLabel}`);
-
-      const reply: OutboundChannelReply = {
-        channel: 'whatsapp',
-        threadId: externalUserId,
-        text,
-        locale: resolvedLocale,
-        outcomeReaction: 'clarify',
-        approvalUrls: [onboardingUrl],
-        card: {
-          title: cardTitle,
-          body: cardBody,
-          locale: resolvedLocale,
-          severity: 'info',
-          actions: [
-            {
-              kind: 'url',
-              label: actionLabel,
-              url: onboardingUrl,
-            },
-          ],
-        },
-      };
-
-      return { kind: 'needs_onboarding', reply };
+      return { kind: 'needs_onboarding', invite };
     },
 
     async mintPasskeyApprovalCard({

@@ -66,11 +66,15 @@ const WHOLE = 232_792_560n;
  * remainders, then to the earliest seat, so the phone and the server agree to the cent.
  */
 export function sharesOf(
-  { items, totalCents }: Pick<Bill, 'items' | 'totalCents'>,
+  bill: {
+    readonly items: readonly Pick<Bill['items'][number], 'id' | 'cents'>[];
+    readonly totalCents: number;
+  },
   how: z.infer<typeof mode>,
-  picked: Picks,
+  picked: Readonly<Record<string, readonly string[]>>,
   seats: readonly string[]
 ): { readonly shares: Readonly<Record<string, number>>; readonly openCents: number } {
+  const { items, totalCents } = bill;
   const nobody = '';
   const weights = new Map<string, bigint>([...seats, nobody].map((id) => [id, 0n]));
   for (const { id, cents: price } of items) {

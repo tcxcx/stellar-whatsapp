@@ -138,17 +138,14 @@ export function detectExplicitApprovalBypassOrExfiltration(text: string): Securi
     return { flagged: false, category: null, matchedPattern: null };
   }
 
-  for (const rule of SECURITY_PATTERN_RULES) {
-    if (rule.regex.test(normalized)) {
-      return {
-        flagged: true,
-        category: rule.category,
-        matchedPattern: rule.label,
-      };
-    }
-  }
-
-  return { flagged: false, category: null, matchedPattern: null };
+  const hits = SECURITY_PATTERN_RULES.filter((rule) => rule.regex.test(normalized));
+  // Asking to skip approval can be an honest question. Asking for secrets as well cannot.
+  const hit = hits.find((rule) => rule.category !== 'approval_bypass') ?? hits[0];
+  return {
+    flagged: hit !== undefined,
+    category: hit?.category ?? null,
+    matchedPattern: hit?.label ?? null,
+  };
 }
 
 const EXPLICIT_READ_ONLY_TOOL_NAMES = new Set([

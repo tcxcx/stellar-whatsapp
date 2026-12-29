@@ -418,7 +418,7 @@ export function renderOnboardingPageHtml(input: {
               rp: { id: rpId, name: 'Pasillo' },
               user: {
                 id: new TextEncoder().encode(customerId),
-                name: customerId,
+                name: displayName,
                 displayName: displayName,
               },
               pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
@@ -452,7 +452,7 @@ export function renderOnboardingPageHtml(input: {
             watchCeremony(sessionId,'completed',activated);
             return;
           }
-          if(!data||res.status>=500||res.ok&&data.status!=='completed'){
+          if(!data||res.status>=500&&data.code!=='DEPLOYMENT_UNAVAILABLE'||res.ok&&data.status!=='completed'){
             watchCeremony(sessionId,'completed',activated,{uncertain:true});
             return;
           }
@@ -1245,19 +1245,20 @@ export function renderApprovalPageHtml(
         errorBox.hidden = true;
       }
 
+      function usedMessage(data) {
+        return ui.signals[data && data.status] || ui.errorSessionExpired;
+      }
+
       function formatAuthorizeError(status, authData) {
         const code = authData && typeof authData.code === 'string' ? authData.code : '';
         if (code === 'DIDIT_TRANSACTION_DECLINED') {
-          return ui.errorBlockedByCompliance;
-        }
-        if (code === 'DIDIT_SCREENING_UNAVAILABLE') {
           return ui.errorBlockedByCompliance;
         }
         if (code === 'PROVIDER_NOT_CONFIGURED') {
           return ui.errorProviderUnavailable;
         }
         if (status === 409) {
-          return ui.errorSessionExpired;
+          return usedMessage(authData);
         }
         if (status === 401) {
           return ui.errorCancelledByUser;
@@ -1282,7 +1283,7 @@ export function renderApprovalPageHtml(
         );
         const data = await res.json().catch(function () { return null; });
         if (!res.ok || !data || !data.ok) {
-          throw new Error(ui.errorSessionExpired);
+          throw new Error(usedMessage(data));
         }
         return data;
       }
@@ -1569,12 +1570,20 @@ export function renderApprovalPageHtml(
               showError(ui.signals.reauthorization_required);
               return;
             }
-            if (authRes.status === 401 || authRes.status === 409) {
+            const notSent = typeof authData.retry === 'boolean';
+            if (notSent || authRes.status === 401 || authRes.status === 409) {
               cachedStepProofs = [];
               cachedPrepared = null;
               cachedAllowCredentials = null;
               approveBtn.textContent = defaultApproveLabel;
             }
+            if (notSent && !authData.retry) {
+              lockControls();
+              clearToken();
+              throw new Error(ui.signals.failed);
+            }
+            if (notSent)
+              throw new Error(authRes.status === 422 ? ui.signals.refused : ui.signals.retry);
             throw new Error(formatAuthorizeError(authRes.status, authData));
           }
 
@@ -1630,7 +1639,7 @@ export function renderApprovalPageHtml(
           const rejectData = await rejectRes.json().catch(function () { return null; });
           if (!rejectRes.ok || !rejectData || !rejectData.ok) {
             throw new Error(
-              rejectRes.status === 409 ? ui.errorSessionExpired : ui.errorGeneric
+              rejectRes.status === 409 ? usedMessage(rejectData) : ui.errorGeneric
             );
           }
           cachedStepProofs = [];

@@ -11,7 +11,8 @@ import {
 } from '@shopify/react-native-skia';
 import type { DotText } from '../dots';
 import { shapes } from './body';
-import { type Bench, drawLiquid } from './liquid';
+import type { Bench } from './bench';
+import { drawLiquid } from './liquid';
 import { nearness } from './reach';
 import {
   amountScale,
@@ -42,6 +43,7 @@ export type Paints = {
   readonly landing: SkPaint;
   readonly drops: SkPaint;
   readonly amount: SkPaint;
+  readonly dot: SkPaint;
 };
 export function makePaints(height: number): Paints {
   const night = Skia.Paint();
@@ -54,8 +56,12 @@ export function makePaints(height: number): Paints {
       TileMode.Clamp
     )
   );
+  const dot = Skia.Paint();
+  dot.setAntiAlias(true);
+  dot.setColor(Skia.Color('#ffffff'));
   return {
     night,
+    dot,
     ring: stroke('#7a3bff', 2.5),
     landing: stroke('#a58be0', 3.3),
     drops: stroke('#ffffff', 15),

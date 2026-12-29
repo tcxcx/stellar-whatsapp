@@ -302,6 +302,36 @@ describe('bills as they are printed', () => {
     }
   });
 
+  test('a zero that was read as an 8 is put right when both printed sums agree on it', () => {
+    const right = read(DINNER);
+    for (const [printed, misread] of [
+      ['Tax 8% 5.20', 'Tax 8% 5.28'],
+      ['pasta 18.50', 'pasta 18.58'],
+      ['x3 13.50', 'x3 13.58'],
+    ] as const)
+      expect(read(DINNER.replace(printed, misread))).toEqual(right);
+  });
+
+  test('the way a phone read this bill, with an 8 for every small dotted zero', () => {
+    const misread = DINNER.replace('5.20', '5.28').replace('3068 70.20', '3868 78.20');
+    expect(read(misread)).toEqual(read(DINNER));
+  });
+
+  test('a marked zero that came back as another sign is a zero inside an amount and nowhere else', () => {
+    const marked = DINNER.replace('5.20', '5.2₴').replace('21.00', '21.OØ');
+    expect(read(marked)).toEqual(read(DINNER));
+    expect(read('Cafe\nOro.Ooze 6.00\nTotal 6.00').items[0]!.name).toBe('Oro.Ooze');
+  });
+
+  test('a digit that could be wrong in two places is left for a person', () => {
+    // Either the salmon is 29.00 or the pasta is 10.50.
+    expect(read(DINNER.replace('21.00', '29.00')).balanced).toBe(false);
+    // Nothing else on this bill repeats the total, so the tax and the total are equally likely.
+    const unpaid = DINNER.split('\n').slice(0, 12).join('\n');
+    expect(read(unpaid).balanced).toBe(true);
+    expect(read(unpaid.replace('5.20', '5.28')).balanced).toBe(false);
+  });
+
   test('only a clear sign or code says which currency it is', () => {
     const currency = (total: string, label?: string) =>
       read(`Cafe\nToast 6.00\nTotal ${total}`, { currency: label }).currency;

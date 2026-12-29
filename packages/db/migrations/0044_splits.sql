@@ -40,8 +40,3 @@ CREATE TABLE IF NOT EXISTS split_seats (
   CHECK (paid_in_cash = 0 OR request_id IS NOT NULL)
 );
 CREATE INDEX IF NOT EXISTS idx_split_seats_phone ON split_seats (phone, state);
-CREATE TABLE IF NOT EXISTS receipt_scans (
-  customer_id TEXT PRIMARY KEY NOT NULL,
-  day INTEGER NOT NULL,
-  scans INTEGER NOT NULL CHECK (scans > 0)
-);

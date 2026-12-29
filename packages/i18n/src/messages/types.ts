@@ -99,7 +99,26 @@ export interface AppMessages {
       readonly fxGuide: string;
       readonly audioUnheard: string;
       readonly audioTooLarge: string;
-      readonly emptyFallback: string;
+      readonly unfinished: string;
+      readonly refusedApproval: string;
+      readonly refusedSecrets: string;
+      readonly limitReached: {
+        readonly message: string;
+        readonly audio: string;
+        readonly file: string;
+        readonly invitation: string;
+      };
+      readonly unread: {
+        readonly sticker: string;
+        readonly location: string;
+        readonly video: string;
+        readonly contact: string;
+        readonly photo: string;
+        readonly document: string;
+        readonly fileType: string;
+        readonly tooLarge: string;
+        readonly other: string;
+      };
       readonly queryBalance: string;
       readonly queryDeposit: string;
       readonly queryInsights: string;

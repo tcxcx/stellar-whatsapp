@@ -1282,11 +1282,6 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     CHECK (paid_in_cash = 0 OR request_id IS NOT NULL)
   );`,
   `CREATE INDEX IF NOT EXISTS idx_split_seats_phone ON split_seats (phone, state);`,
-  `CREATE TABLE IF NOT EXISTS receipt_scans (
-    customer_id TEXT PRIMARY KEY NOT NULL,
-    day INTEGER NOT NULL,
-    scans INTEGER NOT NULL CHECK (scans > 0)
-  );`,
   `CREATE TABLE IF NOT EXISTS wallet_browser_sessions (
     message_hash TEXT PRIMARY KEY NOT NULL,
     customer_id TEXT NOT NULL,
@@ -1724,6 +1719,12 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   updated_at_ms INTEGER NOT NULL
 );`,
   `CREATE INDEX IF NOT EXISTS idx_whatsapp_replay_expiry ON whatsapp_replay(expires_at_ms);`,
+  `CREATE TABLE IF NOT EXISTS whatsapp_usage (
+  usage_hash TEXT PRIMARY KEY NOT NULL,
+  used INTEGER NOT NULL,
+  resets_at_ms INTEGER NOT NULL
+);`,
+  `CREATE INDEX IF NOT EXISTS idx_whatsapp_usage_reset ON whatsapp_usage(resets_at_ms);`,
   `CREATE TABLE IF NOT EXISTS stellar_receipt_bindings (
   network TEXT NOT NULL,
   tx_hash TEXT NOT NULL,
