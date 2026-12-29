@@ -9,6 +9,10 @@ import {
   type MemoryWorkerEnv,
   type WasmDispatchResponse,
 } from '../shim.mjs';
+import {
+  createRustMemoryClient,
+  type RustScopeKey,
+} from '../../../packages/intelligence/src/rust-memory-client';
 
 const TEST_ENV: MemoryWorkerEnv = {
   MEMORY_API_KEY: 'test-memory-api-key',
@@ -107,6 +111,14 @@ function createSqliteDoCtx(db: Database) {
           stmt.run(...(params as (string | number | null)[]));
           return { toArray: () => [] };
         },
+      },
+      async deleteAll() {
+        const tables = db
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%~_fts~_%' ESCAPE '~'"
+          )
+          .all();
+        for (const { name } of tables) db.exec(`DROP TABLE ${name}`);
       },
     },
   };
@@ -698,5 +710,84 @@ describe('memory-core compiled WASM and Cloudflare Worker host', () => {
     expect(metaJson.ok).toBe(true);
     expect((metaJson.data.metadata as { provider: string }).provider).toBe('billing');
     vaultDb.close();
+  });
+
+  test('erasing a person removes everything remembered about them, and nothing about anyone else', async () => {
+    const worker = await startWorker();
+    try {
+      const baseUrl = String(await worker.ready);
+      const memory = createRustMemoryClient({
+        baseUrl,
+        apiKey: TEST_ENV.MEMORY_API_KEY!,
+        hmacSecret: TEST_ENV.MEMORY_HMAC_SECRET!,
+      });
+      const ana: RustScopeKey = { kind: 'personal', user_id: 'wa_ana' };
+      const home: RustScopeKey = { kind: 'workspace', workspace_id: 'ws_ana' };
+      const beto: RustScopeKey = { kind: 'personal', user_id: 'wa_beto' };
+      const recall = async (scope: RustScopeKey) => {
+        const viewer = {
+          user_id: scope.kind === 'personal' ? scope.user_id : 'wa_ana',
+          workspace_id: 'ws_ana',
+        };
+        const hits = await memory.queryMemories({ viewer, scope, query: 'rent' });
+        return hits.map((hit) => hit.memory.content);
+      };
+      const rent = 'Pays the rent to Carla on the first.';
+      await memory.storeMemory({ scope: ana, content: rent });
+      await memory.storeMemory({ scope: home, content: rent });
+      await memory.storeMemory({ scope: beto, content: rent });
+
+      const unsigned = await fetch(new URL('/v1/memories/erase', baseUrl), {
+        method: 'POST',
+        body: JSON.stringify({ scope: ana }),
+      });
+      expect(unsigned.status).toBe(401);
+      expect(await recall(ana)).toEqual([rent]);
+
+      await memory.eraseMemories(ana);
+      expect(await recall(ana)).toEqual([]);
+      expect(await recall(home)).toEqual([rent]);
+      await memory.eraseMemories(home);
+      expect(await recall(home)).toEqual([]);
+      expect(await recall(beto)).toEqual([rent]);
+
+      await memory.eraseMemories(ana);
+      await memory.storeMemory({ scope: ana, content: 'Came back and asked about rent.' });
+      expect(await recall(ana)).toEqual(['Came back and asked about rent.']);
+      await expect(memory.eraseMemories({} as RustScopeKey)).rejects.toThrow('scope');
+    } finally {
+      await worker.dispose();
+    }
+  }, 30_000);
+
+  test('a message that arrives during the erase does not bring the old memories back', async () => {
+    const db = new Database(':memory:');
+    const brain = new MemoryBrainDO(createSqliteDoCtx(db), TEST_ENV);
+    const scope = { kind: 'personal', user_id: 'wa_ana' };
+    const send = async (path: string, body: object = {}) => {
+      const response = await brain.fetch(
+        new Request('https://memory.internal/dispatch', {
+          method: 'POST',
+          body: JSON.stringify({
+            method: 'POST',
+            path,
+            body: { scope, ...body },
+            now_secs: BASE_TS,
+          }),
+        })
+      );
+      expect(response.status).toBe(200);
+    };
+    const saved = () => JSON.stringify(db.query('SELECT * FROM _wasm_engine_state').all());
+    await send('/v1/memories/store', { content: 'Lives in Quito.' });
+    expect(saved()).toContain('Quito');
+    await Promise.all([
+      send('/v1/memories/store', { content: 'Works at the market.' }),
+      send('/v1/memories/erase'),
+      send('/v1/memories/store', { content: 'Likes the colour green.' }),
+    ]);
+    expect(saved()).not.toContain('Quito');
+    expect(saved()).toContain('green');
+    db.close();
   });
 });

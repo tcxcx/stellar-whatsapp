@@ -233,3 +233,48 @@ Use the [event contracts](../architecture/PASILLO-EVENTS.md) and the original
 provider record to reconcile. Do not resubmit money because an API response,
 screen update or WhatsApp receipt was missing. Rolling back code cannot reverse
 a blockchain transaction.
+
+## Erase a customer
+
+The [privacy page](../../apps/api/src/approval/pages.ts) promises removal within
+7 days. The [command](../../scripts/erase-customer.ts) finds everything tied to
+one WhatsApp number. It only looks, unless `--delete` is given. It uses the
+local database, unless `--remote` is given.
+
+1. An email does not prove whose number it is. Ask the person to confirm from
+   that number on WhatsApp.
+2. Ask them to take out their money and savings. Nobody can open the wallet
+   afterwards. The command prints its addresses and cannot see the balance.
+3. Look first. Check the name and the counts. If nothing is found for Mexico or
+   Argentina, start the number with `521` or `549`.
+
+```sh
+bun run customer:erase <number> --remote
+```
+
+4. Set `MEMORY_BRAIN_URL`, `MEMORY_API_KEY` and `MEMORY_HMAC_SECRET` for the
+   memory Worker. Then erase. The database cannot answer the app while
+   Cloudflare applies the change, so pick a quiet hour.
+
+```sh
+bun run customer:erase <number> --remote --delete
+```
+
+5. Delete the Didit sessions and the PostHog person that the command lists.
+   Confirm to the person by email.
+
+The command refuses while money is on its way to or from the customer, and when
+someone else uses the same workspace. Either everything goes or nothing does.
+It is safe to run again.
+
+| What | What happens to it |
+| --- | --- |
+| Sales, transfers, links, cash and treasury movements | Amount, date, status and transaction hash stay for the accounts, only when money moved. Everything else in the record is emptied. |
+| Payments of other people | They keep the payment. The name becomes `•••`. |
+| Contacts, payees, guardians and chats of other people | They stay. Those people saved or wrote them. The command counts them. |
+| Everything else, and what the assistant remembers | Deleted. |
+
+The database's own history keeps erased customers for up to 30 days. After you
+restore an earlier point, run the command again for every request since then.
+
+A new table needs a line in the command's plan. The tests fail without it.

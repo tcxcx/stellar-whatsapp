@@ -35,6 +35,7 @@
     "whatsapp:flows": "bun scripts/whatsapp-flows.ts",
     "wallet:verify-assets": "bun packages/wallet-evm/scripts/verify-assets.ts",
     "wallet:readiness": "bun scripts/pasillo-readiness.ts",
+    "customer:erase": "bun scripts/erase-customer.ts",
     "harness:gate": "bun scripts/harness-gate.ts",
     "hono:agent": "bun scripts/hono-agent.ts",
     "scaffold:app": "bun scripts/scaffold-app.ts",
