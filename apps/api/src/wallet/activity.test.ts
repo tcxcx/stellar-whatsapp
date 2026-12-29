@@ -28,3 +28,16 @@ test('the person asked for money reads the note before paying, on every page tha
     expect(page).not.toContain('<b>& wine');
   }
 });
+
+test('a request made without naming anyone can be paid by whoever opens it', async () => {
+  using f = await walletPeople();
+  const { ana, diego } = f;
+  await ana.approve(await ana.stage({ action: 'request', currency: 'USD', amountCents: 900 }));
+  const [link] = await f.store.listClaimablePaymentLinks(ana.wallet.customerId);
+
+  const paid = await diego.approve(
+    await diego.stage({ action: 'pay_request', requestId: link!.id })
+  );
+  expect(paid.status).toBe(200);
+  expect((await f.store.getClaimablePaymentLink(link!.id))?.status).toBe('claimed');
+});

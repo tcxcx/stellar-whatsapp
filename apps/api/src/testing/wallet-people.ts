@@ -14,7 +14,7 @@ const encode = (value: Uint8Array) => Buffer.from(value).toString('base64url');
 
 /** A real API on a real SQL store, with customers who sign in through WhatsApp and approve with a passkey. */
 export async function walletPeople() {
-  const { d1, sqlite, close } = createSqliteBackedD1Shim();
+  const { d1, close } = createSqliteBackedD1Shim();
   await ensureD1Schema(d1);
   const store = createD1HarnessStore(d1);
   let nowMs = Date.parse('2026-12-20T21:41:00Z');
@@ -44,17 +44,47 @@ export async function walletPeople() {
     },
     { preconnect: () => {} }
   );
+  const adapter = createStellarWalletAdapter({
+    fetchImpl,
+    defaultSignatureExpirationLedger: 6_000_000,
+  });
+  const chain: { answers: 'confirmed' | 'failed' } = { answers: 'confirmed' };
+  let ledger = 6_000_100;
   const app = createApiApp({
     now: () => new Date(nowMs),
     hmacSecret,
     approvalPublicUrl: origin,
     approvalRpId: 'wallet.example',
-    liveRpc: false,
+    liveRpc: true,
     fetchImpl,
-    stellarAdapter: createStellarWalletAdapter({
-      fetchImpl,
-      defaultSignatureExpirationLedger: 6_000_000,
-    }),
+    stellarAdapter: {
+      ...adapter,
+      async getBalances() {
+        return [
+          {
+            asset: 'USDC',
+            decimals: 7,
+            rawAmount: '10000000000',
+            displayCurrency: 'USD',
+            displayAmountCents: 100_000,
+          },
+        ];
+      },
+      async submitTransaction({ prepared: { intent, intentHash } }) {
+        ledger++;
+        return {
+          intentId: intent.intentId,
+          intentHash,
+          network: intent.network,
+          txHash: ledger.toString(16).padStart(64, '0'),
+          ledgerOrBlock: ledger,
+          logIndex: 0,
+          status: chain.answers,
+          explorerUrl: '',
+          submittedAt: new Date(nowMs).toISOString(),
+        };
+      },
+    },
     adapterConfig: {
       whatsappAppSecret: 'fixture',
       whatsappAccessToken: 'fixture',
@@ -149,7 +179,24 @@ export async function walletPeople() {
         cookie ??= await signIn();
         return app.request(origin + '/v1/wallet/' + path, { headers: { cookie } }, env);
       },
-      async stage(args: Record<string, unknown>) {
+      async post(path: string, body: object) {
+        cookie ??= await signIn();
+        return app.request(
+          origin + '/v1/wallet/' + path,
+          {
+            method: 'POST',
+            headers: {
+              origin,
+              cookie,
+              'content-type': 'application/json',
+              'idempotency-key': crypto.randomUUID(),
+            },
+            body: JSON.stringify(body),
+          },
+          env
+        );
+      },
+      async stage(args: Record<string, unknown>, tool = 'whatsapp.stage_transfer') {
         const request = new Request(origin + '/internal/codemode/execute', {
           method: 'POST',
           headers: {
@@ -158,7 +205,7 @@ export async function walletPeople() {
             'x-actor-id': customerId,
             'x-harness-scope': 'personal',
           },
-          body: JSON.stringify({ tool: 'whatsapp.stage_transfer', args, readOnly: false }),
+          body: JSON.stringify({ tool, args, readOnly: false }),
         });
         const response = await app.fetch(
           await signServiceRequest(request, hmacSecret, new Date(nowMs)),
@@ -169,6 +216,18 @@ export async function walletPeople() {
         };
         if (!response.ok) throw new Error(JSON.stringify(body));
         return body.data.elicitation;
+      },
+      async reject({ url, intentId }: { url: string; intentId: string }) {
+        const token = new URL(url).searchParams.get('token')!;
+        return app.request(
+          origin + '/v1/approvals/' + intentId + '/authorize',
+          {
+            method: 'POST',
+            headers: { origin, 'content-type': 'application/json' },
+            body: JSON.stringify({ token, customerId, decision: 'rejected' }),
+          },
+          env
+        );
       },
       async approve({ url, intentId }: { url: string; intentId: string }) {
         const base = origin + '/v1/approvals/' + intentId;
@@ -211,7 +270,7 @@ export async function walletPeople() {
     app,
     env,
     store,
-    sqlite,
+    chain,
     ana: await join(
       'Ana',
       '15550100001',
