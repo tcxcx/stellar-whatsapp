@@ -610,9 +610,10 @@ export async function settleBurn(
     if (now - lostAt < LOSS_MUST_HOLD_FOR) return null;
     return failed(outcome === 'reverted' ? 'reverted' : 'never_sent');
   }
-  const { key } = signerOf(env, terms.purpose, terms.from);
-  if (nonce === undefined || !key || now - since < CANCEL_UNSEEN_AFTER) return null;
   const { lostAt: _, ...unseen } = progress;
+  const { key } = signerOf(env, terms.purpose, terms.from);
+  if (nonce === undefined || !key || now - since < CANCEL_UNSEEN_AFTER)
+    return lostAt === undefined ? null : { progress: unseen };
   return { progress: unseen, broadcast: () => cancelEvmTransaction(network, key, nonce) };
 }
 
