@@ -8,6 +8,7 @@ import {
 } from './broadcast';
 import { recordPaymentCashflow } from './payment-cashflow';
 import {
+  CREATION_ENDS_AFTER_MS,
   openApproval,
   type PaymentCheckBindings,
   readOutcome,
@@ -1570,9 +1571,9 @@ export function mountApprovalRoutes<
     const nowIso = nowFn().toISOString();
     const state = session.executionResult;
     if (
-      state?.['status'] !== 'deploying' ||
-      !isRecord(state['profile']) ||
-      !isRecord(state['deployment'])
+      !state ||
+      !['deploying', 'broadcast_uncertain'].includes(String(state['status'])) ||
+      !isRecord(state['profile'])
     )
       return Response.json({ ok: false, code: 'INVALID_DEPLOYMENT' }, { status: 409 });
     const profile = state['profile'] as unknown as UpsertCustomerWalletInput;
@@ -1589,7 +1590,8 @@ export function mountApprovalRoutes<
         : undefined;
     if (location && (await store.isWalletCashflowRemoved(location)))
       return Response.json({ ok: true, status: 'deploying' }, { status: 202 });
-    const deployment = { ...state['deployment'], status: 'confirmed', deployed: true };
+    const sent = state['deployment'] as Record<string, unknown> | undefined;
+    const deployment = { ...sent, status: 'confirmed', deployed: true };
     const { whatsappUserId, displayName } = profile;
     if (
       profile.customerId !== session.customerId ||
@@ -4223,6 +4225,19 @@ export function mountApprovalRoutes<
     );
   }
 
+  async function accountExists(
+    { network }: SentPayment,
+    record: WalletApprovalSessionRecord,
+    env?: WalletApprovalEnv
+  ) {
+    const adapter = resolveStellarAdapter(env);
+    const profile = record.executionResult?.['profile'];
+    if (!isStellarWalletAdapter(adapter) || !isRecord(profile)) return false;
+    const contractAddress = String(profile['stellarAddress']);
+    const found = await adapter.inspectContractInstance({ network, contractAddress });
+    return found.isApprovedOzV080;
+  }
+
   async function checkApproval(store: HarnessStore, id: string, env?: WalletApprovalEnv) {
     const record = await store.getWalletApprovalSession(id);
     if (!record?.consumedAt) return;
@@ -4242,12 +4257,17 @@ export function mountApprovalRoutes<
           state
         );
     };
-    const { sent, busySince } = open;
-    if (!busySince || nowFn().getTime() - Date.parse(busySince) > STALLED_AFTER_MS) {
+    const { sent, busySince, startedAt } = open;
+    const age = (since: string) => nowFn().getTime() - Date.parse(since);
+    if (!busySince || age(busySince) > STALLED_AFTER_MS) {
       const outcome = sent && (await readOutcome(sent, env, options.fetchImpl));
       if (!outcome) await abandon('NOT_SENT');
       else if (outcome.kind === 'included') await fileOutcome(sent, outcome, env);
       else if (outcome.kind === 'impossible') await abandon('NOT_INCLUDED');
+      else if (onboarding && age(startedAt) > CREATION_ENDS_AFTER_MS) {
+        if (await accountExists(sent, record, env)) await completeRegistration(store, record, env);
+        else await abandon('NOT_INCLUDED');
+      }
     }
     const next = await store.getWalletApprovalSession(id);
     return (next && openApproval(next)?.startedAt) ?? null;

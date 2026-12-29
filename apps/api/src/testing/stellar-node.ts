@@ -1,5 +1,6 @@
 import {
   Account,
+  Address,
   FeeBumpTransaction,
   Keypair,
   Networks,
@@ -39,12 +40,15 @@ export function stellarNode({ minTemporaryTtl = 720 } = {}) {
   >();
   const jobs = new Map<string, { hash: string | null; status: string; tx: Transaction }>();
   const usedNonces = new Map<string, number>();
+  const accounts = new Set<string>();
   const latestLedger = () => FIRST_LEDGER + Math.floor((Date.now() - startedAt) / LEDGER_MS);
   const closedAt = () =>
     Math.floor(startedAt / 1000) + ((latestLedger() - FIRST_LEDGER) * LEDGER_MS) / 1000;
   const node = {
     sent,
     jobs,
+    /** The smart accounts that exist on the ledger. */
+    accounts,
     latestLedger,
     offline: false,
     /** Holds every simulation back until it settles, like a node that answers slowly. */
@@ -193,19 +197,29 @@ export function stellarNode({ minTemporaryTtl = 720 } = {}) {
       );
       return [{ key: encoded, xdr: data.toXdr('base64') }];
     }
-    if (key.type === 'contractData' && key.contractData.key.type === 'scvLedgerKeyNonce') {
-      const usedAt = usedNonces.get(key.contractData.key.nonceKey.nonce.toString());
-      if (usedAt === undefined || latestLedger() >= usedAt + minTemporaryTtl) return [];
+    if (key.type !== 'contractData') return [];
+    const { contract, durability, key: name } = key.contractData;
+    const entry = (val: xdr.ScVal) => {
+      const ext = xdr.ExtensionPoint.v0();
       const data = xdr.LedgerEntryData.contractData(
-        new xdr.ContractDataEntry({
-          ext: xdr.ExtensionPoint.v0(),
-          contract: key.contractData.contract,
-          key: key.contractData.key,
-          durability: key.contractData.durability,
-          val: xdr.ScVal.scvVoid(),
-        })
+        new xdr.ContractDataEntry({ ext, contract, key: name, durability, val })
       );
       return [{ key: encoded, xdr: data.toXdr('base64') }];
+    };
+    if (name.type === 'scvLedgerKeyNonce') {
+      const usedAt = usedNonces.get(name.nonceKey.nonce.toString());
+      const visible = usedAt !== undefined && latestLedger() < usedAt + minTemporaryTtl;
+      return visible ? entry(xdr.ScVal.scvVoid()) : [];
+    }
+    if (
+      name.type === 'scvLedgerKeyContractInstance' &&
+      accounts.has(Address.fromScAddress(contract).toString())
+    ) {
+      const code = Buffer.from(STELLAR_PINNED_CONTRACTS.accountWasmHashV080, 'hex');
+      const executable = xdr.ContractExecutable.contractExecutableWasm(new xdr.Hash(code));
+      return entry(
+        xdr.ScVal.scvContractInstance(new xdr.ScContractInstance({ executable, storage: null }))
+      );
     }
     return [];
   }

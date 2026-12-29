@@ -199,6 +199,18 @@ test('a relay job fails only after its approval expired unused', async () => {
   expect(f.node.sent).toHaveLength(1);
 });
 
+test('a dropped relay job ends even when the node is down for most of the time that can prove it', async () => {
+  const f = await request({ relay: 'channels' });
+  const signedAt = Date.now();
+  await f.approve();
+  f.node.jobs.get('job-1')!.status = 'failed';
+  while (f.watcher.next() !== null) {
+    f.node.offline = Date.now() + f.watcher.next()! < signedAt + 45 * minutes;
+    await f.watcher.fire();
+  }
+  expect(await f.status()).toEqual(released);
+});
+
 test('a relay job whose approval was used is never declared failed', async () => {
   const f = await request({ relay: 'channels' });
   await f.approve();
@@ -230,8 +242,9 @@ test('a used approval is never called unused, whenever the ledger is asked', asy
     expect(await ask(used, 1)).toBe('unknown');
     if ((await ask(8n, 0)) === 'impossible') settled.push(age);
   }
-  // The next check comes after half the payment's age, so a span above 1.5 always holds one.
-  expect(settled.at(-1)! / settled[0]!).toBeGreaterThan(1.6);
+  // The checks of the first hour are at most five minutes apart, so several fall into this span.
+  expect((settled.at(-1)! - settled[0]!) * 5_000).toBeGreaterThan(20 * minutes);
+  expect(settled.at(-1)! * 5_000).toBeLessThan(60 * minutes);
 });
 
 test('production refuses an approval that nothing would follow, and keeps it usable', async () => {
@@ -399,8 +412,13 @@ test.each(['confirmed', 'impossible'])(
   }
 );
 
-test.each(['confirmed', 'impossible'])('a new account ends as %s without an event', async (end) => {
-  const f = await pasillo();
+test.each([
+  ['sponsor', 'included', 'completed'],
+  ['sponsor', 'dropped', 'deploy_failed'],
+  ['channels', 'included', 'completed'],
+  ['channels', 'dropped', 'deploy_failed'],
+] as const)('a new account that the %s relay leaves %s ends as %s', async (relay, fate, end) => {
+  const f = await pasillo({ relay });
   const headers = { 'content-type': 'application/json' };
   const start = await f.app.request('/v1/onboarding/sessions', {
     method: 'POST',
@@ -420,13 +438,21 @@ test.each(['confirmed', 'impossible'])('a new account ends as %s without an even
   const path = '/v1/onboarding/' + sessionId + '/complete';
   const complete = await f.app.request(path, { method: 'POST', headers, body }, f.env);
   expect(complete.status, await complete.clone().text()).toBe(202);
-  if (end === 'confirmed') f.node.include(f.lastSent());
+  const sentAt = Date.now();
+  const state = async () =>
+    (await f.store.getWalletApprovalSession(sessionId))?.executionResult as {
+      status: string;
+      profile: { stellarAddress: string };
+    };
+  if (fate === 'included') {
+    f.node.accounts.add((await state()).profile.stellarAddress);
+    // Channels never names the transaction, so the account itself is the only evidence.
+    if (relay === 'sponsor') f.node.include(f.lastSent());
+  }
   while (f.watcher.next() !== null) await f.watcher.fire();
-  const session = await f.store.getWalletApprovalSession(sessionId);
-  expect(session?.executionResult?.['status']).toBe(
-    end === 'confirmed' ? 'completed' : 'deploy_failed'
-  );
-  expect(Boolean(await f.store.getCustomerWallet('caro'))).toBe(end === 'confirmed');
+  expect((await state()).status).toBe(end);
+  expect(Boolean(await f.store.getCustomerWallet('caro'))).toBe(end === 'completed');
+  expect(Date.now() - sentAt).toBeLessThan(2 * 60 * minutes);
   expect(f.node.sent).toHaveLength(1);
 });
 

@@ -113,10 +113,10 @@ in the `PAYMENT_CHECKS` Durable Object. In production an approval is refused,
 and stays usable, when the check cannot be armed.
 
 The first check runs after 3 seconds. Each later wait is half the age of the
-broadcast, from 3 seconds up to 6 hours. The checks stop after 7 days, because
-Stellar nodes keep transactions for that long. A payment without an answer by
-then stays unresolved and visible as stuck. A new step of the same approval
-starts the short waits again.
+broadcast, up to 5 minutes in the first hour and up to 6 hours after it. The
+checks stop after 7 days, because Stellar nodes keep transactions for that
+long. A payment without an answer by then stays unresolved and visible as
+stuck. A new step of the same approval starts the short waits again.
 
 A check reads the recorded hash with `getTransaction`. When a relay accepted a
 job without naming its transaction, the check asks the relay for the hash of
@@ -141,6 +141,13 @@ built the envelope:
   after 360 ledgers, about 30 minutes. Using it leaves a nonce entry on the
   ledger for at least the network's minimum time. The proof is an expired
   approval without that entry, read while the entry would still be visible.
+  That is possible for about 25 minutes, so the checks stay frequent until then.
+
+A relay can also create an account from a request that carries no signed
+approval. Such a creation has neither proof. After one hour the check looks for
+the account itself. It finishes the registration when the account exists and
+marks it as failed when it does not. No money is at stake, and the customer can
+start again.
 
 Arc payments have no such check. They need their push.
 
