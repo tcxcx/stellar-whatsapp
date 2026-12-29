@@ -1,6 +1,10 @@
 import type { CustomerWalletRecord, D1DatabaseLike, HarnessStore } from '@stellar-whatsapp/db';
 import type { ToolExecutorCapabilities } from '@stellar-whatsapp/intelligence';
-import type { PasilloChannelHooks, WhatsAppVisionConfig } from '@stellar-whatsapp/whatsapp';
+import type {
+  OutboundChannelReply,
+  PasilloChannelHooks,
+  WhatsAppVisionConfig,
+} from '@stellar-whatsapp/whatsapp';
 import type { StellarNetwork, StellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import type { ApiWorkerEnv } from '../app';
 import type { walletSwapRuntime } from './swap';
@@ -26,6 +30,8 @@ export interface WalletContext {
   tools: ToolExecutorCapabilities;
   now: Date;
   changed(customerId?: string): void;
+  /** Whether WhatsApp took the message. It takes one only for someone whose chat is open. */
+  send?(reply: OutboundChannelReply): Promise<boolean>;
   reject(intentId: string, token: string): Promise<Response>;
   canSubmit: boolean;
   canFundClaim: boolean;

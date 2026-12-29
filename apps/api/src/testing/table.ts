@@ -17,11 +17,13 @@ import {
   signWebAuthnChallenge,
 } from '../../../../packages/wallet-stellar/src/testing/passkeys';
 import { createApiApp, type ApiWorkerEnv } from '../app';
+import { enrollmentBody } from '../approval/registration-fixture';
 import { signServiceRequest } from '../service-auth';
-import { walletIdentity } from '../wallet/identity';
+import { connectWalletOwner, walletIdentity } from '../wallet/identity';
 
 export const origin = 'https://wallet.example';
 const rpId = 'wallet.example';
+const pasillo = '15550100599';
 export const phones = {
   ana: '15550100001',
   leo: '15550100042',
@@ -31,6 +33,8 @@ export const phones = {
 };
 export type Name = keyof typeof phones;
 export const names = Object.keys(phones) as Name[];
+const called = (name: Name) => name[0]!.toUpperCase() + name.slice(1);
+const credential = (name: Name) => bytesToBase64Url(new TextEncoder().encode('cred_' + name));
 const line = (id: string, name: string, cents: number, quantity = 1) => ({
   id,
   name,
@@ -87,6 +91,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
   let nowMs = Date.parse('2026-12-20T00:00:00Z');
   let outcome: 'confirmed' | 'submitted' | 'failed' = 'confirmed';
   let broadcasts = 0;
+  let whatsAppTakes = true;
   const messages: { to: string; text: string }[] = [];
   const woken: string[] = [];
   /** Answers for every service outside, by address. The network answers by itself. */
@@ -121,6 +126,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
       whatsappPhoneNumberId: 'fixture',
     },
     async sendWhatsAppReplyImpl(payload) {
+      if (!whatsAppTakes) throw new Error('WhatsApp is not answering');
       messages.push({ to: payload.to, text: JSON.stringify(payload) });
       return { ok: true, status: 200, responseBody: {} };
     },
@@ -138,6 +144,9 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
           },
         },
       }),
+      async deployAccount() {
+        return { deployed: true };
+      },
       async getBalances() {
         return [
           {
@@ -156,6 +165,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
   const env: { -readonly [K in keyof ApiWorkerEnv]: ApiWorkerEnv[K] } = {
     DB: d1,
     PASILLO_WALLET_ORIGIN: origin,
+    PASILLO_WHATSAPP_NUMBER: '+' + pasillo,
     AUTH_SESSION_SECRET: crypto.randomUUID(),
     STELLAR_NETWORK: 'stellar-testnet',
     TRANSACTION_RECEIPT_SECRET: receiptSecret,
@@ -179,10 +189,10 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
       Buffer.from(crypto.getRandomValues(new Uint8Array(32)))
     );
   }
-  const addWallet = (name: Name, over: Record<string, unknown> = {}) =>
-    store.upsertCustomerWallet({
+  async function addWallet(name: Name, over: Record<string, unknown> = {}) {
+    const wallet = await store.upsertCustomerWallet({
       ...owners[name],
-      displayName: name[0]!.toUpperCase() + name.slice(1),
+      displayName: called(name),
       whatsappUserId: phones[name],
       stellarNetwork: 'stellar-testnet',
       stellarAddress: addresses[name],
@@ -190,7 +200,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
       arcNetwork: 'arc-testnet',
       arcAddress: '',
       arcDeployed: false,
-      passkeyCredentialId: 'cred_' + name,
+      passkeyCredentialId: credential(name),
       passkeyPublicKeySpki: passkeys[name].spkiBase64Url,
       passkeyRpId: rpId,
       passkeyCounter: 0,
@@ -198,6 +208,8 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
       createdAt: '2026-11-01T00:00:00.000Z',
       ...over,
     });
+    await connectWalletOwner(store, wallet);
+  }
   async function text(who: Name, body: string) {
     const raw = JSON.stringify({
       entry: [
@@ -205,6 +217,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
           changes: [
             {
               value: {
+                contacts: [{ wa_id: phones[who], profile: { name: called(who) } }],
                 messages: [
                   {
                     id: crypto.randomUUID(),
@@ -235,6 +248,35 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     );
     expect(res.status).toBe(200);
     return messages.at(-1)?.text ?? '';
+  }
+  /** Opens a chat with Pasillo from a link and sends the text it filled in. */
+  function tap(who: Name, link: string) {
+    const url = new URL(link);
+    expect(url.origin + url.pathname).toBe('https://wa.me/' + pasillo);
+    return text(who, url.searchParams.get('text')!);
+  }
+  /** What someone without a wallet does with the card Pasillo sends them. */
+  async function openWallet(who: Name, card: string) {
+    const link = new URL(card.match(/https:[^"]+\/onboard\/[^"]+/)![0]);
+    const sessionId = link.pathname.split('/').at(-1)!;
+    const body = await enrollmentBody(
+      { request: (path) => app.request(path, {}, env) },
+      sessionId,
+      {
+        token: link.searchParams.get('token')!,
+        passkey: {
+          credentialId: credential(who),
+          publicKeySpkiBase64Url: passkeys[who].spkiBase64Url,
+          rpId,
+        },
+      }
+    );
+    const res = await app.request(
+      '/v1/onboarding/' + sessionId + '/complete',
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body },
+      env
+    );
+    expect(res.status).toBe(200);
   }
   const cookies: Partial<Record<Name, string>> = {};
   async function login(name: Name) {
@@ -369,7 +411,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
           customerId: owners[who].customerId,
           decision: 'approved',
           passkeyProof: {
-            credentialId: 'cred_' + who,
+            credentialId: credential(who),
             clientDataJSONBase64Url: bytesToBase64Url(clientDataBytes),
             authenticatorDataBase64Url: bytesToBase64Url(authData),
             signatureBase64Url: bytesToBase64Url(sig),
@@ -439,6 +481,8 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     ledgerSays,
     requests,
     text,
+    tap,
+    openWallet,
     before(sql: string, act: () => unknown) {
       ahead = { sql, act };
     },
@@ -451,6 +495,9 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     lastTx: () => String(broadcasts).padStart(64, 'a'),
     ledgerIs: (next: typeof outcome) => {
       outcome = next;
+    },
+    whatsAppTakes: (next: boolean) => {
+      whatsAppTakes = next;
     },
     async wakes(action: () => unknown) {
       woken.length = 0;

@@ -18,13 +18,13 @@ test('a dinner goes from an open table to everyone square, with one payment conf
 
   await f.sit('leo', splitId);
   await f.sit('maya', splitId);
-  await f.add(splitId, 'sam', 'Sam');
+  const card = await f.tap('sam', opened.table!.inviteUrl!);
   const gathered = await f.asHost(f.read('ana', splitId));
-  expect(gathered.seats.map(({ name, via, shareCents }) => [name, via, shareCents])).toEqual([
-    ['Ana', 'host', null],
-    ['Leo', 'nearby', null],
-    ['Maya', 'nearby', null],
-    ['Sam', 'contact', null],
+  expect(gathered.seats.map(({ name, via, isNew }) => [name, via, isNew])).toEqual([
+    ['Ana', 'host', false],
+    ['Leo', 'nearby', false],
+    ['Maya', 'nearby', false],
+    ['Sam', 'link', false],
   ]);
 
   const command = await f.ask(splitId, { ...f.everyoneHad, lemonade: ['leo', 'maya', 'sam'] });
@@ -75,7 +75,9 @@ test('a dinner goes from an open table to everyone square, with one payment conf
   const waiting = await f.asGuest(f.read('maya', splitId), 'requested');
   expect(waiting).toMatchObject({ requestId: null, seat: { state: 'submitted', letGoAt: null } });
 
-  await f.connect('sam');
+  expect(await f.wakes(() => f.openWallet('sam', card))).toEqual(['ana', 'leo', 'maya', 'sam']);
+  expect(byName(await f.asHost(f.read('ana', splitId)))['Sam']).toMatchObject({ isNew: true });
+  await f.login('sam');
   f.ledgerIs('confirmed');
   expect((await f.pay('sam', splitId)).status).toBe(200);
   expect(await f.asHost(f.read('ana', splitId))).toMatchObject({ state: 'requested' });

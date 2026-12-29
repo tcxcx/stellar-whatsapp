@@ -804,6 +804,10 @@ export interface CreateWalletApprovalAppOptions {
   readonly enableTransactionMonitoring?: boolean;
   readonly onFxRequest?: InProcessServiceRequestHandler;
   readonly onRampRequest?: InProcessServiceRequestHandler;
+  readonly onWalletOpened?: (
+    wallet: CustomerWalletRecord,
+    env?: WalletApprovalEnv
+  ) => Promise<void>;
   readonly fxService?: ServiceFetcher;
   readonly rampService?: ServiceFetcher;
   readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
@@ -1611,6 +1615,9 @@ export function mountApprovalRoutes<
       wallet = linked;
     }
     await connectWalletOwner(store, wallet);
+    await options
+      .onWalletOpened?.(wallet, env)
+      .catch(() => console.error('WALLET_INVITATION_UNRECORDED'));
     const completed = await store.updateWalletApprovalSessionExecution(
       sessionId,
       {

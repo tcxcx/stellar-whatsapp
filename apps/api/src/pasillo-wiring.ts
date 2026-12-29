@@ -75,6 +75,12 @@ export interface CreatePasilloWiringInput {
   readonly liveRpc?: boolean;
   readonly claimEscrowAddress?: string;
   readonly secret?: string;
+  /** What to say, and in which language, to someone who already has a seat at a table. */
+  readonly tableGreeting?: (message: {
+    phone: string;
+    text: string;
+    locale?: string;
+  }) => Promise<{ words: string; locale: string } | null | undefined>;
   readonly fetchImpl?: typeof fetch;
   readonly now: () => Date;
 }
@@ -402,11 +408,19 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         };
       }
 
+      const table = await input.tableGreeting?.({
+        phone: externalUserId,
+        text: messageText,
+        locale,
+      });
       const resolvedLocale = resolveLanguageCode(
-        locale ?? detectMessageLocale(messageText, 'es'),
+        table?.locale ?? locale ?? detectMessageLocale(messageText, 'es'),
         'es'
       );
-      const waMsgs = getMessages(resolvedLocale, 'es').whatsapp;
+      const waMsgs = {
+        ...getMessages(resolvedLocale, 'es').whatsapp,
+        ...(table && { onboardingText: table.words, onboardingCardBody: table.words }),
+      };
       const { customerId, workspaceId } = await walletIdentity(externalUserId);
       const referralCode = extractReferralCodeFromMessage(messageText);
       if (referralCode) {
