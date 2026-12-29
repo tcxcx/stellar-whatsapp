@@ -37,6 +37,11 @@ interface LedgerRead {
 }
 
 const CLOCK_MARGIN_SECONDS = 10;
+/**
+ * An approval that is offered again keeps its nonce and lives a ledger longer each time, so it may
+ * have been used a little earlier than its lifetime tells.
+ */
+const EXTENSION_MARGIN_LEDGERS = 60;
 const ARCHIVAL_SETTINGS_KEY = xdr.LedgerKey.configSetting(
   new xdr.LedgerKeyConfigSetting({
     configSettingId: xdr.ConfigSettingId.configSettingStateArchival,
@@ -124,7 +129,7 @@ async function expiredUnused(
   const data = xdr.LedgerEntryData.fromXdr(settings.xdr, 'base64');
   if (data.type !== 'configSetting' || data.configSetting.type !== 'configSettingStateArchival')
     return false;
-  const signedAfter = expirationLedger - STELLAR_SIGNATURE_LEDGERS;
+  const signedAfter = expirationLedger - STELLAR_SIGNATURE_LEDGERS - EXTENSION_MARGIN_LEDGERS;
   const visibleUntil = signedAfter + data.configSetting.stateArchivalSettings.minTemporaryTtl - 1;
   return read.latestLedger > expirationLedger && read.latestLedger <= visibleUntil;
 }

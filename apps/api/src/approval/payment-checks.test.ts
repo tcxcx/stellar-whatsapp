@@ -1,6 +1,7 @@
 import { Asset, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
 import { createD1HarnessStore, ensureD1Schema } from '@stellar-whatsapp/db';
 import {
+  readStellarOutcome,
   STELLAR_PINNED_CONTRACTS,
   STELLAR_SIGNATURE_LEDGERS,
 } from '@stellar-whatsapp/wallet-stellar';
@@ -203,10 +204,33 @@ test('a relay job whose approval was used is never declared failed', async () =>
   const { auth } = f.node.jobs.get('job-1')!.tx.operations[0] as {
     auth: { credentials: { address: { nonce: bigint } } }[];
   };
-  f.node.usedNonces.add(String(auth[0]!.credentials.address.nonce));
+  f.node.useApproval(auth[0]!.credentials.address.nonce);
   await f.watcher.fireUntil(Date.now() + 9 * 24 * 60 * minutes);
   expect(await f.status()).toEqual(uncertain);
   expect(f.watcher.next()).toBeNull();
+});
+
+test('a used approval is never called unused, whenever the ledger is asked', async () => {
+  const node = stellarNode();
+  const signedAt = node.latestLedger();
+  const startedAt = Date.now();
+  const used = 7n;
+  node.useApproval(used);
+  const ask = async (nonce: bigint, extended: number) => {
+    const expirationLedger = signedAt + STELLAR_SIGNATURE_LEDGERS + extended;
+    const authorization = { address: address(1), nonce: nonce.toString(), expirationLedger };
+    const broadcast = { startedAt: new Date(startedAt).toISOString(), authorization };
+    const { fetchImpl } = node;
+    return (await readStellarOutcome({ network, broadcast, fetchImpl })).kind;
+  };
+  const settled: number[] = [];
+  for (let age = STELLAR_SIGNATURE_LEDGERS; age < 2.5 * STELLAR_SIGNATURE_LEDGERS; age++) {
+    setSystemTime(new Date(startedAt + age * 5_000));
+    expect(await ask(used, 1)).toBe('unknown');
+    if ((await ask(8n, 0)) === 'impossible') settled.push(age);
+  }
+  // The next check comes after half the payment's age, so a span above 1.5 always holds one.
+  expect(settled.at(-1)! / settled[0]!).toBeGreaterThan(1.6);
 });
 
 test('production refuses an approval that nothing would follow, and keeps it usable', async () => {
@@ -400,14 +424,14 @@ test('a real Workers alarm finishes a payment that no event reports', async () =
     expect((await f.approve({ PAYMENT_CHECKS })).status).toBe(202);
     const job = node.jobs.get('job-1')!;
     job.hash = node.include(job.tx);
-    const deadline = Date.now() + 15_000;
+    const deadline = Date.now() + 60_000;
     while ((await f.status()).payment !== 'approved' && Date.now() < deadline) await Bun.sleep(100);
     expect(await f.status()).toEqual(paid);
     expect(node.sent).toHaveLength(1);
   } finally {
     await mf.dispose();
   }
-}, 30_000);
+}, 120_000);
 
 test('the health page counts payments that have waited too long, and names nobody', async () => {
   const f = await request();

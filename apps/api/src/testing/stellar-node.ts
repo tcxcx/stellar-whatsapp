@@ -30,7 +30,7 @@ function invocation(func: xdr.HostFunction, auth: xdr.SorobanAuthorizationEntry[
 }
 
 /** A Stellar node and an optional relayer that include a transaction only when a test says so. */
-export function stellarNode(options: { minTemporaryTtl?: number } = {}) {
+export function stellarNode({ minTemporaryTtl = 720 } = {}) {
   const startedAt = Date.now();
   const sent: Transaction[] = [];
   const included = new Map<
@@ -38,14 +38,14 @@ export function stellarNode(options: { minTemporaryTtl?: number } = {}) {
     { status: 'SUCCESS' | 'FAILED'; ledger: number; envelopeXdr: string }
   >();
   const jobs = new Map<string, { hash: string | null; status: string; tx: Transaction }>();
-  const usedNonces = new Set<string>();
+  const usedNonces = new Map<string, number>();
   const latestLedger = () => FIRST_LEDGER + Math.floor((Date.now() - startedAt) / LEDGER_MS);
   const closedAt = () =>
     Math.floor(startedAt / 1000) + ((latestLedger() - FIRST_LEDGER) * LEDGER_MS) / 1000;
   const node = {
     sent,
     jobs,
-    usedNonces,
+    latestLedger,
     offline: false,
     /** Holds every simulation back until it settles, like a node that answers slowly. */
     slow: undefined as Promise<void> | undefined,
@@ -60,6 +60,10 @@ export function stellarNode(options: { minTemporaryTtl?: number } = {}) {
         }),
         []
       );
+    },
+    /** Using a signed approval leaves its nonce on the ledger, which forgets it after a while. */
+    useApproval(nonce: bigint) {
+      usedNonces.set(nonce.toString(), latestLedger());
     },
     include(tx: Transaction | FeeBumpTransaction, status: 'SUCCESS' | 'FAILED' = 'SUCCESS') {
       const entry = { status, ledger: latestLedger(), envelopeXdr: tx.toXdr() };
@@ -174,7 +178,7 @@ export function stellarNode(options: { minTemporaryTtl?: number } = {}) {
     if (key.type === 'configSetting') {
       const settings = new xdr.StateArchivalSettings({
         maxEntryTtl: 3_110_400,
-        minTemporaryTtl: options.minTemporaryTtl ?? 720,
+        minTemporaryTtl,
         minPersistentTtl: 120_960,
         persistentRentRateDenominator: xdr.Int64.fromString('1'),
         tempRentRateDenominator: xdr.Int64.fromString('1'),
@@ -190,7 +194,8 @@ export function stellarNode(options: { minTemporaryTtl?: number } = {}) {
       return [{ key: encoded, xdr: data.toXdr('base64') }];
     }
     if (key.type === 'contractData' && key.contractData.key.type === 'scvLedgerKeyNonce') {
-      if (!usedNonces.has(key.contractData.key.nonceKey.nonce.toString())) return [];
+      const usedAt = usedNonces.get(key.contractData.key.nonceKey.nonce.toString());
+      if (usedAt === undefined || latestLedger() >= usedAt + minTemporaryTtl) return [];
       const data = xdr.LedgerEntryData.contractData(
         new xdr.ContractDataEntry({
           ext: xdr.ExtensionPoint.v0(),
