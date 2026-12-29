@@ -211,6 +211,8 @@ export const MESSAGES_ES: AppMessages = {
     errorNotFoundBody: 'Este enlace de confirmación no existe o ya fue eliminado.',
     errorExpiredTitle: 'Enlace vencido',
     errorExpiredBody: 'Este enlace venció. Pide un nuevo enlace de confirmación en WhatsApp.',
+    errorUsedTitle: 'Este enlace ya se usó',
+    errorUsedBody: 'Abre tu billetera para ver el resultado.',
     errorInvalidTitle: 'Enlace inválido',
     errorInvalidBody: 'Falta el token de confirmación en este enlace.',
     errorCancelledByUser: 'Cancelaste la firma biométrica.',

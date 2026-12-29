@@ -287,6 +287,15 @@ export function renderErrorPageHtml(input: {
   return html;
 }
 
+/** Only an expired link asks for a new one. Whoever used a link may have paid with it already. */
+export function renderClosedLinkHtml(bundle: LocaleBundle, used: boolean) {
+  const msgs = bundle.messages.approval;
+  const [title, body] = used
+    ? [msgs.errorUsedTitle, msgs.errorUsedBody]
+    : [msgs.errorExpiredTitle, msgs.errorExpiredBody];
+  return renderErrorPageHtml({ bundle, title, body });
+}
+
 export function renderOnboardingPageHtml(input: {
   readonly sessionId: string;
   readonly customerId: string;

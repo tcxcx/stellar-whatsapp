@@ -180,6 +180,8 @@ export interface AppMessages {
     readonly errorNotFoundBody: string;
     readonly errorExpiredTitle: string;
     readonly errorExpiredBody: string;
+    readonly errorUsedTitle: string;
+    readonly errorUsedBody: string;
     readonly errorInvalidTitle: string;
     readonly errorInvalidBody: string;
     readonly errorCancelledByUser: string;

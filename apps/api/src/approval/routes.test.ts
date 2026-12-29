@@ -1519,6 +1519,9 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
           claimTxHash: event.txHash,
           claimedByCustomerId: 'cust_ana',
         });
+        expect(await (await app.request('/pay/dinner?lang=es')).text()).toContain(
+          'Este enlace ya se usó'
+        );
         await resumed.onTransferRemoval(event);
         expect((await request())?.status).toBe('claimed');
         expect((await receipt())?.status).toBe('paid');
@@ -2084,6 +2087,10 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: enrolled,
     });
     expect(replayRes.status).toBe(409);
+    const used = await app.request(
+      `/onboard/${sessionJson.sessionId}?token=${encodeURIComponent(sessionJson.token)}&lang=es`
+    );
+    expect(await used.text()).toContain('Este enlace ya se usó');
   });
 
   test('survives Worker restart across two createWalletApprovalApp instances sharing HarnessStore', async () => {

@@ -179,6 +179,7 @@ import {
   type ParsedApprovalSession,
   renderApprovalPageHtml,
   renderClaimPageHtml,
+  renderClosedLinkHtml,
   renderErrorPageHtml,
   renderLegalPageHtml,
   renderOnboardingPageHtml,
@@ -286,6 +287,10 @@ function isInternalLockSession(record: WalletApprovalSessionRecord): boolean {
     record.intentId.startsWith(CLAIM_REDEEM_LOCK_PREFIX) ||
     record.prepared['kind'] === 'claim_redemption_lock'
   );
+}
+
+function isCollected({ status }: ClaimablePaymentLinkRecord) {
+  return status === 'redeeming' || status === 'claimed';
 }
 
 function applyApprovalSecurityHeaders(c: Context, isPublicLegal = false): void {
@@ -1319,10 +1324,7 @@ export function mountApprovalRoutes<
       );
     }
     if (session.consumedAt || session.expiresAt <= nowFn().toISOString()) {
-      return c.html(
-        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
-        409
-      );
+      return c.html(renderClosedLinkHtml(bundle, Boolean(session.consumedAt)), 409);
     }
 
     const challengeBase64Url =
@@ -5293,10 +5295,7 @@ export function mountApprovalRoutes<
       (link.kind === 'payment_request' ? link.status !== 'open' : link.status !== 'funded') ||
       link.expiresAt <= nowFn().toISOString()
     ) {
-      return c.html(
-        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
-        409
-      );
+      return c.html(renderClosedLinkHtml(bundle, isCollected(link)), 409);
     }
 
     return c.html(
@@ -5384,10 +5383,7 @@ export function mountApprovalRoutes<
       );
     }
     if (requestLink.status !== 'open' || requestLink.expiresAt <= nowFn().toISOString()) {
-      return c.html(
-        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
-        409
-      );
+      return c.html(renderClosedLinkHtml(bundle, isCollected(requestLink)), 409);
     }
 
     return c.html(

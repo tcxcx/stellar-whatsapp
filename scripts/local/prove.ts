@@ -210,7 +210,8 @@ try {
     const path = `/v1/approvals/${idOf(used)}/authorize`;
     equal((await ana.page.request(path, approval.sent)).status, 409);
     await ana.page.open(used);
-    await ana.page.see('Enlace vencido');
+    await ana.page.see('Abrir billetera');
+    equal(await ana.page.run(() => Boolean(document.querySelector('#approve-btn'))), false);
     return 'refused';
   });
 
@@ -266,6 +267,9 @@ try {
     await ana.page.press('Revisar pago');
     await ana.page.press('Revisar');
     const { body } = await ana.approves(inWords(700), 'Luis');
+    await ana.page.see('PAS-');
+    await ana.page.open(link);
+    await ana.page.see('Este enlace ya se usó');
     return settled(ana, luis, 700, body.submission.txHash);
   });
 
@@ -324,7 +328,7 @@ Look up a transaction at https://stellar.expert/explorer/testnet/tx/<transaction
 process.exit();
 
 // The next two run inside the page.
-declare const location: any, navigator: any, window: any;
+declare const document: any, location: any, navigator: any, window: any;
 
 /** Signs another person's payment with the passkey on this device, and sends it under both names. */
 async function forge(link: string) {
