@@ -218,8 +218,6 @@ export async function withMemoryBackend<T>(
 
 export type LiveFxRateLookup = (input: {
   readonly fromCurrency: string;
-  readonly fromAsset?: string;
-  readonly fromAddress?: string;
   readonly toCurrency: string;
   readonly amountMajor: string;
 }) => Promise<number | undefined>;
@@ -2966,17 +2964,14 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     }
     const value = await readWalletBalanceContext(live);
     const unread = value.unavailableAccounts;
+    const available = unread.includes('primary') ? null : (selected?.availableCents ?? 0);
     return {
       walletLinked: true,
       primaryCurrency,
-      totalAvailableCents: unread.length ? null : (selected?.availableCents ?? 0),
+      totalAvailableCents: available,
       accounts: value.accounts,
       unavailableAccounts: unread,
-      mainAccountAvailableCents: unread.includes('primary')
-        ? null
-        : (value.accounts.find(
-            (row) => row.account === 'primary' && row.currency === primaryCurrency
-          )?.availableCents ?? 0),
+      mainAccountAvailableCents: available,
       savingsBalanceCents: value.savingsVaultsUsdCents,
       currencies: live.currencies,
       updatedAt: live.updatedAt,

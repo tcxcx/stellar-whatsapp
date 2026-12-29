@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { UiSpecRenderer } from '@stellar-whatsapp/ui/json-render';
+import { isolateLtr } from '../../../packages/i18n/src/locales';
 import { toWalletUrl } from './api';
 import {
   useLocale,
@@ -28,8 +29,9 @@ import {
   type WalletView,
 } from './ui';
 
-export const rowId = (row: WalletView['insights']['balanceContext']['accounts'][number]) =>
-  row.account + ':' + row.currency;
+type Account = WalletView['insights']['balanceContext']['accounts'][number];
+export const rowId = (row: Account) => row.account + ':' + row.currency;
+export const isMain = (row: Account) => row.account === 'primary';
 const keyFor = (network: string) => (network.startsWith('stellar-') ? 'primary' : 'secondary');
 export const actionable = (vote: WalletView['approvals'][number]) =>
   vote.status === 'pending' && Date.parse(vote.expiresAt) > Date.now();
@@ -65,12 +67,9 @@ export function Home() {
   const [privateMode, privacy] = useState(false);
   const wallet = balanceContext.accounts.find((row) => rowId(row) === selected);
   const byCurrency =
-    !selected && balanceContext.totalNetWorthUsdCents === null
-      ? balanceContext.totalsByCurrency
-      : [];
-  const amount = selected
-    ? (wallet?.availableCents ?? null)
-    : (byCurrency[0]?.totalCents ?? balanceContext.totalNetWorthUsdCents);
+    !wallet && balanceContext.totalNetWorthUsdCents === null ? balanceContext.totalsByCurrency : [];
+  const amount =
+    wallet?.availableCents ?? byCurrency[0]?.totalCents ?? balanceContext.totalNetWorthUsdCents;
   const target = wallet?.currency ?? byCurrency[0]?.currency ?? 'USD';
   const amountText = privateMode
     ? '••••••'
@@ -93,8 +92,14 @@ export function Home() {
     );
   };
   const open = () => go({ name: 'balances' });
+  const viewOnly = balanceContext.accounts
+    .filter((row) => !isMain(row))
+    .map((row) =>
+      isolateLtr(money(lang, row.availableCents, row.currency) + ' ' + row.currency, lang)
+    );
   const missing = [
     ...balanceContext.unavailableAccounts.map((name) => t(name)),
+    ...(viewOnly.length ? [[t('secondary'), ...(privateMode ? [] : viewOnly)].join(' ')] : []),
     ...balanceContext.unavailableSavings,
   ];
   const primary = capabilities.sendCurrencies.length > 0;
@@ -125,7 +130,7 @@ export function Home() {
       <section className="glass w-balance">
         <div>
           <button type="button" onClick={open}>
-            {t(selected ? 'available' : byCurrency.length ? 'byCurrency' : 'balance')}
+            {t(wallet ? 'available' : byCurrency.length ? 'byCurrency' : 'balance')}
           </button>
           <button
             aria-label={t(privateMode ? 'show' : 'hide')}
@@ -263,6 +268,19 @@ export function Balances() {
     unavailableAccounts,
   } = view.insights.balanceContext;
   const native = total === null && totalsByCurrency.length > 0;
+  const own = accounts.filter(isMain);
+  const others = accounts.filter((row) => !isMain(row));
+  const mainUnread = view.balances === null;
+  const othersUnread = unavailableAccounts.includes('secondary');
+  const describe = (row: (typeof accounts)[number]) => ({
+    title: /^[A-Z]{3}$/.test(row.currency) ? names.of(row.currency) : row.currency,
+    side: (
+      <>
+        <Money cents={row.availableCents} currency={row.currency} />
+        <Flag currency={row.currency} />
+      </>
+    ),
+  });
   return (
     <>
       <Group>
@@ -285,29 +303,30 @@ export function Balances() {
           ))}
         </Group>
       )}
-      {accounts.length || unavailableAccounts.length ? (
+      {own.length || mainUnread ? (
         <Group title={t('available')}>
-          {accounts.map((row) => (
+          {own.map((row) => (
             <Row
               key={rowId(row)}
-              title={/^[A-Z]{3}$/.test(row.currency) ? names.of(row.currency) : row.currency}
+              {...describe(row)}
               detail={t(row.account)}
               selected={selected === rowId(row)}
               open={() => choose(rowId(row))}
-              side={
-                <>
-                  <Money cents={row.availableCents} currency={row.currency} />
-                  <Flag currency={row.currency} />
-                </>
-              }
             />
           ))}
-          {unavailableAccounts.map((name) => (
-            <Row key={name} title={t(name)} side={t('unavailableStatus')} />
-          ))}
+          {mainUnread && <Row title={t('primary')} side={t('unavailableStatus')} />}
         </Group>
       ) : (
-        <Blank>{t(view.balances ? 'noBalances' : 'unavailable')}</Blank>
+        <Blank>{t('noBalances')}</Blank>
+      )}
+      {(others.length > 0 || othersUnread) && (
+        <Group title={t('secondary')}>
+          {others.map((row) => (
+            <Row key={rowId(row)} {...describe(row)} />
+          ))}
+          {othersUnread && <Row title={t('unavailable')} />}
+          <p>{t('viewOnly')}</p>
+        </Group>
       )}
       {savings !== 0 && (
         <Group>

@@ -93,7 +93,9 @@ export const MESSAGES_EN: AppMessages = {
       networkLabel: '*Network:*',
       fromLabel: '*From:*',
       receiptLabel: '*Receipt:*',
-      footerCta: 'You can check your balance, send it, or convert to euros right here in chat.',
+      footerCta: 'You can check your balance or send it right here in chat.',
+      footerViewOnly:
+        'This money is yours. Pasillo cannot send or exchange it yet, so it is not part of your balance.',
     },
     approvalCards: {
       confirmFxHeader: 'Confirm conversion',

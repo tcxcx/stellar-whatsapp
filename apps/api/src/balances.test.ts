@@ -185,7 +185,7 @@ test('a mainnet wallet reads its pinned networks even with testnet RPC overrides
     ])
   );
   expect(live.rpcErrors).toBeUndefined();
-  expect(live.totalUsdCents).toBe(300);
+  expect(live.totalUsdCents).toBe(100);
   expect(
     live.balances
       .filter((row) => row.currency === 'EUR')
@@ -197,7 +197,7 @@ test('a mainnet wallet reads its pinned networks even with testnet RPC overrides
       ['EURAU', 'arc-mainnet', 200],
     ])
   );
-  expect(live.totalEurCents).toBe(550);
+  expect(live.totalEurCents).toBe(150);
 });
 
 /** $100 in the main account and €2 in the other one, on a network that can be down. */
@@ -244,24 +244,32 @@ test('an outage of one network keeps the money on the other in view and never sh
   const withoutSecond = without('secondary');
   const main = await resolveLiveCustomerBalances(withoutSecond);
   expect(unavailableAccounts(main)).toEqual(['secondary']);
-  expect(main.currencies).toEqual([dollars]);
+  expect(main.currencies).toEqual([dollars, { currency: 'EUR', availableCents: 0 }]);
   expect(main.balances).toMatchObject([dollars]);
   expect(await readWalletBalanceContext(main)).toMatchObject({
-    status: 'unavailable',
+    status: 'live',
     accounts: [{ account: 'primary', ...dollars }],
     unavailableAccounts: ['secondary'],
     totalsByCurrency: [{ currency: 'USD', totalCents: 10_000 }],
+    totalNetWorthUsdCents: 10_000,
+    liquidUsdCents: 10_000,
+    liquidEurCents: 0,
+  });
+  const portfolio = await createPasilloWalletPortfolioProvider(withoutSecond)(wallet);
+  expect(portfolio?.balances).toEqual([{ currency: 'USD', formattedAmount: '$100.00' }]);
+  expect(portfolio?.totalDisplayUsdCents).toBe(10_000);
+
+  const second = await resolveLiveCustomerBalances(without('primary'));
+  expect(unavailableAccounts(second)).toEqual(['primary']);
+  expect(second.currencies).toEqual([]);
+  expect(second.balances).toMatchObject([euros]);
+  expect(await readWalletBalanceContext(second)).toMatchObject({
+    status: 'unavailable',
+    accounts: [{ account: 'secondary', ...euros }],
     totalNetWorthUsdCents: null,
     liquidUsdCents: null,
     liquidEurCents: null,
   });
-  const portfolio = await createPasilloWalletPortfolioProvider(withoutSecond)(wallet);
-  expect(portfolio?.balances).toEqual([{ currency: 'USD', formattedAmount: '$100.00' }]);
-  expect(portfolio?.totalDisplayUsdCents).toBeNull();
-
-  const second = await resolveLiveCustomerBalances(without('primary'));
-  expect(unavailableAccounts(second)).toEqual(['primary']);
-  expect(second.currencies).toEqual([euros]);
 
   const nothing = without('primary', 'secondary');
   const unknown = await resolveLiveCustomerBalances(nothing);
@@ -270,10 +278,34 @@ test('an outage of one network keeps the money on the other in view and never sh
   await expect(createPasilloWalletPortfolioProvider(nothing)(wallet)).rejects.toMatchObject({
     code: 'PROVIDER_NOT_CONFIGURED',
   });
+});
 
-  const healthy = await resolveLiveCustomerBalances(without());
-  expect(unavailableAccounts(healthy)).toEqual([]);
-  expect(healthy.currencies).toEqual(expect.arrayContaining([dollars, euros]));
+test('money in the second account is listed apart and never counted as money to use', async () => {
+  const wallet = await linkedWallet({ stellarAddress, arcAddress });
+  const fetchImpl = accountsRpc([]);
+  const live = await resolveLiveCustomerBalances({
+    ...wallet,
+    fetchImpl,
+    stellarAdapter: createStellarWalletAdapter({ fetchImpl }),
+  });
+  expect(unavailableAccounts(live)).toEqual([]);
+  expect(live.balances).toMatchObject([
+    { network: 'stellar-mainnet', currency: 'USD', availableCents: 10_000 },
+    { network: 'arc-mainnet', currency: 'EUR', availableCents: 200 },
+  ]);
+  expect(live.currencies).toEqual([
+    { currency: 'USD', availableCents: 10_000 },
+    { currency: 'EUR', availableCents: 0 },
+  ]);
+  expect(await readWalletBalanceContext(live)).toMatchObject({
+    status: 'live',
+    accounts: [
+      { account: 'primary', currency: 'USD', availableCents: 10_000 },
+      { account: 'secondary', currency: 'EUR', availableCents: 200 },
+    ],
+    totalNetWorthUsdCents: 10_000,
+    unquotedCurrencies: [],
+  });
 });
 
 test('the portfolio cannot mix test funds with a mainnet balance', async () => {

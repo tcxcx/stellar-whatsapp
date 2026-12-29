@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { parseMinor, toWalletUrl } from './api';
-import { paymentSource, PaymentSource } from './payments';
+import { availableIn, PaymentSource } from './payments';
 import {
   useWallet,
   useLocale,
@@ -250,17 +250,14 @@ export function Limits() {
 }
 
 export function Savings() {
-  const { view, submit, alert, selected } = useWallet();
+  const { view, submit, alert } = useWallet();
   const { t } = useLocale();
   const { vaults } = view.capabilities;
   const [id, choose] = useState(vaults[0]?.id ?? '');
   const [mode, setMode] = useState<'withdraw' | 'deposit'>('deposit');
   const vault = vaults.find((item) => item.id === id);
   if (!vault) return <Blank>{t('unavailable')}</Blank>;
-  const available =
-    mode === 'withdraw'
-      ? vault.balanceCents
-      : paymentSource(view, selected, vault.currency).availableCents;
+  const available = mode === 'withdraw' ? vault.balanceCents : availableIn(view, vault.currency);
   return (
     <Form
       disabled={!available}

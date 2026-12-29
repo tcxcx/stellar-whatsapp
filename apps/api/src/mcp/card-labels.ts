@@ -6,7 +6,12 @@ const words = {
   accounts: ['Accounts', 'Cuentas', 'Contas', 'الحسابات'],
   total: ['Total in USD', 'Total en USD', 'Total em USD', 'الإجمالي بالدولار'],
   primary: ['Main account', 'Cuenta principal', 'Conta principal', 'الحساب الرئيسي'],
-  secondary: ['Currency account', 'Cuenta multidivisa', 'Conta multimoeda', 'حساب العملات'],
+  secondary: [
+    'View-only account',
+    'Cuenta de solo consulta',
+    'Conta somente para consulta',
+    'حساب للعرض فقط',
+  ],
   currency: ['Currency', 'Moneda', 'Moeda', 'العملة'],
   currencyMissing: ['Without a rate', 'Sin cotización', 'Sem cotação', 'بلا سعر صرف'],
   savings: ['Savings', 'Ahorros', 'Poupança', 'المدخرات'],

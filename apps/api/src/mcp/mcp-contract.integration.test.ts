@@ -1612,7 +1612,7 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
       totalAvailableCents: 7_350,
       currencies: [
         { currency: 'USD', availableCents: 7_350 },
-        { currency: 'EUR', availableCents: 2_125 },
+        { currency: 'EUR', availableCents: 0 },
       ],
     });
 
@@ -1638,7 +1638,7 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
       });
     const euro = await balanceFor('EUR');
     expect(JSON.parse(getFirstContentText(euro.body))).toMatchObject({
-      totalAvailableCents: 2_125,
+      totalAvailableCents: 0,
       mainAccountAvailableCents: 0,
       accounts: accountRows,
     });
@@ -1662,10 +1662,11 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
       wallet: { stellarAddress: stellarClassicG, arcAddress: arcAddr },
       balances: [
         { currency: 'USD', availableCents: 7_350 },
-        { currency: 'EUR', availableCents: 2_125 },
+        { currency: 'EUR', availableCents: 0 },
       ],
-      unquotedCurrencies: ['EUR'],
-      totalDisplayUsdCents: null,
+      accounts: accountRows,
+      unquotedCurrencies: [],
+      totalDisplayUsdCents: 7_350,
     });
 
     const screenRes = await rpc(app, '/mcp?read_only=true&toolsets=wallet', 'tools/call', {

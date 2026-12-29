@@ -403,6 +403,11 @@ function plainWhatsAppFieldLabel(label: string): string {
   return label.replace(/^\*+|\*+$/g, '').trim();
 }
 
+/** Pasillo can send and exchange this money. Anything else a customer receives is only shown. */
+function isUsable({ network, currency }: { network: InboundDepositNetwork; currency: string }) {
+  return isStellarNetwork(network) && (currency === 'USD' || currency === 'EUR');
+}
+
 export function formatInboundDepositWhatsAppMessage(
   input: FormatInboundDepositMessageInput
 ): string {
@@ -424,7 +429,7 @@ export function formatInboundDepositWhatsAppMessage(
       `${plainWhatsAppFieldLabel(depositMsgs.newBalanceLabel)} ${waBold(isolateLtr(balance, locale))}`
     );
   }
-  lines.push('', depositMsgs.footerCta);
+  lines.push('', isUsable(input) ? depositMsgs.footerCta : depositMsgs.footerViewOnly);
   return formatWhatsAppMarkdown(lines.join('\n'));
 }
 
@@ -1207,7 +1212,7 @@ export async function processInboundDepositNotification(
     return { deposit: record, duplicate: !created, notified: false, reason: 'receipts_off' };
   const leaseMarker = `lease:${nowDate.getTime()}:${crypto.randomUUID()}`;
   let newBalanceText: string | null = null;
-  if (channel.kind === 'chat' && input.walletPortfolioProvider) {
+  if (channel.kind === 'chat' && input.walletPortfolioProvider && isUsable(record)) {
     try {
       const portfolio = await input.walletPortfolioProvider({
         workspaceId: input.wallet.workspaceId,

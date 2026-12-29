@@ -12,7 +12,7 @@ import {
   parseMinor,
   toWalletUrl,
 } from './api';
-import { field, PaymentSource, paymentSource } from './payments';
+import { availableIn, field, PaymentSource } from './payments';
 import { rowId } from './dashboard';
 import {
   useLocale,
@@ -66,13 +66,17 @@ export function Exchange({ alertMode = false }: { alertMode?: boolean }) {
   const { capabilities, alerts } = view;
   const pairs = alertMode ? capabilities.alertPairs : capabilities.swapPairs;
   const [prefill] = useState(() => (alertMode ? alertPrefill(location.hash, pairs) : null));
-  const [origin, selectFrom] = useState(prefill?.fromCurrency ?? '');
+  const [origin, selectFrom] = useState(
+    () =>
+      prefill?.fromCurrency ??
+      view.insights.balanceContext.accounts.find((row) => rowId(row) === selected)?.currency ??
+      ''
+  );
   const [destination, selectTo] = useState(prefill?.toCurrency ?? '');
   const [direction, setDirection] = useState<'above' | 'below'>(prefill?.direction ?? 'above');
   const [rate, setRate] = useState(prefill?.rate ?? '');
   const fromOptions = unique(pairs.map((pair) => pair.fromCurrency));
   const fromCurrency = fromOptions.includes(origin) ? origin : fromOptions[0];
-  const source = paymentSource(view, selected, fromCurrency);
   const toOptions = unique(
     pairs.filter((pair) => pair.fromCurrency === fromCurrency).map((pair) => pair.toCurrency)
   );
@@ -110,11 +114,7 @@ export function Exchange({ alertMode = false }: { alertMode?: boolean }) {
   return (
     <>
       {fromCurrency && toCurrency ? (
-        <Form
-          submit={execute}
-          button={t(alertMode ? 'createAlert' : 'getQuote')}
-          disabled={!alertMode && !source.compatible}
-        >
+        <Form submit={execute} button={t(alertMode ? 'createAlert' : 'getQuote')}>
           {alertMode ? (
             <div className="w-target">
               <span>{t('alertBase')}</span>
@@ -248,8 +248,8 @@ export function Exchange({ alertMode = false }: { alertMode?: boolean }) {
 
 export function Quote({ quote }: { quote: WalletQuote }) {
   const { t, lang } = useLocale();
-  const { submit, back, view, selected } = useWallet();
-  const { availableCents } = paymentSource(view, selected, quote.fromCurrency);
+  const { submit, back, view } = useWallet();
+  const availableCents = availableIn(view, quote.fromCurrency);
   const expired = useExpired(quote.expiresAt);
   const [limit, chooseLimit] = useState('');
   const { fromCurrency, toCurrency } = quote;
@@ -684,9 +684,7 @@ export function Cash() {
     const active = view.insights.balanceContext.accounts.find((row) => rowId(row) === selected);
     const provider = prefill
       ? rampProviders.find((row) => row.id === 'moneygram' && row.modes.includes(prefill.mode))
-      : selected
-        ? rampProviders.find((row) => row.currency === active?.currency)
-        : rampProviders[0];
+      : (rampProviders.find((row) => row.currency === active?.currency) ?? rampProviders[0]);
     return provider ? optionKey(provider) : '';
   });
   const [preference, direction] = useState<'deposit' | 'withdraw'>(prefill?.mode ?? 'deposit');
@@ -703,7 +701,7 @@ export function Cash() {
   const [revision, reload] = useState(0);
   const expired = useExpired(estimate?.expiresAt);
   const selectedProvider = rampProviders.find((p) => optionKey(p) === option);
-  const { availableCents } = paymentSource(view, selected, selectedProvider?.currency);
+  const availableCents = availableIn(view, selectedProvider?.currency);
   const cashPartner = selectedProvider?.id === 'moneygram';
   const prompt = selectedProvider?.requiresPasskey && !loginExpired ? login : undefined;
   useEffect(() => {
@@ -1019,8 +1017,8 @@ function PickupReference({ id }: { id: string }) {
 }
 
 function RampSession({ row, detailed }: { row: WalletView['cash'][number]; detailed?: boolean }) {
-  const { submit, view, selected, go } = useWallet();
-  const { availableCents } = paymentSource(view, selected, row.currency);
+  const { submit, view, go } = useWallet();
+  const availableCents = availableIn(view, row.currency);
   const { t, lang, description } = useLocale();
   const active = !useExpired(row.expiresAt);
   const url = active && toWalletUrl(row.url);

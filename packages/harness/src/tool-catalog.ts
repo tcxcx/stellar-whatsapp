@@ -431,7 +431,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     toolset: 'wallet',
     uiResourceUri: 'ui://pasillo/app',
     description:
-      'Return balances by account and currency. Only the main account funds sends, swaps, savings deposits and cash withdrawals. An account in unavailableAccounts could not be read, so say its balance is unknown and never call it empty.',
+      'Return balances by account and currency. Only the main account funds sends, swaps, savings deposits and cash withdrawals. The secondary account is view-only, so list its money apart and never add it to a total. An account in unavailableAccounts could not be read, so say its balance is unknown and never call it empty.',
     readOnly: true,
     destructive: false,
     inputSchema: {

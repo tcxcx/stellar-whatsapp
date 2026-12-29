@@ -22,10 +22,10 @@ test('the wallet shows the money it can read and names the account it cannot', (
   });
   const home = show('home', view);
   expect(home).toContain('$100.00');
-  expect(home).toContain('Not included: Currency account');
+  expect(home).toContain('Not included: View-only account');
   const balances = show('balances', view);
   expect(balances).toContain('$100.00');
-  expect(balances).toContain('Currency account Unavailable');
+  expect(balances).toContain('View-only account Balance unavailable');
 
   const main = walletView({ unavailableAccounts: ['primary', 'secondary'] });
   expect(show('home', main)).toContain('Balance unavailable');
@@ -33,9 +33,58 @@ test('the wallet shows the money it can read and names the account it cannot', (
     expect(show('balances', main, lang)).not.toMatch(/No funds|no hay fondos|Sem saldo|لا يوجد/);
 
   const partial = walletView({ unavailableAccounts: ['secondary'] });
-  expect(show('home', partial)).toContain('Wallet balance Balance unavailable');
-  expect(show('balances', partial)).not.toContain('No funds yet');
+  expect(show('home', partial)).toContain('$0.00');
+  expect(show('home', partial)).toContain('Not included: View-only account');
+  expect(show('balances', partial)).toContain('View-only account Balance unavailable');
   expect(show('balances', walletView())).toContain('No funds yet');
+});
+
+test('money that Pasillo cannot send is shown apart and never as available', () => {
+  const view = walletView({
+    accounts: [
+      { account: 'primary', currency: 'USD', availableCents: 10_000 },
+      { account: 'secondary', currency: 'USD', availableCents: 1_250 },
+      { account: 'secondary', currency: 'MXN', availableCents: 20_000 },
+    ],
+  });
+  const home = show('home', view);
+  expect(home).toContain('$100.00');
+  expect(home).toContain('Not included: View-only account $12.50 USD $200.00 MXN');
+  const [spendable, viewOnly] = show('balances', view).split('View-only account');
+  expect(spendable).toContain('$100.00');
+  expect(spendable).not.toContain('12.50');
+  expect(viewOnly).toContain('$12.50');
+  expect(viewOnly).toContain('200.00');
+  expect(viewOnly).toContain('This money is yours. Pasillo cannot send or exchange it yet');
+  expect(show('balances', view, 'es')).toContain('Cuenta de solo consulta');
+
+  // Someone who looked at a currency and then changed all of it sees the total again.
+  expect(show('home', view, 'en', {}, 'primary:EUR')).toContain('Wallet balance $100.00');
+  expect(show('home', view, 'en', {}, 'primary:USD')).toContain('Available $100.00');
+});
+
+test('looking at one currency never blocks an exchange that starts from another', () => {
+  const pairs = [
+    { fromCurrency: 'USD', toCurrency: 'EUR' },
+    { fromCurrency: 'EUR', toCurrency: 'USD' },
+  ];
+  const view = walletView(
+    { accounts: [{ account: 'primary', currency: 'EUR', availableCents: 1_698 }] },
+    { capabilities: { swapPairs: pairs } }
+  );
+  const quote = {
+    quoteId: 'wq_1',
+    fromCurrency: 'EUR',
+    toCurrency: 'USD',
+    amountCents: 1_698,
+    receiveCents: 1_995,
+    minimumReceiveCents: 1_985,
+    feeCents: 2,
+    rate: '1.17647',
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  expect(show('quote', view, 'en', { quote }, 'primary:USD')).toContain('Main account Available');
+  expect(show('swap', view, 'en', {}, 'primary:EUR')).toContain('€16.98');
 });
 
 test('an exchange names currencies and amounts and never what carries them', () => {

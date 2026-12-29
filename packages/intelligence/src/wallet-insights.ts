@@ -681,7 +681,7 @@ function computeBalanceContext(
   }
 
   const unavailableAccounts = input.unavailableAccounts ?? [];
-  const partial = unavailableAccounts.length > 0;
+  const partial = unavailableAccounts.includes('primary');
   const unavailableSavings = input.unavailableSavings ?? [];
   const savingsUnknown =
     unavailableSavings.length > 0 || !Number.isSafeInteger(savingsVaultsUsdCents);
@@ -1146,7 +1146,7 @@ const INSIGHTS_COPY: Readonly<Record<SupportedLanguageCode, InsightsCopy>> = {
     waTotalBalance: 'Total balance',
     waAvailable: 'Available',
     primary: 'Main account',
-    secondary: 'Currency account',
+    secondary: 'View-only account',
     waSavings: 'Savings',
     waWeeklySpending: 'Weekly spending',
     waPeak: 'Peak',
@@ -1212,7 +1212,7 @@ const INSIGHTS_COPY: Readonly<Record<SupportedLanguageCode, InsightsCopy>> = {
     waTotalBalance: 'Saldo total',
     waAvailable: 'Disponible',
     primary: 'Cuenta principal',
-    secondary: 'Cuenta de cambio',
+    secondary: 'Cuenta de solo consulta',
     waSavings: 'Ahorro',
     waWeeklySpending: 'Gasto semanal',
     waPeak: 'Pico',
@@ -1277,7 +1277,7 @@ const INSIGHTS_COPY: Readonly<Record<SupportedLanguageCode, InsightsCopy>> = {
     waTotalBalance: 'Saldo total',
     waAvailable: 'Disponível',
     primary: 'Conta principal',
-    secondary: 'Conta de câmbio',
+    secondary: 'Conta somente para consulta',
     waSavings: 'Poupança',
     waWeeklySpending: 'Gasto semanal',
     waPeak: 'Pico',
@@ -1354,7 +1354,7 @@ const INSIGHTS_COPY: Readonly<Record<SupportedLanguageCode, InsightsCopy>> = {
     waTotalBalance: 'الرصيد الإجمالي',
     waAvailable: 'المتاح',
     primary: 'الحساب الرئيسي',
-    secondary: 'حساب العملات',
+    secondary: 'حساب للعرض فقط',
     waSavings: 'الادخار',
     waWeeklySpending: 'الإنفاق الأسبوعي',
     waPeak: 'الأعلى',
@@ -1908,12 +1908,6 @@ async function requestLiveRates(
   fetchRate: LiveFxRateLookup
 ) {
   const rates = new Map<string, number>();
-  const wallet = live.wallet;
-  const arc = live.stellarNetwork === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet';
-  const fromAddress =
-    live.walletLinked && wallet?.arcDeployed && wallet.arcNetwork === arc
-      ? wallet.arcAddress
-      : undefined;
   await Promise.all(
     currencies.map(async (fromCurrency) => {
       const held = live.currencies.find((row) => row.currency === fromCurrency)?.availableCents;
@@ -1930,38 +1924,14 @@ async function requestLiveRates(
           0
         );
       if (!Number.isSafeInteger(cents) || cents <= 0) return;
-      const holdings = new Map<string | undefined, number>();
-      if (held) {
-        for (const row of live.balances) {
-          if (row.currency !== fromCurrency || !row.availableCents) continue;
-          holdings.set(row.assetCode, (holdings.get(row.assetCode) ?? 0) + row.availableCents);
-        }
-      }
-      if (!holdings.size) holdings.set(undefined, cents);
-      if ([...holdings.values()].reduce((a, b) => a + b, 0) !== cents) return;
-      const values = await Promise.all(
-        [...holdings].map(async ([fromAsset, amount]) => {
-          if (!Number.isSafeInteger(amount) || amount <= 0) return;
-          const units = String(amount).padStart(3, '0');
-          const rate = await fetchRate({
-            fromCurrency,
-            fromAddress,
-            ...(fromAsset ? { fromAsset } : {}),
-            toCurrency: 'USD',
-            amountMajor: units.slice(0, -2) + '.' + units.slice(-2),
-          }).catch(() => undefined);
-          if (!rate) return;
-          const micros = Math.round(rate * FX_MICROS_SCALE);
-          if (Number.isSafeInteger(micros) && micros > 0) return BigInt(amount) * BigInt(micros);
-        })
-      );
-      let weighted = 0n;
-      for (const value of values) {
-        if (value === undefined) return;
-        weighted += value;
-      }
-      const total = BigInt(cents);
-      rates.set(fromCurrency, Number((weighted + total / 2n) / total));
+      const units = String(cents).padStart(3, '0');
+      const rate = await fetchRate({
+        fromCurrency,
+        toCurrency: 'USD',
+        amountMajor: units.slice(0, -2) + '.' + units.slice(-2),
+      }).catch(() => undefined);
+      const micros = Math.round((rate ?? 0) * FX_MICROS_SCALE);
+      if (Number.isSafeInteger(micros) && micros > 0) rates.set(fromCurrency, micros);
     })
   );
   return rates;

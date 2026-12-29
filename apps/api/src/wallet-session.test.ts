@@ -1136,7 +1136,7 @@ test('a customer still sees and can spend the main account while the other one i
         accounts: [{ account: 'primary', currency: 'USD', availableCents: 10_000 }],
         unavailableAccounts: ['secondary'],
         totalsByCurrency: [{ currency: 'USD', totalCents: 10_000 }],
-        totalNetWorthUsdCents: null,
+        totalNetWorthUsdCents: 10_000,
       },
     },
   });

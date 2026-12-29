@@ -939,12 +939,11 @@ describe('wallet.get_spending_and_savings end-to-end via executeCanonicalTool', 
       wallet,
       walletLinked: true,
       stellarNetwork: 'stellar-testnet' as const,
-      totalUsdCents: 800,
+      totalUsdCents: 300,
       totalEurCents: 2300,
       currencies: [
-        { currency: 'USD', availableCents: 800 },
+        { currency: 'USD', availableCents: 300 },
         { currency: 'EUR', availableCents: 2300 },
-        { currency: 'MXN', availableCents: 20000 },
       ],
       balances: [
         { network: wallet.stellarNetwork, assetCode: 'USDC', currency: 'USD', availableCents: 300 },
@@ -959,33 +958,31 @@ describe('wallet.get_spending_and_savings end-to-end via executeCanonicalTool', 
       ],
       updatedAt: ctx.now!().toISOString(),
     };
+    const priceRequests = new Set<string>();
     const capabilities: ToolExecutorContext['capabilities'] = {
       resolveBalances: async () => live,
-      fetchLiveFxRate: async ({ fromCurrency, toCurrency, amountMajor }) =>
-        toCurrency !== 'USD'
-          ? undefined
-          : fromCurrency === 'EUR' && amountMajor === '23.00'
-            ? 1.1
-            : fromCurrency === 'MXN' && amountMajor === '200.00'
-              ? 0.05
-              : undefined,
+      fetchLiveFxRate: async ({ fromCurrency, toCurrency, amountMajor }) => {
+        priceRequests.add([fromCurrency, toCurrency, amountMajor].join(' '));
+        return fromCurrency === 'EUR' ? 1.1 : 0.05;
+      },
     };
     const priced = { ...ctx, capabilities };
     const summary = await executeCanonicalTool(priced, 'wallet.get_spending_and_savings', {});
-    expect(summary['netWorthCents']).toBe(4330);
+    expect(summary['netWorthCents']).toBe(2830);
     expect(summary['whatsappCard']).toContain('Main account');
-    expect(summary['whatsappCard']).toContain('Currency account');
+    expect(summary['whatsappCard']).toContain('View-only account');
     expect(summary['whatsappCard']).toContain('3.00');
     expect(summary['whatsappCard']).toContain('5.00');
     expect(summary['whatsappCard']).toContain('23.00');
     expect(summary['whatsappCard']).toContain('200.00');
     expect(summary['whatsappCard']).not.toMatch(CRYPTO_JARGON_RE);
     expect(await executeCanonicalTool(priced, 'whatsapp.get_wallet', {})).toMatchObject({
-      totalDisplayUsdCents: 4330,
+      totalDisplayUsdCents: 2830,
     });
+    expect([...priceRequests]).toEqual(['EUR USD 23.00']);
     expect(await executeCanonicalTool(priced, 'wallet.get_fiat_balance', {})).toMatchObject({
       primaryCurrency: 'USD',
-      totalAvailableCents: 800,
+      totalAvailableCents: 300,
       mainAccountAvailableCents: 300,
       accounts: [
         { account: 'primary', currency: 'USD', availableCents: 300 },
@@ -993,51 +990,6 @@ describe('wallet.get_spending_and_savings end-to-end via executeCanonicalTool', 
         { account: 'primary', currency: 'EUR', availableCents: 2300 },
         { account: 'secondary', currency: 'MXN', availableCents: 20000 },
       ],
-    });
-    const mixed = {
-      ...live,
-      balances: [
-        ...live.balances.filter((b) => b.currency !== 'EUR'),
-        {
-          network: wallet.stellarNetwork,
-          assetCode: 'EURC',
-          currency: 'EUR',
-          availableCents: 1700,
-        },
-        { network: wallet.arcNetwork, assetCode: 'EURC', currency: 'EUR', availableCents: 100 },
-        { network: wallet.arcNetwork, assetCode: 'EURAU', currency: 'EUR', availableCents: 500 },
-      ],
-    };
-    const multi: ToolExecutorContext = {
-      ...ctx,
-      capabilities: {
-        resolveBalances: async () => mixed,
-        fetchLiveFxRate: async ({ fromAsset, amountMajor, fromAddress }) => {
-          if (fromAddress !== wallet.arcAddress) return undefined;
-          if (fromAsset === 'EURC' && amountMajor === '18.00') return 1.1;
-          if (fromAsset === 'EURAU' && amountMajor === '5.00') return 1.08;
-          if (fromAsset === 'MXNB' && amountMajor === '200.00') return 0.05;
-          return undefined;
-        },
-      },
-    };
-    expect(await executeCanonicalTool(multi, 'whatsapp.get_wallet', {})).toMatchObject({
-      totalDisplayUsdCents: 4320,
-    });
-    expect(await executeCanonicalTool(multi, 'wallet.get_spending_and_savings', {})).toMatchObject({
-      netWorthCents: 4320,
-    });
-    const partial = {
-      ...multi,
-      capabilities: {
-        ...multi.capabilities,
-        fetchLiveFxRate: async ({ fromAsset }: { fromAsset?: string }) =>
-          fromAsset === 'EURAU' ? undefined : 1,
-      },
-    };
-    expect(await executeCanonicalTool(partial, 'whatsapp.get_wallet', {})).toMatchObject({
-      totalDisplayUsdCents: null,
-      unquotedCurrencies: ['EUR'],
     });
     let unexpectedQuotes = 0;
     const unpriced = {
@@ -1053,7 +1005,7 @@ describe('wallet.get_spending_and_savings end-to-end via executeCanonicalTool', 
     };
     expect(await executeCanonicalTool(unpriced, 'whatsapp.get_wallet', {})).toMatchObject({
       totalDisplayUsdCents: null,
-      unquotedCurrencies: ['EUR', 'MXN'],
+      unquotedCurrencies: ['EUR'],
     });
     await expect(
       executeCanonicalTool(unpriced, 'wallet.get_spending_and_savings', { strictUsd: true })
@@ -1091,10 +1043,13 @@ describe('wallet.get_spending_and_savings end-to-end via executeCanonicalTool', 
           wallet,
           walletLinked: true,
           stellarNetwork: 'stellar-testnet',
-          totalUsdCents: row.currency === 'USD' ? row.availableCents : 0,
-          totalEurCents: row.currency === 'EUR' ? row.availableCents : 0,
+          totalUsdCents: network === 'stellar-testnet' ? row.availableCents : 0,
+          totalEurCents: 0,
           supportedCurrencies: ['USD', 'EUR', 'MXN'],
-          currencies: [{ currency: row.currency, availableCents: row.availableCents }],
+          currencies:
+            network === 'stellar-testnet'
+              ? [{ currency: row.currency, availableCents: row.availableCents }]
+              : [],
           balances: [{ ...row, network }],
           rpcErrors: [{ network: down, reason: 'offline' }],
           updatedAt: ctx.now!().toISOString(),
@@ -1109,29 +1064,29 @@ describe('wallet.get_spending_and_savings end-to-end via executeCanonicalTool', 
     const known = [{ account: 'primary', currency: 'USD', availableCents: 10_000 }];
     expect(await executeCanonicalTool(main, 'wallet.get_fiat_balance', {})).toMatchObject({
       mainAccountAvailableCents: 10_000,
-      totalAvailableCents: null,
+      totalAvailableCents: 10_000,
       accounts: known,
       unavailableAccounts: ['secondary'],
     });
     expect(
       await executeCanonicalTool(main, 'wallet.get_fiat_balance', { primaryCurrency: 'MXN' })
-    ).toMatchObject({ mainAccountAvailableCents: 0, totalAvailableCents: null });
+    ).toMatchObject({ mainAccountAvailableCents: 0, totalAvailableCents: 0 });
     expect(await executeCanonicalTool(main, 'whatsapp.get_wallet', {})).toMatchObject({
       available: true,
       accounts: known,
       unavailableAccounts: ['secondary'],
-      totalDisplayUsdCents: null,
+      totalDisplayUsdCents: 10_000,
     });
     const summary = await executeCanonicalTool(main, 'wallet.get_spending_and_savings', {});
     expect(summary).toMatchObject({
-      balanceStatus: 'unavailable',
-      netWorthCents: null,
-      liquidBalanceCents: null,
+      balanceStatus: 'live',
+      netWorthCents: 10_000,
+      liquidBalanceCents: 10_000,
       accounts: known,
       unavailableAccounts: ['secondary'],
     });
     expect(summary['whatsappCard']).toContain(
-      'Main account $100.00 · Currency account Unavailable'
+      'Main account $100.00 · View-only account Unavailable'
     );
 
     const second = during('stellar-testnet', 'arc-testnet', {
@@ -1140,7 +1095,7 @@ describe('wallet.get_spending_and_savings end-to-end via executeCanonicalTool', 
       availableCents: 2_300,
     });
     expect(await executeCanonicalTool(second, 'wallet.get_fiat_balance', {})).toMatchObject({
-      primaryCurrency: 'EUR',
+      primaryCurrency: 'USD',
       mainAccountAvailableCents: null,
       totalAvailableCents: null,
       accounts: [{ account: 'secondary', currency: 'EUR', availableCents: 2_300 }],

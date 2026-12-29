@@ -78,6 +78,7 @@ export interface AppMessages {
       readonly fromLabel: string;
       readonly receiptLabel: string;
       readonly footerCta: string;
+      readonly footerViewOnly: string;
     };
     readonly approvalCards: {
       readonly confirmFxHeader: string;

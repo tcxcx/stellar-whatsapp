@@ -30,13 +30,16 @@ export function walletView(
   { accounts = [], unavailableAccounts = [] }: BalanceContext = {},
   overrides: Partial<WalletView> & { capabilities?: Partial<WalletView['capabilities']> } = {}
 ): WalletView {
+  const currencies = accounts.filter((row) => row.account === 'primary');
+  const held = (currency: string) =>
+    currencies.find((row) => row.currency === currency)?.availableCents ?? 0;
   const insights = reduceWalletInsights({
     walletLinked: true,
     accounts,
     unavailableAccounts,
-    currencies: accounts,
-    liquidUsdCents: 0,
-    liquidEurCents: 0,
+    currencies,
+    liquidUsdCents: held('USD'),
+    liquidEurCents: held('EUR'),
     yieldPositions: [],
     events: [],
     anchorAtMs: Date.now(),
@@ -67,11 +70,12 @@ export function show(
   name: keyof typeof screens,
   view: WalletView,
   lang: Lang = 'en',
-  props: object = {}
+  props: object = {},
+  selected: string | null = null
 ) {
   const Screen = screens[name];
   const locale = { ...labels(lang), marks: (text: string) => text, contact: null, entries: {} };
-  const state = { view, selected: null, busy: false } as unknown as WalletState;
+  const state = { view, selected, busy: false } as unknown as WalletState;
   return renderToStaticMarkup(
     <LocaleContext.Provider value={locale}>
       <WalletContext.Provider value={state}>

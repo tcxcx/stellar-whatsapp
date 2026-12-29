@@ -287,28 +287,20 @@ export async function resolveLiveCustomerBalances(
     }
   }
 
-  let balances = [...balancesByKey.values()];
-  const totals = new Map<string, number>([
-    ['USD', 0],
-    ['EUR', 0],
-  ]);
-  for (const { currency, availableCents } of balances) {
-    const sum = (totals.get(currency) ?? 0) + availableCents;
-    if (!Number.isSafeInteger(sum)) {
-      rpcErrors.push({ network: 'wallet', reason: 'Balance too large' });
-      balances = [];
-      totals.clear();
-      break;
-    }
-    totals.set(currency, sum);
-  }
-  const totalUsdCents = totals.get('USD') ?? 0;
-  const totalEurCents = totals.get('EUR') ?? 0;
-  // A currency with nothing in the accounts that answered may still be held in one that did not.
-  const currencies = Array.from(totals, ([currency, availableCents]) => ({
-    currency,
-    availableCents,
-  })).filter((row) => !rpcErrors.length || row.availableCents > 0);
+  const balances = [...balancesByKey.values()];
+  // Only the main account can pay, so only its money is counted. The other one is listed apart.
+  const usable = (currency: string) =>
+    balances.find((row) => row.network === stellarNetwork && row.currency === currency)
+      ?.availableCents ?? 0;
+  const totalUsdCents = usable('USD');
+  const totalEurCents = usable('EUR');
+  const mainUnread = rpcErrors.some(({ network }) => network !== arcNetwork);
+  const currencies = mainUnread
+    ? []
+    : [
+        { currency: 'USD', availableCents: totalUsdCents },
+        { currency: 'EUR', availableCents: totalEurCents },
+      ];
   const primary = currencies.find((row) => row.availableCents > 0);
 
   return {

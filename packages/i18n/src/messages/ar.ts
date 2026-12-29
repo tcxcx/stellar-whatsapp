@@ -92,7 +92,9 @@ export const MESSAGES_AR: AppMessages = {
       networkLabel: '*الشبكة:*',
       fromLabel: '*من:*',
       receiptLabel: '*الإيصال:*',
-      footerCta: 'يمكنك مراجعة رصيدك أو إرسال المبلغ أو تحويله إلى اليورو مباشرة في هذه المحادثة.',
+      footerCta: 'يمكنك مراجعة رصيدك أو إرسال المبلغ مباشرة في هذه المحادثة.',
+      footerViewOnly:
+        'هذا المال ملكك. لا يستطيع Pasillo إرساله أو صرفه بعد، لذلك لا يُحتسب ضمن رصيدك.',
     },
     approvalCards: {
       confirmFxHeader: 'تأكيد تحويل العملة',

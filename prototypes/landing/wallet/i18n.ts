@@ -142,7 +142,18 @@ const strings = {
   hide: ['Hide balances', 'Ocultar saldos', 'Ocultar saldos', 'إخفاء الأرصدة'],
   show: ['Show balances', 'Ver saldos', 'Mostrar saldos', 'إظهار الأرصدة'],
   primary: ['Main account', 'Cuenta principal', 'Conta principal', 'الحساب الرئيسي'],
-  secondary: ['Currency account', 'Cuenta de cambio', 'Conta de câmbio', 'حساب العملات'],
+  secondary: [
+    'View-only account',
+    'Cuenta de solo consulta',
+    'Conta somente para consulta',
+    'حساب للعرض فقط',
+  ],
+  viewOnly: [
+    'This money is yours. Pasillo cannot send or exchange it yet, so it is not part of your balance.',
+    'Este dinero es tuyo. Pasillo todavía no puede enviarlo ni cambiarlo, así que no forma parte de tu saldo.',
+    'Este dinheiro é seu. O Pasillo ainda não consegue enviá-lo nem trocá-lo, por isso ele não entra no seu saldo.',
+    'هذا المال ملكك. لا يستطيع Pasillo إرساله أو صرفه بعد، لذلك لا يُحتسب ضمن رصيدك.',
+  ],
   home: ['Home', 'Inicio', 'Início', 'الرئيسية'],
   activity: ['Activity', 'Actividad', 'Atividade', 'النشاط'],
   webhooks: ['Webhooks', 'Webhooks', 'Webhooks', 'إشعارات الويب'],
@@ -363,12 +374,6 @@ const strings = {
     'Saldos por moneda',
     'Saldos por moeda',
     'الأرصدة حسب العملة',
-  ],
-  chooseMain: [
-    'Choose a supported currency in your main account to continue.',
-    'Elige una moneda compatible de tu cuenta principal para continuar.',
-    'Escolha uma moeda disponível na conta principal para continuar.',
-    'اختر عملة مدعومة من حسابك الرئيسي للمتابعة.',
   ],
   address: ['Wallet address', 'Dirección de billetera', 'Endereço da carteira', 'عنوان المحفظة'],
   addresses: [

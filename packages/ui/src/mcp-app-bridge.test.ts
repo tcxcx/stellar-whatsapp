@@ -105,10 +105,10 @@ test('the balance card names an account it could not read instead of leaving its
   };
   output('wallet.get_fiat_balance', {}, offline);
   expect(element('main').innerHTML).toContain('$100.00');
-  expect(element('main').innerHTML).toContain('Currency account');
+  expect(element('main').innerHTML).toContain('View-only account');
   expect(element('main').innerHTML).toContain('Unavailable');
   output('wallet.get_fiat_balance', {}, { ...offline, currencies: [], accounts: [] });
-  expect(element('main').innerHTML).toContain('Currency account');
+  expect(element('main').innerHTML).toContain('View-only account');
   expect(element('main').innerHTML).toContain('Unavailable');
 });
 
