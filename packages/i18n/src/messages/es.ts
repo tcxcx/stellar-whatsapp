@@ -138,7 +138,7 @@ export const MESSAGES_ES: AppMessages = {
         location: 'No puedo usar ubicaciones. Escríbeme lo que necesitas.',
         video: 'No puedo ver videos. Escríbeme lo que necesitas.',
         contact:
-          'Ese contacto no tiene un número con código de país. Escríbeme el número completo, por ejemplo +593 99 123 4567.',
+          'Ese contacto no tiene un número con código de país. Escríbeme el número completo, con el signo + y el código de país.',
         photo: 'No pude leer la foto. Envíala otra vez o escríbeme los datos.',
         document: 'No pude leer el documento. Envíalo otra vez o escríbeme los datos.',
         fileType: 'No puedo abrir ese tipo de archivo. Envíame una foto o un PDF.',

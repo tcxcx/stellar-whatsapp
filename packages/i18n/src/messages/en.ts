@@ -136,7 +136,7 @@ export const MESSAGES_EN: AppMessages = {
         location: 'I can’t use locations. Tell me what you need.',
         video: 'I can’t watch videos. Tell me what you need.',
         contact:
-          'That contact has no number with a country code. Send me the full number, for example +593 99 123 4567.',
+          'That contact has no number with a country code. Send me the full number, with the + sign and the country code.',
         photo: 'I couldn’t read the photo. Send it again or type the details.',
         document: 'I couldn’t read the document. Send it again or type the details.',
         fileType: 'I can’t open that type of file. Send a photo or a PDF.',
