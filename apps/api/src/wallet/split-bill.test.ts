@@ -1,5 +1,5 @@
 import { MAX_SEATS, splitsReply, type HostView } from '@stellar-whatsapp/nearby';
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { extractVisibleHtmlText } from '../approval/pages';
 import { dinnerPhoto, google, reader, row } from '../testing/photo';
 import { byName, origin, phones, said, tableFixture, type Name } from '../testing/table';
@@ -313,6 +313,35 @@ test('a bill that does not name its currency is dollars only where people pay in
   f.model.says = { people: ['Maya'], currency: 'USD' };
   const review = said(await f.photo('zoe', 'Split this with Maya, it is in dollars'));
   expect(review.words).toContain('*$70.20*');
+});
+
+test('what a photo says stays out of analytics', async () => {
+  using f = await chat();
+  reader(f, { [google]: dinnerPhoto });
+  f.model.says = { people: ['Maya'] };
+  const sent: string[] = [];
+  const network = spyOn(globalThis, 'fetch').mockImplementation(
+    Object.assign(
+      async (_url: unknown, init?: RequestInit) => {
+        sent.push(String(init?.body));
+        return new Response();
+      },
+      { preconnect() {} }
+    )
+  );
+  const { POSTHOG_PROJECT_TOKEN: before } = process.env;
+  process.env['POSTHOG_PROJECT_TOKEN'] = 'test';
+  try {
+    await f.photo('ana', 'Split this with Maya');
+  } finally {
+    network.mockRestore();
+    if (before === undefined) delete process.env['POSTHOG_PROJECT_TOKEN'];
+    else process.env['POSTHOG_PROJECT_TOKEN'] = before;
+  }
+  expect(f.model.prompt).toContain('Mango & Mint');
+  expect(sent.join()).toContain('Split this with Maya');
+  expect(sent.join()).not.toContain('Mango');
+  expect(sent.join()).not.toContain('70.20');
 });
 
 test('the words on a bill do not change the language of the person who sent it', async () => {
