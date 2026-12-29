@@ -15,6 +15,8 @@ import {
   getTreasuryChainSpec,
   type PreparedTransaction,
   type TransactionSimulationResult,
+  TREASURY_CHAIN_IDS,
+  treasuryPlace,
   type TreasuryPolicyConfig,
 } from '@stellar-whatsapp/wallet-core';
 import type { PreparedSorobanStep } from '@stellar-whatsapp/wallet-stellar';
@@ -557,9 +559,13 @@ function treasuryPolicyRows(
     EURC: 'Circle EUR',
     USDT0: 'Tether USD',
     XLM: local('Native balance', 'Saldo nativo', 'Saldo nativo', 'الرصيد الأصلي'),
-    ITS_TOKEN: local('Custom asset', 'Activo personalizado', 'Ativo personalizado', 'أصل مخصص'),
+    ITS_TOKEN: words.axelarDollar,
   };
   const identifier = (id: string) => aliases.get(id)!;
+  const axelarAsset = (id: string) =>
+    TREASURY_CHAIN_IDS.some((chain) => getTreasuryChainSpec(chain).axelar?.usdc?.tokenId === id)
+      ? words.axelarDollar
+      : identifier(id);
   type Rule = Exclude<
     keyof TreasuryPolicyConfig,
     'workspaceId' | 'policyId' | 'allowedAxelarGmpSources'
@@ -660,21 +666,14 @@ function treasuryPolicyRows(
       (p) => p.allowedRails.map((rail) => rails[rail]),
     ],
     allowedChains: [
-      local(
-        'Allowed network IDs',
-        'Identificadores de red permitidos',
-        'IDs de rede permitidos',
-        'معرّفات الشبكات المسموح بها'
-      ),
+      local('Allowed networks', 'Redes permitidas', 'Redes permitidas', 'الشبكات المسموح بها'),
       (p) =>
-        p.allowedChains.map((id) => {
-          const spec = getTreasuryChainSpec(id);
-          return (
-            (spec.environment === 'mainnet' ? live : test) +
-            ' · #' +
-            (spec.evmChainId ?? spec.cctp?.domain)
-          );
-        }),
+        p.allowedChains.map(
+          (id) =>
+            treasuryPlace(id) +
+            ' · ' +
+            (getTreasuryChainSpec(id).environment === 'mainnet' ? live : test)
+        ),
     ],
     allowedAssets: [
       local('Allowed balances', 'Saldos permitidos', 'Saldos permitidos', 'الأرصدة المسموح بها'),
@@ -700,12 +699,12 @@ function treasuryPolicyRows(
     ],
     allowedAxelarItsTokenIds: [
       local(
-        'Allowed Axelar asset IDs',
-        'Identificadores de activos de Axelar permitidos',
-        'IDs de ativos da Axelar permitidos',
-        'معرّفات أصول Axelar المسموح بها'
+        'Allowed Axelar assets',
+        'Activos de Axelar permitidos',
+        'Ativos da Axelar permitidos',
+        'أصول Axelar المسموح بها'
       ),
-      (p) => p.allowedAxelarItsTokenIds.map(identifier),
+      (p) => p.allowedAxelarItsTokenIds.map(axelarAsset),
     ],
   };
   const display = (values: string | string[]) => {
@@ -914,6 +913,9 @@ function buildApprovalRowsHtml(input: {
           msgs.rowDestination,
           words.accountEnding.replace('{end}', recipientAddress.slice(-6))
         ) +
+        (meta('rail') === 'axelar'
+          ? `<p>${words.axelarArrival.replace('{place}', treasuryPlace(meta('destinationChain') ?? ''))}</p>`
+          : '') +
         (network === 'stellar-testnet' ? `<p>${words.testMoney}</p>` : '')
       );
     }

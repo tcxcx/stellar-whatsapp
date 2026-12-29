@@ -57,6 +57,7 @@ import {
   type TreasuryChainId,
   type TreasuryChainSpec,
   type TreasuryEnvironment,
+  treasuryPlace,
   type TreasuryPolicyConfig,
   type TreasuryPolicyDecision,
   type TreasuryTransferMode,
@@ -67,6 +68,7 @@ import { type Context, Hono } from 'hono';
 import type { BlankSchema, Schema } from 'hono/types';
 import { z } from 'zod';
 import { assertFiatCustomerCopy, formatCents, type ParsedApprovalSession } from './approval/pages';
+import { axelarRoute, axelarSeconds, type AxelarTerms, quoteAxelar } from './axelar';
 import {
   cctpSeconds,
   cctpStatus,
@@ -81,9 +83,9 @@ import {
 } from './cctp';
 import { verifyMcpGrant } from './mcp/grants';
 import {
+  arrivalDecimals,
   missingTreasurySettings,
   treasuryAccount,
-  treasuryPlace,
   type TreasuryRunEnv,
   type TreasuryTerms,
   treasuryTermsHash,
@@ -170,6 +172,8 @@ const UNSIGNED_INT_RE = /^\d+$/;
 /** https://docs.tenet.network/technical-documentation/deployments.md lists no test network. */
 const LAYERZERO_UNAVAILABLE =
   'Not available on the test network. LayerZero carries USDT0, and no test version of it exists.';
+const AXELAR_CARRIES =
+  'Axelar goes only from Stellar to Ethereum Sepolia, and what arrives is its own version of the dollar.';
 
 const PasskeyProofInputSchema = z.object({
   credentialId: z.string().min(1).max(256),
@@ -445,34 +449,48 @@ async function buildRailReadiness(
   deps: TreasuryCoreDeps,
   policy: TreasuryPolicyStoreRecord | null
 ): Promise<readonly TreasuryRailReadinessView[]> {
-  const obstacle = await cctpObstacle(deps, policy);
+  const [cctp, axelar] = await Promise.all([
+    railObstacle(deps, policy, 'cctp'),
+    railObstacle(deps, policy, 'axelar'),
+  ]);
+  const testnet = resolveDefaultEnvironment(deps.env) === 'testnet';
   return [
-    { rail: 'cctp', ready: !obstacle, reason: obstacle ?? 'Ready. A quote shows the cost.' },
+    { rail: 'cctp', ready: !cctp, reason: cctp ?? 'Ready. A quote shows the cost.' },
     {
       rail: 'layerzero',
       ready: false,
-      reason:
-        resolveDefaultEnvironment(deps.env) === 'testnet'
-          ? LAYERZERO_UNAVAILABLE
-          : 'Not connected.',
+      reason: testnet ? LAYERZERO_UNAVAILABLE : 'Not connected.',
     },
-    { rail: 'axelar', ready: false, reason: 'Not connected.' },
+    {
+      rail: 'axelar',
+      ready: testnet && !axelar,
+      reason: testnet ? `${axelar ?? 'Ready.'} ${AXELAR_CARRIES}` : 'Not connected.',
+    },
   ];
 }
 
-/** Why this workspace cannot rebalance yet, or null when it can. */
-async function cctpObstacle(
+/** The amount Axelar delivers is its own version of the dollar, so the policy judges that asset. */
+const railAsset = (rail: TreasuryBridgeRail) => (rail === 'axelar' ? 'ITS_TOKEN' : 'USDC');
+
+function isOpenRoute(rail: TreasuryBridgeRail, from: TreasuryChainId, to: TreasuryChainId) {
+  return rail === 'axelar' ? axelarRoute({ from, to }) !== null : isCctpRoute(from, to);
+}
+
+/** Why this workspace cannot rebalance this way yet, or null when it can. */
+async function railObstacle(
   { store, env }: TreasuryCoreDeps,
-  policy: TreasuryPolicyStoreRecord | null
+  policy: TreasuryPolicyStoreRecord | null,
+  rail: 'cctp' | 'axelar'
 ): Promise<string | null> {
   if (!policy?.enabled || policy.killSwitchEngaged) return 'Treasury transfers are disabled.';
   const owner = await store.getCustomerWallet(policy.customerId);
   if (!hasOwnerPasskey(owner, policy)) return 'The owner of this policy needs a passkey first.';
-  const places = policy.allowedRails.includes('cctp')
-    ? policy.allowedChains.filter(isTreasuryChainId)
-    : [];
+  const places =
+    policy.allowedRails.includes(rail) && policy.allowedAssets.includes(railAsset(rail))
+      ? policy.allowedChains.filter(isTreasuryChainId)
+      : [];
   const routes = places.flatMap((from) =>
-    places.filter((to) => isCctpRoute(from, to)).map((to) => ({ from, to }))
+    places.filter((to) => isOpenRoute(rail, from, to)).map((to) => ({ from, to }))
   );
   if (!routes.length) return 'The spending policy allows no route.';
   const missing = routes
@@ -876,17 +894,54 @@ interface TreasuryCoreDeps {
   readonly now: () => Date;
 }
 
-interface PricedTreasuryRequest {
+interface BridgePrice {
+  readonly terms:
+    | Omit<CctpTerms, 'id' | 'purpose' | 'hookData' | 'sender'>
+    | Omit<AxelarTerms, 'id' | 'purpose' | 'sender'>;
+  /** The most the bridge keeps, in USDC with 6 decimals. */
+  readonly fee: bigint;
+  /** The most the whole transfer costs on the source network, in its own coin. */
+  readonly networkCost: bigint;
+  readonly seconds: number;
+}
+
+interface PricedTreasuryRequest extends BridgePrice {
   readonly policy: TreasuryPolicyStoreRecord;
   readonly decision: Extract<TreasuryPolicyDecision, { allowed: true }>;
   readonly quote: TreasuryQuote;
   readonly isOwnDestination: boolean;
   /** Why it cannot be sent yet, as the error that staging it answers with. */
   readonly problem: Error | null;
-  readonly burn: Omit<CctpTerms, 'id' | 'purpose' | 'hookData' | 'sender'>;
 }
 
 const ceilDiv = (value: bigint, by: bigint) => (value + by - 1n) / by;
+
+async function priceBridge(
+  env: TreasuryWorkerEnv | undefined,
+  rail: TreasuryBridgeRail,
+  route: Pick<CctpTerms, 'from' | 'to' | 'recipient' | 'amount'>
+): Promise<BridgePrice> {
+  if (rail === 'axelar') {
+    const { gas, maxNetworkCost } = await quoteAxelar(env, route);
+    return {
+      terms: { over: 'axelar', ...route, gas, maxNetworkCost },
+      fee: 0n,
+      networkCost: BigInt(gas) + BigInt(maxNetworkCost),
+      seconds: axelarSeconds(route.to),
+    };
+  }
+  const [{ maxFee, finality }, maxNetworkCost] = await Promise.all([
+    quoteCctp(route),
+    quoteCctpNetworkCost(env, route.from),
+  ]);
+  return {
+    terms: { ...route, maxFee, finality, maxNetworkCost },
+    fee: BigInt(maxFee),
+    // Raising the allowance is a transaction of its own, so a burn can take two.
+    networkCost: 2n * BigInt(maxNetworkCost),
+    seconds: cctpSeconds(route.to),
+  };
+}
 
 /**
  * Prices a rebalance from what the networks say now. It throws when the policy refuses it, first
@@ -897,7 +952,9 @@ async function priceTreasuryRequest(
   request: TreasuryTransferRequest
 ): Promise<PricedTreasuryRequest> {
   const { store, env } = deps;
-  const { workspaceId, sourceChain: from, destinationChain: to, asset, preferredRail } = request;
+  const { workspaceId, sourceChain: from, destinationChain: to, preferredRail } = request;
+  const asset =
+    preferredRail === 'axelar' && request.asset === 'USDC' ? railAsset('axelar') : request.asset;
   const now = deps.now();
   const expiresAt = new Date(now.getTime() + SEND_WITHIN_MS).toISOString();
   const quoteId = `quote_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
@@ -938,6 +995,7 @@ async function priceTreasuryRequest(
       slippageBps: 0,
       bridgeFeeUsdCents,
       estimatedNativeGasStroops,
+      axelarCheck: { itsTokenId: axelarRoute({ from, to })?.destination.usdc.tokenId },
       nonce: quoteId,
       expiresAt,
       quoteExpiresAt: expiresAt,
@@ -956,7 +1014,7 @@ async function priceTreasuryRequest(
       preferredRail,
       policy: rules,
     });
-  if (rail && rail.ok && (rail.rail !== 'cctp' || !isCctpRoute(from, to)))
+  if (rail && rail.ok && !isOpenRoute(rail.rail, from, to))
     throw new ToolExecutionError(
       `This is not available between ${treasuryPlace(from)} and ${treasuryPlace(to)}.`,
       400,
@@ -965,30 +1023,32 @@ async function priceTreasuryRequest(
   const asked = evaluate(0, '0');
   if (!asked.allowed && (destination || asked.code !== 'DENY_DESTINATION_NOT_ALLOWLISTED'))
     throw refusal(asked);
-  if (!destination || !policy) throw notConfigured(workspaceId, missing);
+  if (!asked.allowed || !destination || !policy) throw notConfigured(workspaceId, missing);
 
   const amount = (BigInt(amountUsdCents) * 10_000n).toString();
-  const [{ maxFee, finality }, maxNetworkCost] = await Promise.all([
-    quoteCctp({ from, to, amount }),
-    quoteCctpNetworkCost(env, from),
-  ]).catch(() => {
+  const { selectedRail, selectedMode } = asked;
+  const price = await priceBridge(env, selectedRail, {
+    from,
+    to,
+    recipient: destination,
+    amount,
+  }).catch(() => {
     throw new ToolExecutionError(
       'The cost of this transfer cannot be read right now. Try again in a minute.',
       503,
       'TREASURY_QUOTE_UNAVAILABLE'
     );
   });
-  if (BigInt(maxFee) >= BigInt(amount))
+  const { fee, networkCost } = price;
+  if (fee >= BigInt(amount))
     throw new ToolExecutionError(
       'The fee would take all of this amount. Move a larger one.',
       400,
       'AMOUNT_TOO_SMALL'
     );
-  // Raising the allowance is a transaction of its own, so a burn can take two.
-  const networkCost = 2n * BigInt(maxNetworkCost);
   const paysInUsd = source.nativeGasAsset === 'USDC';
   const bridgeFeeUsdCents =
-    Number(ceilDiv(BigInt(maxFee), 10_000n)) +
+    Number(ceilDiv(fee, 10_000n)) +
     (paysInUsd ? Number(ceilDiv(networkCost, 10n ** BigInt(source.nativeGasDecimals - 2))) : 0);
   const decision = evaluate(
     bridgeFeeUsdCents,
@@ -1009,16 +1069,16 @@ async function priceTreasuryRequest(
           coin: networkCost + (paysInUsd ? BigInt(amount) * 10n ** 12n : 0n),
         });
   return {
+    ...price,
     policy,
     decision,
     isOwnDestination,
     problem,
-    burn: { from, to, recipient: destination, amount, maxFee, finality, maxNetworkCost },
     quote: {
       quoteId,
       executionAvailable: !problem,
-      selectedRail: 'cctp',
-      mode: 'token_transfer',
+      selectedRail,
+      mode: selectedMode,
       sourceChain: from,
       destinationChain: to,
       asset,
@@ -1026,13 +1086,13 @@ async function priceTreasuryRequest(
       destinationAddress: destination,
       amountMinor: (BigInt(amountUsdCents) * 10n ** BigInt(decimals - 2)).toString(),
       expectedDestinationMinor: (
-        (BigInt(amount) - BigInt(maxFee)) *
-        10n ** BigInt(assetDecimals(TREASURY_CHAIN_REGISTRY[to]) - 6)
+        (BigInt(amount) - fee) *
+        10n ** BigInt(arrivalDecimals(selectedRail, to) - 6)
       ).toString(),
       amountUsdCents,
       bridgeFeeUsdCents,
       nativeGasFeeStroopsOrWei: networkCost.toString(),
-      estimatedSeconds: cctpSeconds(to),
+      estimatedSeconds: price.seconds,
       expiresAt,
       warnings: problem ? [`Quote only. ${problem.message}`] : [],
     },
@@ -1279,7 +1339,7 @@ async function stageTreasuryTransferCore(
     return { idempotentReplay: true, transfer: existing, approval };
   }
 
-  const { policy, quote, burn, problem, isOwnDestination } = await priceTreasuryRequest(
+  const { policy, quote, fee, problem, isOwnDestination, ...price } = await priceTreasuryRequest(
     deps,
     request
   );
@@ -1298,7 +1358,8 @@ async function stageTreasuryTransferCore(
   const now = deps.now();
   const nowIso = now.toISOString();
   const transferId = `trf_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
-  const cctp = await cctpTerms({ ...burn, id: transferId, purpose: 'treasury', sender });
+  const priced = { ...price.terms, id: transferId, purpose: 'treasury', sender } as const;
+  const carried = 'over' in priced ? priced : await cctpTerms(priced);
   const terms: TreasuryTerms = {
     transferId,
     workspaceId,
@@ -1324,11 +1385,11 @@ async function stageTreasuryTransferCore(
       mode: quote.mode,
       estimatedSeconds: quote.estimatedSeconds,
     },
-    preparedPayload: { cctp },
+    preparedPayload: { [quote.selectedRail]: carried },
   };
   const termsHash = await treasuryTermsHash(terms);
   // It starts now and waits for the approval, so nobody has to remember to send it afterwards.
-  await startCctpTransfer(env, cctp, { by: 'worker', before: Date.parse(quote.expiresAt) });
+  await startCctpTransfer(env, carried, { by: 'worker', before: Date.parse(quote.expiresAt) });
 
   const source = TREASURY_CHAIN_REGISTRY[quote.sourceChain];
   const route = `${treasuryPlace(quote.sourceChain)} → ${treasuryPlace(quote.destinationChain)}`;
@@ -1366,11 +1427,8 @@ async function stageTreasuryTransferCore(
       destinationChain: quote.destinationChain,
       asset: quote.asset,
       amountUsdCents: quote.amountUsdCents,
-      minimumReceived: minorUnitsToDecimal(
-        (BigInt(burn.amount) - BigInt(burn.maxFee)).toString(),
-        6
-      ),
-      maximumTransferFee: minorUnitsToDecimal(burn.maxFee, 6),
+      minimumReceived: minorUnitsToDecimal((BigInt(carried.amount) - fee).toString(), 6),
+      maximumTransferFee: minorUnitsToDecimal(fee.toString(), 6),
       maximumNetworkFee: minorUnitsToDecimal(
         quote.nativeGasFeeStroopsOrWei,
         source.nativeGasDecimals
@@ -1535,6 +1593,11 @@ async function applyOrStageTreasuryPolicyCore(
       ]),
     ];
 
+  // Allowing Axelar's asset means the only one this Worker can send, so nobody has to know its id.
+  const axelarDollars = patch.allowedAssets?.includes('ITS_TOKEN')
+    ? TREASURY_CHAIN_IDS.flatMap((id) => TREASURY_CHAIN_REGISTRY[id].axelar?.usdc?.tokenId ?? [])
+    : [];
+
   const proposedCore: TreasuryPolicyConfig = {
     workspaceId: input.workspaceId,
     environment: patch.environment ?? currentCore?.environment ?? defaultEnv,
@@ -1559,8 +1622,9 @@ async function applyOrStageTreasuryPolicyCore(
     cooldownSeconds: patch.cooldownSeconds ?? currentCore?.cooldownSeconds ?? 0,
     minLayerZeroDvnCount: patch.minLayerZeroDvnCount ?? currentCore?.minLayerZeroDvnCount ?? 2,
     requiredLayerZeroDvns: patch.requiredLayerZeroDvns ?? currentCore?.requiredLayerZeroDvns ?? [],
-    allowedAxelarItsTokenIds:
-      patch.allowedAxelarItsTokenIds ?? currentCore?.allowedAxelarItsTokenIds ?? [],
+    allowedAxelarItsTokenIds: patch.allowedAxelarItsTokenIds ?? [
+      ...new Set([...(currentCore?.allowedAxelarItsTokenIds ?? []), ...axelarDollars]),
+    ],
   };
 
   const terms = {

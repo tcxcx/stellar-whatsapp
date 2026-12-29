@@ -188,6 +188,18 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
       'تكلفة الشبكة كحد أقصى'
     ),
     lumens: local('lumens', 'lúmenes', 'lumens', 'لومن'),
+    axelarDollar: local(
+      'Axelar’s version of the dollar',
+      'versión del dólar de Axelar',
+      'versão do dólar da Axelar',
+      'نسخة Axelar من الدولار'
+    ),
+    axelarArrival: local(
+      'What arrives on {place} is Axelar’s version of the dollar, not Circle’s. Pasillo cannot bring it back from there yet.',
+      'Lo que llega a {place} es la versión del dólar de Axelar, no la de Circle. Pasillo todavía no puede traerla de vuelta.',
+      'O que chega em {place} é a versão do dólar da Axelar, não a da Circle. O Pasillo ainda não consegue trazê-la de volta.',
+      'ما يصل إلى {place} هو نسخة Axelar من الدولار، وليس نسخة Circle. لا يستطيع Pasillo إعادتها من هناك بعد.'
+    ),
     route: local('Route', 'Ruta', 'Rota', 'المسار'),
     accountEnding: local(
       'Account ending in {end}',

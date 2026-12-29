@@ -158,7 +158,7 @@ describe('a rebalance', () => {
     lab.world.network('stellar-testnet').offline = true;
     await lab.decide(staged);
     const { terms } = transfer;
-    const other = (change: Partial<typeof terms>) =>
+    const other = (change: object) =>
       mayTreasurySign(lab.env, { ...transfer, terms: { ...terms, ...change } });
     expect(await other({ recipient: ownerWallet.evm })).toBe('no');
     expect(await other({ amount: '50000000' })).toBe('no');

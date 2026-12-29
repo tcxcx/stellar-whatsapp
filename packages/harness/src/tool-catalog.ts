@@ -1546,7 +1546,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     name: 'wallet.treasury_read',
     toolset: 'wallet',
     description:
-      'Read cross-chain treasury spending policy, UTC daily and weekly remaining caps, rail readiness, live quotes across CCTP V2, LayerZero V2 (USDT0 OFT), and Axelar (ITS or GMP), or live transfer tracking across Iris v2, LayerZero Scan, and Axelarscan without side effects.',
+      'Read the cross-chain treasury without side effects: its spending policy, what remains today and this week, which routes can send now, a live price for a rebalance, or where one stands. Circle (cctp) carries USDC between Stellar, Arc and the other networks. Axelar goes only from Stellar to Ethereum, and what arrives is its own version of the dollar. LayerZero has no route on the test networks.',
     readOnly: true,
     destructive: false,
     uiResourceUri: 'ui://pasillo/treasury-plan',
@@ -1579,7 +1579,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         asset: {
           type: 'string',
           enum: TREASURY_ASSET_ENUM,
-          description: 'Treasury asset for quote.',
+          description: 'Asset for quote. ITS_TOKEN is Axelar’s version of the dollar.',
         },
         amountMinor: {
           type: 'string',
@@ -1672,7 +1672,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     name: 'wallet.stage_treasury',
     toolset: 'wallet',
     description:
-      'Stage a policy-checked cross-chain treasury transfer over CCTP V2, LayerZero V2, or Axelar into pending_approvals for passkey sign-off, stage a human-set treasury spending policy update, or engage the emergency kill switch immediately.',
+      'Prepare a cross-chain treasury rebalance inside the spending policy, by Circle (cctp) or Axelar, for its owner to approve with a passkey. It never sends by itself. Or prepare a change to the spending policy, or engage the emergency kill switch immediately.',
     readOnly: false,
     destructive: true,
     uiResourceUri: 'ui://pasillo/approval-preview',
@@ -1702,7 +1702,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         asset: {
           type: 'string',
           enum: TREASURY_ASSET_ENUM,
-          description: 'Treasury asset to bridge.',
+          description: 'Asset to move. ITS_TOKEN is Axelar’s version of the dollar.',
         },
         amountMinor: {
           type: 'string',
@@ -1746,7 +1746,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         allowedRails: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Allowed bridge rails: cctp, layerzero, axelar.',
+          description: 'Allowed bridge rails: cctp, axelar. layerzero sends nothing yet.',
         },
         allowedChains: {
           type: 'array',
@@ -1756,7 +1756,8 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         allowedAssets: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Allowed treasury asset symbols.',
+          description:
+            'Allowed asset symbols. ITS_TOKEN allows Axelar’s version of the dollar and fills in its ID.',
         },
         allowedDestinationAddresses: {
           type: 'array',

@@ -420,7 +420,8 @@ describe('the treasury API', () => {
               'Circle',
               'LayerZero',
               'Axelar',
-              '84532',
+              'Stellar · ',
+              'Base Sepolia · ',
               'Circle USD',
               'Circle EUR',
               '111111',
@@ -430,7 +431,7 @@ describe('the treasury API', () => {
               'ababab',
             ])
               expect(visible).toContain(value);
-            expect(visible).not.toMatch(/stellar|sepolia|0x[a-f\d]{16}/i);
+            expect(visible).not.toMatch(/0x[a-f\d]{16}/i);
           })
         );
         expect((await authorize()).status).toBe(200);
@@ -749,7 +750,10 @@ describe('a treasury that can send', () => {
   });
 
   test('has no route where none exists, and says so before anyone approves it', async () => {
-    await lab.setPolicy({ allowedRails: ['cctp', 'layerzero', 'axelar'] });
+    await lab.setPolicy({
+      allowedRails: ['cctp', 'layerzero', 'axelar'],
+      allowedAssets: ['USDC', 'ITS_TOKEN'],
+    });
     for (const [preferredRail, code] of [
       ['layerzero', 'DENY_LZ_PATHWAY_DEPRECATED'],
       ['axelar', 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE'],
@@ -767,7 +771,11 @@ describe('a treasury that can send', () => {
           ready: false,
           reason: expect.stringContaining('Not available on the test network'),
         },
-        { rail: 'axelar', ready: false },
+        {
+          rail: 'axelar',
+          ready: false,
+          reason: expect.stringContaining('only from Stellar to Ethereum Sepolia'),
+        },
       ],
     });
     await untouched();

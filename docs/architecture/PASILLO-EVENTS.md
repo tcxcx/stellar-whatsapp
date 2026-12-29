@@ -50,11 +50,11 @@ service key does not authorize either production chain sink. The separate
 `/v1/webhooks/deposits` route takes a signed internal service request.
 Never give a chain indexer the internal service credential.
 
-Treasury rebalances and other USDC transfers between networks have no webhook.
-Each [transfer](../../apps/api/src/cctp-transfers.ts) reads both networks and
-Circle on its own alarm until the money has arrived or provably never left. An
-arrival counts once its block is final. If the network drops a burn that it had
-confirmed, the transfer goes back a step and corrects its record.
+Treasury rebalances and other dollar transfers between networks have no webhook.
+Each [transfer](../../apps/api/src/cctp-transfers.ts) reads both networks, and
+Circle or Axelar, on its own alarm until the money has arrived or provably never
+left. An arrival counts once its block is final. If the network drops a burn
+that it had confirmed, the transfer goes back a step and corrects its record.
 
 ## Stellar transaction evidence
 

@@ -102,9 +102,6 @@ const VALID_LZ_CHECK: LayerZeroPolicyCheck = {
 };
 
 const VALID_AXELAR_CHECK: AxelarPolicyCheck = {
-  axelarChainNamesValid: true,
-  payGasBeforeCallEnforced: true,
-  withinFlowLimit: true,
   itsTokenId: ITS_TOKEN_ID_APPROVED,
 };
 
@@ -513,9 +510,6 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
         mode: 'gmp_contract_call',
         amountUsdCents: 0,
         axelarCheck: {
-          axelarChainNamesValid: true,
-          payGasBeforeCallEnforced: true,
-          withinFlowLimit: true,
           gmpSourceChain: 'ethereum',
           gmpSourceAddress: EVM_TREASURY_ADDR.toLowerCase(),
         },
@@ -758,40 +752,14 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
           'DENY_LZ_RATE_LIMIT_EXCEEDED',
         ],
         [
-          'Axelar invalid chain names',
+          'Axelar carrying USDC without saying what arrives',
           makeBaseEvalInput({
             sourceChain: 'stellar-mainnet',
             destinationChain: 'ethereum-mainnet',
-            asset: 'ITS_TOKEN',
-            mode: 'its_transfer',
+            preferredRail: 'axelar',
             destinationAddress: EVM_TREASURY_ADDR,
-            axelarCheck: { ...VALID_AXELAR_CHECK, axelarChainNamesValid: false },
           }),
-          'DENY_AXELAR_CHAIN_NAME_INVALID',
-        ],
-        [
-          'Axelar pay_gas ordering violated',
-          makeBaseEvalInput({
-            sourceChain: 'stellar-mainnet',
-            destinationChain: 'ethereum-mainnet',
-            asset: 'ITS_TOKEN',
-            mode: 'its_transfer',
-            destinationAddress: EVM_TREASURY_ADDR,
-            axelarCheck: { ...VALID_AXELAR_CHECK, payGasBeforeCallEnforced: false },
-          }),
-          'DENY_AXELAR_GAS_ORDERING_INVARIANT',
-        ],
-        [
-          'Axelar flow limit exceeded',
-          makeBaseEvalInput({
-            sourceChain: 'stellar-mainnet',
-            destinationChain: 'ethereum-mainnet',
-            asset: 'ITS_TOKEN',
-            mode: 'its_transfer',
-            destinationAddress: EVM_TREASURY_ADDR,
-            axelarCheck: { ...VALID_AXELAR_CHECK, withinFlowLimit: false },
-          }),
-          'DENY_AXELAR_FLOW_LIMIT_EXCEEDED',
+          'DENY_AXELAR_ITS_TOKEN_UNAPPROVED',
         ],
         [
           'Axelar ITS token unapproved on empty allowlist',
@@ -831,9 +799,6 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
             asset: 'XLM',
             mode: 'gmp_contract_call',
             axelarCheck: {
-              axelarChainNamesValid: true,
-              payGasBeforeCallEnforced: true,
-              withinFlowLimit: true,
               gmpSourceChain: 'ethereum',
               gmpSourceAddress: EVM_OTHER_ADDR,
             },
@@ -1066,8 +1031,7 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
           mode: 'its_transfer',
           destinationAddress: EVM_TREASURY_ADDR,
           axelarCheck: {
-            ...VALID_AXELAR_CHECK,
-            withinFlowLimit: axelarOk,
+            itsTokenId: axelarOk ? ITS_TOKEN_ID_APPROVED : ITS_TOKEN_ID_OTHER,
           },
         };
         railInvariantHolds = axelarOk;

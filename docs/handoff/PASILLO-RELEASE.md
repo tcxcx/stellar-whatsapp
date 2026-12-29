@@ -162,6 +162,14 @@ USDC, waits for Circle's attestation and reads the arrival from the network.
 that it is being checked and is never sent a second time. A transfer that
 provably never left gives its budget back.
 
+[Axelar](../../apps/api/src/axelar.ts) needs no further setting. It carries
+dollars one way, from Stellar to Ethereum's test network, and what arrives is
+Axelar's own version of the dollar instead of Circle's. Pasillo does not bring
+it back, because that trip must be paid for in Ethereum's own coin. A policy
+refuses it until the owner allows the rail `axelar`, the network
+`ethereum-sepolia` and the asset `ITS_TOKEN`. Axelar's token service on Stellar
+does not serve Arc.
+
 LayerZero is not available on the test networks. It carries USDT0, and no test
 version of USDT0 exists.
 

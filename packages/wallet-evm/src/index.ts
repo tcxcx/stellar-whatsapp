@@ -5,3 +5,4 @@ export * from './arc-live';
 export * from './arc-submitter';
 export * from './deposits';
 export * from './cctp-transport';
+export * from './axelar-transport';
