@@ -99,7 +99,7 @@ export interface AppMessages {
       readonly fxGuide: string;
       readonly audioUnheard: string;
       readonly audioTooLarge: string;
-      readonly emptyFallback: string;
+      readonly unfinished: string;
       readonly queryBalance: string;
       readonly queryDeposit: string;
       readonly queryInsights: string;

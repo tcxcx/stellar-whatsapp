@@ -368,7 +368,7 @@ export function WorkspaceShell({
         const assistantMessage: ChatMessage = {
           id: `ast_${crypto.randomUUID().slice(0, 8)}`,
           role: 'assistant',
-          text: payload.text || payload.error || localeBundle.messages.whatsapp.bot.emptyFallback,
+          text: payload.text || payload.error || localeBundle.messages.whatsapp.bot.unfinished,
           uiSpec: isUiSpec(payload.uiSpec) ? payload.uiSpec : undefined,
           traceId: payload.traceId,
           walletSections: payload.walletSections,

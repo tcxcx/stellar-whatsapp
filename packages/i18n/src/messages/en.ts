@@ -117,8 +117,7 @@ export const MESSAGES_EN: AppMessages = {
       audioUnheard:
         'I could not understand your voice note. Please send it again or type your request.',
       audioTooLarge: 'Your voice note exceeds the 4 MB limit. Please send a shorter clip or text.',
-      emptyFallback:
-        'Done. Tell me if you want to check your balance, send money, or convert currency.',
+      unfinished: 'I could not finish your request. Nothing was sent. Try again in a moment.',
       queryBalance: 'What is my balance?',
       queryDeposit: 'What is my deposit address?',
       queryInsights: 'Show my spending and savings rate for the week.',

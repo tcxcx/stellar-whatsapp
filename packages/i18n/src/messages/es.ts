@@ -118,7 +118,8 @@ export const MESSAGES_ES: AppMessages = {
         'No pude escuchar bien tu nota de voz. Envíala de nuevo o escríbeme lo que necesitas.',
       audioTooLarge:
         'Tu nota de voz supera el límite de 4 MB. Envía un audio más corto o escríbelo.',
-      emptyFallback: 'Listo. Dime si deseas consultar tu saldo, enviar dinero o cambiar divisas.',
+      unfinished:
+        'No pude completar tu solicitud. No se envió nada. Inténtalo de nuevo en un momento.',
       queryBalance: '¿Cuál es mi saldo?',
       queryDeposit: '¿Cuál es mi dirección para depositar?',
       queryInsights: 'Muéstrame mis gastos y tasa de ahorro de esta semana.',

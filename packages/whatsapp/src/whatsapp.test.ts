@@ -1571,7 +1571,8 @@ describe('4-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, audi
     });
     expect(capturedTurnMessages[0]).toBe(getMessages('pt').whatsapp.bot.queryDeposit);
     expect(ptWalletQuery.reply.locale).toBe('ar');
-    expect(ptWalletQuery.reply.text).toBe(getMessages('ar').whatsapp.bot.emptyFallback);
+    expect(ptWalletQuery.reply.text).toBe(getMessages('ar').whatsapp.bot.unfinished);
+    expect(ptWalletQuery.reply.outcomeReaction).toBe('error');
 
     const ptTransfer = await bot.handleMessage({
       channel: 'whatsapp',

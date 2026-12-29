@@ -1,7 +1,7 @@
 import { executeCanonicalTool, type ToolExecutorContext } from './tool-executor';
 import { beforeEach, describe, expect, test } from 'bun:test';
 import type { LanguageModelV4 } from '@ai-sdk/provider';
-import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
+import { createMemoryHarnessStore, type HarnessStore } from '@stellar-whatsapp/db';
 import { createLocalMemoryRuntime } from '../../../apps/memory/shim.mjs';
 import { createRustMemoryClient, createRustTurnMemoryBackend } from './rust-memory-client';
 import {
@@ -359,23 +359,7 @@ describe('turn-runner & Code Mode tool branding', () => {
       'session.context',
     ]);
 
-    await store.upsertCustomerWallet({
-      customerId: user.id,
-      workspaceId: workspace.id,
-      whatsappUserId: '15550101000',
-      displayName: 'Owner',
-      stellarNetwork: 'stellar-testnet',
-      stellarDeployed: true,
-      stellarAddress: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
-      arcDeployed: false,
-      arcNetwork: 'arc-testnet',
-      arcAddress: '',
-      passkeyCredentialId: 'credential',
-      passkeyPublicKeySpki: 'spki',
-      passkeyCounter: 0,
-      passkeyRpId: 'wallet.example',
-      holdings: [],
-    });
+    await linkWallet(store, workspace.id, user.id);
     const transferModel = createScriptedTestModel([
       {
         toolCall: {
@@ -659,7 +643,8 @@ describe('turn-runner & Code Mode tool branding', () => {
     expect(webLoopResult.toolCalls[1]?.ok).toBe(true);
     expect(webLoopResult.toolCalls[2]?.ok).toBe(false);
     expect(webLoopResult.toolCalls[2]?.error).toContain('LOOP_DETECTED');
-    expect(webLoopResult.text).toContain('LOOP_DETECTED');
+    expect(webLoopResult.text).toContain('Nothing was sent.');
+    expect(webLoopResult.text).not.toContain('LOOP_DETECTED');
 
     const errorLoopModel = createScriptedTestModel([
       {
@@ -695,6 +680,92 @@ describe('turn-runner & Code Mode tool branding', () => {
     expect(errorLoopModel.calls).toHaveLength(3);
     expect(waErrorLoopResult.toolCalls[2]?.error).toContain('LOOP_DETECTED');
     expect(waErrorLoopResult.text).not.toContain('LOOP_DETECTED');
+  });
+
+  test('says nothing was sent, in the customer language, when a turn fails before preparing anything', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const requests = [
+      { locale: 'es', message: 'Envía $25 a Maya', truth: 'No se envió nada.' },
+      { locale: 'en', message: 'Send $25 to Maya', truth: 'Nothing was sent.' },
+      { locale: 'pt', message: 'Quero enviar $25 para Maya, obrigado', truth: 'Nada foi enviado.' },
+      { locale: 'ar', message: 'أرسل 25 دولارًا إلى مايا', truth: 'لم يُرسل أي شيء.' },
+    ];
+    const failures: Record<string, () => void> = {
+      timeout: () => {
+        throw new DOMException('The operation timed out.', 'TimeoutError');
+      },
+      provider: () => {
+        throw new Error('RESOURCE_EXHAUSTED: quota exceeded for project 8841');
+      },
+      silence: () => undefined,
+    };
+
+    for (const { locale, message, truth } of requests) {
+      for (const [failure, onCall] of Object.entries(failures)) {
+        for (const channel of ['whatsapp', 'web'] as const) {
+          const { model } = createScriptedTestModel([{ text: '' }, { text: '' }], onCall);
+          const turn = await runAgentTurn({
+            message,
+            locale,
+            store,
+            workspaceId: workspace.id,
+            actorId: user.id,
+            channel,
+            modelConfig: { customModel: model },
+          });
+          const label = `${failure} in ${locale} on ${channel}`;
+          expect(turn.text, label).toContain(truth);
+          expect(turn.text, label).not.toMatch(
+            /Done|Listo|Pronto|تم\.|Turn failed|RESOURCE|timed out/
+          );
+          expect(turn.reactionOutcome, label).toBe('error');
+          expect(turn.stagedApprovals, label).toHaveLength(0);
+        }
+      }
+    }
+  });
+
+  test('keeps what a failed turn already prepared and never shows the provider error', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    await linkWallet(store, workspace.id, user.id);
+    const stage = {
+      toolCall: {
+        toolName: 'codemode_execute',
+        input: {
+          tool: 'whatsapp.stage_transfer',
+          args: {
+            counterparty: 'Northwind Labs',
+            recipientWaId: '15550101999',
+            amountCents: 2_500,
+            currency: 'USD',
+            asset: 'USDC',
+          },
+        },
+      },
+    };
+    for (const channel of ['whatsapp', 'web'] as const) {
+      const { model } = createScriptedTestModel([stage], (step) => {
+        if (step === 1) throw new Error('RESOURCE_EXHAUSTED: quota exceeded for project 8841');
+      });
+      const turn = await runAgentTurn({
+        message: 'Send $25 to Northwind Labs',
+        locale: 'en',
+        store,
+        workspaceId: workspace.id,
+        actorId: user.id,
+        channel,
+        modelConfig: { customModel: model },
+        codemodeBackend: boundWalletTools({ store, workspaceId: workspace.id, actorId: user.id }),
+      });
+      expect(turn.stagedApprovals).toHaveLength(1);
+      expect(turn.uiSpecs.map((spec) => spec.type)).toEqual(['approval_card']);
+      expect(turn.text).toContain('Prepared your operation');
+      expect(turn.text).not.toMatch(/Turn failed|RESOURCE/);
+      expect(turn.reactionOutcome).toBe('error');
+      expect(turn.receipt.error).toContain('RESOURCE_EXHAUSTED');
+    }
   });
 
   test('INTELLIGENCE_CATALOG_DESCRIPTORS matches all 33 live canonical tools from @stellar-whatsapp/harness with zero drift and BM25F intent search', () => {
@@ -1437,6 +1508,26 @@ describe('turn-runner & Code Mode tool branding', () => {
     expect(readOnlyTurn.toolCalls[0]?.ok).toBe(false);
   });
 });
+
+function linkWallet(store: HarnessStore, workspaceId: string, customerId: string) {
+  return store.upsertCustomerWallet({
+    customerId,
+    workspaceId,
+    whatsappUserId: '15550101000',
+    displayName: 'Owner',
+    stellarNetwork: 'stellar-testnet',
+    stellarDeployed: true,
+    stellarAddress: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
+    arcDeployed: false,
+    arcNetwork: 'arc-testnet',
+    arcAddress: '',
+    passkeyCredentialId: 'credential',
+    passkeyPublicKeySpki: 'spki',
+    passkeyCounter: 0,
+    passkeyRpId: 'wallet.example',
+    holdings: [],
+  });
+}
 
 function boundWalletTools(
   ctx: Pick<ToolExecutorContext, 'store' | 'workspaceId' | 'actorId'>

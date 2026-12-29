@@ -347,6 +347,26 @@ function appendSecurityWarningsToReply(
   return `${baseText}\n${msgs.approval.riskWarningTitle}:\n${lines}`;
 }
 
+function preparedOperationText(approval: PendingApprovalRecord, lang: SupportedLanguageCode) {
+  const { otp, approvalCards } = getMessages(lang, 'en').whatsapp;
+  const prepared =
+    approval.actionType === 'whatsapp.send_message'
+      ? otp.approvalRequiredTitle + ' · ' + approval.summary
+      : lang === 'es'
+        ? `Preparé tu operación (${approval.summary}). Confírmala con tu huella o Face ID para continuar.`
+        : lang === 'en'
+          ? `Prepared your operation (${approval.summary}). Confirm with your passkey to continue.`
+          : `${approvalCards.confirmActionHeader}: ${approval.summary}. ${approvalCards.fallbackCardBody}`;
+  const warnings = approval.payload['securityWarnings'];
+  return appendSecurityWarningsToReply(
+    prepared,
+    Array.isArray(warnings)
+      ? warnings.filter((item): item is string => typeof item === 'string')
+      : undefined,
+    lang
+  );
+}
+
 export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTurnResult> {
   const trace = input.trace ?? createTraceContext();
   const scope: HarnessScope = input.scope ?? 'workspace';
@@ -380,7 +400,6 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
 
   const stagedApprovals: PendingApprovalRecord[] = [];
   const links: ToolActionLink[] = [];
-  const uiSpecs: UiRenderSpec[] = [];
   const toolCalls: RecordedToolInvocation[] = [];
   const loopGuard = new RepetitionLoopGuard();
   let loopTrippedError: ToolExecutionError | null = null;
@@ -745,7 +764,6 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             { role: 'user' as const, content: input.message },
           ];
           const activeLang = getActiveLanguage();
-          const msgs = getMessages(activeLang, 'en');
 
           let generated: Awaited<ReturnType<typeof generateText>> | null = null;
           try {
@@ -760,7 +778,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           } catch (err) {
             const isAbort =
               err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError');
-            if (!isAbort) {
+            if (!isAbort || !stagedApprovals.length) {
               throw err;
             }
           }
@@ -788,54 +806,15 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             finalText = synthesis?.text.trim() ?? '';
           }
           if (!finalText) {
-            if (stagedApprovals.length > 0) {
-              const firstApproval = stagedApprovals[0]!;
-              const basePrepared =
-                firstApproval.actionType === 'whatsapp.send_message'
-                  ? msgs.whatsapp.otp.approvalRequiredTitle + ' · ' + firstApproval.summary
-                  : activeLang === 'es'
-                    ? `Preparé tu operación (${firstApproval.summary}). Confírmala con tu huella o Face ID para continuar.`
-                    : activeLang === 'en'
-                      ? `Prepared your operation (${firstApproval.summary}). Confirm with your passkey to continue.`
-                      : `${msgs.whatsapp.approvalCards.confirmActionHeader}: ${firstApproval.summary}. ${msgs.whatsapp.approvalCards.fallbackCardBody}`;
-              const stagedWarnings = Array.isArray(firstApproval.payload['securityWarnings'])
-                ? firstApproval.payload['securityWarnings'].filter(
-                    (item): item is string => typeof item === 'string'
-                  )
-                : undefined;
-              finalText = appendSecurityWarningsToReply(basePrepared, stagedWarnings, activeLang);
-            } else {
-              finalText = msgs.whatsapp.bot.emptyFallback;
-            }
+            const [approval] = stagedApprovals;
+            if (!approval) throw new Error('EMPTY_MODEL_REPLY');
+            finalText = preparedOperationText(approval, activeLang);
           }
           if (input.channel === 'whatsapp') {
             finalText = sanitizeUserFacingChannelText(finalText, activeLang);
           }
-          const followUpTexts =
-            input.channel === 'whatsapp'
-              ? [
-                  ...depositAddresses,
-                  ...links
-                    .filter((link) => link.kind !== 'passkey' && link.kind !== 'message')
-                    .map((link) => link.url),
-                ]
-              : [];
 
-          for (const approval of stagedApprovals) {
-            turnCtx.markHitlRequired(approval.id);
-            uiSpecs.push({
-              type: 'approval_card',
-              title: 'Pending Human Approval',
-              props: {
-                approvalId: approval.id,
-                actionType: approval.actionType,
-                summary: approval.summary,
-                amountCents: approval.amountCents,
-                currency: approval.currency,
-                status: approval.status,
-              },
-            });
-          }
+          for (const approval of stagedApprovals) turnCtx.markHitlRequired(approval.id);
 
           await capturePostHogAiGeneration({
             model: resolvedModel.fullModelId,
@@ -858,9 +837,30 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               ? 'approval_staged'
               : 'completed';
 
-          return { text: finalText, followUpTexts, reactionOutcome };
+          return { text: finalText, reactionOutcome };
         }
       );
+      const followUpTexts =
+        input.channel === 'whatsapp'
+          ? [
+              ...depositAddresses,
+              ...links
+                .filter((link) => link.kind !== 'passkey' && link.kind !== 'message')
+                .map((link) => link.url),
+            ]
+          : [];
+      const uiSpecs = stagedApprovals.map((approval): UiRenderSpec => ({
+        type: 'approval_card',
+        title: 'Pending Human Approval',
+        props: {
+          approvalId: approval.id,
+          actionType: approval.actionType,
+          summary: approval.summary,
+          amountCents: approval.amountCents,
+          currency: approval.currency,
+          status: approval.status,
+        },
+      }));
 
       const profileSummary = personalProfile
         ? {
@@ -876,12 +876,28 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         : undefined;
 
       if (!lifecycle.ok) {
-        const failureText = `Turn failed: ${lifecycle.error.message}`;
+        const lang = getActiveLanguage();
+        const [approval] = stagedApprovals;
+        const text = approval
+          ? preparedOperationText(approval, lang)
+          : getMessages(lang, 'en').whatsapp.bot.unfinished;
+        await capturePostHogAiGeneration({
+          model: resolvedModel.fullModelId,
+          provider: resolvedModel.provider,
+          latencyMs: lifecycle.receipt.durationMs,
+          inputPreview: input.message,
+          outputPreview: text,
+          isError: true,
+          errorMessage: lifecycle.error.message,
+          channel: input.channel,
+          workspaceId: input.workspaceId,
+          sessionId,
+          traceId: trace.traceId,
+          ...input.posthog,
+        });
         return {
-          text:
-            input.channel === 'whatsapp'
-              ? sanitizeUserFacingChannelText(failureText, getActiveLanguage())
-              : failureText,
+          text,
+          ...(followUpTexts.length ? { followUpTexts } : {}),
           toolCalls,
           stagedApprovals,
           uiSpecs,
@@ -908,9 +924,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               ),
             }
           : {}),
-        ...(lifecycle.value.followUpTexts && lifecycle.value.followUpTexts.length > 0
-          ? { followUpTexts: lifecycle.value.followUpTexts }
-          : {}),
+        ...(followUpTexts.length ? { followUpTexts } : {}),
         toolCalls,
         stagedApprovals,
         uiSpecs,

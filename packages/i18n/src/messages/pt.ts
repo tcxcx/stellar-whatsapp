@@ -119,8 +119,8 @@ export const MESSAGES_PT: AppMessages = {
         'Não consegui entender seu áudio. Envie novamente ou escreva o que você precisa.',
       audioTooLarge:
         'Seu áudio ultrapassa o limite de 4 MB. Envie um áudio mais curto ou escreva por texto.',
-      emptyFallback:
-        'Pronto. Me avise se quiser ver seu saldo, enviar dinheiro ou converter moedas.',
+      unfinished:
+        'Não consegui concluir seu pedido. Nada foi enviado. Tente novamente em instantes.',
       queryBalance: 'Qual é o meu saldo?',
       queryDeposit: 'Qual é o meu endereço de depósito?',
       queryInsights: 'Mostre meus gastos e minha taxa de poupança desta semana.',

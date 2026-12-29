@@ -1106,8 +1106,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     const cards = [...reviews.values()];
 
     const notice = approvalNotice(turn, activeLocale, cards.length, stagedIds.length);
+    const turnText = withoutReviewLink(turn.text);
     const outcome =
-      notice && !cards.length
+      !cards.length && (notice || !turnText)
         ? 'error'
         : mapTurnOutcomeToChannelReaction(turn.reactionOutcome, cards.length > 0);
     const followUpTexts = new Set<string>();
@@ -1121,9 +1122,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     const useSummary = Boolean(notice) || cards.length > 1;
     const replyText = useSummary
       ? summary.join('\n\n')
-      : withoutReviewLink(turn.text) ||
-        summary[0] ||
-        getMessages(activeLocale).whatsapp.bot.emptyFallback;
+      : turnText || summary[0] || getMessages(activeLocale).whatsapp.bot.unfinished;
 
     const trimmedVoiceHint = useSummary ? undefined : withoutReviewLink(turn.voiceReplyText);
     const detectedReplyLocale = resolveMessageLocale(
