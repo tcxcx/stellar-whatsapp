@@ -9,9 +9,12 @@ import {
 } from '@stellar-whatsapp/wallet-stellar';
 import { HTTPException } from 'hono/http-exception';
 import { activeNetwork, canRelay } from '../chain-config';
+import { reportFailure } from '../failures';
 
 /** No request runs this long, so work left half done after it will not continue by itself. */
 export const STALLED_AFTER_MS = 120_000;
+/** Most payments end within two minutes, so one that is still open now needs attention. */
+export const STUCK_AFTER_MS = 10 * 60_000;
 
 export interface SentPayment {
   readonly network: StellarNetwork;
@@ -170,7 +173,7 @@ export abstract class PaymentWatcher<Env> {
     try {
       since = await this.check(watch.payment, watch.armedAt, this.env);
     } catch (error) {
-      console.error('PAYMENT_CHECK_FAILED', error instanceof Error ? error.name : 'Error');
+      reportFailure('payment_check_failed', { ...watch.payment }, error);
     }
     // Armed again while this check ran, so the newer alarm stands.
     if (since === null || storage.kv.get('watch')?.armedAt !== watch.armedAt) return;

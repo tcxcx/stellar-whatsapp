@@ -1901,6 +1901,8 @@ export interface HarnessStore {
   ): Promise<WalletApprovalSessionRecord>;
   hasConsumedWalletNonce(customerId: string, nonce: string): Promise<boolean>;
   walletSpendSince(customerId: string, sinceIso: string): Promise<number | null>;
+  /** Counts payments and claims that have had no final result since `before`. */
+  countOpenPayments(before: string): Promise<number>;
   getWalletApprovalSession(intentId: string): Promise<WalletApprovalSessionRecord | null>;
   getWalletApprovalForRequest(
     customerId: string,

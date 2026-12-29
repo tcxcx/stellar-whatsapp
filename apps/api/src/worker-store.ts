@@ -18,8 +18,8 @@ export async function workerStore(db: D1DatabaseLike | undefined) {
       CROSS JOIN merchant_webhooks INDEXED BY idx_merchant_hook_destination
       WHERE referred_customer_id IS NOT NULL AND merchant_webhooks.merchant_customer_id IS NOT NULL AND merchant_webhooks.revoked_at IS NULL LIMIT 0`)
       .all();
-  } catch {
-    throw new HTTPException(503, { message: 'Storage unavailable' });
+  } catch (cause) {
+    throw new HTTPException(503, { message: 'Storage unavailable', cause });
   }
   const store = createD1HarnessStore(db);
   ready.set(db, store);

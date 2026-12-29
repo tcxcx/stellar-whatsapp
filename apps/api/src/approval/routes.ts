@@ -51,6 +51,7 @@ import {
 } from '../chain-config';
 import { issueCeremonyAccess, readCeremony } from './ceremony-status';
 import type { WalletEventRooms } from '../wallet-events';
+import { reportFailure } from '../failures';
 import { canonicalIntent, intentProblem, authorizationOnly } from './intent';
 import { approvalOrigin, relyingPartyId } from '../public-origin';
 import { bridgeEnabled, fxChain, type FxNetworkEnv } from '../fx/network';
@@ -1506,6 +1507,7 @@ export function mountApprovalRoutes<
       )
         throw new Error('DEPLOYMENT_UNAVAILABLE');
     } catch (error) {
+      c.error = error as Error;
       const queued =
         broadcasting !== consumed && (await recordQueuedRelay(store, broadcasting, error));
       if (queued) {
@@ -2598,11 +2600,7 @@ export function mountApprovalRoutes<
           chain: prepared.intent.network,
         });
       } catch (err) {
-        console.error(
-          '[wallet-approval.didit_screening_error]',
-          intentId,
-          err instanceof Error ? err.message : String(err)
-        );
+        c.error = err as Error;
         return c.json(
           {
             ok: false,
@@ -3134,7 +3132,7 @@ export function mountApprovalRoutes<
           );
           return c.json({ ok: false, code: message }, 503);
         }
-        console.error('[wallet-approval.authorize]', 'submitTransaction_failed', intentId, message);
+        reportFailure('approval_submission_failed', { intentId }, err);
         await store.updateWalletApprovalSessionExecution(intentId, {
           status: 'failed',
           error: message,

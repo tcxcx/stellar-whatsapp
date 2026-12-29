@@ -4,6 +4,7 @@ import { merchantRecipientHash, receiptCallback } from '../whatsapp-receipts';
 import { receiptChannel, sendActivityReceipt, UNCONFIRMED_RECEIPT } from '../whatsapp-template';
 import { findWalletByPhone } from '../wallet/payment';
 import { workerStore } from '../worker-store';
+import { reportFailure } from '../failures';
 import {
   merchantSummary,
   reportDateBound,
@@ -704,9 +705,9 @@ export function mountMerchantRoutes<
         fetchImpl: options.fetchImpl,
       });
       if (outcome.webhooks.some((hook) => !hook.ok))
-        console.error('MERCHANT_TRANSITION_NOT_DELIVERED');
-    } catch {
-      console.error('MERCHANT_TRANSITION_UNAVAILABLE');
+        reportFailure('merchant_notice_not_delivered', { transition: event });
+    } catch (error) {
+      reportFailure('merchant_notice_failed', { transition: event }, error);
     }
   };
   const { hooks, settle } = createMerchantReceipts(

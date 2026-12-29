@@ -4,7 +4,7 @@ import {
   DEFAULT_MERCHANT_EVENTS,
   stellarReceiptBinding,
 } from './store';
-import { receiptStatusOrder } from './schema';
+import { OPEN_APPROVAL_STATUSES, OPEN_CLAIM_STATUSES, receiptStatusOrder } from './schema';
 import { draftPeriod, editedTerms } from './preparation';
 import { auditFields } from './privacy';
 import { matchesMerchantRefund } from './merchant-refunds';
@@ -1199,6 +1199,18 @@ export function createMemoryHarnessStore(): HarnessStore {
         .map(cloneInboundDeposit);
     },
 
+    async countOpenPayments(before) {
+      const open = (status: unknown, statuses: readonly unknown[], since: string | null) =>
+        since !== null && since < before && statuses.includes(status);
+      return (
+        [...walletApprovalSessions.values()].filter((row) =>
+          open(row.executionResult?.['status'], OPEN_APPROVAL_STATUSES, row.consumedAt)
+        ).length +
+        [...claimablePaymentLinks.values()].filter((row) =>
+          open(row.status, OPEN_CLAIM_STATUSES, row.updatedAt)
+        ).length
+      );
+    },
     async hasConsumedWalletNonce(customerId, nonce) {
       return nonceConsumed(customerId, nonce);
     },

@@ -122,7 +122,8 @@ import {
   type WalletApprovalEnv,
 } from './approval/routes';
 import { finalityMessage } from './approval/finality';
-import type { WatchedPayment } from './approval/payment-checks';
+import { STUCK_AFTER_MS, type WatchedPayment } from './approval/payment-checks';
+import { reportFailedRequest, reportFailure } from './failures';
 import { isStellarTransactionRow, readStellarReceipt } from './stellar-receipts';
 import { parseLiveRpcFlag, resolveLiveCustomerBalances } from './balances';
 import {
@@ -1551,6 +1552,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     } finally {
       await changes?.publish();
     }
+    await reportFailedRequest(c, trace.traceId);
     if (c.res.status === 101) return;
     c.header('traceparent', trace.traceparent);
     c.header('x-trace-id', trace.traceId);
@@ -1837,15 +1839,29 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     (c) => publicSite(c.req.raw, c.env)
   );
 
+  async function countStuckPayments(env: ApiWorkerEnv | undefined) {
+    try {
+      const store = await resolveStore(env);
+      return await store.countOpenPayments(
+        new Date(nowFn().getTime() - STUCK_AFTER_MS).toISOString()
+      );
+    } catch (error) {
+      reportFailure('stuck_payments_unknown', {}, error);
+      return null;
+    }
+  }
+
   app.get('/health', async (c) => {
     const mcpHealth = getMcpHealthPayload();
     const approvalHealth = getApprovalHealthPayload();
-    const [fxHealth, rampHealth] = await Promise.all([
+    const [fxHealth, rampHealth, stuckPayments] = await Promise.all([
       fxRoutes.getHealthPayload(c.env),
       Promise.resolve(getRampHealthPayload(c.env, { diditClient: deps?.diditClient })),
+      countStuckPayments(c.env),
     ]);
     return c.json({
       ok: true,
+      stuckPayments,
       service: 'stellar-whatsapp-api',
       channel: 'whatsapp',
       runtime: 'hono-v5',
@@ -2624,10 +2640,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     } catch (error) {
       if (error instanceof WalletFailure)
         return c.json({ ok: false, code: error.code }, error.status);
-      console.error(
-        'WALLET_OPERATION_UNAVAILABLE',
-        error instanceof Error ? error.name : 'unknown'
-      );
+      c.error = error as Error;
       return c.json({ ok: false, code: 'WALLET_UNAVAILABLE' }, 503);
     }
   });
@@ -2701,7 +2714,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         fetchImpl: deps?.fetchImpl,
         now: nowFn,
       });
-    } catch {
+    } catch (error) {
+      c.error = error as Error;
       return c.json({ connected: false }, 503);
     }
   });

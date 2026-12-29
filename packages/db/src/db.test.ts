@@ -99,6 +99,60 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
   const stores = await createStoreMatrix();
 
   for (const { label, create } of stores) {
+    test(`${label}: only payments that were approved and have no result yet count as open`, async () => {
+      const store = await create();
+      try {
+        const early = '2026-12-24T21:00:00.000Z';
+        const late = '2026-12-24T21:30:00.000Z';
+        const approve = (status: string | null, consumedAt: string | null = early) =>
+          store.saveWalletApprovalSession({
+            intentId: crypto.randomUUID(),
+            approvalId: null,
+            workspaceId: 'ws',
+            customerId: 'ana',
+            sessionKind: 'transfer',
+            tokenHash: 'hash',
+            channelThreadId: null,
+            recipientDisplayName: 'Beto',
+            bankDisplayName: 'Pasillo',
+            destinationCity: '',
+            prepared: {},
+            simulation: {},
+            steps: [],
+            executionResult: status ? { status } : null,
+            expiresAt: late,
+            consumedAt,
+          });
+        for (const status of ['approved', 'completed', 'failed', 'rejected', 'reversed'])
+          await approve(status);
+        await approve(null, null);
+        expect(await store.countOpenPayments(late)).toBe(0);
+        await approve('submitted');
+        await approve('broadcast_uncertain');
+        await approve('unverified');
+        await approve('submitted', late);
+        const link = (id: string, status: 'funded' | 'redeeming', updatedAt: string) =>
+          store.saveClaimablePaymentLink({
+            id,
+            senderCustomerId: 'ana',
+            workspaceId: 'ws',
+            claimCodeHash: id,
+            amountCents: 100,
+            currency: 'USD',
+            assetCode: 'USDC',
+            status,
+            expiresAt: late,
+            updatedAt,
+          });
+        await link('waiting', 'funded', early);
+        await link('paying-out', 'redeeming', early);
+        await link('just-now', 'redeeming', late);
+        expect(await store.countOpenPayments(late)).toBe(4);
+      } finally {
+        store.close?.();
+      }
+    });
+
     test(`${label}: a relay job joins only verified receipts for its own invocation and ledger`, async () => {
       const store = await create();
       try {
@@ -6380,3 +6434,31 @@ function referralPayment(customerId: string, settlementId: string) {
     referenceCode: 'PAY-' + settlementId,
   };
 }
+
+test('counting open payments reads two small indexes, because anyone can open the health page', async () => {
+  const { d1, sqlite, close } = createSqliteBackedD1Shim();
+  try {
+    await ensureD1Schema(d1);
+    const queries: string[] = [];
+    const store = createD1HarnessStore({
+      ...d1,
+      prepare(query: string) {
+        queries.push(query);
+        return d1.prepare(query);
+      },
+    });
+    await store.countOpenPayments('2026-12-24T21:00:00.000Z');
+    const plan = sqlite.query('EXPLAIN QUERY PLAN ' + queries.at(-1)).all('', '') as {
+      detail: string;
+    }[];
+    const reads = plan
+      .map((step) => step.detail)
+      .filter((detail) => /SEARCH|SCAN [a-z]/.test(detail));
+    expect(reads).toEqual([
+      expect.stringContaining('USING INDEX idx_approval_open'),
+      expect.stringContaining('USING INDEX idx_claim_open'),
+    ]);
+  } finally {
+    close();
+  }
+});

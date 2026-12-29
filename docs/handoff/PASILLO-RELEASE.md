@@ -211,6 +211,17 @@ bunx wrangler deploy --dry-run --config apps/web/wrangler.jsonc
 
 ## When something fails
 
+Watch `stuckPayments` on `/health`. It counts payments and claims that a
+customer approved more than 10 minutes ago and that still have no result.
+Expect `0`. A number above zero needs a person. `null` means the database did
+not answer. Payments through a relay can take up to an hour to be declared
+failed.
+
+Every failed request writes one JSON line with `event`, `traceId`, `method`,
+`route`, `status`, `code` and the redacted error. The caller gets the same
+`traceId` in the `x-trace-id` header. Search the Worker logs for it. Keep
+customer data out of the [reporter's](../../apps/api/src/failures.ts) fields.
+
 Pause new actions on the affected route. Preserve webhook delivery and event
 IDs. Review pending submissions and failed delivery attempts before redelivery.
 Use the [event contracts](../architecture/PASILLO-EVENTS.md) and the original

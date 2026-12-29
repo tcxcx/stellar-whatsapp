@@ -596,3 +596,24 @@ test('a real Workers alarm finishes a payment that no event reports', async () =
     await mf.dispose();
   }
 }, 30_000);
+
+test('the health page counts payments that have waited too long, and names nobody', async () => {
+  const f = await request();
+  const health = async () => {
+    const res = await f.app.request('/health', {}, f.env);
+    expect(res.status).toBe(200);
+    return res.text();
+  };
+  const stuck = async () => JSON.parse(await health()).stuckPayments;
+  expect(await stuck()).toBe(0);
+  await f.approve();
+  f.node.offline = true;
+  expect(await stuck()).toBe(0);
+  await f.watcher.fireUntil(Date.now() + 15 * minutes);
+  expect(await stuck()).toBe(1);
+  expect(await health()).not.toMatch(/ana|beto|dinner|15550100/i);
+  f.node.offline = false;
+  f.node.include(f.lastSent());
+  await f.watcher.fire();
+  expect(await stuck()).toBe(0);
+});
