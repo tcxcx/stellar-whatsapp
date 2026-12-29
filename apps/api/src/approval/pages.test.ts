@@ -94,6 +94,61 @@ test('payment requests take the customer to private review and never accept clos
   }
 });
 
+test('an account that was not created can be tried again on the same page', async () => {
+  const html = renderOnboardingPageHtml({
+    sessionId: 'start_2',
+    customerId: 'customer',
+    displayName: 'Olivia',
+    challengeBase64Url: 'YmVnaW4',
+    rpId: 'wallet.example',
+    bundle: getLocaleBundle('en'),
+  });
+  const nodes = new Map<string, EventTarget & { hidden: boolean; disabled: boolean }>();
+  const getElementById = (id: string) => {
+    if (!nodes.has(id))
+      nodes.set(
+        id,
+        Object.assign(new EventTarget(), { hidden: true, disabled: false, textContent: '' })
+      );
+    return nodes.get(id)!;
+  };
+  const requests: string[] = [];
+  const bytes = new Uint8Array([1]);
+  new Function(
+    'window',
+    'document',
+    'navigator',
+    'fetch',
+    html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? ''
+  )(
+    Object.assign(new EventTarget(), {
+      PublicKeyCredential: {},
+      location: { origin: 'https://wallet.example', search: '?token=private-grant' },
+    }),
+    { getElementById },
+    {
+      credentials: {
+        create: async () => ({
+          rawId: bytes,
+          response: { attestationObject: bytes, clientDataJSON: bytes },
+        }),
+      },
+    },
+    async (path: string) => {
+      requests.push(path);
+      return Response.json({ ok: false, code: 'DEPLOYMENT_UNAVAILABLE' }, { status: 503 });
+    }
+  );
+  getElementById('create-btn').dispatchEvent(new Event('click'));
+  await Bun.sleep(0);
+  expect(getElementById('error-box')).toMatchObject({
+    hidden: false,
+    textContent: 'Could not activate your account. Please try again.',
+  });
+  expect(getElementById('create-btn').disabled).toBeFalse();
+  expect(requests).toEqual(['/v1/onboarding/start_2/complete']);
+});
+
 test('activation listens for finality, ignores duplicate events after completion and never repeats the registration', async () => {
   const html = renderOnboardingPageHtml({
     sessionId: 'start_1',

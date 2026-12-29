@@ -9,7 +9,7 @@ import { walletIdentity } from './wallet/identity';
 import { serviceClient } from './testing/service-client';
 import { browserRegistration } from './approval/registration-fixture';
 import { describe, expect, test } from 'bun:test';
-import { nativeToScVal, StrKey } from '@stellar/stellar-sdk';
+import { Keypair, nativeToScVal, StrKey } from '@stellar/stellar-sdk';
 import { DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
 import {
@@ -600,7 +600,6 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(completeOnboardJson.whatsappReceipt?.ok).toBe(true);
 
       const persistedWallet = await store.getCustomerWalletByWhatsApp(CUSTOMER_WA_ID);
-      await enableReceipts(store, CUSTOMER_ID);
       expect(persistedWallet).not.toBeNull();
       expect(persistedWallet?.stellarAddress).toBe(completeOnboardJson.wallet.stellarAddress);
       expect(persistedWallet?.arcAddress).toBe(completeOnboardJson.wallet.arcAddress);
@@ -612,6 +611,32 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(welcomeOutbound.type).toBe('text');
       expect(welcomeOutbound.text?.body).toContain('cuenta Pasillo quedó activa');
       assertNoCryptoJargon(welcomeOutbound.text?.body ?? '');
+
+      const paidRes = await gateway.fetch(
+        new Request(`${PUBLIC_URL}/v1/webhooks/goldsky`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-webhook-secret': unifiedEnv.GOLDSKY_WEBHOOK_SECRET!,
+          },
+          body: JSON.stringify([
+            {
+              network: 'stellar-testnet',
+              txHash: 'd4'.repeat(32),
+              asset: 'USDC',
+              logIndex: 0,
+              senderAddress: Keypair.random().publicKey(),
+              recipientAddress: persistedWallet!.stellarAddress,
+              amountMinor: '250000000',
+            },
+          ]),
+        })
+      );
+      expect(await paidRes.json()).toMatchObject({ notified: 1 });
+      const paidOutbound = outboundMessages.pop()!;
+      expect(paidOutbound.to).toBe(CUSTOMER_WA_ID);
+      expect(paidOutbound.text?.body).toContain('$25.00');
+      expect(outboundMessages).toHaveLength(2);
 
       const replayOnboardRes = await gateway.fetch(
         new Request(`${PUBLIC_URL}/v1/onboarding/${onboardingSessionId}/complete`, {

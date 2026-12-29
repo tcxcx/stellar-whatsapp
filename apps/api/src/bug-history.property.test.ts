@@ -661,7 +661,8 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
         const shouldPass =
           Number.isFinite(parsedStamp) &&
           parsedStamp > 0 &&
-          Math.abs(nowSec - parsedStamp) <= toleranceSec;
+          parsedStamp - nowSec <= 300 &&
+          nowSec - parsedStamp <= toleranceSec;
         expect(res.ok).toBe(shouldPass);
         if (!res.ok) {
           expect(res.status).toBe(401);

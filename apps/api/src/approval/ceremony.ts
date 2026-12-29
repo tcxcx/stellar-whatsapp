@@ -2,6 +2,18 @@ import type { SupportedLanguageCode } from '@stellar-whatsapp/i18n';
 
 export const ceremonyCopy = (language: SupportedLanguageCode) => {
   const local = (en: string, es: string, pt: string, ar: string) => ({ en, es, pt, ar })[language];
+  const checking = local(
+    'We’re checking this operation. Don’t repeat it until you see the result.',
+    'Estamos revisando esta operación. No la repitas hasta ver el resultado.',
+    'Estamos verificando esta operação. Não a repita até ver o resultado.',
+    'نتحقق من هذه العملية الآن. لا تكررها حتى تظهر النتيجة.'
+  );
+  const done = local(
+    'You already approved this. There’s no need to repeat it.',
+    'Ya confirmaste esta operación. No hace falta repetirla.',
+    'Você já confirmou esta operação. Não é preciso repetir.',
+    'لقد أكّدت هذه العملية بالفعل. لا داعي لتكرارها.'
+  );
   return {
     openWallet: local('Open wallet', 'Abrir billetera', 'Abrir carteira', 'فتح المحفظة'),
     details: local(
@@ -17,11 +29,22 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
         'Aguardando confirmação…',
         'بانتظار التأكيد…'
       ),
-      unknown: local(
-        'We couldn’t verify the result. Check the status before trying again.',
-        'No pudimos verificar el resultado. Consulta el estado antes de volver a intentarlo.',
-        'Não foi possível verificar o resultado. Consulte o status antes de tentar novamente.',
-        'تعذّر التحقق من النتيجة. راجع الحالة قبل المحاولة من جديد.'
+      unknown: checking,
+      unconfirmed: checking,
+      submitted: checking,
+      approved: done,
+      completed: done,
+      retry: local(
+        'Nothing was sent. You can approve again.',
+        'No se envió nada. Puedes confirmar otra vez.',
+        'Nada foi enviado. Você pode confirmar outra vez.',
+        'لم يُرسل شيء. يمكنك التأكيد مرة أخرى.'
+      ),
+      refused: local(
+        'Nothing was sent. If your balance covers it, you can approve again.',
+        'No se envió nada. Si tu saldo alcanza, puedes confirmar otra vez.',
+        'Nada foi enviado. Se o seu saldo for suficiente, você pode confirmar outra vez.',
+        'لم يُرسل شيء. إذا كان رصيدك كافيًا، يمكنك التأكيد مرة أخرى.'
       ),
       paused: local(
         'Live updates paused. Check the latest status.',
@@ -30,10 +53,10 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
         'توقفت التحديثات المباشرة. تحقّق من الحالة الحالية.'
       ),
       failed: local(
-        'The operation failed. Review the details in your wallet.',
-        'La operación falló. Revisa los detalles en tu billetera.',
-        'A operação falhou. Confira os detalhes na carteira.',
-        'لم تكتمل العملية. راجع التفاصيل في محفظتك.'
+        'Nothing was sent, and this link no longer works. Ask for a new one in WhatsApp.',
+        'No se envió nada y este enlace ya no sirve. Pide uno nuevo en WhatsApp.',
+        'Nada foi enviado e este link não funciona mais. Peça um novo no WhatsApp.',
+        'لم يُرسل شيء ولم يعد هذا الرابط صالحًا. اطلب رابطًا جديدًا في WhatsApp.'
       ),
       rejected: local(
         'Authorization declined.',

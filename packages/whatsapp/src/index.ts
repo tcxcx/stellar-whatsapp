@@ -9,6 +9,7 @@ export * from './catalog';
 export * from './onboarding';
 export * from './bot';
 export * from './replay';
+export * from './limits';
 export * from './money';
 export * from './remittance-card';
 export * from './adapters/whatsapp';

@@ -499,6 +499,98 @@ export function verifiedStellarTransfer(prepared: PreparedTransaction) {
   }
 }
 
+function renewStep(step: PreparedSorobanStep): PreparedSorobanStep {
+  const { networkPassphrase, contextRuleIds, smartAccount } = step;
+  const expirationLedger = step.expirationLedger + 1;
+  let { args, hostFunctionXdr } = step;
+  let authEntry: xdr.SorobanAuthorizationEntry;
+  if (step.kind === 'usdc_approve') {
+    const allowance = {
+      tokenContract: step.contractAddress,
+      spenderAddress: String(args['spender']),
+      amountStroops: String(args['amountStroops']),
+      expirationLedger,
+    };
+    args = { ...args, expirationLedger };
+    hostFunctionXdr = buildUsdcSacApproveHostFunction({
+      ...allowance,
+      fromAddress: smartAccount,
+    }).toXdr('base64');
+    authEntry = buildUnsignedApproveAuthEntry({
+      ...allowance,
+      smartAccountAddress: smartAccount,
+      nonce: BigInt(step.authNonce),
+      signatureExpirationLedger: expirationLedger,
+    });
+  } else {
+    const { credentials, rootInvocation } = xdr.SorobanAuthorizationEntry.fromXdr(
+      step.authEntryXdr,
+      'base64'
+    );
+    if (credentials.type !== 'sorobanCredentialsAddress')
+      throw new Error('Unexpected Soroban credentials.');
+    const { address, nonce, signature } = credentials.address;
+    authEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({
+          address,
+          nonce,
+          signature,
+          signatureExpirationLedger: expirationLedger,
+        })
+      ),
+      rootInvocation,
+    });
+  }
+  const digest = computePreimageV1AuthDigest({
+    networkPassphrase,
+    authEntry,
+    expirationLedger,
+    contextRuleIds,
+  });
+  return {
+    ...step,
+    args,
+    expirationLedger,
+    hostFunctionXdr,
+    authEntryXdr: authEntry.toXdr('base64'),
+    authDigestPreimageXdr: digest.preimageXdrBase64,
+    signaturePayloadHex: digest.signaturePayloadHex,
+    authDigestHex: digest.authDigestHex,
+    authDigestBase64Url: digest.authDigestBase64Url,
+  };
+}
+
+/**
+ * The same operation under a new challenge, so a signature that was already used cannot approve it.
+ * The network nonce stays the same, which keeps a second execution impossible on the ledger.
+ */
+export function renewStellarAuthorization(
+  prepared: PreparedTransaction,
+  steps: readonly PreparedSorobanStep[]
+): { readonly unsignedPayload: string; readonly steps: readonly PreparedSorobanStep[] } {
+  if (steps.length) {
+    const renewed = steps.map(renewStep);
+    return {
+      steps: renewed,
+      unsignedPayload: JSON.stringify({ ...JSON.parse(prepared.unsignedPayload), steps: renewed }),
+    };
+  }
+  const envelope = verifiedStellarTransfer(prepared);
+  if (!envelope) throw new Error('STELLAR_TRANSFER_MISMATCH');
+  return {
+    steps,
+    unsignedPayload: JSON.stringify(
+      transferEnvelope(
+        prepared.intent,
+        prepared.intentHash,
+        envelope.expirationLedger + 1,
+        envelope.accountWasmHash
+      )
+    ),
+  };
+}
+
 export function createStellarWalletAdapter(
   config: StellarWalletAdapterConfig = {}
 ): StellarWalletAdapter {

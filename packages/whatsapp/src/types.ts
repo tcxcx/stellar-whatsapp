@@ -72,6 +72,14 @@ export interface WhatsAppFlowLaunchSpec {
   readonly initialScreenData?: Readonly<Record<string, unknown>>;
 }
 
+/** Someone else wrote the name. `phones` is empty when the card has no number that is safe to use. */
+export interface SharedContact {
+  readonly name: string;
+  readonly phones: readonly string[];
+}
+
+export type UnreadableMessage = 'sticker' | 'location' | 'video' | 'contact' | 'other';
+
 export interface InboundChannelMessage {
   readonly walletDraft?: WalletDraft | null;
   readonly channel: ChannelType;
@@ -83,6 +91,8 @@ export interface InboundChannelMessage {
   readonly text: string;
   readonly interactiveActionId?: string;
   readonly attachments: readonly ChannelAttachment[];
+  readonly sharedContacts?: readonly SharedContact[];
+  readonly unreadable?: UnreadableMessage;
   readonly timestamp: string;
   readonly raw?: unknown;
 }

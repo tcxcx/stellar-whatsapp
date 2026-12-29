@@ -2068,6 +2068,114 @@ test.each(['withdrawn', 'unknown_ack', 'closed_window'] as const)(
     }
   }
 );
+test('the person who is paid hears about it unless they turned receipts off, and templates need consent', async () => {
+  const hoursAgo = (hours: number) => new Date(FIXED_NOW().getTime() - hours * 3_600_000);
+  const cases: Array<{
+    name: string;
+    wroteHoursAgo?: number;
+    choice?: 'enable' | 'disable' | 'stop';
+    paidHoursAgo?: number;
+    metaClosed?: boolean;
+    sent: string[];
+  }> = [
+    { name: 'never chose, open chat', wroteHoursAgo: 1, sent: ['text'] },
+    { name: 'never chose, closed chat', wroteHoursAgo: 25, sent: [] },
+    { name: 'never chose, never wrote', sent: [] },
+    {
+      name: 'never chose, Meta closed the chat',
+      wroteHoursAgo: 1,
+      metaClosed: true,
+      sent: ['text'],
+    },
+    { name: 'never chose, old payment', wroteHoursAgo: 1, paidHoursAgo: 30, sent: [] },
+    { name: 'turned off, open chat', wroteHoursAgo: 1, choice: 'disable', sent: [] },
+    { name: 'typed STOP, open chat', wroteHoursAgo: 1, choice: 'stop', sent: [] },
+    { name: 'turned on, open chat', wroteHoursAgo: 1, choice: 'enable', sent: ['text'] },
+    { name: 'turned on, closed chat', wroteHoursAgo: 25, choice: 'enable', sent: ['template'] },
+    {
+      name: 'turned on, Meta closed the chat',
+      wroteHoursAgo: 1,
+      choice: 'enable',
+      metaClosed: true,
+      sent: ['text', 'template'],
+    },
+  ];
+  for (const { name, wroteHoursAgo, choice, paidHoursAgo, metaClosed, sent } of cases) {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const wallet = await store.upsertCustomerWallet({
+      customerId: 'cust_paid',
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '593991234567',
+      displayName: 'Maya',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: STELLAR_CUSTOMER_ADDRESS,
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: ARC_CUSTOMER_ADDRESS,
+      arcDeployed: true,
+      passkeyCredentialId: 'cred_paid',
+      passkeyPublicKeySpki: 'spki_paid',
+      passkeyRpId: 'pasillo.example',
+      passkeyCounter: 1,
+      holdings: [],
+    });
+    const identity = await store.linkChannelIdentity({
+      channel: 'whatsapp',
+      externalUserId: wallet.whatsappUserId!,
+      workspaceId: wallet.workspaceId,
+      userId: wallet.customerId,
+      setActive: true,
+    });
+    const notice = { id: identity.id, workspaceId: wallet.workspaceId, userId: wallet.customerId };
+    if (choice)
+      await store.updateWhatsAppNotices({
+        ...notice,
+        action: choice,
+        source: 'whatsapp',
+        at: hoursAgo(48).toISOString(),
+      });
+    if (wroteHoursAgo)
+      await store.updateWhatsAppNotices({
+        ...notice,
+        action: 'inbound',
+        source: 'whatsapp',
+        at: hoursAgo(wroteHoursAgo).toISOString(),
+      });
+    const kinds: string[] = [];
+    const input = {
+      store,
+      wallet,
+      network: 'stellar-testnet' as const,
+      asset: 'USDC',
+      amountMinor: '250000000',
+      amountDisplayCents: 2_500,
+      currency: 'USD',
+      txHash: 'b7'.repeat(32),
+      source: 'stellar_webhook' as const,
+      activityTemplate: 'account_activity',
+      adapterConfig: { whatsappAccessToken: 'test', whatsappPhoneNumberId: '10303' },
+      fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const { type } = JSON.parse(String(init?.body)) as { type: string };
+        kinds.push(type);
+        return metaClosed && type === 'text'
+          ? Response.json({ error: { code: 131047 } }, { status: 400 })
+          : Response.json({ messages: [{ id: 'wamid.paid' }] });
+      }) as typeof fetch,
+    };
+    if (paidHoursAgo) {
+      await processInboundDepositNotification({
+        ...input,
+        adapterConfig: {},
+        wallet: { ...wallet, whatsappUserId: null },
+        now: () => hoursAgo(paidHoursAgo),
+      });
+    }
+    const result = await processInboundDepositNotification({ ...input, now: FIXED_NOW });
+    expect(kinds, name).toEqual(sent);
+    expect(result.notified, name).toBe(sent.length > 0 && !(metaClosed && !choice));
+  }
+});
 test('an oversized legacy receipt reference cannot break payment completion', async () => {
   for (const id of ['a'.repeat(160), '🚲'.repeat(68)]) {
     expect(
