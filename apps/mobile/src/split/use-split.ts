@@ -1,4 +1,5 @@
 import type { CameraView } from 'expo-camera';
+import { getLocales } from 'expo-localization';
 import { useRef, useState } from 'react';
 import { type Api, ApiError, isRefusal } from '../api';
 import { newKey, openApproval } from '../approval';
@@ -6,12 +7,12 @@ import type { RadioProblem } from '../radio';
 import { useMachine } from '../run-machine';
 import { useSense } from '../sense';
 import { useWatch } from '../watch';
-import { currencyOf, judge } from './bill';
+import { homeOf, judge } from './bill';
 import { type Effect, type Event, radioFor, START, step, watchedSplit } from './machine';
-import { readBill, shrink } from './read';
+import { photoFrom, readBill } from './read';
 
 const POLL_MS = 60_000;
-export const homeCurrency = () => currencyOf(Intl.DateTimeFormat().resolvedOptions().locale);
+export const home = homeOf(getLocales()[0]?.regionCode);
 
 export function useSplit(api: Api, onSignedOut: () => void) {
   const camera = useRef<CameraView>(null);
@@ -28,14 +29,14 @@ export function useSplit(api: Api, onSignedOut: () => void) {
         void (async () => {
           const uri = from ?? (await camera.current?.takePictureAsync())?.uri;
           if (!uri) throw new Error('The camera is closed');
-          send({ type: 'photo', run, photo: await shrink(uri) });
+          send({ type: 'photo', run, photo: await photoFrom(uri) });
         })().catch(() => send({ type: 'read_failed', run }));
         return;
       }
       case 'read': {
         const { run, photo } = effect;
         readBill(photo, api).then(
-          (receipt) => send({ type: 'read', run, reading: judge(receipt, homeCurrency()) }),
+          (receipt) => send({ type: 'read', run, reading: judge(receipt, home) }),
           (error: unknown) => failed(error, { type: 'read_failed', run })
         );
         return;

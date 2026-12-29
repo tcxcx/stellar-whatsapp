@@ -3,6 +3,7 @@ import { type Bill, sharesOf, type SplitCommand } from '@stellar-whatsapp/nearby
 import type { GuestSplit, HostSplit, Split } from '../api';
 import type { Radio } from '../radio';
 import { type Currency, isComplete, type Reading, typedBill } from './bill';
+import type { Photo } from './read';
 
 export type Mode = 'items' | 'equal';
 /** Who had each item, by item id. */
@@ -48,10 +49,14 @@ export type State =
   | ({ readonly at: 'home' } & Attempt)
   | ({ readonly at: 'camera'; readonly problem: ScanProblem | null } & Attempt)
   /** The photo is null for the moment it takes to be taken. */
-  | ({ readonly at: 'reading'; readonly photo: string | null } & Attempt)
+  | ({ readonly at: 'reading'; readonly photo: Photo | null } & Attempt)
   | ({ readonly at: 'typing'; readonly cents: number; readonly currency: Currency } & Attempt)
-  /** The lines do not add up to the printed total, so a person has to look. */
-  | ({ readonly at: 'checking'; readonly bill: Bill } & Attempt)
+  /** The lines do not add up, or the bill does not name its currency, so a person has to look. */
+  | ({
+      readonly at: 'checking';
+      readonly bill: Bill;
+      readonly currencyIsKnown: boolean;
+    } & Attempt)
   | ({ readonly at: 'opening'; readonly bill: Bill; readonly failed: boolean } & Attempt)
   | ({ readonly at: 'loading'; readonly splitId: string; readonly failed: boolean } & Attempt)
   | ({ readonly at: 'joining'; readonly beacon: string } & Attempt)
@@ -64,7 +69,7 @@ export type Event =
   | { readonly type: 'resume'; readonly splitId: string }
   /** `from` is a photo they already have. Without one, the camera takes it. */
   | { readonly type: 'shoot'; readonly from: string | null }
-  | { readonly type: 'photo'; readonly run: number; readonly photo: string }
+  | { readonly type: 'photo'; readonly run: number; readonly photo: Photo }
   | { readonly type: 'read'; readonly run: number; readonly reading: Reading }
   | { readonly type: 'read_failed'; readonly run: number }
   | { readonly type: 'type_total'; readonly currency: Currency }
@@ -100,7 +105,7 @@ export type Event =
 
 export type Effect =
   | { readonly do: 'take'; readonly run: number; readonly from: string | null }
-  | { readonly do: 'read'; readonly run: number; readonly photo: string }
+  | { readonly do: 'read'; readonly run: number; readonly photo: Photo }
   | { readonly do: 'command'; readonly run: number; readonly command: SplitCommand }
   | { readonly do: 'load'; readonly run: number; readonly splitId: string }
   | {
@@ -213,12 +218,14 @@ function guest(state: State, split: GuestSplit): Step {
   const beacon = before?.beacon ?? (state.at === 'joining' ? state.beacon : null);
   // Once the approval is in, the seat says what happened and there is nothing left to approve here.
   const over = split.seat !== null && split.seat.state !== 'asked' && split.seat.state !== 'seated';
+  // New numbers mean the last answer was wrong or came too late, so they can pick again.
+  const isSame = before?.split.choices?.join() === split.choices?.join();
   return stay({
     at: 'guest',
     run: state.run,
     split,
     beacon,
-    answer: split.state === 'matching' ? (before?.answer ?? null) : null,
+    answer: split.state === 'matching' && isSame ? (before?.answer ?? null) : null,
     payment: over || !before ? { kind: 'idle' } : before.payment,
   });
 }
@@ -400,7 +407,10 @@ export function step(state: State, event: Event): Step {
       if (state.at !== 'reading') return stay(state);
       const { reading } = event;
       if (reading.kind === 'ready') return open(run, reading.bill);
-      if (reading.kind === 'check') return stay({ at: 'checking', run, bill: reading.bill });
+      if (reading.kind === 'check') {
+        const { bill, currencyIsKnown } = reading;
+        return stay({ at: 'checking', run, bill, currencyIsKnown });
+      }
       return stay({ at: 'camera', run, problem: reading });
     }
     case 'read_failed':

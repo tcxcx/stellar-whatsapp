@@ -110,7 +110,7 @@ export type State =
 
 export type Event =
   | { readonly type: 'send'; readonly currency: Currency }
-  | { readonly type: 'pick'; readonly cents: number }
+  | { readonly type: 'pick'; readonly amount: Amount }
   | { readonly type: 'look' }
   | { readonly type: 'receive' }
   | { readonly type: 'near'; readonly nearest: Nearest }
@@ -348,9 +348,7 @@ export function step(state: State, event: Event): Step {
         ? stay({ at: 'amount', run: state.run, amount: { cents: 0, currency: event.currency } })
         : stay(state);
     case 'pick':
-      return state.at === 'amount'
-        ? stay({ ...state, amount: { ...state.amount, cents: event.cents } })
-        : stay(state);
+      return state.at === 'amount' ? stay({ ...state, amount: event.amount }) : stay(state);
     case 'look':
       return state.at === 'amount' && state.amount.cents > 0
         ? stay({ at: 'looking', run: state.run + 1, amount: state.amount, crowded: false })

@@ -5,9 +5,10 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { ApiError, createApi, type Overview, parseOrigin } from './api';
+import { type Api, ApiError, createApi, type Overview, parseOrigin } from './api';
 import { Connect, Shell } from './connect';
 import { Nearby } from './nearby';
+import { OpenSplits, SplitScreen, useSplit } from './split';
 import { Button, color } from './ui';
 
 const origin = parseOrigin(process.env.EXPO_PUBLIC_PASILLO_ORIGIN);
@@ -74,7 +75,7 @@ function Wallet({ onTuning }: { readonly onTuning?: () => void }) {
       );
     case 'in':
       return (
-        <Nearby
+        <SignedIn
           api={api}
           overview={session.overview}
           onSignedOut={onSignedOut}
@@ -83,6 +84,30 @@ function Wallet({ onTuning }: { readonly onTuning?: () => void }) {
         />
       );
   }
+}
+
+function SignedIn(props: {
+  readonly api: Api;
+  readonly overview: Overview;
+  readonly onSignedOut: () => void;
+  readonly onPaid: () => void;
+  readonly onTuning?: () => void;
+}) {
+  const { api, onSignedOut, onPaid } = props;
+  const split = useSplit(api, onSignedOut);
+  const isSplitting = split.state.at !== 'home';
+  const { run } = split.state;
+  useEffect(() => {
+    if (!isSplitting && run > 0) onPaid();
+    // Only leaving a bill can have changed the balance.
+  }, [isSplitting, run]);
+  return isSplitting ? (
+    <SplitScreen flow={split} />
+  ) : (
+    <Nearby {...props} onSplit={() => split.send({ type: 'scan' })}>
+      <OpenSplits api={api} send={split.send} onSignedOut={onSignedOut} />
+    </Nearby>
+  );
 }
 
 export function App() {

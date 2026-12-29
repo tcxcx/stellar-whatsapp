@@ -89,9 +89,14 @@ function play(...events: (Event | ((state: State) => Event))[]) {
 const view = (split: HostSplit | GuestSplit) => (state: State) =>
   ({ type: 'view', run: state.run, split }) as const;
 const read = (kind: 'ready' | 'check') => (state: State) =>
-  ({ type: 'read', run: state.run, reading: { kind, bill: dinner } }) as const;
-const taken = (photo: string) => (state: State) =>
-  ({ type: 'photo', run: state.run, photo }) as const;
+  ({
+    type: 'read',
+    run: state.run,
+    reading: { kind, bill: dinner, currencyIsKnown: true },
+  }) as const;
+const shot = (uri: string) => ({ whole: uri, small: `small-${uri}` });
+const taken = (uri: string) => (state: State) =>
+  ({ type: 'photo', run: state.run, photo: shot(uri) }) as const;
 const scanned = [{ type: 'scan' }, { type: 'shoot', from: null }, taken('bill.jpg')] as const;
 const opened = (...seats: HostSeat[]) => [...scanned, read('ready'), view(table(seats))] as const;
 const commands = (effects: readonly Effect[]) =>
@@ -137,7 +142,7 @@ test('a reading that arrives after the person took another photo is ignored', ()
     taken('b'),
     () => ({ type: 'read', run: 1, reading: { kind: 'ready', bill: dinner } })
   );
-  expect(state).toMatchObject({ at: 'reading', photo: 'b' });
+  expect(state).toMatchObject({ at: 'reading', photo: shot('b') });
 });
 
 test('the photo is read once it is there, and a photo of an earlier attempt is not', () => {
@@ -145,14 +150,14 @@ test('the photo is read once it is there, and a photo of an earlier attempt is n
     { type: 'scan' },
     { type: 'shoot', from: null },
     { type: 'cancel' },
-    () => ({ type: 'photo', run: 1, photo: 'late.jpg' }),
+    () => ({ type: 'photo', run: 1, photo: shot('late.jpg') }),
     { type: 'shoot', from: 'album.jpg' },
     taken('b')
   );
   expect(effects).toEqual([
     { do: 'take', run: 1, from: null },
     { do: 'take', run: 3, from: 'album.jpg' },
-    { do: 'read', run: 3, photo: 'b' },
+    { do: 'read', run: 3, photo: shot('b') },
   ]);
 });
 
@@ -268,6 +273,17 @@ test('matching the number is what seats a guest', () => {
   expect(step(state, view(closed)(state))[0]).toMatchObject({ why: 'number_mismatch' });
   const seated = asGuest({ state: 'seated', choices: null, seat: maya });
   expect(step(state, view(seated)(state))[0]).toMatchObject({ at: 'guest', split: seated });
+});
+
+test('an answer counts only for the numbers it was given to', () => {
+  const { state } = play(...sat, { type: 'answer', number: 903 });
+  const [waiting] = step(state, view(asGuest())(state));
+  expect(waiting).toMatchObject({ answer: { number: 903 } });
+  const [again] = step(state, view(asGuest({ choices: [205, 640, 771] }))(state));
+  expect(again).toMatchObject({ at: 'guest', answer: null });
+  expect(commands(step(again, { type: 'answer', number: 640 })[1])).toEqual([
+    { op: 'confirm', splitId: 'dinner', number: 640 },
+  ]);
 });
 
 test('a share is approved once, on the approval page', () => {

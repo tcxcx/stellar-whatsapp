@@ -49,7 +49,7 @@ function stopped(state: Extract<State, { at: 'stopped' }>): readonly [string, st
 export function wordsFor(state: State): readonly [string, string] {
   switch (state.at) {
     case 'home':
-      return ['Send to someone here', 'Hold two phones together to pass money.'];
+      return ['Hold two phones together', 'Money passes between them.'];
     case 'amount':
       return ['How much?', ''];
     case 'radio_blocked':

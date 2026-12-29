@@ -13,8 +13,9 @@ import {
 import { scheduleOnRN } from 'react-native-worklets';
 import { layoutDots, money } from '../dots';
 import { fuse, nextTick, type Nudge, type Tick } from './feel';
-import { type Bench, makeBench } from './bench';
+import { makeBench } from './bench';
 import type { Magnet } from './magnet';
+import { bench } from './one-bench';
 import { CROSS, ridersOf } from './pour';
 import { nearness, restFor, type Role, stepReach } from './reach';
 import { type Frame, homeOf, LANDED } from './scene';
@@ -69,7 +70,6 @@ export function Drop({
   const time = useSharedValue(0);
   const since = useSharedValue(-1);
   const tick = useSharedValue<Tick>({ level: 0, at: 0 });
-  const bench = useSharedValue<Bench | null>(null);
   const picture = useSharedValue(useMemo(() => createPicture(() => {}), []));
   const density = PixelRatio.get();
 

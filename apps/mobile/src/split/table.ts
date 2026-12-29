@@ -52,7 +52,7 @@ export type Pose =
   | {
       readonly at: 'list';
       readonly ids: readonly string[];
-      /** A line is missing until the screen has laid it out. The lava waits for it. */
+      /** A line is missing until the screen has laid it out. The star waits for all of them. */
       readonly lines: Readonly<Record<string, Line>>;
       readonly full: readonly string[];
     }
@@ -95,6 +95,23 @@ const asPicture = ({ left, y, height }: Line): Place => {
   'worklet';
   return { x: left + height / 2, y, r: height / 3, half: 0, tied: false };
 };
+/** The drop that gathers again holds as much as has reached it. */
+export function gathered(
+  { middle, seats }: Table,
+  shares: Readonly<Record<string, number>>
+): number {
+  'worklet';
+  let back = 0;
+  let all = 0;
+  for (const [id, share] of Object.entries(shares)) {
+    const blob = seats[id];
+    all += share;
+    if (!blob) continue;
+    const away = Math.sqrt((blob.x - middle.x) ** 2 + (blob.y - middle.y) ** 2);
+    back += share * (1 - clamp((away - RADIUS * 0.4) / RADIUS));
+  }
+  return all ? back / all : 0;
+}
 const HOMEWARD: Place = { x: 0, y: HOME, r: 32, half: 0, tied: false };
 /** Small enough to sit over a list. */
 const SMALL = { x: 0, y: 156, r: 50 };
@@ -121,16 +138,12 @@ export function goalFor(pose: Pose, table: Table): Goal {
   }
   if (pose.at === 'list') {
     const { ids, lines, full } = pose;
-    const ready = ids.every((id) => lines[id]);
+    const ready = table.middle.r < 1 || ids.every((id) => lines[id]);
     ids.forEach((id, i) => {
       'worklet';
       const line = lines[id];
-      seats[id] =
-        !ready || !line
-          ? { ...seatAt(i, ids.length), r: TIP, half: 0, tied: true }
-          : full.includes(id)
-            ? inLine(line)
-            : asPicture(line);
+      if (!ready) seats[id] = { ...seatAt(i, ids.length), r: TIP, half: 0, tied: true };
+      else if (line) seats[id] = full.includes(id) ? inLine(line) : asPicture(line);
     });
     return { middle: { ...middle, r: ready ? 0 : spentOn(ids.length) }, seats };
   }
@@ -165,6 +178,24 @@ export function settle(goal: Goal): Table {
     };
   return { middle: still(x, y, r), seats };
 }
+
+/** The list scrolls under a finger, so whatever rests on a line goes along without a spring. */
+export function scrolled(table: Table, by: number): Table {
+  'worklet';
+  if (!by) return table;
+  const seats: Record<string, Blob> = {};
+  for (const [id, blob] of Object.entries(table.seats))
+    seats[id] = { ...blob, y: blob.y + by * blob.torn };
+  return { ...table, seats };
+}
+/** Nothing is left to draw again until something happens. */
+export const isStill = ({ middle, seats }: Table) => {
+  'worklet';
+  return (
+    middle.r < 0.5 &&
+    Object.values(seats).every(({ vx, vy, far }) => far < 0.2 && Math.abs(vx) + Math.abs(vy) < 0.5)
+  );
+};
 
 const STEP = 1 / 240;
 const LONGEST = 1 / 15;
@@ -207,8 +238,12 @@ export function stepTable(before: Table, goal: Goal, elapsed: number): Table {
   const seats: Record<string, Blob> = {};
   for (const [id, place] of Object.entries(goal.seats)) {
     // Whoever was coming closer is the person who sits down next, so their arm carries on.
+    // Someone who joins the list from far away starts on their own line.
+    const { x, y, r } = before.middle;
     const from =
-      before.seats[id] ?? before.seats[COMING] ?? still(before.middle.x, before.middle.y, 0);
+      before.seats[id] ??
+      before.seats[COMING] ??
+      still(...((r > 1 ? [x, y] : [place.x, place.y]) as [number, number]), 0);
     seats[id] = move(from, place, place.tied ? TIED : TORN, seconds);
   }
   for (const [id, blob] of Object.entries(before.seats)) {
@@ -219,24 +254,6 @@ export function stepTable(before: Table, goal: Goal, elapsed: number): Table {
     if (back.r > 1) seats[id] = back;
   }
   return { middle, seats };
-}
-
-/** The drop that gathers again holds as much as has reached it. */
-export function gathered(
-  { middle, seats }: Table,
-  shares: Readonly<Record<string, number>>
-): number {
-  'worklet';
-  let back = 0;
-  let all = 0;
-  for (const [id, share] of Object.entries(shares)) {
-    const blob = seats[id];
-    all += share;
-    if (!blob) continue;
-    const away = Math.sqrt((blob.x - middle.x) ** 2 + (blob.y - middle.y) ** 2);
-    back += share * (1 - clamp((away - RADIUS * 0.4) / RADIUS));
-  }
-  return all ? back / all : 0;
 }
 
 /** Which arm each dot of the total leaves with, so nobody's money crosses anybody else's. */

@@ -14,6 +14,8 @@ import { z } from 'zod';
 import type { Amount } from './meeting/machine';
 
 const TIMEOUT_MS = 15_000;
+/** The server tries one reader and then another. */
+const READING_MS = 30_000;
 const failure = z.looseObject({ code: z.string() });
 const session = z.looseObject({ connected: z.boolean() });
 const publicConfig = z.looseObject({ whatsappNumber: z.string().nullish() });
@@ -87,9 +89,14 @@ export function createApi(
   /** This phone's clock. It is compared with the server's on every reply. */
   clock: () => number = Date.now
 ) {
-  async function call<T>(path: string, reply: z.ZodType<T>, init: RequestInit = {}): Promise<T> {
+  async function call<T>(
+    path: string,
+    reply: z.ZodType<T>,
+    init: RequestInit = {},
+    timeout = TIMEOUT_MS
+  ): Promise<T> {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+    const timer = setTimeout(() => abort.abort(), timeout);
     try {
       const response = await fetchImpl(origin + path, {
         ...init,
@@ -163,11 +170,12 @@ export function createApi(
     splits: () => timed('/v1/wallet/splits', splitsReply).then(({ splits }) => splits),
     /** Sends the photo only to be read. Nothing keeps it. */
     readReceipt: (photo: Uint8Array<ArrayBuffer>) =>
-      call('/v1/wallet/receipts', receiptReply, {
-        method: 'POST',
-        headers: { 'Content-Type': 'image/jpeg' },
-        body: photo,
-      }).then(({ receipt }) => receipt),
+      call(
+        '/v1/wallet/receipts',
+        receiptReply,
+        { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: photo },
+        READING_MS
+      ).then(({ receipt }) => receipt),
     prepareShare: (requestId: string, key: string) =>
       stage({ kind: 'pay_request', id: requestId }, key),
     cancelApproval: (id: string, key: string) =>

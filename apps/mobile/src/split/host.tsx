@@ -1,0 +1,326 @@
+/** The phone of whoever paid the bill, from the camera until everyone is square. */
+import * as Haptics from 'expo-haptics';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import Animated, { FadeIn, FadeOut, useAnimatedStyle } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { HostSplit } from '../api';
+import { money } from '../dots';
+import { homeOf, scaleOf } from '../lava/scene';
+import { clamp, RADIUS } from '../lava/shape';
+import { Bar, Button, color, CURRENCIES, font, Keypad, Panel, Row, Tabs } from '../ui';
+import { CameraPage, useCamera, Viewfinder } from './camera';
+import { CheckPage } from './check';
+import { POURED, unitFor } from './draw';
+import { Faces } from './faces';
+import { type Act, actFor } from './glass';
+import { ListPage } from './list';
+import { type Event, type Hosting, progressOf, type State } from './machine';
+import { othersOf } from './people';
+import { type Open, Sheets } from './sheets';
+import { Stage, useBoard } from './stage';
+import type { SplitFlow } from './use-split';
+import { radioNote, refusal } from './words';
+
+const joined = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+const released = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
+const squared = () =>
+  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+
+/** The last share lands and its line fills before everything runs together. */
+const LANDS_MS = (POURED + 0.4) * 1000;
+/** When the last share of a bill that is all paid was let go. Null while somebody still owes. */
+function lastLetGo(split: HostSplit) {
+  const moments = othersOf(split).flatMap(({ letGoAt }) => (letGoAt === null ? [] : [letGoAt]));
+  return moments.length > 0 && progressOf(split).settled ? Math.max(...moments) : null;
+}
+function useEnding(state: State) {
+  const [from, setFrom] = useState<number | null>(null);
+  const last = state.at === 'hosting' ? lastLetGo(state.split) : null;
+  useEffect(() => {
+    if (last === null) {
+      setFrom(null);
+      return;
+    }
+    const timer = setTimeout(
+      () => {
+        setFrom(Date.now());
+        squared();
+      },
+      Math.max(0, last + LANDS_MS - Date.now())
+    );
+    return () => clearTimeout(timer);
+  }, [last]);
+  return [from, setFrom] as const;
+}
+
+/** A tap for everyone who sits down, and a heavier one for every share that is let go. */
+function useTouch(state: State) {
+  const seats = state.at === 'hosting' ? othersOf(state.split) : [];
+  const count = seats.length;
+  const before = useRef(count);
+  useEffect(() => {
+    if (count > before.current) joined();
+    before.current = count;
+  }, [count]);
+  const moments = seats.flatMap(({ letGoAt }) => (letGoAt === null ? [] : [letGoAt])).join();
+  const felt = useRef(new Set<string>());
+  useEffect(() => {
+    const timers = moments.split(',').flatMap((moment) => {
+      const wait = Number(moment) - Date.now();
+      if (!moment || felt.current.has(moment) || wait < -500) return [];
+      const timer = setTimeout(
+        () => {
+          felt.current.add(moment);
+          released();
+        },
+        Math.max(0, wait)
+      );
+      return [timer];
+    });
+    return () => timers.forEach(clearTimeout);
+  }, [moments]);
+}
+
+function amountOn(state: State, act: Act) {
+  switch (state.at) {
+    case 'typing':
+      return { cents: state.cents, currency: state.currency };
+    case 'checking':
+    case 'opening':
+      return { cents: state.bill.totalCents, currency: state.bill.currency };
+    case 'hosting': {
+      const { totalCents, currency } = state.split;
+      if (act.at !== 'square') return { cents: totalCents, currency };
+      return { cents: Object.values(act.shares).reduce((sum, share) => sum + share, 0), currency };
+    }
+    default:
+      return null;
+  }
+}
+
+export function Host({ flow }: { readonly flow: SplitFlow }) {
+  const { state, send, closeness, camera, radioProblem } = flow;
+  const board = useBoard();
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const permission = useCamera(state.at === 'camera');
+  const [squareFrom, setSquareFrom] = useEnding(state);
+  const act = useMemo(() => actFor(state, squareFrom), [state, squareFrom]);
+  const amount = amountOn(state, act);
+  const [open, setOpen] = useState<Open | null>(null);
+  useTouch(state);
+  // The print stays in the lava until it has melted, which is after the bill was read.
+  const photo = useRef<string | null>(null);
+  if (state.at === 'reading') photo.current = state.photo?.small ?? null;
+  if (state.at === 'camera') photo.current = null;
+
+  const page = state.at === 'hosting' ? (act.at === 'square' ? 'square' : state.page) : state.at;
+  const isOverCamera = page === 'camera' || page === 'reading';
+  const { glass } = board;
+  /** Words wait until the lava that covered the glass has gathered. */
+  const clear = useAnimatedStyle(() => {
+    const { front } = glass.value;
+    return { opacity: front && !isOverCamera ? clamp((front.melt - 0.8) / 0.15) : 1 };
+  });
+  const below = height - homeOf(0, height).y - RADIUS * scaleOf(height);
+  return (
+    <View style={styles.screen}>
+      {permission?.granted && (state.at === 'camera' || state.at === 'reading') ? (
+        <Viewfinder camera={camera} />
+      ) : null}
+      <Stage act={act} photo={photo.current} amount={amount} closeness={closeness} board={board} />
+      <Animated.View
+        key={page}
+        entering={FadeIn.duration(240).delay(120)}
+        exiting={FadeOut.duration(140)}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="box-none"
+      >
+        <Animated.View style={[StyleSheet.absoluteFill, clear]} pointerEvents="box-none">
+          <Page
+            state={state}
+            page={page}
+            flow={flow}
+            board={board}
+            permission={permission}
+            back={money(amount?.cents ?? 0, amount?.currency ?? 'USD')}
+            checkTop={220 * unitFor(width, height)}
+            insetTop={insets.top}
+            rowHeight={Math.min(54, Math.max(38, (below - insets.bottom - 250) / 4))}
+            radioWords={radioProblem && radioNote[radioProblem]}
+            onOpen={setOpen}
+            onReview={() => setSquareFrom(null)}
+          />
+        </Animated.View>
+      </Animated.View>
+      {state.at === 'hosting' ? (
+        <>
+          <Faces seats={othersOf(state.split)} board={board} shown={act.at !== 'square'} />
+          <Sheets state={state} open={open} onOpen={setOpen} send={send} />
+        </>
+      ) : null}
+    </View>
+  );
+}
+
+function Page(props: {
+  readonly state: State;
+  readonly page: string;
+  readonly flow: SplitFlow;
+  readonly board: ReturnType<typeof useBoard>;
+  readonly permission: ReturnType<typeof useCamera>;
+  readonly back: string;
+  readonly checkTop: number;
+  readonly insetTop: number;
+  readonly rowHeight: number;
+  readonly radioWords: string | null;
+  readonly onOpen: (open: Open) => void;
+  readonly onReview: () => void;
+}) {
+  const { state, page, board, onOpen } = props;
+  const { send } = props.flow;
+  const cancel = <Button kind="quiet" label="Cancel" onPress={() => send({ type: 'cancel' })} />;
+  switch (state.at) {
+    case 'camera':
+      return <CameraPage permission={props.permission} problem={state.problem} send={send} />;
+    case 'reading':
+      return (
+        <>
+          <View style={{ paddingTop: props.insetTop }}>
+            <Bar onClose={() => send({ type: 'cancel' })} />
+          </View>
+          <Text style={styles.reading} accessibilityLiveRegion="polite">
+            Reading the bill
+          </Text>
+        </>
+      );
+    case 'typing': {
+      const { cents, currency } = state;
+      return (
+        <Panel title="How much was it?">
+          <Tabs
+            options={CURRENCIES}
+            value={currency}
+            onChange={(next) => send({ type: 'total', cents, currency: next })}
+          />
+          <Keypad
+            cents={cents}
+            rowHeight={props.rowHeight}
+            onChange={(next) => send({ type: 'total', cents: next, currency })}
+          />
+          <Row>
+            {cancel}
+            <Button label="Next" disabled={cents === 0} onPress={() => send({ type: 'accept' })} />
+          </Row>
+        </Panel>
+      );
+    }
+    case 'checking':
+      return (
+        <CheckPage
+          bill={state.bill}
+          currencyIsKnown={state.currencyIsKnown}
+          top={props.checkTop}
+          send={send}
+        />
+      );
+    case 'opening':
+    case 'loading':
+      return state.failed ? (
+        <Panel
+          title={state.at === 'opening' ? 'We could not open your table' : 'We could not open it'}
+          line="Check your connection and try again."
+        >
+          <Button
+            label="Try again"
+            onPress={() =>
+              send(
+                state.at === 'opening'
+                  ? { type: 'accept' }
+                  : { type: 'resume', splitId: state.splitId }
+              )
+            }
+          />
+          {cancel}
+        </Panel>
+      ) : (
+        <Panel title={state.at === 'opening' ? 'Opening your table' : 'Opening your bill'} />
+      );
+    case 'hosting':
+      if (page === 'square')
+        return (
+          <Panel title="All square." line={`${props.back} is back from ${state.split.title}.`}>
+            <Button label="Done" onPress={() => send({ type: 'done' })} />
+            <Button kind="quiet" label="See who paid" onPress={props.onReview} />
+          </Panel>
+        );
+      return page === 'list' ? (
+        <ListPage state={state} board={board} send={send} onOpen={onOpen} />
+      ) : (
+        <>
+          <View style={{ paddingTop: props.insetTop }}>
+            <Bar title={state.split.title} onClose={() => send({ type: 'cancel' })} />
+          </View>
+          <TablePage state={state} radioWords={props.radioWords} send={send} onOpen={onOpen} />
+        </>
+      );
+    default:
+      return null;
+  }
+}
+
+/** Who is splitting it. Phones that come close join with the number, and everyone else by invitation. */
+function TablePage(props: {
+  readonly state: Hosting;
+  readonly radioWords: string | null;
+  readonly send: (event: Event) => void;
+  readonly onOpen: (open: Open) => void;
+}) {
+  const { state, radioWords, send, onOpen } = props;
+  const { split, failed } = state;
+  const { table } = split;
+  const count = split.seats.length;
+  return (
+    <Panel
+      title={table ? `Table ${table.number}` : 'The table is closed'}
+      line={
+        table
+          ? 'Hold their phone to yours. They choose this number.'
+          : 'Nobody else can join. You can still split it.'
+      }
+      warning={refusal(failed) ?? (table ? radioWords : null)}
+    >
+      {table ? (
+        <Row>
+          {table.inviteUrl ? (
+            <Button kind="quiet" label="Show a code" onPress={() => onOpen({ sheet: 'invite' })} />
+          ) : null}
+          <Button kind="quiet" label="Add by number" onPress={() => onOpen({ sheet: 'phone' })} />
+        </Row>
+      ) : null}
+      <Button
+        label={count > 1 ? `Split between ${count}` : 'Waiting for someone'}
+        disabled={count === 1}
+        onPress={() => send({ type: 'page', page: 'list' })}
+      />
+    </Panel>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: color.night },
+  reading: {
+    position: 'absolute',
+    bottom: 62,
+    alignSelf: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 18,
+    borderRadius: 20,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(11, 7, 27, 0.6)',
+    color: color.cloud,
+    fontFamily: font.strong,
+    fontSize: 15,
+  },
+});

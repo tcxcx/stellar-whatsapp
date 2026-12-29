@@ -10,6 +10,7 @@ const TICK = 1 / 120;
 /** Share of the way in per second, and how fast the covered sheet gathers. */
 const CREEP = 0.48;
 const GATHER = 3.1;
+const SPREAD = 5.5;
 /** Neighbouring parts of a rim share speed, which is what makes it thick. */
 const THICK = 0.3;
 const TENSION = 26;
@@ -28,7 +29,7 @@ export type Front = {
   /** How far the sheet has shrunk, so the print and the folds are carried in with it. */
   readonly shrink: number;
 };
-/** `cover` closes the hole, `gather` makes the drop, and `retreat` gives the camera back. */
+/** `cover` closes the hole, `gather` makes the drop, and `retreat` opens the lava onto the camera. */
 export type Want = 'cover' | 'gather' | 'retreat';
 
 const angle = (i: number) => {
@@ -48,6 +49,20 @@ export function frontFor(half: number, bottom: number): Front {
   }
   const speed = rest.map(() => 0);
   return { rest, hole: rest, body: rest, speed, age: 0, spare: 0, melt: 0, shrink: 1 };
+}
+const sumOf = (radii: readonly number[]) => {
+  'worklet';
+  let sum = 0;
+  for (const r of radii) sum += r;
+  return sum;
+};
+/** The drop as a sheet that has already gathered, so it can swell over the glass and open. */
+export function dropFront(half: number, bottom: number): Front {
+  'worklet';
+  const front = frontFor(half, bottom);
+  const hole = front.rest.map(() => 0);
+  const body = front.rest.map(() => RADIUS);
+  return { ...front, hole, body, melt: 1, shrink: (RADIUS * N) / sumOf(front.rest) };
 }
 
 export const isCovered = ({ hole }: Front) => {
@@ -69,9 +84,18 @@ const PUSH = {
     'worklet';
     return -(rest * CREEP + 40) * Math.min(1, age / 0.3);
   },
+  /** The bill is read before it is covered, so nobody should wait for the rest. */
+  close: (rest: number) => {
+    'worklet';
+    return -(rest * CREEP + 40) * 2.6;
+  },
   retreat: (rest: number) => {
     'worklet';
     return rest * 1.5 + 60;
+  },
+  spread: (_rest: number, at: number) => {
+    'worklet';
+    return at * SPREAD;
   },
   gather: (_rest: number, at: number) => {
     'worklet';
@@ -83,7 +107,7 @@ export function stepFront(before: Front, want: Want, seconds: number): Front {
   'worklet';
   const { rest } = before;
   const hole = [...before.hole];
-  const body = [...before.body];
+  let body = [...before.body];
   const speed = [...before.speed];
   let { age } = before;
   let spare = Math.min(before.spare + seconds, 0.05);
@@ -91,11 +115,14 @@ export function stepFront(before: Front, want: Want, seconds: number): Front {
     spare -= TICK;
     age += TICK;
     const covered = hole.every((r) => r < 3);
-    const gathering = want === 'gather' && covered;
     if (want === 'cover' && covered) continue;
-    const rim = gathering ? body : hole;
+    if (want === 'retreat' && body.every((r, i) => r > rest[i]! - 1)) body = [...rest];
+    const spreading = want === 'retreat' && body.some((r, i) => r < rest[i]!);
+    const gathering = want === 'gather' && covered;
+    const rim = gathering || spreading ? body : hole;
     const floor = gathering ? RADIUS : 0;
-    const push = PUSH[want === 'retreat' ? 'retreat' : gathering ? 'gather' : 'cover'];
+    const push =
+      PUSH[spreading ? 'spread' : gathering ? 'gather' : want === 'gather' ? 'close' : want];
     let mean = 0;
     for (const r of rim) mean += r / N;
     // The smaller the shape, the harder surface tension rounds it.
@@ -115,14 +142,9 @@ export function stepFront(before: Front, want: Want, seconds: number): Front {
       rim[i] = Math.max(floor, Math.min(rest[i]!, rim[i]! + (speed[i]! + pull) * TICK));
     }
   }
-  let left = 0;
-  let all = 0;
-  for (let i = 0; i < N; i++) {
-    left += body[i]! - RADIUS;
-    all += rest[i]! - RADIUS;
-  }
-  const melt = clamp(1 - left / all);
-  const shrink = (left / N + RADIUS) / (all / N + RADIUS);
+  const whole = sumOf(rest);
+  const shrink = sumOf(body) / whole;
+  const melt = clamp((1 - shrink) / (1 - (RADIUS * N) / whole));
   return { rest, hole, body, speed, age, spare, melt, shrink };
 }
 

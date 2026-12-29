@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { Receipt } from '@stellar-whatsapp/nearby';
-import { centsFrom, currencyOf, extrasOf, isComplete, judge, sumOf, typedBill } from './bill';
+import { centsFrom, extrasOf, homeOf, isComplete, judge, sumOf, typedBill } from './bill';
 
 const receipt: Receipt = {
   title: 'Mango & Mint',
@@ -17,9 +17,12 @@ const receipt: Receipt = {
   balanced: true,
 };
 
+const austin = homeOf('US');
+const madrid = homeOf('ES');
+
 test('a photo whose lines add up needs no checking', () => {
   expect(sumOf(receipt)).toBe(receipt.totalCents);
-  const reading = judge(receipt, 'USD');
+  const reading = judge(receipt, austin);
   expect(reading).toMatchObject({
     kind: 'ready',
     bill: { title: 'Mango & Mint', currency: 'USD' },
@@ -28,21 +31,34 @@ test('a photo whose lines add up needs no checking', () => {
 });
 
 test('lines that do not add up are shown to the person first', () => {
-  expect(judge({ ...receipt, balanced: false }, 'EUR')).toMatchObject({
+  expect(judge({ ...receipt, balanced: false }, austin)).toMatchObject({
     kind: 'check',
-    bill: { currency: 'EUR' },
+    currencyIsKnown: true,
   });
 });
 
+test('a bill that does not name its currency is taken as dollars only where people pay in them', () => {
+  const quito = homeOf('EC');
+  const mexico = homeOf('MX');
+  expect(judge(receipt, quito)).toMatchObject({ kind: 'ready', bill: { currency: 'USD' } });
+  expect(judge(receipt, mexico)).toMatchObject({ kind: 'check', currencyIsKnown: false });
+  expect(judge(receipt, madrid)).toMatchObject({
+    kind: 'check',
+    bill: { currency: 'EUR' },
+    currencyIsKnown: false,
+  });
+  expect(judge({ ...receipt, currency: 'EUR' }, mexico)).toMatchObject({ kind: 'ready' });
+});
+
 test('a currency on the bill wins over the phone, and other currencies are refused', () => {
-  expect(judge({ ...receipt, currency: 'EUR' }, 'USD')).toMatchObject({
+  expect(judge({ ...receipt, currency: 'EUR' }, austin)).toMatchObject({
     bill: { currency: 'EUR' },
   });
-  expect(judge({ ...receipt, currency: 'GBP' }, 'USD')).toEqual({
+  expect(judge({ ...receipt, currency: 'GBP' }, austin)).toEqual({
     kind: 'foreign',
     currency: 'GBP',
   });
-  expect(judge(null, 'USD')).toEqual({ kind: 'nothing' });
+  expect(judge(null, austin)).toEqual({ kind: 'nothing' });
 });
 
 test('a total without a photo is a complete bill', () => {
@@ -69,9 +85,9 @@ test.each([
   expect(centsFrom(text)).toBe(cents);
 });
 
-test('a bill without a currency follows the region of the phone', () => {
-  expect(currencyOf('es-ES')).toBe('EUR');
-  expect(currencyOf('de')).toBe('EUR');
-  expect(currencyOf('en-US')).toBe('USD');
-  expect(currencyOf('es-EC')).toBe('USD');
+test('a typed total starts in the currency of the phone', () => {
+  expect(homeOf('ES').currency).toBe('EUR');
+  expect(homeOf('DE').currency).toBe('EUR');
+  expect(homeOf('US').currency).toBe('USD');
+  expect(homeOf('MX').currency).toBe('USD');
 });

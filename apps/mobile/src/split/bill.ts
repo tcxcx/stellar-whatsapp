@@ -21,18 +21,24 @@ export const sumOf = (lines: Pick<Bill, 'items' | Extra>) =>
 export type Reading =
   /** The lines add up to the printed total, so nobody has to check them. */
   | { readonly kind: 'ready'; readonly bill: Bill }
-  | { readonly kind: 'check'; readonly bill: Bill }
+  | { readonly kind: 'check'; readonly bill: Bill; readonly currencyIsKnown: boolean }
   | { readonly kind: 'foreign'; readonly currency: string }
   | { readonly kind: 'nothing' };
 
-/** `home` is what a bill without a currency on it is taken to be in. */
-export function judge(receipt: Receipt | null, home: Currency): Reading {
+export function judge(receipt: Receipt | null, home: Home): Reading {
   if (!receipt) return { kind: 'nothing' };
   const { balanced, title, currency, ...lines } = receipt;
   if (currency !== null && currency !== 'USD' && currency !== 'EUR')
     return { kind: 'foreign', currency };
-  const read: Bill = { ...lines, title: title ?? 'Shared bill', currency: currency ?? home };
-  return { kind: balanced ? 'ready' : 'check', bill: read };
+  const read: Bill = {
+    ...lines,
+    title: title ?? 'Shared bill',
+    currency: currency ?? home.currency,
+  };
+  const currencyIsKnown = currency !== null || home.usesDollars;
+  return balanced && currencyIsKnown
+    ? { kind: 'ready', bill: read }
+    : { kind: 'check', bill: read, currencyIsKnown };
 }
 
 /** A bill nobody photographed. It has one line, so it can be shared equally or taken by one person. */
@@ -59,7 +65,19 @@ export function centsFrom(text: string): number | null {
   return Number.isSafeInteger(cents) && cents <= 10_000_000 ? cents : null;
 }
 
-/** What a phone in this region would expect a bill to be in. */
 const EURO = new Set('AT BE BG CY DE EE ES FI FR GR HR IE IT LT LU LV MT NL PT SI SK'.split(' '));
-export const currencyOf = (locale: string): Currency =>
-  EURO.has(new Intl.Locale(locale).maximize().region ?? '') ? 'EUR' : 'USD';
+const DOLLAR = new Set('US EC SV PA PR GU VI AS MP FM MH PW TC VG BQ TL'.split(' '));
+export type Home = {
+  /** What this phone offers first. */
+  readonly currency: Currency;
+  /**
+   * Many countries print "$" for their own money. A bill that does not name its currency is taken as
+   * dollars only where people pay in dollars. Anywhere else the person says which one it is.
+   */
+  readonly usesDollars: boolean;
+};
+/** `region` is what the phone is set to, such as "EC". */
+export function homeOf(region: string | null | undefined): Home {
+  if (!region) return { currency: 'USD', usesDollars: false };
+  return { currency: EURO.has(region) ? 'EUR' : 'USD', usesDollars: DOLLAR.has(region) };
+}

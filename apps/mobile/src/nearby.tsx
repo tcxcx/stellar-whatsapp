@@ -1,5 +1,5 @@
 import * as Haptics from 'expo-haptics';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
   BackHandler,
   Image,
@@ -23,7 +23,7 @@ import { type Event, holdFor, roleOf, type State } from './meeting/machine';
 import { useMeeting } from './meeting/use-meeting';
 import { wordsFor } from './meeting/words';
 import { NumberPill } from './pill';
-import { Button, color, Copy, Keypad, Title } from './ui';
+import { Button, color, Copy, CURRENCIES, Keypad, Panel, Row, Tabs } from './ui';
 
 const arrive = () =>
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -34,8 +34,12 @@ type NearbyProps = {
   readonly onSignedOut: () => void;
   readonly onPaid: () => void;
   readonly onTuning?: () => void;
+  readonly onSplit: () => void;
+  /** Bills that are still open. They show only while nothing else is going on. */
+  readonly children?: ReactNode;
 };
-export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyProps) {
+export function Nearby(props: NearbyProps) {
+  const { api, overview, onSignedOut, onPaid, onTuning } = props;
   const { state, send, closeness } = useMeeting(api, onSignedOut);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -108,21 +112,20 @@ export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyP
       {number !== null ? (
         <NumberPill number={number} matched={hold === 1} top={insets.top + 8} />
       ) : null}
-      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-        <View style={styles.words} accessibilityLiveRegion="polite">
-          <Title>{title}</Title>
-          {line ? <Copy>{line}</Copy> : null}
-          {tooClose ? (
-            <Copy style={styles.warning}>Move the magnet a little farther away.</Copy>
-          ) : null}
-        </View>
+      <Panel
+        title={title}
+        line={line}
+        warning={tooClose ? 'Move the magnet a little farther away.' : null}
+      >
+        {state.at === 'home' ? props.children : null}
         <Actions
           state={state}
           send={send}
           overview={overview}
-          rowHeight={Math.min(56, Math.max(40, (below - insets.bottom - 200) / 4))}
+          onSplit={props.onSplit}
+          rowHeight={Math.min(56, Math.max(40, (below - insets.bottom - 250) / 4))}
         />
-      </View>
+      </Panel>
     </View>
   );
 }
@@ -131,6 +134,7 @@ function Actions(props: {
   readonly state: State;
   readonly send: (event: Event) => void;
   readonly overview: Overview;
+  readonly onSplit: () => void;
   readonly rowHeight: number;
 }) {
   const { state, send, overview } = props;
@@ -138,17 +142,20 @@ function Actions(props: {
   switch (state.at) {
     case 'home': {
       const currencies = overview.capabilities.sendCurrencies;
+      // Whatever they have most of is the likeliest thing to send.
+      const [first] = [...currencies].sort(
+        (a, b) => (available(overview, b) ?? 0) - (available(overview, a) ?? 0)
+      );
       return (
         <>
           <Copy>{have(overview, currencies)}</Copy>
-          {currencies.map((currency) => (
-            <Button
-              key={currency}
-              label={currencies.length > 1 ? `Send ${NAMES[currency]}` : 'Send'}
-              onPress={() => send({ type: 'send', currency })}
-            />
-          ))}
-          <Button kind="quiet" label="Receive" onPress={() => send({ type: 'receive' })} />
+          {first ? (
+            <Button label="Send" onPress={() => send({ type: 'send', currency: first })} />
+          ) : null}
+          <Row>
+            <Button kind="quiet" label="Receive" onPress={() => send({ type: 'receive' })} />
+            <Button kind="quiet" label="Split a bill" onPress={props.onSplit} />
+          </Row>
         </>
       );
     }
@@ -156,23 +163,29 @@ function Actions(props: {
       const { cents, currency } = state.amount;
       const most = available(overview, currency);
       const tooMuch = most !== null && cents > most;
+      const pick = (amount: typeof state.amount) => send({ type: 'pick', amount });
       return (
         <>
+          {overview.capabilities.sendCurrencies.length > 1 ? (
+            <Tabs
+              options={CURRENCIES}
+              value={currency}
+              onChange={(next) => pick({ cents, currency: next })}
+            />
+          ) : null}
           <Keypad
             cents={cents}
             rowHeight={props.rowHeight}
-            onChange={(next) => send({ type: 'pick', cents: next })}
+            onChange={(next) => pick({ cents: next, currency })}
           />
-          <View style={styles.row}>
-            <View style={styles.grow}>{cancel}</View>
-            <View style={styles.grow}>
-              <Button
-                label={tooMuch ? 'More than you have' : 'Next'}
-                disabled={cents === 0 || tooMuch}
-                onPress={() => send({ type: 'look' })}
-              />
-            </View>
-          </View>
+          <Row>
+            {cancel}
+            <Button
+              label={tooMuch ? 'Not enough' : 'Next'}
+              disabled={cents === 0 || tooMuch}
+              onPress={() => send({ type: 'look' })}
+            />
+          </Row>
         </>
       );
     }
@@ -195,7 +208,7 @@ function Actions(props: {
     case 'choosing':
       return (
         <>
-          <View style={styles.row}>
+          <Row>
             {state.choices.map((number) => (
               <Button
                 key={number}
@@ -205,7 +218,7 @@ function Actions(props: {
                 onPress={() => send({ type: 'answer', number })}
               />
             ))}
-          </View>
+          </Row>
           <Button
             kind="quiet"
             label="None of these"
@@ -264,7 +277,6 @@ function openSettings(problem: 'off' | 'denied' | 'location_off') {
   opened.catch(() => {});
 }
 
-const NAMES = { USD: 'dollars', EUR: 'euros' } as const;
 /** Null while the server has no fresh balance. It checks again when the payment is prepared. */
 function available(overview: Overview, currency: 'USD' | 'EUR') {
   const held = overview.balances?.filter((balance) => balance.currency === currency);
@@ -284,9 +296,4 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.night },
   brand: { position: 'absolute', alignSelf: 'center' },
   lockup: { width: 108, height: 45 },
-  panel: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 24, gap: 12 },
-  words: { gap: 8, paddingBottom: 12 },
-  warning: { color: color.warning },
-  row: { flexDirection: 'row', gap: 12 },
-  grow: { flex: 1 },
 });
