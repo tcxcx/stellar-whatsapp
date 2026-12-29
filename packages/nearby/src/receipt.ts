@@ -100,6 +100,14 @@ function lastAmount(row: string) {
   return found;
 }
 
+/** A zero with a dot or a stroke can come back as another sign. Inside an amount it is a zero. */
+const MARKED_ZERO = /[OoØø₴]/g;
+const amountWithMarks = /(?<![\p{L}\d])[\dOoØø₴]+[.,][\dOoØø₴]{2}(?![\p{L}\d])/gu;
+const withPlainZeros = (row: string) =>
+  row.replace(amountWithMarks, (amount) =>
+    /\d/.test(amount) ? amount.replace(MARKED_ZERO, '0') : amount
+  );
+
 /** Flattens Markdown and HTML tables to one row per line of the receipt. */
 function toRows(text: string, kinds: ReceiptLabels['kinds'] = []) {
   return text.split('\n').flatMap((source, at) =>
@@ -113,7 +121,7 @@ function toRows(text: string, kinds: ReceiptLabels['kinds'] = []) {
       .split('\n')
       .map((row) => ({
         kind: kinds[at] ?? null,
-        text: row
+        text: withPlainZeros(row)
           .replace(/^\s*#+\s|\*\*|__|`|\||[.·_-]{2,}|…/g, ' ')
           .replace(/\s+/g, ' ')
           .trim(),
@@ -233,6 +241,10 @@ function nameAndQuantity(label: string) {
   };
 }
 
+const BALANCED = 2;
+/** The score of a reading that agrees with the printed total and the printed subtotal. */
+const BOTH_SUMS = BALANCED + 1;
+
 function addUp(lines: readonly Line[], kinds: readonly RowKind[]) {
   const priced = lines.flatMap(({ label, cents }, i) => {
     if (cents === null) return [];
@@ -262,7 +274,9 @@ function addUp(lines: readonly Line[], kinds: readonly RowKind[]) {
     ({ cents }) => cents === sum('item') || cents === sum('item') - discountCents
   );
   return {
-    score: Number(balanced) * 2 + Number(matchesSubtotal),
+    score: Number(balanced) * BALANCED + Number(matchesSubtotal),
+    /** What the rows lack to reach the total, with tax on top of the prices and with it inside. */
+    missing: [totalCents - beforeTax - taxCents, totalCents - beforeTax],
     reading: {
       items,
       // Tax that is already inside the prices is not one more thing to pay.
@@ -276,6 +290,51 @@ function addUp(lines: readonly Line[], kinds: readonly RowKind[]) {
   };
 }
 
+const isOneDigitOff = (cents: number, other: number) => {
+  if (other <= 0) return false;
+  const width = Math.max(cents, other).toString().length;
+  const others = String(other).padStart(width, '0');
+  return (
+    [...String(cents).padStart(width, '0')].filter((digit, i) => digit !== others[i]).length === 1
+  );
+};
+
+/** The same amount is printed again, where a zero may look like an 8 but never an 8 like a zero. */
+const repeats = ({ cents }: Line, printed: number) => {
+  const digits = String(printed);
+  const again = String(cents);
+  return (
+    again.length === digits.length &&
+    [...again].every((digit, i) => digit === digits[i] || digit + digits[i] === '80')
+  );
+};
+
+/**
+ * Many tills print a dot inside a zero, and a camera takes it for an 8. When changing one digit on
+ * the whole bill makes both printed sums right, and no other digit does, that digit was misread.
+ */
+function withoutMisreadDigit(lines: readonly Line[], tries: readonly (readonly RowKind[])[]) {
+  const found = new Map<string, ReturnType<typeof addUp>>();
+  for (const kinds of tries) {
+    const { missing } = addUp(lines, kinds);
+    lines.forEach((line, at) => {
+      const cents = line.cents ?? 0;
+      if (kinds[at] === 'total' && lines.some((other, i) => i !== at && repeats(other, cents)))
+        return;
+      for (const by of missing.flatMap((off) => [off, -off])) {
+        if (!isOneDigitOff(Math.abs(cents), Math.abs(cents) + by)) continue;
+        const right = (cents < 0 ? -1 : 1) * (Math.abs(cents) + by);
+        const mended = addUp(
+          lines.map((other, i) => (i === at ? { ...line, cents: right } : other)),
+          kinds
+        );
+        if (mended.score === BOTH_SUMS) found.set(`${at} ${right}`, mended);
+      }
+    });
+  }
+  return found.size === 1 ? [...found.values()][0] : undefined;
+}
+
 function printedCurrency(text: string) {
   return text.match(printedCode)?.[1] ?? clearSigns.find(([sign]) => sign.test(text))?.[1] ?? null;
 }
@@ -287,9 +346,11 @@ function printedCurrency(text: string) {
  */
 export function readReceipt(text: string, labels: ReceiptLabels = {}): Receipt | null {
   const lines = toLines(text, labels.kinds);
-  const { reading } = kindsToTry(lines)
+  const tries = kindsToTry(lines);
+  const best = tries
     .map((kinds) => addUp(lines, kinds))
-    .reduce((best, next) => (next.score > best.score ? next : best));
+    .reduce((first, next) => (next.score > first.score ? next : first));
+  const { reading } = (best.score < BALANCED && withoutMisreadDigit(lines, tries)) || best;
   const named = lines.find(({ kind }) => kind === 'title') ?? lines[0];
   const checked = receipt.safeParse({
     title: named?.cents === null ? named.text.slice(0, 80) : null,
