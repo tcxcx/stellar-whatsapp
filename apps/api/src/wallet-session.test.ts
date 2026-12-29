@@ -3573,6 +3573,7 @@ test('an amount from a stale button requires a new choice and expires before a d
   expect(f.turns).toEqual(['EUR 12,15']);
 });
 
+type ExchangeCustomer = Awaited<ReturnType<typeof exchangeCustomer>>;
 async function exchangeCustomer(deps: CreateApiAppDeps = {}) {
   const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
   const toB64 = (value: Uint8Array) => Buffer.from(value).toString('base64url');
@@ -3610,6 +3611,7 @@ async function exchangeCustomer(deps: CreateApiAppDeps = {}) {
   Object.assign(f.env, {
     WHATSAPP_FLOW_FX_ID: 'flow_fx',
     STELLAR_NETWORK: wallet.stellarNetwork,
+    STELLAR_LIVE_RPC: 'true',
     AUTH_SESSION_SECRET: crypto.randomUUID(),
     APPROVAL_CONTINUATION_SECRET: crypto.randomUUID(),
     APPROVAL_ORIGIN: origin,
@@ -3709,6 +3711,61 @@ async function exchangeCustomer(deps: CreateApiAppDeps = {}) {
   return Object.assign(f, { world, owner, receipts, push, read, act, review, exchange });
 }
 
+/** Runs the approval page's own script and taps its button, then says what the customer sees. */
+async function tapConfirm({
+  page,
+  prompt,
+  authorize,
+}: Pick<Awaited<ReturnType<ExchangeCustomer['review']>>, 'page' | 'prompt' | 'authorize'>) {
+  const nodes = new Map<string, EventTarget & { hidden: boolean; textContent: string }>();
+  const getElementById = (id: string) => {
+    const node =
+      nodes.get(id) ?? Object.assign(new EventTarget(), { hidden: true, textContent: '' });
+    nodes.set(id, node);
+    return node;
+  };
+  const actions = getElementById('ceremony-actions');
+  actions.hidden = false;
+  const bytes = new Uint8Array([1]);
+  const answered = Promise.withResolvers<void>();
+  new Function(
+    'window',
+    'document',
+    'navigator',
+    'fetch',
+    'Date',
+    page.match(/<script>([\s\S]*?)<\/script>/)![1]!
+  )(
+    Object.assign(new EventTarget(), {
+      PublicKeyCredential: {},
+      location: { origin, search: '?token=private-grant' },
+    }),
+    { getElementById },
+    {
+      credentials: {
+        get: async () => ({
+          rawId: bytes,
+          response: { clientDataJSON: bytes, authenticatorData: bytes, signature: bytes },
+        }),
+      },
+    },
+    async (path: string) => {
+      if (path.includes('/prepare?')) return Response.json(prompt);
+      const { status, body } = await authorize();
+      answered.resolve();
+      return Response.json(body, { status });
+    },
+    class extends Date {
+      static now = () => Date.parse('2026-12-20T00:00:00Z');
+    }
+  );
+  getElementById('approve-btn').dispatchEvent(new Event('click'));
+  await answered.promise;
+  await Bun.sleep(5);
+  const error = getElementById('error-box');
+  return { error: error.hidden ? null : error.textContent, canTapAgain: !actions.hidden };
+}
+
 test('a customer changes dollars to euros and back with a passkey, and sees both amounts each time', async () => {
   using f = await exchangeCustomer();
   const { owner, world, receipts } = f;
@@ -3744,6 +3801,7 @@ test('a customer changes dollars to euros and back with a passkey, and sees both
     { currency: 'USD', availableCents: 3000 },
     { currency: 'EUR', availableCents: 1698 },
   ]);
+  expect(after.approvals).toMatchObject([{ label: 'USD → EUR', status: 'confirmed' }]);
 
   const back = await f.exchange('EUR', 'USD', 1698);
   expect(back.prompt).toMatchObject({ customerView: { sendAmountCents: 1698, currency: 'EUR' } });
@@ -3839,7 +3897,11 @@ test('an exchange moves nothing when the price passes the minimum the customer a
   const { owner, world, receipts } = f;
   const out = await f.exchange('USD', 'EUR', 2000);
   world.pools[0]!.reserves.EURC = (world.pools[0]!.reserves.EURC * 99n) / 100n;
-  expect(await out.authorize()).toMatchObject({ status: 422, body: { code: 'SIMULATION_FAILED' } });
+  expect(await tapConfirm(out)).toEqual({
+    error:
+      'No se hizo el cambio y tu dinero no se movió. Pudo variar el tipo de cambio o tu saldo. Solicita otra cotización.',
+    canTapAgain: false,
+  });
   expect(world.sent.size).toBe(0);
   expect(world.holdings.get(owner.stellarAddress)).toEqual({ USDC: 500_000_000n, EURC: 0n });
   expect(receipts).toEqual([]);

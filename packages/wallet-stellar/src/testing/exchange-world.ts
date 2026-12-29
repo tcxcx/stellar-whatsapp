@@ -73,6 +73,27 @@ function transferEvent({ token, from, to, amount: moved }: Movement) {
   });
 }
 
+const instance = {
+  contract: new Address(router).toScAddress(),
+  key: xdr.ScVal.scvLedgerKeyContractInstance(),
+  durability: xdr.ContractDataDurability.persistent,
+};
+const routerKey = xdr.LedgerKey.contractData(new xdr.LedgerKeyContractData(instance)).toXdr(
+  'base64'
+);
+const routerEntry = xdr.LedgerEntryData.contractData(
+  new xdr.ContractDataEntry({
+    ...instance,
+    ext: xdr.ExtensionPoint.v0(),
+    val: xdr.ScVal.scvContractInstance(
+      new xdr.ScContractInstance({
+        executable: xdr.ContractExecutable.contractExecutableWasm(new Uint8Array(32).fill(9)),
+        storage: null,
+      })
+    ),
+  })
+).toXdr('base64');
+
 /** The Stellar test network with nothing on it but two currencies and the pools that trade them. */
 export function exchangeWorld(
   options: {
@@ -253,7 +274,8 @@ export function exchangeWorld(
       const { id, method, params } = JSON.parse(String(init?.body));
       const reply = (result: object) => Response.json({ jsonrpc: '2.0', id, result });
       if (method === 'getLatestLedger') return reply({ sequence: world.ledger });
-      if (method === 'getLedgerEntries') return reply({ entries: [] });
+      if (method === 'getLedgerEntries')
+        return reply({ entries: params.keys.includes(routerKey) ? [{ xdr: routerEntry }] : [] });
       if (method === 'getTransaction') {
         const found = world.confirms && world.sent.get(params.hash);
         if (!found) return reply({ status: 'NOT_FOUND', txHash: params.hash });

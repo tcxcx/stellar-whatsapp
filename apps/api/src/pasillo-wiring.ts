@@ -779,13 +779,9 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         });
         const { prepared, steps } = await buildStepBasedPreparedEnvelope({ intent, steps: [step] });
 
-        const recipientDisplayName = toSafeCustomerLabel(
-          resolvedLocale === 'es' ? `Tu cuenta en ${toCurrency}` : `${toCurrency} account`,
-          resolvedLocale === 'es' ? 'Tu cuenta multimoneda' : 'Multicurrency account'
-        );
         return stageIntentAndBuildCard({
           sessionKind: 'cctp_convert',
-          recipientDisplayName,
+          recipientDisplayName: `${fromCurrency} → ${toCurrency}`,
           bankDisplayName: 'Pasillo',
           destinationCity: approvalMsgs.fxHeading,
           prepared,

@@ -1547,7 +1547,8 @@ export function renderApprovalPageHtml(
           }
           submitting=false;
           if (!authRes.ok || !authData.ok) {
-            if(authData.code==='REAUTHORIZATION_REQUIRED'){
+            const refused=authData.code==='SIMULATION_FAILED'&&prepared.sessionKind==='cctp_convert';
+            if(refused||authData.code==='REAUTHORIZATION_REQUIRED'){
               cachedStepProofs=[];
               cachedPrepared=null;
               cachedAllowCredentials=null;
@@ -1555,7 +1556,7 @@ export function renderApprovalPageHtml(
               clearToken();
               setStage(0);
               setStatus('');
-              showError(ui.signals.reauthorization_required);
+              showError(refused?ui.signals.exchange_refused:ui.signals.reauthorization_required);
               return;
             }
             if (authRes.status === 401 || authRes.status === 409) {

@@ -59,6 +59,12 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
         'Esta autorização expirou. Consulte o status na carteira.',
         'انتهت صلاحية هذا التفويض. راجع الحالة في محفظتك.'
       ),
+      exchange_refused: local(
+        'Nothing was exchanged and your money has not moved. The rate or your balance may have changed. Request a new rate.',
+        'No se hizo el cambio y tu dinero no se movió. Pudo variar el tipo de cambio o tu saldo. Solicita otra cotización.',
+        'A conversão não foi feita e seu dinheiro não se moveu. A cotação ou o seu saldo pode ter mudado. Solicite outra cotação.',
+        'لم يتم الصرف ولم يتحرك مالك. ربما تغيّر السعر أو رصيدك. اطلب سعرًا جديدًا.'
+      ),
     },
     checkStatus: local('Check status', 'Consultar estado', 'Consultar status', 'تحقّق من الحالة'),
     verify: local(
