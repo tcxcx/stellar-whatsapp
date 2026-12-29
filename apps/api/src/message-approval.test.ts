@@ -1,7 +1,9 @@
 import { testMcpToken } from './testing/mcp-client';
 import { expect, test } from 'bun:test';
 import {
+  ChannelOnboardingCore,
   signWhatsAppPayload,
+  type InboundChannelMessage,
   type WhatsAppInteractiveReplyPayload,
 } from '@stellar-whatsapp/whatsapp';
 import { createSqliteBackedD1Shim } from '../../../packages/db/src/d1-test-shim';
@@ -14,14 +16,19 @@ import {
 } from '@stellar-whatsapp/db';
 import { createApiApp } from './app';
 import { signServiceRequest } from './service-auth';
+import { walletIdentity } from './wallet/identity';
+import { receiveNoticeCommand } from './whatsapp-notices';
 
 const origin = 'https://wallet.example';
 const recipientWaId = '15550109198';
 const message = '**Confirm** <script>alert("hello")</script>\n& status';
 const body = message.replaceAll('**', '*');
 
-async function setup(configured = true, fail: boolean | 'refused' = false) {
-  const store = createMemoryHarnessStore();
+async function setup(
+  configured = true,
+  fail: boolean | 'refused' = false,
+  store: HarnessStore = createMemoryHarnessStore()
+) {
   const { workspace, user } = await store.seedDemoWorkspace();
   const key = crypto.randomUUID();
   const calls: unknown[] = [];
@@ -248,6 +255,64 @@ test('someone who typed STOP gets nothing, and the sender is told to share it wi
   expect((await (await f.stage()).decide('approved')).status).toBe(200);
   expect(f.calls).toHaveLength(1);
 });
+
+test.each(['memory', 'D1'])(
+  'someone without an account can type STOP too, and opening an account later does not undo it (%s)',
+  async (kind) => {
+    const db = createSqliteBackedD1Shim();
+    try {
+      await ensureD1Schema(db.d1);
+      const f = await setup(true, false, kind === 'D1' ? createD1HarnessStore(db.d1) : undefined);
+      const received = (text: string, context?: { forwarded: boolean }): InboundChannelMessage => {
+        const seconds = Math.floor(Date.now() / 1000);
+        return {
+          channel: 'whatsapp',
+          externalUserId: recipientWaId,
+          externalMessageId: 'wamid.stop',
+          threadId: recipientWaId,
+          text,
+          attachments: [],
+          timestamp: new Date(seconds * 1000).toISOString(),
+          raw: {
+            type: 'text',
+            from: recipientWaId,
+            text: { body: text },
+            timestamp: String(seconds),
+            context,
+          },
+        };
+      };
+      const write = (message: InboundChannelMessage) =>
+        receiveNoticeCommand({ store: f.store, now: new Date(), changed: () => {} }, message);
+      const send = async () => (await (await f.stage()).decide('approved')).status;
+
+      expect(await write(received('Hola'))).toBeNull();
+      await write(received('STOP', { forwarded: true }));
+      expect(await send()).toBe(200);
+      const answer = await write(received('STOP'));
+      expect(answer).toContain('no te enviará mensajes de sus clientes');
+      expect(await write(received('STOP'))).toBe(answer);
+      expect(await send()).toBe(502);
+
+      const emailSignIn = new ChannelOnboardingCore({ store: f.store, appBaseUrl: origin });
+      expect((await emailSignIn.handleInbound(received('Hola'))).kind).toBe('handled');
+
+      const owner = await walletIdentity(recipientWaId);
+      await f.store.ensurePersonalWorkspace({
+        ...owner,
+        displayName: 'Luz',
+        whatsappUserId: recipientWaId,
+      });
+      expect(await send()).toBe(502);
+      expect(f.calls).toHaveLength(1);
+      expect(await f.store.listChannelIdentities(owner.workspaceId)).toMatchObject([
+        { userId: owner.customerId, isActiveWorkspace: true, optedOutAt: expect.any(String) },
+      ]);
+    } finally {
+      db.close();
+    }
+  }
+);
 
 test('the sender hears once when WhatsApp reports later that the message never arrived', async () => {
   const db = createSqliteBackedD1Shim();

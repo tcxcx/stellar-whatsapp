@@ -1,10 +1,11 @@
 import type { CustomerWalletRecord, HarnessStore } from '@stellar-whatsapp/db';
-import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
+import { detectMessageLocale, resolveLanguageCode } from '@stellar-whatsapp/i18n';
 import type { InboundChannelMessage } from '@stellar-whatsapp/whatsapp';
 import { z } from 'zod';
 import { setMerchantReportSchedule } from './merchant/reports';
 import type { MerchantWorkerEnv } from './merchant/routes';
 import { linkedWhatsAppIdentity } from './whatsapp-template';
+import { walletIdentity } from './wallet/identity';
 import { findWalletByPhone } from './wallet/payment';
 
 const messages = {
@@ -13,6 +14,8 @@ const messages = {
     off: 'Los comprobantes por WhatsApp están desactivados. Puedes verlos en Actividad. Envía /receipts on para recibirlos.',
     stop: 'Pasillo dejó de enviarte comprobantes, alertas de cambio, reportes y mensajes de otros clientes. Puedes volver a activarlos desde tu billetera.',
     help: 'Para recibir comprobantes de Pasillo por WhatsApp, escribe /receipts on. Para desactivarlos, escribe /receipts off.',
+    stopWithoutAccount:
+      'Pasillo no te enviará mensajes de sus clientes. Si abres una cuenta, puedes volver a activarlos desde tu billetera.',
     missing: 'No hay una cuenta vinculada a este número.',
   },
   en: {
@@ -20,6 +23,8 @@ const messages = {
     off: 'WhatsApp receipts are off. You can still find them in Activity. Send /receipts on to receive them.',
     stop: 'Pasillo stopped your receipts, exchange alerts, reports and messages from other customers. You can turn them on again in your wallet.',
     help: 'Send /receipts on to get Pasillo receipts on WhatsApp or /receipts off to stop them.',
+    stopWithoutAccount:
+      'Pasillo will not send you messages from its customers. If you open an account, you can turn them on again in your wallet.',
     missing: 'No account is connected to this number.',
   },
   pt: {
@@ -27,6 +32,8 @@ const messages = {
     off: 'Comprovantes pelo WhatsApp desativados. Consulte a seção Atividade ou envie /receipts on para recebê-los.',
     stop: 'O Pasillo desativou comprovantes, alertas de câmbio, relatórios e mensagens de outros clientes. Você pode reativar cada um na carteira.',
     help: 'Envie /receipts on para receber comprovantes do Pasillo pelo WhatsApp ou /receipts off para desativar.',
+    stopWithoutAccount:
+      'O Pasillo não enviará a você mensagens de clientes. Se abrir uma conta, você poderá reativá-las na carteira.',
     missing: 'Nenhuma conta vinculada a este número.',
   },
   ar: {
@@ -34,6 +41,8 @@ const messages = {
     off: 'إيصالات واتساب متوقفة. يمكنك رؤيتها في النشاط. لتفعيلها أرسل ⁦/receipts on⁩.',
     stop: 'أوقف Pasillo الإيصالات وتنبيهات الصرف والتقارير ورسائل العملاء الآخرين. يمكنك تفعيلها من المحفظة.',
     help: 'أرسل ⁦/receipts on⁩ لتلقي الإيصالات من Pasillo عبر واتساب أو ⁦/receipts off⁩ لإيقافها.',
+    stopWithoutAccount:
+      'لن يرسل إليك Pasillo رسائل من عملائه. إذا فتحت حسابًا يمكنك تفعيلها من المحفظة.',
     missing: 'لا يوجد حساب مرتبط بهذا الرقم.',
   },
 };
@@ -71,6 +80,21 @@ async function stopSubscriptions(
         })
       ),
   ]);
+}
+
+/** Kept where an account opened later will look for it. */
+async function stopWithoutAccount(store: HarnessStore, phone: string, at: string) {
+  const { customerId, workspaceId } = await walletIdentity(phone);
+  const identity =
+    (await store.getActiveChannelIdentity('whatsapp', phone)) ??
+    (await store.linkChannelIdentity({
+      channel: 'whatsapp',
+      externalUserId: phone,
+      workspaceId,
+      userId: customerId,
+      setActive: true,
+    }));
+  return store.updateWhatsAppNotices({ ...identity, source: 'whatsapp', action: 'stop', at });
 }
 
 export async function receiveNoticeCommand(
@@ -112,9 +136,13 @@ export async function receiveNoticeCommand(
     return command ? messages.es.help : null;
   const at = new Date(Math.min(when, now.getTime())).toISOString();
   const wallet = await findWalletByPhone(store, message.externalUserId);
-  const copy = messages[resolveLanguageCode(wallet?.locale, 'es')];
+  const copy = messages[resolveLanguageCode(wallet?.locale ?? detectMessageLocale(text), 'es')];
   const identity = wallet && (await linkedWhatsAppIdentity(store, wallet));
-  if (!identity || !wallet) return command ? copy.missing : null;
+  if (!identity || !wallet) {
+    if (action === 'stop' && (await stopWithoutAccount(store, message.externalUserId, at)))
+      return copy.stopWithoutAccount;
+    return command ? copy.missing : null;
+  }
   const updated = await store.updateWhatsAppNotices({
     id: identity.id,
     userId: identity.userId,
