@@ -70,7 +70,7 @@ Live JSON-RPC checks (`eth_getCode`, `eth_call`, Pimlico `eth_supportedEntryPoin
 | --- | --- | --- | --- | --- | --- |
 | RIP-7212 / EIP-7951 P-256 Precompile | `0x0000000000000000000000000000000000000100` | LIVE | LIVE | LIVE | LIVE |
 | ERC-4337 EntryPoint v0.7 | `0x0000000071727De22E5E9d8BAf0edAc6f37da032` | DEPLOYED | DEPLOYED | DEPLOYED | DEPLOYED |
-| Circle MSCA Factory (BUFI primary) | `0x0000000DF7E6c9Dc387cAFc5eCBfa6c3a6179AdD` | DEPLOYED | DEPLOYED | DEPLOYED | DEPLOYED |
+| Circle MSCA Factory (primary) | `0x0000000DF7E6c9Dc387cAFc5eCBfa6c3a6179AdD` | DEPLOYED | DEPLOYED | DEPLOYED | DEPLOYED |
 | Circle `WeightedWebauthnMultisigPlugin` | `0x0000000C984AFf541D6cE86Bb697e68ec57873C8` | DEPLOYED | DEPLOYED | DEPLOYED | DEPLOYED |
 | Circle `ColdStorageAddressBookPlugin` | `0x0000000d81083B16EA76dfab46B0315B0eDBF3d0` | DEPLOYED | DEPLOYED | DEPLOYED | DEPLOYED |
 | `BufiSessionKeyPlugin` (post-fix) | `0xBd607dBAC82CF1351C352FB65fC29dE9D0095339` | DEPLOYED | NO CODE | NO CODE | DEPLOYED |
@@ -104,7 +104,7 @@ Live Circle Iris v2 queries (`https://iris-api[-sandbox].circle.com/v2/burn/USDC
 - `packages/wallet-core`: chain-agnostic `WalletAdapter` interface, `CanonicalTransferIntent` hashing, WebAuthn P-256 verification (`UP` + `UV` + `origin` + `rpIdHash` + `signCount`), lossless 6 <-> 7 decimal scaling, pure-fiat balance aggregation, `assertNoRawPrivateKeys`.
 - `packages/wallet-policy`: LLM-independent policy engine enforcing phone-only denial, arbitrary-call denial, treasury lane separation, single/daily limits, nonce replay blocking, and scoped session keys.
 - `packages/wallet-stellar`: OpenZeppelin `v0.8.0` smart account adapter, pinned WASM/verifier/policy registry, admin-rule survival guard, Soroban RPC/Horizon simulation & status tracking.
-- `packages/wallet-evm`: Arc (`5042002`/`5042`) and Avalanche (`43113`/`43114`) adapter supporting Circle MSCA (BUFI primary) and Safe v1.4.1/v1.5.0 + `Safe4337Module v0.3.0` (refusing `Safe7579` + WebAuthn), plus USDC CCTP v2 Domain `26 <-> 27 <-> 1` planner and Iris v2 attestation client.
+- `packages/wallet-evm`: Arc (`5042002`/`5042`) and Avalanche (`43113`/`43114`) adapter supporting Circle MSCA (primary) and Safe v1.4.1/v1.5.0 + `Safe4337Module v0.3.0` (refusing `Safe7579` + WebAuthn), plus USDC CCTP v2 Domain `26 <-> 27 <-> 1` planner and Iris v2 attestation client.
 - `packages/wallet-mcp`: fixed-schema financial MCP tools (`wallet.get_fiat_balance`, `wallet.quote_remittance`, `wallet.prepare_remittance`, `wallet.get_transfer_status`) wired into `apps/mcp`'s 4-tool Code Mode contract.
 - `apps/wallet-approval`: isolated non-framed Cloudflare Worker serving short-lived single-use passkey approval ceremonies and recovery flows.
 - `packages/didit`, `packages/ramp-core`, `packages/stablefx-client`, `apps/fx`, `apps/ramp`: lifted Pasillo Ecuador settlement, StableFX Arc FX engine, and Didit KYC modules.

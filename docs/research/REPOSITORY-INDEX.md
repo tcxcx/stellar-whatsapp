@@ -1,6 +1,6 @@
 # Repository Research Index
 
-Primary-source index of all repositories audited directly via `gh api`, live RPC probes, and public registries on 2026-12-24 before finalizing the Omnichannel Harness and Pasillo architecture.
+Primary-source index of all repositories audited directly via `gh api`, live RPC probes, and public registries on 2026-12-24 before finalizing the Pasillo architecture.
 
 Verdict definitions:
 - **Adopt:** use as a direct runtime dependency or pinned on-chain contract.
@@ -8,17 +8,7 @@ Verdict definitions:
 - **Reference:** study for competitive intelligence, protocol specs, or UX patterns only.
 - **Reject:** do not use in production due to custody flaws, missing license, deprecation, or security vulnerabilities.
 
-## 1. Existing authorized infrastructure (Omnichannel Harness and BUFI)
-
-| Repository | Availability | Branch | Exact HEAD SHA | Commit date (UTC) | SPDX license | Verdict | Notes |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `tcxcx/omnichannel-harness` | Private (authorized) | `main` | `666f6c9d0fc478f677d6b3fe44953ff9eea6603d` | `2026-12-19` | `MIT` | **Adopt** | Monorepo foundation: 4-tool Code Mode MCP, Rust/WASM DO SQLite memory, Yellow Tray HITL, BYOK, PostHog zero-PII |
-| `BuFi007/fx-pasillo` | Private (authorized) | `main` | `c44822663b5aef68bedc171b334cb5ffd6987362` | `2026-06-20` | `MIT` | **Adapt** | Ecuador USD <-> USDC Cloudflare Worker (`circle-mint`, `produbanco`, `pichincha`, `bridge`, `alfred`); lacked `XLM` and `ARC` rails before this hackathon |
-| `tcxcx/BUFI-6900` | Public | `main` | `1db1fd511a0c888009424c93701d286cc13b4240` | `2026-09-08` | Mixed (`Apache-2.0` core, `GPL-3.0-or-later` root, `AGPL-3.0-only` EarnModule) | **Adapt** | Canonical Circle MSCA v0.7 + `BufiSessionKeyPlugin` (`0xBd60...5339`) on Arc Testnet and Fuji; keep `BufiEarnModule` isolated |
-| `BuFi007/pasillo-fx` | Private (authorized) | `main` | `960a060d766fea84370b605c474bd6227a6ebe9c` | `2026-10-19` | `NONE` (proprietary) | **Reference** | Rust Circle StableFX maker/taker on Arc Testnet; Phase 2 FX corridors only, not Ecuador USD -> USDC -> USD MVP |
-| `BuFi007/agentic-ai-whatsapp` | Private (authorized) | `main` | `92eee5bb0fc3a752c951ba7127d6a8c1312a6304` | `2026-09-15` | `Apache-2.0` | **Reference** | Legacy Kapso + Trigger.dev + Supabase WhatsApp prototype superseded by Cloudflare-native Omnichannel Harness |
-
-## 2. Conversational WhatsApp wallets and competitive references
+## 1. Conversational WhatsApp wallets and competitive references
 
 | Repository / Target | Priority | Availability | Branch | Exact HEAD SHA | Commit date (UTC) | SPDX license | Verdict | Key security or licensing finding |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -42,7 +32,7 @@ Verdict definitions:
 | `thatraghavarora/CryptoX` | P1 | Public | `main` | `8709af39` | `2026-09-15` | No root `LICENSE` (`ISC` / `MIT`) | **Reject** | Committed `.env.backup`, on-chain encrypted private keys, unsalted PIN hashes, missing webhook HMAC |
 | `rodrigojille/kustodia_api` and public Kustodia artifacts | P2 | 404 (private) / public npm & web | N/A | N/A | N/A | None | **Reference** | Closed backend; LATAM MXN/SPEI -> MXNB Arbitrum escrow (`0xc8d5...c38f`) benchmark only; reject code adoption |
 
-## 3. Stellar wallet, relayer, protocol, and AI repositories
+## 2. Stellar wallet, relayer, protocol, and AI repositories
 
 | Repository | Priority | Availability | Branch | Exact HEAD SHA | Commit date (UTC) | SPDX license | Verdict | Key architectural finding |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -60,14 +50,14 @@ Verdict definitions:
 | `stellar-experimental/stellar-raven` | AI | Public | `main` | `b51c15bbbd7c005233414685c010c7950e8b2406` | `2026-12-23` | `Apache-2.0` | **Adopt (read-only)** | Read-only Cloudflare Dynamic Worker MCP knowledge provider; never custody or signing |
 | `stellar/stellar-dev-skill` | AI | Public | `main` | `4a64dd70f4275d1824bc64f06e103c052a210533` (`v2.0.0`) | `2026-12-23` | `Apache-2.0` | **Reference** | Official 9-skill bundle (`cctp.md`, `smart-accounts.md`, `x402.md`) |
 
-## 4. EVM wallet and tooling repositories (Arc and Avalanche)
+## 3. EVM wallet and tooling repositories (Arc and Avalanche)
 
 | Repository | Priority | Availability | Branch | Exact HEAD SHA | Commit date (UTC) | SPDX license | Verdict | Key architectural finding |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `safe-fndn/safe-smart-account` | P0 | Public | `main` | `beb51a4d` (`v1.5.0`) | `2026-12-23` | `LGPL-3.0` | **Adapt (fallback)** | Audited `v1.4.1` live on Arc and Avalanche; secondary EVM engine behind Circle MSCA |
 | `safe-fndn/safe-modules` | P0 | Public | `main` | `08dc99e5` | `2026-12-18` | `LGPL-3.0` / `GPL-3.0` | **Reference (pin v0.2.1/v0.3.0)** | Deleted `modules/passkey` on `2026-12-14` (PR #562); `SocialRecoveryModule` absent on Avalanche/Fuji |
 | `safe-global/safe-core-sdk` | P0 | Public | `main` | `c8215dc5` (`protocol-kit@9.0.0`) | `2026-12-21` | `MIT` | **Reference** | `@safe-global/safe-modules-deployments` returns `null` on Arc and Avalanche without manual overrides |
-| `circlefin/arc-neobank` | P0 | Public | `master` | `8b07e797` | `2026-12-02` | `Apache-2.0` | **Reference** | Unaudited testnet ZeroDev Kernel sample; adds bundler lock-in vs BUFI Circle MSCA |
+| `circlefin/arc-neobank` | P0 | Public | `master` | `8b07e797` | `2026-12-02` | `Apache-2.0` | **Reference** | Unaudited testnet ZeroDev Kernel sample; adds bundler lock-in vs Circle MSCA |
 | `coinbase/smart-wallet` | P1 | Public | `main` | `a4e83fd3` (`v1.1.0`) | `2026-07-17` | `MIT` | **Reject** | EntryPoint v0.6 only; no M-of-N threshold or spending policies; `v1.1` Factory missing on Arc Testnet |
 | `pimlicolabs/permissionless.js` | P1 | Public | `main` | `5b21b41e` (`0.5.2`) | `2026-12-23` | `MIT` | **Reference** | Critical `<= 0.5.2` bug collides WebAuthn + `Safe7579` addresses (fixed PR #583) |
 | `eth-infinitism/account-abstraction` | P1 | Public | `develop` | `1c6b669d0eea734e09a87e095ba15e076151718a` (`v0.9.0`) | `2025-12-16` | `GPL-3.0` | **Reference** | Canonical EntryPoint v0.7 (`0x0000...7da032`) live on Arc and Avalanche |
@@ -75,7 +65,7 @@ Verdict definitions:
 | `wevm/wagmi` | P1 | Public | `main` | `1f2f114a12ffe1fe670213e1a2c1e27f9af7e09` (`3.7.12`) | `2026-12-16` | `MIT` | **Reference** | Re-exports `viem/chains` including Arc and Avalanche; optional frontend React hooks |
 | `MasterKale/SimpleWebAuthn` | P1 | Public | `master` | `f01eb2cc226ca148cdfd1df6dbcee10cea5ec37a` (`v14.2.1`) | `2026-12-22` | `MIT` | **Reference** | Cloudflare Workers and Bun WebCrypto compatible; `wallet-core` uses native WebCrypto P-256 directly to stay zero-dependency |
 
-## 5. Additional Stellar payment primitives
+## 4. Additional Stellar payment primitives
 
 | Organization / Repo | Availability | Branch | Exact HEAD SHA | Commit date (UTC) | SPDX license | Verdict | Role in Pasillo USD -> USDC -> USD |
 | --- | --- | --- | --- | --- | --- | --- | --- |

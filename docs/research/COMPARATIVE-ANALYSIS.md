@@ -1,12 +1,12 @@
 # Comparative Architectural Analysis
 
-This analysis synthesizes primary-source code findings across WhatsApp wallets, Chipi Pay's Starknet stack, Stellar smart accounts and SEPs, EVM account abstraction stacks, and Stellar payment primitives to justify the architecture implemented in Omnichannel Harness and Pasillo.
+This analysis synthesizes primary-source code findings across WhatsApp wallets, Chipi Pay's Starknet stack, Stellar smart accounts and SEPs, EVM account abstraction stacks, and Stellar payment primitives to justify the architecture implemented in Pasillo.
 
 ## 1. WhatsApp conversational wallet failure modes
 
 Six conversational wallet codebases were audited from source (`floudwig/ChatterPay-Backend`, `floudwig/ChatterPay-orig`, `EF-CHAIN/SendAm`, `Shijas786/stellapp`, `mayur-samrutwar/finix`, `wasup-wallet/sup-wallet`, and `thatraghavarora/CryptoX`). Every single one violated at least two mandatory security invariants:
 
-| Anti-pattern observed in source | Affected repositories | How Omnichannel Harness + Pasillo fixes it |
+| Anti-pattern observed in source | Affected repositories | How Pasillo fixes it |
 | --- | --- | --- |
 | Server-custodial keys derived from phone numbers (`SHA256(PRIVATE_KEY + phoneNumber)`) or stored AES-encrypted in DB or on-chain | ChatterPay mirror, SendAm, StellApp, Finix, Wasup, CryptoX | Non-custodial Soroban OZ `v0.8.0` smart accounts (`packages/wallet-stellar`) where the P-256 WebAuthn passkey stays on the customer's device and zero private keys exist in DB, prompts, or chain storage |
 | Phone number or plaintext chat PIN authorizes transfers | ChatterPay mirror, SendAm, StellApp, Finix, CryptoX | `evaluateWalletPolicy` denies `whatsapp_phone_only` fail-closed; every write stages a single-use, 5-minute, non-framed WebAuthn link (`apps/wallet-approval`) requiring hardware `UP=1` and `UV=1` |
@@ -46,7 +46,7 @@ Six conversational wallet codebases were audited from source (`floudwig/ChatterP
 
 ## 4. EVM adapter comparison (Arc and Avalanche)
 
-- **Primary EVM engine:** BUFI's verified Circle Modular Smart Contract Account (`ERC-6900`, EntryPoint v0.7, `WeightedWebauthnMultisigPlugin` `0x0000000C98...73C8`, `BufiSessionKeyPlugin` `0xBd60...5339` from `tcxcx/BUFI-6900` `1db1fd51`). Live-verified on Arc Testnet (`5042002`), Arc Mainnet (`5042`), Avalanche Fuji (`43113`), and Avalanche Mainnet (`43114`), with built-in chain definitions in `wevm/viem` `2.58.15`.
+- **Primary EVM engine:** Circle Modular Smart Contract Account (`ERC-6900`, EntryPoint v0.7, `WeightedWebauthnMultisigPlugin` `0x0000000C98...73C8`, `BufiSessionKeyPlugin` `0xBd60...5339`). Live-verified on Arc Testnet (`5042002`), Arc Mainnet (`5042`), Avalanche Fuji (`43113`), and Avalanche Mainnet (`43114`), with built-in chain definitions in `wevm/viem` `2.58.15`.
 - **Fallback EVM engine:** Safe `v1.4.1` + `Safe4337Module v0.3.0` + archived `SafeWebAuthnSharedSigner v0.2.1`, requiring explicit `customContracts` overrides because `@safe-global/safe-modules-deployments` omits Arc and Avalanche and Safe Foundation deleted `modules/passkey` from `safe-modules` `main` on `2026-12-14` (PR #562). `Safe7579` + WebAuthn is blocked fail-closed due to address collisions in `permissionless.js <= 0.5.2` and missing `Safe7579` deployments on Arc.
 - **Rejected EVM options:** `coinbase/smart-wallet` (EntryPoint v0.6 only, no M-of-N or spending policies, `v1.1` factory missing on Arc Testnet) and `circlefin/arc-neobank` (unaudited testnet ZeroDev sample introducing external bundler lock-in).
 
