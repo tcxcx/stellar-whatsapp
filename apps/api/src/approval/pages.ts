@@ -563,7 +563,7 @@ function treasuryPolicyRows(
   };
   const identifier = (id: string) => aliases.get(id)!;
   const axelarAsset = (id: string) =>
-    TREASURY_CHAIN_IDS.some((chain) => getTreasuryChainSpec(chain).axelar?.usdc?.tokenId === id)
+    TREASURY_CHAIN_IDS.some((chain) => getTreasuryChainSpec(chain).axelar?.usdc.tokenId === id)
       ? words.axelarDollar
       : identifier(id);
   type Rule = Exclude<

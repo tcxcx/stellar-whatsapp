@@ -413,7 +413,7 @@ async function recordProgress(
 /** What arrives over Axelar is a dollar of its own, which keeps the decimals it had on Stellar. */
 export function arrivalDecimals(rail: string, to: TreasuryChainId): number {
   const { axelar, cctp } = TREASURY_CHAIN_REGISTRY[to];
-  return (rail === 'axelar' ? axelar?.usdc?.decimals : cctp?.usdcDecimals) ?? 6;
+  return (rail === 'axelar' ? axelar?.usdc.decimals : cctp?.usdcDecimals) ?? 6;
 }
 
 type Outcome = Extract<CctpProgress, { at: 'done' | 'failed' }>;

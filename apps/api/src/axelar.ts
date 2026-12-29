@@ -43,7 +43,7 @@ export interface AxelarTerms extends TransferTerms {
 
 function placeOf(network: TreasuryChainId) {
   const { family, axelar } = TREASURY_CHAIN_REGISTRY[network];
-  return axelar?.status === 'active' && axelar.usdc
+  return axelar
     ? { family, name: axelar.axelarId, tokenService: axelar.its, usdc: axelar.usdc }
     : null;
 }

@@ -458,7 +458,7 @@ export function simulateCctp() {
         }
         const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data });
         const owner = String(args?.[0]).toLowerCase();
-        if (to === spec.axelar?.usdc?.contract)
+        if (to === spec.axelar?.usdc.contract)
           return `0x${word(at.axelarDollars.get(owner) ?? 0n)}`;
         const book = functionName === 'allowance' ? at.allowances : at.balances;
         return `0x${word(book.get(owner) ?? 0n)}`;

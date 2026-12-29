@@ -1633,7 +1633,7 @@ async function applyOrStageTreasuryPolicyCore(
 
   // Allowing Axelar's asset means the only one this Worker can send, so nobody has to know its id.
   const axelarDollars = patch.allowedAssets?.includes('ITS_TOKEN')
-    ? TREASURY_CHAIN_IDS.flatMap((id) => TREASURY_CHAIN_REGISTRY[id].axelar?.usdc?.tokenId ?? [])
+    ? TREASURY_CHAIN_IDS.flatMap((id) => TREASURY_CHAIN_REGISTRY[id].axelar?.usdc.tokenId ?? [])
     : [];
 
   const proposedCore: TreasuryPolicyConfig = {

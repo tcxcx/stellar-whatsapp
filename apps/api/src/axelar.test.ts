@@ -6,7 +6,7 @@ import { openTreasury } from './testing/treasury';
 
 const ETHEREUM = 'ethereum-sepolia';
 const overAxelar = { destinationChain: ETHEREUM, preferredRail: 'axelar' };
-const { tokenId } = TREASURY_CHAIN_REGISTRY[ETHEREUM].axelar!.usdc!;
+const { tokenId } = TREASURY_CHAIN_REGISTRY[ETHEREUM].axelar!.usdc;
 const allowed = {
   allowedRails: ['cctp', 'axelar'],
   allowedChains: ['stellar-testnet', 'arc-testnet', 'base-sepolia', ETHEREUM],
@@ -211,7 +211,7 @@ describe('a rebalance over Axelar', () => {
     test('where Axelar carries no dollars', async () => {
       await refused(403, 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE', { preferredRail: 'axelar' });
       const toBase = { ...overAxelar, destinationChain: 'base-sepolia' };
-      await refused(400, 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE', toBase);
+      await refused(403, 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE', toBase);
       const back = { ...overAxelar, sourceChain: ETHEREUM, destinationChain: 'stellar-testnet' };
       await refused(400, 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE', back);
     });
