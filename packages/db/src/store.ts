@@ -541,6 +541,8 @@ export interface ClaimablePaymentLinkRecord {
   readonly kind: string;
   readonly claimCodeHash: string;
   readonly recipientHint: string | null;
+  /** Written by the sender or requester, and shown to the person on the other side. */
+  readonly note: string | null;
   readonly assetCode: string;
   readonly amountCents: number;
   readonly currency: string;
@@ -562,6 +564,7 @@ export interface SaveClaimablePaymentLinkInput {
   readonly kind?: string;
   readonly claimCodeHash: string;
   readonly recipientHint?: string | null;
+  readonly note?: string | null;
   readonly assetCode?: string;
   readonly amountCents: number;
   readonly currency?: string;

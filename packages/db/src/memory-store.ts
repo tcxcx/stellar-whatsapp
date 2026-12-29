@@ -1727,6 +1727,7 @@ export function createMemoryHarnessStore(): HarnessStore {
         kind: input.kind ?? 'claimable_link',
         claimCodeHash: input.claimCodeHash,
         recipientHint: input.recipientHint ?? null,
+        note: input.note ?? null,
         assetCode: (input.assetCode ?? 'USDC').trim().toUpperCase(),
         amountCents: input.amountCents,
         currency: (input.currency ?? 'USD').trim().toUpperCase(),

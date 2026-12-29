@@ -40,6 +40,7 @@ export interface Preview {
   status?: LinkStatus;
   id: string;
   label: string;
+  note?: string | null;
   amountCents: number | null;
   currency: string;
 }
@@ -673,6 +674,7 @@ export function walletApi(
         (kind !== 'code' && id !== data.id) ||
         !validId.test(data.id) ||
         typeof data.label !== 'string' ||
+        (data.note != null && typeof data.note !== 'string') ||
         !/^[A-Z]{3}$/.test(data.currency) ||
         (data.amountCents === null
           ? kind !== 'charge' && kind !== 'code'

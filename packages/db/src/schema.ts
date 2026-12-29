@@ -378,6 +378,7 @@ export const claimablePaymentLinks = sqliteTable(
     kind: text('kind').notNull().default('claimable_link'),
     claimCodeHash: text('claim_code_hash').notNull(),
     recipientHint: text('recipient_hint'),
+    note: text('note'),
     assetCode: text('asset_code').notNull().default('USDC'),
     amountCents: integer('amount_cents').notNull(),
     currency: text('currency').notNull().default('USD'),
@@ -1338,6 +1339,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     kind TEXT NOT NULL DEFAULT 'claimable_link',
     claim_code_hash TEXT NOT NULL,
     recipient_hint TEXT,
+    note TEXT,
     asset_code TEXT NOT NULL DEFAULT 'USDC',
     amount_cents INTEGER NOT NULL,
     currency TEXT NOT NULL DEFAULT 'USD',
@@ -1827,4 +1829,5 @@ export const SCHEMA_MIGRATION_ALTER_STATEMENTS: readonly string[] = [
   `ALTER TABLE customer_wallets ADD COLUMN locale TEXT;`,
   `ALTER TABLE customer_wallets ADD COLUMN onchain_policy_json TEXT NOT NULL DEFAULT '{}';`,
   `ALTER TABLE wallet_approval_sessions ADD COLUMN locale TEXT;`,
+  `ALTER TABLE claimable_payment_links ADD COLUMN note TEXT;`,
 ];

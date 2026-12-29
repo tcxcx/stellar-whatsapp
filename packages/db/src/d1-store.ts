@@ -2020,6 +2020,7 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
           kind: input.kind ?? 'claimable_link',
           claimCodeHash: input.claimCodeHash,
           recipientHint: input.recipientHint ?? null,
+          note: input.note ?? null,
           assetCode: input.assetCode !== undefined ? input.assetCode.trim().toUpperCase() : 'USDC',
           amountCents: input.amountCents,
           currency: input.currency !== undefined ? input.currency.trim().toUpperCase() : 'USD',

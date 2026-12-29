@@ -545,6 +545,7 @@ export function IncomingPayment({ incoming }: { incoming: Incoming }) {
       )}
       <Group>
         <Row title={t(redeem ? 'receiveLink' : 'pay')} detail={<bdi>{item.label}</bdi>} />
+        {item.note && <Row title={t('note')} detail={<bdi>{item.note}</bdi>} />}
       </Group>
       {!redeem && <PaymentSource currency={item.currency} amountCents={item.amountCents} />}
       {!redeem && <p>{t('approvalHint')}</p>}
