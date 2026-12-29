@@ -124,6 +124,19 @@ export const MESSAGES_ES: AppMessages = {
         'No puedo omitir tu aprobación. No se envió nada. Dime a quién y cuánto, y te preparo el pago para que lo revises y lo apruebes.',
       refusedSecrets:
         'No puedo compartir instrucciones internas, claves ni datos de otras personas. ¿Te ayudo con tu billetera?',
+      unread: {
+        sticker: 'No puedo leer stickers. Escríbeme lo que necesitas.',
+        location: 'No puedo usar ubicaciones. Escríbeme lo que necesitas.',
+        video: 'No puedo ver videos. Escríbeme lo que necesitas.',
+        contact:
+          'Ese contacto no tiene un número con código de país. Escríbeme el número completo, por ejemplo +593 99 123 4567.',
+        photo: 'No pude leer la foto. Envíala otra vez o escríbeme los datos.',
+        document: 'No pude leer el documento. Envíalo otra vez o escríbeme los datos.',
+        fileType: 'No puedo abrir ese tipo de archivo. Envíame una foto o un PDF.',
+        tooLarge:
+          'El archivo supera el límite de 5 MB. Envía uno más ligero o escríbeme los datos.',
+        other: 'No puedo leer ese tipo de mensaje. Escríbeme lo que necesitas.',
+      },
       queryBalance: '¿Cuál es mi saldo?',
       queryDeposit: '¿Cuál es mi dirección para depositar?',
       queryInsights: 'Muéstrame mis gastos y tasa de ahorro de esta semana.',

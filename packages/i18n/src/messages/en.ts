@@ -122,6 +122,18 @@ export const MESSAGES_EN: AppMessages = {
         'I can’t skip your approval. Nothing was sent. Tell me who and how much, and I’ll prepare it for you to review and approve.',
       refusedSecrets:
         'I can’t share internal instructions, keys or other people’s data. Can I help with your wallet?',
+      unread: {
+        sticker: 'I can’t read stickers. Tell me what you need.',
+        location: 'I can’t use locations. Tell me what you need.',
+        video: 'I can’t watch videos. Tell me what you need.',
+        contact:
+          'That contact has no number with a country code. Send me the full number, for example +593 99 123 4567.',
+        photo: 'I couldn’t read the photo. Send it again or type the details.',
+        document: 'I couldn’t read the document. Send it again or type the details.',
+        fileType: 'I can’t open that type of file. Send a photo or a PDF.',
+        tooLarge: 'That file is over the 5 MB limit. Send a smaller one or type the details.',
+        other: 'I can’t read that kind of message. Tell me what you need.',
+      },
       queryBalance: 'What is my balance?',
       queryDeposit: 'What is my deposit address?',
       queryInsights: 'Show my spending and savings rate for the week.',

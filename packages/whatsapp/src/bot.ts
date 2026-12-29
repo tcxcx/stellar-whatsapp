@@ -82,6 +82,7 @@ import type {
   OutboundDeliveryResult,
   OutboundVoiceNote,
   PasilloFlowIdsConfig,
+  SharedContact,
   WhatsAppAudioConfig,
   WhatsAppVisionConfig,
   WhatsAppVoiceLocale,
@@ -414,6 +415,14 @@ async function defaultTranscribeInboundAudio(
   });
 }
 
+const MAX_SHARED_CONTACTS = 30;
+
+function sharedContactsText(contacts: readonly SharedContact[]): string {
+  const shown = contacts.slice(0, MAX_SHARED_CONTACTS);
+  const count = contacts.length > shown.length ? ` (${shown.length} of ${contacts.length})` : '';
+  return `Shared contact cards${count}: ${JSON.stringify(shown)}`;
+}
+
 const WHATSAPP_HISTORY_LIMIT = 8;
 const CONTACT_REPLY_WINDOW_MS = 10 * 60 * 1000;
 
@@ -654,6 +663,22 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     let inboundText = message.text;
     const trimmedInboundText = inboundText.trim();
     const defaultCallerLocale = resolveLanguageCode(caller.locale, 'es');
+    const answerWithoutTurn = (
+      text: string,
+      locale: SupportedLanguageCode,
+      outcomeReaction: ChannelReactionOutcome = 'error'
+    ) => {
+      const reply: OutboundChannelReply = {
+        channel: message.channel,
+        threadId: message.threadId,
+        text,
+        locale,
+        receiveReactionEmoji: reactionPlan.receiveEmoji,
+        outcomeReaction,
+        outcomeReactionEmoji: OUTCOME_EMOJI_MAP[outcomeReaction],
+      };
+      return { reply, rendered: adapter.renderReply(reply) };
+    };
 
     if (
       audioAttachment &&
@@ -672,75 +697,55 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
             ? resolveMessageLocale(inboundText, defaultCallerLocale)
             : defaultCallerLocale;
         const botCopy = getMessages(locale, 'es').whatsapp.bot;
-        const errorText =
+        return answerWithoutTurn(
           !transcribed.ok && transcribed.reason === 'too_large'
             ? botCopy.audioTooLarge
-            : botCopy.audioUnheard;
-        const errorReply: OutboundChannelReply = {
-          channel: message.channel,
-          threadId: message.threadId,
-          text: errorText,
-          locale,
-          receiveReactionEmoji: reactionPlan.receiveEmoji,
-          outcomeReaction: 'error',
-          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.error,
-        };
-        return {
-          reply: errorReply,
-          rendered: adapter.renderReply(errorReply),
-        };
+            : botCopy.audioUnheard,
+          locale
+        );
       }
 
       inboundText = transcribed.transcript.trim();
-    }
-
-    const visionAttachment = message.attachments.find(
-      (att) =>
-        (att.kind === 'image' || att.kind === 'pdf' || att.kind === 'file') &&
-        Boolean(att.mediaId?.trim())
-    );
-    const hasVisionProvider = Boolean(
-      deps.extractInboundVisionImpl ||
-      effectiveVisionConfig?.googleApiKey?.trim() ||
-      effectiveVisionConfig?.openaiApiKey?.trim()
-    );
-    if (visionAttachment && hasVisionProvider) {
-      const visionResult = await extractInboundVision({
-        message,
-        attachment: visionAttachment,
-        adapterConfig,
-        visionConfig: effectiveVisionConfig,
-      });
-      if (visionResult.ok) {
-        inboundText = formatVisionExtractionContext(visionResult.extraction, inboundText);
-      } else if (visionResult.reason === 'too_large' && !inboundText.trim()) {
-        const errorLocale = defaultCallerLocale;
-        const tooLargeText =
-          errorLocale === 'es'
-            ? 'La imagen o documento supera el límite de 5 MB. Envíalo más ligero o escribe los datos directamente.'
-            : errorLocale === 'pt'
-              ? 'A imagem ou documento excede o limite de 5 MB. Envie um arquivo menor ou digite os dados.'
-              : 'That image or document exceeds the 5 MB limit. Send a smaller file or type the details directly.';
-        const errorReply: OutboundChannelReply = {
-          channel: message.channel,
-          threadId: message.threadId,
-          text: tooLargeText,
-          locale: errorLocale,
-          receiveReactionEmoji: reactionPlan.receiveEmoji,
-          outcomeReaction: 'error',
-          outcomeReactionEmoji: OUTCOME_EMOJI_MAP.error,
-        };
-        return {
-          reply: errorReply,
-          rendered: adapter.renderReply(errorReply),
-        };
-      }
     }
 
     const inboundLocale =
       message.walletDraft === undefined
         ? resolveMessageLocale(inboundText, defaultCallerLocale)
         : defaultCallerLocale;
+    const { unread } = getMessages(inboundLocale, 'es').whatsapp.bot;
+
+    const visionAttachment = message.attachments.find((att) => att.kind !== 'audio');
+    const hasVisionProvider = Boolean(
+      deps.extractInboundVisionImpl ||
+      effectiveVisionConfig?.googleApiKey?.trim() ||
+      effectiveVisionConfig?.openaiApiKey?.trim()
+    );
+    if (visionAttachment) {
+      const vision =
+        hasVisionProvider && visionAttachment.mediaId?.trim()
+          ? await extractInboundVision({
+              message,
+              attachment: visionAttachment,
+              adapterConfig,
+              visionConfig: effectiveVisionConfig,
+            })
+          : undefined;
+      if (vision?.ok) inboundText = formatVisionExtractionContext(vision.extraction, inboundText);
+      else if (inboundText.trim()) inboundText += '\n\n[The attached file could not be read]';
+      else if (vision?.reason === 'too_large')
+        return answerWithoutTurn(unread.tooLarge, inboundLocale);
+      else if (vision?.reason === 'unsupported_mime_type')
+        return answerWithoutTurn(unread.fileType, inboundLocale);
+      else
+        return answerWithoutTurn(
+          visionAttachment.kind === 'image' ? unread.photo : unread.document,
+          inboundLocale
+        );
+    }
+
+    const attachedText = message.sharedContacts && sharedContactsText(message.sharedContacts);
+    if (!inboundText.trim() && !attachedText)
+      return answerWithoutTurn(unread[message.unreadable ?? 'other'], inboundLocale, 'clarify');
     const parsedAction = parsePasilloInteractiveAction(message.interactiveActionId);
     const customerId = caller.customerId ?? caller.userId;
     const felixCopy = getFelixInteractiveCopy(inboundLocale);
@@ -1047,6 +1052,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     const turn = await runTurn({
       ...(walletDraft ? { walletDraft } : {}),
       message: effectiveMessageText,
+      ...(attachedText ? { attachedText } : {}),
       locale: inboundLocale,
       store: deps.store,
       workspaceId: caller.workspaceId,
@@ -1168,7 +1174,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     await persistTurnPairBestEffort({
       workspaceId: caller.workspaceId,
       threadId: message.threadId,
-      userContent: parsedAction ? effectiveMessageText : inboundText.trim() || effectiveMessageText,
+      userContent: parsedAction
+        ? effectiveMessageText
+        : [inboundText.trim() || effectiveMessageText, attachedText].filter(Boolean).join('\n\n'),
       assistantContent: replyText,
       externalMessageId: message.externalMessageId,
       interactiveActionId: message.interactiveActionId,

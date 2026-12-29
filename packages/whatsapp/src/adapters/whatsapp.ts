@@ -27,6 +27,8 @@ import type {
   ChannelWebhookVerificationResult,
   InboundChannelMessage,
   OutboundChannelReply,
+  SharedContact,
+  UnreadableMessage,
 } from '../types';
 import { computeHmacSha256Hex, constantTimeEqualString } from './crypto';
 
@@ -110,6 +112,7 @@ interface WhatsAppWebhookMessage {
   voice?: { id?: string; mime_type?: string };
   image?: { id?: string; caption?: string; mime_type?: string };
   document?: { id?: string; caption?: string; filename?: string; mime_type?: string };
+  contacts?: unknown;
 }
 
 interface WhatsAppWebhookBody {
@@ -235,6 +238,55 @@ function collectRawWhatsAppMessages(
   return collected;
 }
 
+/**
+ * WhatsApp's id is the account that would be paid, so it counts only when it agrees with the number
+ * people see. A forged card can show one number and carry another.
+ */
+function cardPhone(entry: unknown): string | undefined {
+  if (!isRecord(entry)) return undefined;
+  const shown = typeof entry.phone === 'string' ? entry.phone.trim() : '';
+  const id = typeof entry.wa_id === 'string' ? entry.wa_id : '';
+  const international = /^(?:\+|00)/.test(shown);
+  const digits = shown.replace(/\D/g, '').replace(/^0+/, '');
+  const agrees =
+    !digits ||
+    (digits.slice(-7) === id.slice(-7) &&
+      (!international || digits.slice(0, 2) === id.slice(0, 2)));
+  const phone = id ? (agrees ? id : '') : international ? digits : '';
+  return /^[1-9]\d{6,14}$/.test(phone) ? '+' + phone : undefined;
+}
+
+function readSharedContacts(cards: unknown): SharedContact[] {
+  if (!Array.isArray(cards)) return [];
+  return cards.filter(isRecord).map((card) => {
+    const name = isRecord(card.name) ? card.name.formatted_name : undefined;
+    const phones = Array.isArray(card.phones) ? card.phones.map(cardPhone) : [];
+    return {
+      name:
+        typeof name === 'string'
+          ? name
+              .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
+              .trim()
+              .slice(0, 80)
+          : '',
+      phones: [...new Set(phones.filter((phone) => phone !== undefined))],
+    };
+  });
+}
+
+function unreadableMessage(type: string | undefined): UnreadableMessage {
+  switch (type) {
+    case 'sticker':
+    case 'location':
+    case 'video':
+      return type;
+    case 'contacts':
+      return 'contact';
+    default:
+      return 'other';
+  }
+}
+
 function toInboundChannelMessage(
   msg: WhatsAppWebhookMessage,
   contacts: readonly WhatsAppWebhookContact[] | undefined
@@ -243,6 +295,8 @@ function toInboundChannelMessage(
   if (!senderId || typeof msg.id !== 'string' || !msg.id.trim()) {
     return null;
   }
+  // The customer said nothing: one marks a message, the other reports a changed number.
+  if (msg.type === 'reaction' || msg.type === 'system') return null;
 
   const attachments: ChannelAttachment[] = [];
   let text = msg.text?.body ?? '';
@@ -296,6 +350,10 @@ function toInboundChannelMessage(
     if (!text && msg.document.caption) text = msg.document.caption;
   }
 
+  const sharedContacts = readSharedContacts(msg.contacts);
+  const reachable = sharedContacts.some((contact) => contact.phones.length);
+  const readable = text.trim() || attachments.length || reachable || walletDraft !== undefined;
+
   const contactName = contacts?.find((c) => c.wa_id === senderId)?.profile?.name;
   const timestamp = msg.timestamp
     ? new Date(Number.parseInt(msg.timestamp, 10) * 1000).toISOString()
@@ -311,6 +369,8 @@ function toInboundChannelMessage(
     ...(interactiveActionId ? { interactiveActionId } : {}),
     ...(walletDraft !== undefined ? { walletDraft } : {}),
     attachments,
+    ...(reachable ? { sharedContacts } : {}),
+    ...(readable ? {} : { unreadable: unreadableMessage(msg.type) }),
     timestamp,
     raw: msg,
   };

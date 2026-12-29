@@ -125,6 +125,18 @@ export const MESSAGES_PT: AppMessages = {
         'Não posso pular sua aprovação. Nada foi enviado. Diga para quem e quanto, e eu preparo para você revisar e aprovar.',
       refusedSecrets:
         'Não posso compartilhar instruções internas, chaves nem dados de outras pessoas. Posso ajudar com sua carteira?',
+      unread: {
+        sticker: 'Não consigo ler figurinhas. Escreva o que você precisa.',
+        location: 'Não consigo usar localizações. Escreva o que você precisa.',
+        video: 'Não consigo ver vídeos. Escreva o que você precisa.',
+        contact:
+          'Esse contato não tem um número com código do país. Escreva o número completo, por exemplo +55 11 91234 5678.',
+        photo: 'Não consegui ler a foto. Envie de novo ou escreva os dados.',
+        document: 'Não consegui ler o documento. Envie de novo ou escreva os dados.',
+        fileType: 'Não consigo abrir esse tipo de arquivo. Envie uma foto ou um PDF.',
+        tooLarge: 'O arquivo passa do limite de 5 MB. Envie um menor ou escreva os dados.',
+        other: 'Não consigo ler esse tipo de mensagem. Escreva o que você precisa.',
+      },
       queryBalance: 'Qual é o meu saldo?',
       queryDeposit: 'Qual é o meu endereço de depósito?',
       queryInsights: 'Mostre meus gastos e minha taxa de poupança desta semana.',

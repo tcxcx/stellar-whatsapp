@@ -102,6 +102,17 @@ export interface AppMessages {
       readonly unfinished: string;
       readonly refusedApproval: string;
       readonly refusedSecrets: string;
+      readonly unread: {
+        readonly sticker: string;
+        readonly location: string;
+        readonly video: string;
+        readonly contact: string;
+        readonly photo: string;
+        readonly document: string;
+        readonly fileType: string;
+        readonly tooLarge: string;
+        readonly other: string;
+      };
       readonly queryBalance: string;
       readonly queryDeposit: string;
       readonly queryInsights: string;
