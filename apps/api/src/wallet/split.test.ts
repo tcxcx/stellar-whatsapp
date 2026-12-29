@@ -1,469 +1,9 @@
-import { StrKey } from '@stellar/stellar-sdk';
-import { createD1HarnessStore, ensureD1Schema, hashSecretToken } from '@stellar-whatsapp/db';
-import {
-  MAX_SEATS,
-  sharesOf,
-  type GuestView,
-  type HostView,
-  type Picks,
-  type SplitView,
-} from '@stellar-whatsapp/nearby';
-import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
-import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
-import { signWhatsAppPayload } from '@stellar-whatsapp/whatsapp';
+import { MAX_SEATS, type GuestView, type HostView, type SplitView } from '@stellar-whatsapp/nearby';
 import { expect, test } from 'bun:test';
-import { createSqliteBackedD1Shim } from '../../../../packages/db/src/d1-test-shim';
-import {
-  generatePasskeyFixture,
-  signWebAuthnChallenge,
-} from '../../../../packages/wallet-stellar/src/testing/passkeys';
-import { createApiApp } from '../app';
-import { signServiceRequest } from '../service-auth';
-
-const origin = 'https://wallet.example';
-const rpId = 'wallet.example';
-const phones = {
-  ana: '15550100001',
-  leo: '15550100042',
-  maya: '15550100077',
-  sam: '15550100088',
-  zoe: '15550100099',
-};
-type Name = keyof typeof phones;
-const names = Object.keys(phones) as Name[];
-const line = (id: string, name: string, cents: number, quantity = 1) => ({
-  id,
-  name,
-  quantity,
-  cents,
-});
-const dinner = {
-  title: 'Mango & Mint',
-  currency: 'USD' as const,
-  items: [
-    line('salmon', 'Grilled Salmon', 2_100),
-    line('pasta', 'Truffle Pasta', 1_850),
-    line('salad', 'Mango Salad', 1_200),
-    line('lemonade', 'Mint Lemonade', 1_350, 3),
-  ],
-  taxCents: 520,
-  tipCents: 0,
-  feesCents: 0,
-  discountCents: 0,
-  totalCents: 7_020,
-};
-
-async function setup() {
-  const { d1: source, sqlite, close } = createSqliteBackedD1Shim();
-  await ensureD1Schema(source);
-  /** Lets another request slip in right before the statement that contains `sql` runs. */
-  let ahead: { sql: string; act: () => unknown } | undefined;
-  const slipIn = async (query: string) => {
-    if (!ahead || !query.includes(ahead.sql)) return;
-    const { act } = ahead;
-    ahead = undefined;
-    await act();
-  };
-  const d1: typeof source = {
-    ...source,
-    prepare(query) {
-      const watch = (statement: ReturnType<typeof source.prepare>) => {
-        const { all, bind } = statement;
-        return Object.assign(statement, {
-          query,
-          bind: (...values: unknown[]) => watch(bind(...values) as typeof statement),
-          all: async () => (await slipIn(query), all()),
-        });
-      };
-      return watch(source.prepare(query));
-    },
-    async batch(statements) {
-      for (const { query } of statements as { query: string }[]) await slipIn(query);
-      return source.batch(statements);
-    },
-  };
-  const store = createD1HarnessStore(source);
-  let nowMs = Date.parse('2026-12-20T00:00:00Z');
-  let outcome: 'confirmed' | 'submitted' | 'failed' = 'confirmed';
-  let broadcasts = 0;
-  const messages: { to: string; text: string }[] = [];
-  const woken: string[] = [];
-  const rpc = Object.assign(
-    async (_: RequestInfo | URL, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body));
-      if (body.method !== 'simulateTransaction') throw new Error('Unexpected call ' + body.method);
-      return Response.json({
-        jsonrpc: '2.0',
-        id: body.id,
-        result: {
-          latestLedger: 5_999_900,
-          minResourceFee: '130000',
-          results: [{ xdr: 'AAAAAQ==' }],
-        },
-      });
-    },
-    { preconnect: () => {} }
-  );
-  const app = createApiApp({
-    now: () => new Date(nowMs),
-    approvalPublicUrl: origin,
-    approvalRpId: rpId,
-    liveRpc: true,
-    fetchImpl: rpc,
-    adapterConfig: {
-      whatsappAppSecret: 'fixture',
-      whatsappAccessToken: 'fixture',
-      whatsappPhoneNumberId: 'fixture',
-    },
-    async sendWhatsAppReplyImpl(payload) {
-      messages.push({ to: payload.to, text: JSON.stringify(payload) });
-      return { ok: true, status: 200, responseBody: {} };
-    },
-    stellarAdapter: {
-      ...createStellarWalletAdapter({
-        fetchImpl: rpc,
-        defaultSignatureExpirationLedger: 6_000_000,
-        relayerProxy: {
-          async submitSorobanAuth() {
-            broadcasts += 1;
-            return { txHash: String(broadcasts).padStart(64, 'a'), status: outcome, ledger: 6_401 };
-          },
-          async submitHostFunction() {
-            throw new Error('Unexpected deployment');
-          },
-        },
-      }),
-      async getBalances() {
-        return [
-          {
-            asset: 'USDC',
-            decimals: 7,
-            rawAmount: '1000000000',
-            displayCurrency: 'USD',
-            displayAmountCents: 10_000,
-          },
-        ];
-      },
-    },
-  });
-  const receiptSecret = crypto.randomUUID();
-  const env = {
-    DB: d1,
-    PASILLO_WALLET_ORIGIN: origin,
-    AUTH_SESSION_SECRET: crypto.randomUUID(),
-    STELLAR_NETWORK: 'stellar-testnet',
-    TRANSACTION_RECEIPT_SECRET: receiptSecret,
-    WALLET_EVENTS: {
-      idFromName: (name: string) => name,
-      get: (id: unknown) => ({
-        fetch: async () => {
-          woken.push(String(id));
-          return new Response(null, { status: 204 });
-        },
-      }),
-    },
-  };
-  const passkeys = {} as Record<Name, Awaited<ReturnType<typeof generatePasskeyFixture>>>;
-  const addresses = {} as Record<Name, string>;
-  for (const name of names) {
-    passkeys[name] = await generatePasskeyFixture();
-    addresses[name] = StrKey.encodeContract(
-      Buffer.from(crypto.getRandomValues(new Uint8Array(32)))
-    );
-  }
-  const addWallet = (name: Name, over: Record<string, unknown> = {}) =>
-    store.upsertCustomerWallet({
-      customerId: name,
-      displayName: name[0]!.toUpperCase() + name.slice(1),
-      workspaceId: 'ws_' + name,
-      whatsappUserId: phones[name],
-      stellarNetwork: 'stellar-testnet',
-      stellarAddress: addresses[name],
-      stellarDeployed: true,
-      arcNetwork: 'arc-testnet',
-      arcAddress: '',
-      arcDeployed: false,
-      passkeyCredentialId: 'cred_' + name,
-      passkeyPublicKeySpki: passkeys[name].spkiBase64Url,
-      passkeyRpId: rpId,
-      passkeyCounter: 0,
-      holdings: [],
-      createdAt: '2026-11-01T00:00:00.000Z',
-      ...over,
-    });
-  async function text(who: Name, body: string) {
-    const raw = JSON.stringify({
-      entry: [
-        {
-          changes: [
-            {
-              value: {
-                messages: [
-                  {
-                    id: crypto.randomUUID(),
-                    type: 'text',
-                    text: { body },
-                    timestamp: String(Math.floor(nowMs / 1000)),
-                    from: phones[who],
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      ],
-    });
-    messages.length = 0;
-    const res = await app.request(
-      '/v1/channels/whatsapp/webhook',
-      {
-        method: 'POST',
-        body: raw,
-        headers: {
-          'x-hub-signature-256': await signWhatsAppPayload(raw, 'fixture'),
-          'content-type': 'application/json',
-        },
-      },
-      env
-    );
-    expect(res.status).toBe(200);
-    return messages.at(-1)?.text ?? '';
-  }
-  const cookies: Partial<Record<Name, string>> = {};
-  async function login(name: Name) {
-    const code = (await text(name, 'Pasillo login es')).match(/[A-F0-9]{16}/)![0];
-    const res = await app.request(
-      '/v1/wallet/session',
-      {
-        method: 'POST',
-        headers: { origin, 'content-type': 'application/json' },
-        body: JSON.stringify({ code }),
-      },
-      env
-    );
-    cookies[name] = res.headers.get('set-cookie')!.split(';')[0]!;
-  }
-  async function connect(name: Name, over?: Record<string, unknown>) {
-    await addWallet(name, over);
-    await login(name);
-  }
-  for (const name of names) if (name !== 'sam') await connect(name);
-
-  const post = (who: Name | null, route: string, body: unknown, headers: object = {}) =>
-    app.request(
-      origin + '/v1/wallet/' + route,
-      {
-        method: 'POST',
-        headers: {
-          origin,
-          'content-type': 'application/json',
-          ...(who ? { cookie: cookies[who]! } : {}),
-          ...headers,
-        },
-        body: JSON.stringify(body),
-      },
-      env
-    );
-  const get = (who: Name | null, route: string) =>
-    app.request(
-      origin + '/v1/wallet/' + route,
-      { headers: who ? { cookie: cookies[who]! } : {} },
-      env
-    );
-  const split = (who: Name | null, body: unknown, headers?: object) =>
-    post(who, 'splits', body, headers);
-  const read = (who: Name | null, id: string) => get(who, 'splits/' + id);
-  async function view(res: Response | Promise<Response>) {
-    const response = await res;
-    expect(response.status).toBe(200);
-    return ((await response.json()) as { split: SplitView }).split;
-  }
-  const asHost = async (res: Response | Promise<Response>) => {
-    const seen = await view(res);
-    expect(seen.role).toBe('host');
-    return seen as HostView;
-  };
-  const asGuest = async (res: Response | Promise<Response>, state: GuestView['state']) => {
-    const seen = await view(res);
-    expect(seen).toMatchObject({ role: 'guest', state });
-    return seen as GuestView;
-  };
-  const open = (who: Name = 'ana', bill: unknown = dinner) =>
-    asHost(split(who, { op: 'open', bill }));
-  async function sit(who: Name, splitId: string) {
-    const { table } = await asHost(read('ana', splitId));
-    await asGuest(split(who, { op: 'join', beacon: table!.beacon }), 'matching');
-    return asGuest(split(who, { op: 'confirm', splitId, number: table!.number }), 'seated');
-  }
-  const add = (splitId: string, who: Name, name: string = who) =>
-    asHost(split('ana', { op: 'add', splitId, name, phone: '+' + phones[who] }));
-  const seatIds = (seen: HostView) =>
-    Object.fromEntries(
-      seen.seats.map((seat) => [
-        names.find((name) => phones[name].endsWith(seat.phoneEnding!))!,
-        seat.seatId,
-      ])
-    ) as Record<Name, string>;
-  /** What the host's phone sends: the picks it holds and the shares it worked out from the seats. */
-  async function ask(splitId: string, who: Partial<Record<string, Name[]>> | 'equal') {
-    const seen = await asHost(read('ana', splitId));
-    const ids = seatIds(seen);
-    const mode = who === 'equal' ? ('equal' as const) : ('items' as const);
-    const picks: Picks =
-      who === 'equal'
-        ? {}
-        : Object.fromEntries(
-            Object.entries(who).map(([item, had]) => [item, had!.map((name) => ids[name])])
-          );
-    const seats = seen.seats.map(({ seatId }) => seatId);
-    const { shares } = sharesOf(seen.bill, mode, picks, seats);
-    return { op: 'request' as const, splitId, mode, picks, shares };
-  }
-  const everyoneHad = {
-    salmon: ['leo'],
-    pasta: ['ana'],
-    salad: ['maya'],
-    lemonade: ['ana', 'leo', 'maya'],
-  } satisfies Record<string, Name[]>;
-  /** Ana, Leo and Maya are seated and have been asked for what they had. */
-  async function asked() {
-    const { splitId } = await open();
-    await sit('leo', splitId);
-    await sit('maya', splitId);
-    return asHost(split('ana', await ask(splitId, everyoneHad)));
-  }
-  const act = (who: Name, body: unknown) =>
-    post(who, 'actions', body, { 'idempotency-key': crypto.randomUUID() });
-  async function review(who: Name, id: string) {
-    const res = await act(who, { kind: 'pay_request', id });
-    expect(res.status).toBe(200);
-    const { approvalUrl, intentId } = (await res.json()) as {
-      approvalUrl: string;
-      intentId: string;
-    };
-    return { intentId, token: new URL(approvalUrl).searchParams.get('token')! };
-  }
-  async function approve(who: Name, { intentId, token }: { intentId: string; token: string }) {
-    const path = origin + '/v1/approvals/' + intentId;
-    const prepared = await app.request(path + '/prepare?token=' + token, {}, env);
-    expect(prepared.status).toBe(200);
-    const { webAuthnChallenge } = (await prepared.json()) as { webAuthnChallenge: string };
-    const { clientDataBytes, authData, sig } = await signWebAuthnChallenge({
-      privateKey: passkeys[who].keyPair.privateKey,
-      challengeBase64Url: webAuthnChallenge,
-      rpId,
-      origin,
-    });
-    return app.request(
-      path + '/authorize',
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          token,
-          customerId: who,
-          decision: 'approved',
-          passkeyProof: {
-            credentialId: 'cred_' + who,
-            clientDataJSONBase64Url: bytesToBase64Url(clientDataBytes),
-            authenticatorDataBase64Url: bytesToBase64Url(authData),
-            signatureBase64Url: bytesToBase64Url(sig),
-          },
-        }),
-      },
-      env
-    );
-  }
-  const pay = async (who: Name, splitId: string) => {
-    const { requestId } = await asGuest(read(who, splitId), 'requested');
-    return approve(who, await review(who, requestId!));
-  };
-  /** The ledger check that arrives by itself, long after the phone that paid has gone. */
-  async function ledgerSays(status: 'confirmed' | 'failed', txHash: string) {
-    const request = new Request(origin + '/v1/webhooks/transactions', {
-      method: 'POST',
-      body: JSON.stringify({
-        network: 'stellar-testnet',
-        txHash,
-        blockOrLedger: 6_401,
-        blockHash: 'b'.repeat(64),
-        status,
-      }),
-    });
-    const signed = await signServiceRequest(request, receiptSecret, new Date(nowMs));
-    expect((await app.request(signed, {}, env)).status).toBe(200);
-  }
-  const requests = (who: Name) =>
-    sqlite
-      .query(
-        `SELECT id,status,amount_cents,currency,asset_code,recipient_hint,expires_at FROM claimable_payment_links
-         WHERE sender_customer_id=? ORDER BY amount_cents`
-      )
-      .all(who) as Record<string, string | number>[];
-  const topic = (who: Name) => hashSecretToken('customer:' + who, 'pasillo:wallet-events:v1');
-  return {
-    app,
-    env,
-    d1,
-    store,
-    sqlite,
-    addresses,
-    messages,
-    addWallet,
-    login,
-    connect,
-    get,
-    split,
-    read,
-    view,
-    asHost,
-    asGuest,
-    open,
-    sit,
-    add,
-    seatIds,
-    ask,
-    asked,
-    everyoneHad,
-    act,
-    review,
-    approve,
-    pay,
-    ledgerSays,
-    requests,
-    text,
-    before(sql: string, act: () => unknown) {
-      ahead = { sql, act };
-    },
-    broadcasts: () => broadcasts,
-    lastTx: () => String(broadcasts).padStart(64, 'a'),
-    ledgerIs: (next: typeof outcome) => {
-      outcome = next;
-    },
-    async wakes(action: () => unknown) {
-      woken.length = 0;
-      await action();
-      const heard = await Promise.all(
-        names.map(async (name) => (woken.includes(await topic(name)) ? [name] : []))
-      );
-      return heard.flat();
-    },
-    advance: (ms: number) => {
-      nowMs += ms;
-    },
-    [Symbol.dispose]: close,
-  };
-}
-
-async function refused(res: Response | Promise<Response>, status = 404) {
-  const response = await res;
-  expect(response.status).toBe(status);
-  return (await response.json()) as { ok: false; code: string };
-}
-const byName = (seen: HostView) => Object.fromEntries(seen.seats.map((seat) => [seat.name, seat]));
+import { byName, dinner, names, phones, refused, tableFixture, type Name } from '../testing/table';
 
 test('a dinner goes from an open table to everyone square, with one payment confirmed late', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const opened = await f.open();
   const { splitId } = opened;
   expect(opened).toMatchObject({
@@ -558,7 +98,7 @@ test('a dinner goes from an open table to everyone square, with one payment conf
 });
 
 test('two guests who sit down at once both get a seat', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, table } = await f.open();
   const both = ['leo', 'maya'] as const;
   await Promise.all(
@@ -577,7 +117,7 @@ test('two guests who sit down at once both get a seat', async () => {
 });
 
 test('one wrong number ends it for that phone, and the next person cannot learn from it', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, table } = await f.open();
   const { beacon, number } = table!;
   const join = (who: Name) => f.asGuest(f.split(who, { op: 'join', beacon }), 'matching');
@@ -615,7 +155,7 @@ test('one wrong number ends it for that phone, and the next person cannot learn 
 });
 
 test('three guesses at once from one phone count as one', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const endings = new Set<string>();
   for (let round = 0; round < 12; round += 1) {
     const { splitId, table } = await f.open('ana', { ...dinner, title: 'Round ' + round });
@@ -635,7 +175,7 @@ test('three guesses at once from one phone count as one', async () => {
 });
 
 test('asking twice, even at the same moment, asks each person once', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId } = await f.open();
   await f.sit('leo', splitId);
   await f.sit('maya', splitId);
@@ -653,7 +193,7 @@ test('asking twice, even at the same moment, asks each person once', async () =>
 });
 
 test('a request that dies between two guests asks nobody, and asking again asks both once', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId } = await f.open();
   await f.sit('leo', splitId);
   await f.sit('maya', splitId);
@@ -672,7 +212,7 @@ test('a request that dies between two guests asks nobody, and asking again asks 
 });
 
 test('a share the host did not see is never asked for', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId } = await f.open();
   await f.sit('leo', splitId);
   await f.sit('maya', splitId);
@@ -702,7 +242,7 @@ test.each([
   ['leaves', ['Ana', 'Leo']],
   ['takes the seat of another', ['Ana', 'Leo', 'Zoe']],
 ])('when someone %s as the host asks, nobody is asked for a wrong share', async (what, names) => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, table } = await f.open();
   await f.sit('leo', splitId);
   await f.sit('maya', splitId);
@@ -723,7 +263,7 @@ test.each([
 });
 
 test('cash and close lose to a payment that already started', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, seats } = await f.asked();
   const leo = seats.find(({ name }) => name === 'Leo')!.seatId;
   f.ledgerIs('submitted');
@@ -746,7 +286,7 @@ test('cash and close lose to a payment that already started', async () => {
 });
 
 test('nobody can pay a part that was settled in cash or closed while they were approving it', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, seats } = await f.asked();
   const reviews = {
     leo: await f.review('leo', (await f.asGuest(f.read('leo', splitId), 'requested')).requestId!),
@@ -773,7 +313,7 @@ test('nobody can pay a part that was settled in cash or closed while they were a
 });
 
 test('when cash and a payment arrive together exactly one of them counts', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, seats } = await f.asked();
   const guest = await f.asGuest(f.read('leo', splitId), 'requested');
   const review = await f.review('leo', guest.requestId!);
@@ -789,7 +329,7 @@ test('when cash and a payment arrive together exactly one of them counts', async
 });
 
 test('a payment that fails can be tried again, and a request that runs out can be settled in cash', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, seats } = await f.asked();
   f.ledgerIs('submitted');
   await f.pay('leo', splitId);
@@ -810,7 +350,7 @@ test('a payment that fails can be tried again, and a request that runs out can b
 });
 
 test('someone who owes nothing is not asked, and a table where nobody owes is already square', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId } = await f.open();
   await f.sit('leo', splitId);
   await f.sit('maya', splitId);
@@ -832,7 +372,7 @@ test('someone who owes nothing is not asked, and a table where nobody owes is al
 });
 
 test('an outsider learns nothing from any endpoint', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, seats } = await f.asked();
   const seatId = seats[1]!.seatId;
   const unknown = 'sp_' + crypto.randomUUID();
@@ -876,13 +416,13 @@ test('an outsider learns nothing from any endpoint', async () => {
   await refused(f.split('ana', { op: 'open', bill: { ...dinner, currency: 'MXN' } }), 400);
   expect((await f.asHost(f.read('ana', splitId))).state).toBe('requested');
 });
-function requestOf(f: Awaited<ReturnType<typeof setup>>, name: string) {
+function requestOf(f: Awaited<ReturnType<typeof tableFixture>>, name: string) {
   const row = f.sqlite.query('SELECT request_id FROM split_seats WHERE name=?').get(name);
   return (row as { request_id: string }).request_id;
 }
 
 test('phone numbers stay with their owners', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId } = await f.asked();
   for (const who of ['ana', 'leo', 'maya'] as const)
     for (const body of [await f.read(who, splitId), await f.get(who, 'splits')]) {
@@ -893,7 +433,7 @@ test('phone numbers stay with their owners', async () => {
 });
 
 test('the host clears a seat and a guest leaves theirs, until people have been asked', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, table } = await f.open();
   await f.sit('leo', splitId);
   await f.sit('maya', splitId);
@@ -927,7 +467,7 @@ test('the host clears a seat and a guest leaves theirs, until people have been a
 });
 
 test('the beacon stops when the table expires, when people are asked and when it closes', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId, table } = await f.open();
   const join = (who: Name) => f.split(who, { op: 'join', beacon: table!.beacon });
   await refused(join('ana'));
@@ -953,7 +493,7 @@ test('the beacon stops when the table expires, when people are asked and when it
 });
 
 test('a table holds twenty people, whatever happens at other tables', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const busy = await f.open('ana', { ...dinner, title: 'Other table' });
   const fill = async (splitId: string, count: number) => {
     let seen: HostView | undefined;
@@ -980,7 +520,7 @@ test('a table holds twenty people, whatever happens at other tables', async () =
 });
 
 test('opening the same bill twice gives one table, and asking an empty table is refused', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const [first, second] = await Promise.all([f.open(), f.open()]);
   expect(second).toEqual(first);
   expect(((await (await f.get('ana', 'splits')).json()) as { splits: [] }).splits).toHaveLength(1);
@@ -994,7 +534,7 @@ test('opening the same bill twice gives one table, and asking an empty table is 
 });
 
 test('the list puts what someone can still act on first, then the newest', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const list = async (who: Name) => {
     const { splits } = (await (await f.get(who, 'splits')).json()) as { splits: SplitView[] };
     return splits.map(({ title }) => title);
@@ -1024,7 +564,7 @@ test('the list puts what someone can still act on first, then the newest', async
 });
 
 test('a bill nobody was asked to pay is forgotten after a week, and one that was asked stays', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId } = await f.asked();
   const idle = await f.open('ana', { ...dinner, title: 'Never asked' });
   await f.sit('leo', idle.splitId);
@@ -1039,7 +579,7 @@ test('a bill nobody was asked to pay is forgotten after a week, and one that was
 });
 
 test('a request cancelled from the wallet shows as stopped, and everyone at the table hears', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId } = await f.asked();
   const id = requestOf(f, 'Leo');
   const cancel = () => f.act('ana', { kind: 'cancel_request', id });
@@ -1048,7 +588,7 @@ test('a request cancelled from the wallet shows as stopped, and everyone at the 
 });
 
 test('a bill in euros is asked for in euros', async () => {
-  using f = await setup();
+  using f = await tableFixture();
   const { splitId } = await f.open('ana', { ...dinner, currency: 'EUR' });
   await f.sit('leo', splitId);
   await f.asHost(f.split('ana', await f.ask(splitId, 'equal')));
