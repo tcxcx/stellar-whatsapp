@@ -1,4 +1,5 @@
 import {
+  type ClaimablePaymentLinkRecord,
   type D1DatabaseLike,
   type HarnessStore,
   hashSecretToken,
@@ -12,6 +13,7 @@ import {
   type RoomSocket as EventSocket,
   SubscriptionRoom,
 } from './mcp/subscription-room';
+import { findWalletByPhone } from './wallet/payment';
 
 declare const WebSocketPair: new () => { 0: WebSocket; 1: EventSocket };
 
@@ -182,19 +184,15 @@ export class WalletChanges {
       this.charge(record);
       return record;
     };
-    const claim = <
-      T extends {
-        readonly id: string;
-        readonly kind: string;
-        readonly senderCustomerId: string;
-        readonly claimedByCustomerId: string | null;
-      } | null,
-    >(
-      record: T
-    ): T => {
+    const claim = async <T extends ClaimablePaymentLinkRecord | null>(record: T): Promise<T> => {
       this.customer(record?.senderCustomerId);
       this.customer(record?.claimedByCustomerId);
       if (record?.kind === 'payment_request') this.requests.add(record.id);
+      if (record?.kind === 'payment_request' && record.recipientHint) {
+        // The request is already saved, so a failed lookup may only cost the live update.
+        const asked = await findWalletByPhone(source, record.recipientHint).catch(() => null);
+        this.customer(asked?.customerId);
+      }
       return record;
     };
     const store: HarnessStore = {

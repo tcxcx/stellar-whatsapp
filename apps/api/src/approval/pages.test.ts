@@ -15,6 +15,7 @@ const link: ClaimablePaymentLinkRecord = {
   senderCustomerId: 'private_id',
   claimCodeHash: 'private_digest',
   recipientHint: '+15550101010',
+  note: 'Cinema <img src=x>',
   assetCode: 'USDC',
   amountCents: 9909,
   currency: 'USD',
@@ -56,6 +57,7 @@ test('claim handoff keeps the code out of HTML, payment queries and referrers', 
   expect(html).toContain('dir="rtl"');
   expect(html).toContain('name="referrer" content="no-referrer"');
   expect(html).toContain('Ana &lt;V&gt;');
+  expect(html).toContain('Cinema &lt;img src=x&gt;');
   for (const privateValue of [
     code,
     link.senderCustomerId,

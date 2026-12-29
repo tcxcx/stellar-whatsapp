@@ -20,7 +20,7 @@ test('a photo of a bill comes back as dishes, tax and a total that add up', asyn
   expect(res.headers.get('cache-control')).toContain('no-store');
   const { receipt } = receiptReply.parse(await res.json());
   expect(receipt).toMatchObject({
-    title: 'MANGO & MINT',
+    title: 'Mango & Mint',
     currency: null,
     taxCents: 520,
     totalCents: 7_020,
@@ -165,7 +165,7 @@ test('photos sent on WhatsApp count against the same limit', async () => {
   const { asked } = reader(f, { [google]: bill });
   await f.photo('ana', 'what is this?');
   expect(asked).toEqual([google]);
-  expect(turns.at(-1)).toContain('MANGO & MINT');
+  expect(turns.at(-1)).toContain('Mango & Mint');
   expect(turns.at(-1)).toContain('70.20');
   expect(turns.at(-1)).not.toContain('salmon');
 

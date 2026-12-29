@@ -1,3 +1,4 @@
+import { type ActivityFilter, activityPage } from '@stellar-whatsapp/activity';
 import {
   type GuestView,
   type HostView,
@@ -83,15 +84,17 @@ export function parseOrigin(raw: unknown): string | null {
   return url.protocol === 'https:' ? url.origin : null;
 }
 
+const jsonOf = (response: Response): Promise<unknown> => response.json().catch(() => null);
+
 export function createApi(
   origin: string,
   fetchImpl: typeof fetch = fetch,
   /** This phone's clock. It is compared with the server's on every reply. */
   clock: () => number = Date.now
 ) {
-  async function call<T>(
+  async function reach<T>(
     path: string,
-    reply: z.ZodType<T>,
+    read: (response: Response) => Promise<T>,
     init: RequestInit = {},
     timeout = TIMEOUT_MS
   ): Promise<T> {
@@ -104,23 +107,22 @@ export function createApi(
         cache: 'no-store',
         signal: abort.signal,
         // The API accepts wallet writes only from its own origin. A native request has none.
-        headers: { ...init.headers, Accept: 'application/json', Origin: origin },
+        headers: { Accept: 'application/json', ...init.headers, Origin: origin },
       });
-      const body: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        const known = failure.safeParse(body);
-        const fallback = response.status === 401 ? 'NOT_CONNECTED' : 'UNAVAILABLE';
-        throw new ApiError(
-          known.success ? known.data.code : fallback,
-          response.status,
-          known.success
-        );
-      }
-      return reply.parse(body);
+      if (response.ok) return await read(response);
+      const known = failure.safeParse(await jsonOf(response));
+      const fallback = response.status === 401 ? 'NOT_CONNECTED' : 'UNAVAILABLE';
+      throw new ApiError(
+        known.success ? known.data.code : fallback,
+        response.status,
+        known.success
+      );
     } finally {
       clearTimeout(timer);
     }
   }
+  const call = <T>(path: string, reply: z.ZodType<T>, init?: RequestInit, timeout?: number) =>
+    reach(path, async (response) => reply.parse(await jsonOf(response)), init, timeout);
   const post = (body: unknown, headers: Record<string, string> = {}): RequestInit => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
@@ -176,8 +178,25 @@ export function createApi(
         { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: photo },
         READING_MS
       ).then(({ receipt }) => receipt),
-    prepareShare: (requestId: string, key: string) =>
-      stage({ kind: 'pay_request', id: requestId }, key),
+    /** Something this person was asked for, or a review they left open. */
+    review: ({ kind, id }: { kind: 'pay' | 'approval'; id: string }, key: string) =>
+      stage({ kind: kind === 'pay' ? 'pay_request' : 'retry_approval', id }, key),
+    activity: (filter: ActivityFilter, cursor?: string) =>
+      call(
+        '/v1/wallet/activity?' + new URLSearchParams({ ...filter, ...(cursor ? { cursor } : {}) }),
+        activityPage
+      ),
+    activityFile: (filter: ActivityFilter, timeZone: string) =>
+      reach(
+        '/v1/wallet/activity.csv?' + new URLSearchParams({ ...filter, timeZone, locale: 'en' }),
+        (response) => response.text(),
+        { headers: { Accept: 'text/csv' } }
+      ),
+    /** A page of the wallet, or null when the address belongs to somebody else. */
+    pageOf(path: string) {
+      const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
+      return url?.origin === origin ? url.href : null;
+    },
     cancelApproval: (id: string, key: string) =>
       call(
         '/v1/wallet/actions',

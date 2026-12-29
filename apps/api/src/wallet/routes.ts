@@ -1,4 +1,4 @@
-import { activityQuery } from '@stellar-whatsapp/intelligence';
+import { activityExport, activityQuery } from '@stellar-whatsapp/activity';
 import { webhookSettings, changeWebhook } from './webhooks';
 import { MERCHANT_REPORT_CADENCES } from '@stellar-whatsapp/db';
 import { readPickupReference } from '../ramp/settlement';
@@ -14,7 +14,8 @@ import type { WalletContext } from './context';
 import { executeWalletAction, preview } from './actions';
 import { getAvatar } from './contacts';
 import { commandKey, chargeLookup, walletActionSchema } from './contract';
-import { activity, cashHistory, walletCharges, walletOverview } from './overview';
+import { activity, activityFile } from './activity';
+import { cashHistory, walletCharges, walletOverview } from './overview';
 import { changeMeeting, readMeeting } from './nearby';
 import { runWalletCommand, WalletFailure } from './operations';
 import { scanReceipt } from './receipt';
@@ -177,6 +178,18 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
       )
         throw new WalletFailure('INVALID_OPTIONS', 400);
       return c.json({ ok: true, ...(await activity(ctx, query.data)) });
+    }
+    case '/v1/wallet/activity.csv': {
+      const query = activityExport.safeParse(req.query());
+      if (
+        !query.success ||
+        Object.values(req.queries()).some((values) => (values?.length ?? 0) > 1)
+      )
+        throw new WalletFailure('INVALID_OPTIONS', 400);
+      return c.body(await activityFile(ctx, query.data), 200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="Pasillo-history.csv"',
+      });
     }
     case '/v1/wallet/charges': {
       const options = chargeOptions.safeParse(req.query());

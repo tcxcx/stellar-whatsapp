@@ -593,7 +593,7 @@ async function remove(ctx: WalletContext, id: string, seatId: string) {
 async function askEveryone(
   { db, wallet, now }: HostContext,
   splitId: string,
-  currency: Bill['currency'],
+  bill: Pick<Bill, 'title' | 'currency'>,
   seats: readonly Pick<SeatRow, 'id' | 'via' | 'phone'>[],
   shares: Readonly<Record<string, number>>
 ): Promise<Statement[]> {
@@ -620,15 +620,16 @@ async function askEveryone(
   return [
     walletStatement(
       db,
-      `INSERT INTO claimable_payment_links(id,workspace_id,sender_customer_id,kind,claim_code_hash,recipient_hint,asset_code,amount_cents,currency,status,expires_at,created_at,updated_at)
+      `INSERT INTO claimable_payment_links(id,workspace_id,sender_customer_id,kind,claim_code_hash,recipient_hint,asset_code,amount_cents,currency,note,status,expires_at,created_at,updated_at)
        SELECT json_extract(value,'$.requestId'),?,?,'payment_request',json_extract(value,'$.codeHash'),
-         json_extract(value,'$.phone'),?,json_extract(value,'$.cents'),?,'open',?,?,?
+         json_extract(value,'$.phone'),?,json_extract(value,'$.cents'),?,?,'open',?,?,?
        FROM json_each(?) WHERE json_extract(value,'$.requestId') IS NOT NULL AND ${isRequested}
        ON CONFLICT(id) DO NOTHING`,
       wallet.workspaceId,
       wallet.customerId,
-      currency === 'USD' ? 'USDC' : 'EURC',
-      currency,
+      bill.currency === 'USD' ? 'USDC' : 'EURC',
+      bill.currency,
+      bill.title,
       new Date(now.getTime() + requestMs).toISOString(),
       nowIso,
       nowIso,
@@ -684,7 +685,7 @@ async function request(
       everyone.length,
       JSON.stringify(everyone)
     ),
-    ...(await askEveryone(ctx, splitId, bill.currency, seated, agreed.shares)),
+    ...(await askEveryone(ctx, splitId, bill, seated, agreed.shares)),
   ]);
   if (done) await tellGuests(ctx, splitId);
   else if ((await findHosted(ctx, splitId)).row.state === 'gathering') throw changed();
@@ -769,7 +770,7 @@ export async function openPrepared(ctx: HostContext, split: PreparedSplit) {
       at,
       JSON.stringify(seats)
     ),
-    ...(await askEveryone(ctx, id, bill.currency, seats, partsOf(split).shares)),
+    ...(await askEveryone(ctx, id, bill, seats, partsOf(split).shares)),
   ]);
   await tellGuests(ctx, id);
 }

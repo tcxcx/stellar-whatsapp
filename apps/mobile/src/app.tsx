@@ -7,6 +7,7 @@ import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { type Api, ApiError, createApi, type Overview, parseOrigin } from './api';
 import { Connect, Shell } from './connect';
+import { HistoryScreen } from './history';
 import { Nearby } from './nearby';
 import { OpenSplits, SplitScreen, useSplit } from './split';
 import { Button, color } from './ui';
@@ -96,15 +97,26 @@ function SignedIn(props: {
   const { api, onSignedOut, onPaid } = props;
   const split = useSplit(api, onSignedOut);
   const isSplitting = split.state.at !== 'home';
+  const [isReading, setIsReading] = useState(false);
   const { run } = split.state;
   useEffect(() => {
     if (!isSplitting && run > 0) onPaid();
     // Only leaving a bill can have changed the balance.
   }, [isSplitting, run]);
-  return isSplitting ? (
-    <SplitScreen flow={split} />
+  if (isSplitting) return <SplitScreen flow={split} />;
+  return isReading ? (
+    <HistoryScreen
+      api={api}
+      onClose={() => setIsReading(false)}
+      onSignedOut={onSignedOut}
+      onSplit={(splitId) => split.send({ type: 'resume', splitId })}
+    />
   ) : (
-    <Nearby {...props} onSplit={() => split.send({ type: 'scan' })}>
+    <Nearby
+      {...props}
+      onSplit={() => split.send({ type: 'scan' })}
+      onHistory={() => setIsReading(true)}
+    >
       <OpenSplits api={api} send={split.send} onSignedOut={onSignedOut} />
     </Nearby>
   );

@@ -38,6 +38,7 @@ export async function preview(ctx: WalletContext, kind: string, id: string, code
         ok: true,
         id: row.link.id,
         label: row.requester.displayName || 'Pasillo',
+        note: row.link.note,
         currency: row.link.currency,
         amountCents: row.link.amountCents,
       };
@@ -85,6 +86,7 @@ export async function preview(ctx: WalletContext, kind: string, id: string, code
           id,
           status: row.status,
           label: sender.displayName || 'Pasillo',
+          note: row.note,
           currency: row.currency,
           amountCents: row.amountCents,
         };

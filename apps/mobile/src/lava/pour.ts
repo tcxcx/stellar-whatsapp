@@ -23,6 +23,8 @@ function unpack(source: (typeof BAKED)[keyof typeof BAKED]): Pour {
 export const CROSS = unpack(BAKED.cross);
 export const FILL = unpack(BAKED.fill);
 export const lengthOf = (pour: Pour) => (pour.frames - 1) / FPS;
+/** Seconds until the first of it is in the line. */
+export const reachesAt = (pour: Pour) => pour.levels.findIndex((level) => level > 0) / FPS;
 
 /** Where drop `i` is, or null once a line has swallowed it. */
 export function dropAt(pour: Pour, seconds: number, i: number): Point | null {

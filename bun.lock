@@ -30,6 +30,7 @@
       "version": "1.0.0",
       "dependencies": {
         "@simplewebauthn/server": "^14.2.1",
+        "@stellar-whatsapp/activity": "workspace:*",
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
         "@stellar-whatsapp/i18n": "workspace:*",
@@ -63,7 +64,9 @@
       "dependencies": {
         "@expo-google-fonts/manrope": "^0.4.1",
         "@shopify/react-native-skia": "2.14.0",
+        "@stellar-whatsapp/activity": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
+        "@stellar-whatsapp/i18n": "workspace:*",
         "@stellar-whatsapp/nearby": "workspace:*",
         "expo": "~58.1.5",
         "expo-build-properties": "~58.0.12",
@@ -77,6 +80,7 @@
         "expo-image-picker": "~58.0.10",
         "expo-keep-awake": "~58.0.4",
         "expo-localization": "~58.0.5",
+        "expo-sharing": "~58.0.25",
         "expo-status-bar": "~58.0.6",
         "expo-web-browser": "~58.1.0",
         "react": "19.3.0",
@@ -118,6 +122,17 @@
         "typescript": "^5.9.3",
       },
     },
+    "packages/activity": {
+      "name": "@stellar-whatsapp/activity",
+      "version": "1.0.0",
+      "dependencies": {
+        "zod": "^4.0.0",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+        "typescript": "^5.9.3",
+      },
+    },
     "packages/db": {
       "name": "@stellar-whatsapp/db",
       "version": "1.0.0",
@@ -152,6 +167,7 @@
         "@ai-sdk/google": "^4.0.27",
         "@ai-sdk/openai": "^4.0.23",
         "@ai-sdk/provider": "^4.0.4",
+        "@stellar-whatsapp/activity": "workspace:*",
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
         "@stellar-whatsapp/i18n": "workspace:*",
@@ -247,6 +263,9 @@
         "typescript": "^5.9.3",
       },
     },
+  },
+  "patchedDependencies": {
+    "@shopify/react-native-skia@2.14.0": "patches/@shopify%2Freact-native-skia@2.14.0.patch",
   },
   "packages": {
     "2g": ["2g@1.0.1", "", { "peerDependencies": { "typescript": ">=5.8.0" }, "optionalPeers": ["typescript"], "bin": { "2g": "bin/cli.js" } }, "sha512-+uViadKOS/wwR4pFu5g8TPn3QHpKqoX19JHCnp8k/3cLpImdcXozwvZA6Q/5PeW3AcU8neL8faaMidBcv7o8CA=="],
@@ -1079,6 +1098,8 @@
 
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 
+    "@stellar-whatsapp/activity": ["@stellar-whatsapp/activity@workspace:packages/activity"],
+
     "@stellar-whatsapp/api": ["@stellar-whatsapp/api@workspace:apps/api"],
 
     "@stellar-whatsapp/db": ["@stellar-whatsapp/db@workspace:packages/db"],
@@ -1468,6 +1489,8 @@
     "expo-modules-macros": ["expo-modules-macros@0.33.0", "", { "optionalDependencies": { "@expo/modules-macros-linux-arm64": "0.33.0", "@expo/modules-macros-linux-x64": "0.33.0", "@expo/modules-macros-win32-arm64": "0.33.0", "@expo/modules-macros-win32-x64": "0.33.0" } }, "sha512-ddrT2jbYPYmiHmzcYOixRemFUUK9qQEb5pOBWgoFoW0gj3sGld1CZX0GwblUXeZMyEX65S9vc1bEhIAGVDRA9w=="],
 
     "expo-server": ["expo-server@58.1.2", "", {}, "sha512-scpiqNAaRtWYfLIgRPECPg5qsclbLZrdGyVCZH7yFZPZBA1jEwxswyOqo6cNUlr0kfjL/4RpENldrvxYqvrJIg=="],
+
+    "expo-sharing": ["expo-sharing@58.0.25", "", { "dependencies": { "@expo/config-plugins": "^58.0.15", "@expo/config-types": "^58.0.3", "@expo/plist": "^0.10.3" }, "peerDependencies": { "expo": "*", "react": "*", "react-native": "*" } }, "sha512-Sn1VZC/4ppEXiCeA4TLdDgB34OY6OBmMat+mh1nqEiUdnNnsFkdjIfcT25zjoY2OmVb6t5tuSuPJi0QvPdiKfg=="],
 
     "expo-status-bar": ["expo-status-bar@58.0.6", "", { "peerDependencies": { "expo": "*", "react": "*", "react-native": "*" } }, "sha512-gIIWZtPJlLmVBpsEfNxVZ+w0K0vahcVUxtqEt+JyaZ62hONFljnNVf4OCGUPu6dEaR+Tur9/EkkfYf+Gwynuag=="],
 

@@ -1,9 +1,9 @@
 import { WALLET_SECTIONS } from '@stellar-whatsapp/harness';
 import { scrubPii } from './telemetry/posthog';
+import { walletActivity } from './activity';
 import {
   ownsAnchorSession,
   walletCashPage,
-  walletActivity,
   cashSummary,
   cashTimeline,
   historyTable,
@@ -3853,30 +3853,36 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       if (view === 'activity') {
         const page = await walletActivity(
           { store, wallet: owner.wallet, now },
-          { cursor, direction }
+          { cursor, flow: direction && (direction === 'inflow' ? 'in' : 'out') }
         );
         if (!page) throw new ToolExecutionError('Invalid activity cursor.', 400, 'INVALID_CURSOR');
+        // Names, titles and notes are written by other people, so the model never reads them here.
         const activity = page.activity.map(
           ({
             kind,
-            category,
-            direction,
+            status,
+            state,
+            flow,
             amountCents,
             currency,
-            occurredAtMs,
-            reversed,
+            received,
+            at,
+            nearby,
+            reference,
+            receiptUrl,
             receiptDelivery,
-            referenceCode,
           }) => ({
             kind,
-            category,
-            direction,
-            amountCents,
+            status,
+            state,
+            direction: flow === 'in' ? 'inflow' : flow === 'out' ? 'outflow' : flow,
+            amountCents: amountCents && Math.abs(amountCents),
             currency,
-            occurredAtMs,
-            reversed,
+            received,
+            at,
+            nearby,
+            referenceCode: receiptUrl && reference,
             receiptDelivery,
-            referenceCode,
           })
         );
         return {

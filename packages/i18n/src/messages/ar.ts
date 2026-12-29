@@ -229,6 +229,8 @@ export const MESSAGES_AR: AppMessages = {
     errorNotFoundBody: 'رابط الموافقة هذا غير موجود أو تمت إزالته مسبقًا.',
     errorExpiredTitle: 'انتهت صلاحية الرابط',
     errorExpiredBody: 'انتهت صلاحية هذا الرابط. اطلب رابط تأكيد جديدًا من Pasillo في WhatsApp.',
+    errorUsedTitle: 'سبق استخدام هذا الرابط',
+    errorUsedBody: 'افتح محفظتك لرؤية النتيجة.',
     errorInvalidTitle: 'رابط غير صالح',
     errorInvalidBody: 'يفتقر هذا الرابط إلى رمز تأكيد صالح.',
     errorCancelledByUser: 'تم إلغاء التوقيع البيومتري.',

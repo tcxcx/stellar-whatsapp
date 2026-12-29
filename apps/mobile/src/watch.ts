@@ -8,6 +8,7 @@ type Watched<T> = {
   readonly key: string | null;
   readonly read: () => Promise<T>;
   readonly onRead: (value: T) => void;
+  readonly onFailed?: () => void;
   /** When it changes by itself, on this phone's clock. Nothing announces that something ran out. */
   readonly until: (value: T) => number;
   readonly onSignedOut: () => void;
@@ -31,8 +32,9 @@ export function useWatch<T>(watched: Watched<T>) {
           onRead(value);
         },
         (error: unknown) => {
-          if (live && error instanceof ApiError && error.status === 401)
-            latest.current.onSignedOut();
+          if (!live) return;
+          if (error instanceof ApiError && error.status === 401) latest.current.onSignedOut();
+          else latest.current.onFailed?.();
         }
       );
     };

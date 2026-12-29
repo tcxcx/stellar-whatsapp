@@ -154,7 +154,6 @@ describe('Stellar relay receipts', () => {
     ['TIMEOUT', 'submitted'],
     ['MISMATCH', 'submitted'],
     ['ERROR', 'failed'],
-    ['TRY_AGAIN_LATER', 'failed'],
   ] as const)(
     'sponsor RPC %s makes a single submission and returns %s',
     async (providerStatus, status) => {

@@ -158,7 +158,11 @@ export async function resolveWalletPayment(input: {
           request.requester.stellarAddress.slice(-6)
       ),
       sessionKind: 'payment_request',
-      actionMetadata: { requestId: request.link.id, mode: 'pay' },
+      actionMetadata: {
+        requestId: request.link.id,
+        mode: 'pay',
+        ...(request.link.note ? { note: request.link.note } : {}),
+      },
     } as const;
   }
   if (actionType === 'wallet.split_bill') {

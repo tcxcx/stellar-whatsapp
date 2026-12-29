@@ -38,7 +38,7 @@ export const refusal = (code: string | null) =>
   code && (REFUSED[code] ?? 'That did not work. Check your connection and try again.');
 
 /** What a person's row says under their name. */
-export function seatLine({ state, via, isNew }: HostSeat): string {
+export function seatLine({ state, via, isNew, messageUrl }: HostSeat): string {
   switch (state) {
     case 'seated':
       return isNew
@@ -47,7 +47,8 @@ export function seatLine({ state, via, isNew }: HostSeat): string {
           ? 'Added by phone number'
           : 'At the table';
     case 'asked':
-      return 'Asked';
+      // Someone who joined nearby has the app open. Everyone else hears of it only on WhatsApp.
+      return messageUrl && via !== 'nearby' ? 'Tap to send it on WhatsApp' : 'Asked';
     case 'submitted':
       return 'On its way';
     case 'paid':

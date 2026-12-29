@@ -240,6 +240,8 @@ export const MESSAGES_PT: AppMessages = {
     errorNotFoundBody: 'Este link de aprovação não existe ou já foi removido.',
     errorExpiredTitle: 'Link expirado',
     errorExpiredBody: 'Este link expirou. Peça um novo link de confirmação ao Pasillo no WhatsApp.',
+    errorUsedTitle: 'Este link já foi usado',
+    errorUsedBody: 'Abra sua carteira para ver o resultado.',
     errorInvalidTitle: 'Link inválido',
     errorInvalidBody: 'Este link não contém um token de confirmação válido.',
     errorCancelledByUser: 'A assinatura biométrica foi cancelada.',

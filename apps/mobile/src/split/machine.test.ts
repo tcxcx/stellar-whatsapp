@@ -7,6 +7,8 @@ import {
   type Event,
   type Guest,
   type Hosting,
+  isWaiting,
+  landed,
   progressOf,
   radioFor,
   sharesFor,
@@ -249,6 +251,36 @@ test('money counts as back once it is confirmed or handed over', () => {
   expect(progressOf(split)).toEqual({ askedCents: 4885, backCents: 3000, settled: false });
 });
 
+test('a share counts as back when the lava reaches its line, and not before', () => {
+  const letGoAt = 1_000_000;
+  const split = table(
+    [
+      ana,
+      seat('leo', { state: 'paid', shareCents: 2100, letGoAt }),
+      seat('maya', { state: 'paid', shareCents: 1800, letGoAt: letGoAt - 60_000 }),
+    ],
+    { state: 'requested', mode: 'items' }
+  );
+  const early = landed(split, letGoAt + 100);
+  expect(early.split.seats.map(({ state }) => state)).toEqual(['seated', 'submitted', 'paid']);
+  expect(progressOf(early.split)).toEqual({ askedCents: 3900, backCents: 1800, settled: false });
+  expect(progressOf(landed(split, early.next!).split).settled).toBe(true);
+});
+
+test('a bill leaves the home screen once nobody is waiting for it', () => {
+  const asked = [ana, seat('leo', { state: 'asked', shareCents: 2100 })];
+  expect(isWaiting(table(asked, { state: 'requested', mode: 'equal' }))).toBe(true);
+  expect(isWaiting(table(asked, { state: 'closed', mode: 'equal' }))).toBe(false);
+  const waits = (state: HostSeat['state']) =>
+    isWaiting(asGuest({ state: 'requested', seat: { ...maya, state } }));
+  expect([waits('asked'), waits('submitted'), waits('paid'), waits('cash')]).toEqual([
+    true,
+    true,
+    false,
+    false,
+  ]);
+});
+
 test('leaving the screen does not call off requests that are out', () => {
   const asked = table([ana, seat('maya', { state: 'asked', shareCents: 2000 })], {
     state: 'requested',
@@ -257,6 +289,28 @@ test('leaving the screen does not call off requests that are out', () => {
   const { state, effects } = play(...opened(ana, seat('maya')), view(asked), { type: 'cancel' });
   expect(state.at).toBe('home');
   expect(commands(effects)).toHaveLength(1);
+});
+
+test('a bill that is discarded before anyone was asked is gone, and later it only stops asking', () => {
+  const early = play(...opened(ana, seat('leo')), { type: 'end' });
+  expect(commands(early.effects).at(-1)).toEqual({ op: 'close', splitId: 'dinner' });
+  const discarded = view(table([ana, seat('leo', { state: 'stopped' })], { state: 'closed' }));
+  expect(step(early.state, discarded(early.state))[0].at).toBe('home');
+
+  const asked = [ana, seat('leo', { state: 'asked', shareCents: 2100 })];
+  const late = play(
+    ...opened(ana, seat('leo')),
+    view(table(asked, { state: 'requested', mode: 'equal', table: null })),
+    { type: 'end' },
+    view(
+      table([ana, seat('leo', { state: 'stopped', shareCents: 2100 })], {
+        state: 'closed',
+        mode: 'equal',
+        table: null,
+      })
+    )
+  );
+  expect(late.state).toMatchObject({ at: 'hosting', page: 'list', split: { state: 'closed' } });
 });
 
 test('a table that opened after the person left is closed again', () => {

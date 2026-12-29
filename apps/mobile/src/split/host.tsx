@@ -1,7 +1,7 @@
 /** The phone of whoever paid the bill, from the camera until everyone is square. */
 import * as Haptics from 'expo-haptics';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Alert, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { HostSplit } from '../api';
@@ -159,6 +159,20 @@ export function Host({ flow }: { readonly flow: SplitFlow }) {
   );
 }
 
+/** Says nothing about a short wait, because words that only flash are worse than none. */
+function Waiting({ title }: { readonly title: string }) {
+  const [isLong, setLong] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLong(true), 700);
+    return () => clearTimeout(timer);
+  }, []);
+  return isLong ? (
+    <Animated.View entering={FadeIn.duration(200)} style={StyleSheet.absoluteFill}>
+      <Panel title={title} />
+    </Animated.View>
+  ) : null;
+}
+
 function Page(props: {
   readonly state: State;
   readonly page: string;
@@ -240,7 +254,7 @@ function Page(props: {
           {cancel}
         </Panel>
       ) : (
-        <Panel title={state.at === 'opening' ? 'Opening your table' : 'Opening your bill'} />
+        <Waiting title={state.at === 'opening' ? 'Opening your table' : 'Opening your bill'} />
       );
     case 'hosting':
       if (page === 'square')
@@ -255,7 +269,7 @@ function Page(props: {
       ) : (
         <>
           <View style={{ paddingTop: props.insetTop }}>
-            <Bar title={state.split.title} onClose={() => send({ type: 'cancel' })} />
+            <Bar title={state.split.title} onClose={() => leaveBill(send)} />
           </View>
           <TablePage state={state} radioWords={props.radioWords} send={send} onOpen={onOpen} />
         </>
@@ -264,6 +278,12 @@ function Page(props: {
       return null;
   }
 }
+
+const leaveBill = (send: (event: Event) => void) =>
+  Alert.alert('Finish this later?', 'You can open it again from the first screen.', [
+    { text: 'Discard it', style: 'destructive', onPress: () => send({ type: 'end' }) },
+    { text: 'Keep it', isPreferred: true, onPress: () => send({ type: 'cancel' }) },
+  ]);
 
 /** Who is splitting it. Phones that come close join with the number, and everyone else by invitation. */
 function TablePage(props: {

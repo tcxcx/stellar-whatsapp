@@ -31,7 +31,7 @@ describe('the kit, reading', () => {
   test('the dinner from the video', () => {
     const reading = read(DINNER);
     expect(reading).toMatchObject({
-      title: 'MANGO & MINT',
+      title: 'Mango & Mint',
       taxCents: 520,
       tipCents: 0,
       feesCents: 0,
@@ -44,6 +44,18 @@ describe('the kit, reading', () => {
       ['Truffle pasta', 1, 1_850],
       ['Mango salad', 1, 1_200],
       ['Mint lemonade', 3, 1_350],
+    ]);
+  });
+
+  test('a bill printed in capitals does not shout, and its acronyms stay', () => {
+    const reading = read(
+      "LA PARRILLA DE JOE'S\n2 COSTILLAS BBQ 18.00\nPIÑA COLADA 7.50\nCerveza IPA 4.50\nTOTAL 30.00"
+    );
+    expect(reading.title).toBe("La Parrilla De Joe's");
+    expect(lines(reading)).toEqual([
+      ['Costillas BBQ', 2, 1_800],
+      ['Piña Colada', 1, 750],
+      ['Cerveza IPA', 1, 450],
     ]);
   });
 
@@ -245,8 +257,8 @@ const PRINTED: Record<
   'Ecuador, with service and change': {
     text: 'EL CARACOL AZUL\nRUC: 0990000000001\nQuito 21/12/2026 13:45\n2 CEVICHE MIXTO 9,50 19,00\n3 JUGO NATURAL 2,50 7,50\nSUBTOTAL 15% 26,50\nSUBTOTAL 0% 0,00\nDESCUENTO 0,00\nIVA 15% 3,98\nSERVICIO 10% 2,65\nVALOR TOTAL 33,13\nEFECTIVO 40,00\nCAMBIO 6,87',
     items: [
-      ['CEVICHE MIXTO', 2, 1_900],
-      ['JUGO NATURAL', 3, 750],
+      ['Ceviche Mixto', 2, 1_900],
+      ['Jugo Natural', 3, 750],
     ],
     also: { totalCents: 3_313, taxCents: 398, feesCents: 265 },
   },
@@ -269,8 +281,8 @@ const PRINTED: Record<
   'Italy, with a cover charge and a discount': {
     text: 'OSTERIA DEL SOLE\n2 COPERTI 5,00\nLASAGNE x2 22,00\nACQUA 2,50\nSCONTO -3,50\nTOTALE € 26,00\nPAGAMENTO ELETTRONICO 26,00',
     items: [
-      ['LASAGNE', 2, 2_200],
-      ['ACQUA', 1, 250],
+      ['Lasagne', 2, 2_200],
+      ['Acqua', 1, 250],
     ],
     also: { totalCents: 2_600, feesCents: 500, discountCents: 350 },
   },

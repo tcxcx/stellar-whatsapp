@@ -98,11 +98,11 @@ test('a photo of a bill and two names become one split the host approves', async
   f.model.says = { people: ['Maya', 'Leo'] };
 
   const review = said(await f.photo('ana', 'Split this with Maya and Leo'));
-  expect(f.model.prompt).toContain('MANGO & MINT');
+  expect(f.model.prompt).toContain('Mango & Mint');
   expect(review.title).toBe('Split the bill');
   expect(review.words).toBe(
     [
-      '*MANGO & MINT*, *$70.20*. Each person approves their own part. No money leaves your wallet.',
+      '*Mango & Mint*, *$70.20*. Each person approves their own part. No money leaves your wallet.',
       '',
       'Maya •• 77: *$23.40*',
       'Leo •• 42: *$23.40*',
@@ -110,7 +110,7 @@ test('a photo of a bill and two names become one split the host approves', async
     ].join('\n')
   );
   expect(await f.page(review.url!)).toContain(
-    'Split the bill You request $46.80 USD MANGO &amp; MINT $70.20 USD Maya •• 77 $23.40 USD Leo •• 42 $23.40 USD Your part $23.40 USD'
+    'Split the bill You request $46.80 USD Mango &amp; Mint $70.20 USD Maya •• 77 $23.40 USD Leo •• 42 $23.40 USD Your part $23.40 USD'
   );
   for (const phone of [phones.maya, phones.leo]) expect(f.model.answer).not.toContain(phone);
   expect(await f.splitsOf('ana')).toEqual([]);
@@ -128,7 +128,7 @@ test('a photo of a bill and two names become one split the host approves', async
     role: 'host',
     state: 'requested',
     mode: 'equal',
-    title: 'MANGO & MINT',
+    title: 'Mango & Mint',
     currency: 'USD',
     totalCents: 7_020,
     table: null,
@@ -160,9 +160,9 @@ test('a photo of a bill and two names become one split the host approves', async
   const heard = Object.fromEntries(f.messages.map(({ to, text }) => [to, said(text).words]));
   expect(heard).toEqual({
     [phones.maya]:
-      '*Ana* está dividiendo la cuenta de *MANGO & MINT*. Tu parte es *$23,40*. No se paga nada hasta que lo apruebes.',
+      '*Ana* está dividiendo la cuenta de *Mango & Mint*. Tu parte es *$23,40*. No se paga nada hasta que lo apruebes.',
     [phones.leo]:
-      '*Ana* está dividindo a conta de *MANGO & MINT*. Sua parte é *US$\u00a023,40*. Nada é pago até você aprovar.',
+      '*Ana* está dividindo a conta de *Mango & Mint*. Sua parte é *US$\u00a023,40*. Nada é pago até você aprovar.',
     [phones.ana]: 'Done. I sent a request to *Maya* and *Leo*.',
   });
   expect(f.messages.at(-1)!.to).toBe(phones.ana);
@@ -297,7 +297,7 @@ test('a photo is the only thing that says what its bill comes to', async () => {
   f.model.says = { people, amountCents: 7_020, currency: 'USD', memo: 'Something else' };
   reader(f, { [google]: printed('USD') });
   const same = said(await f.photo('ana', 'Split the 70.20 with Maya and Leo'));
-  expect(same.words).toStartWith('*MANGO & MINT*, *$70.20*.');
+  expect(same.words).toStartWith('*Mango & Mint*, *$70.20*.');
 });
 
 test('a bill that does not name its currency is dollars only where people pay in dollars', async () => {

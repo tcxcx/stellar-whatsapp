@@ -229,6 +229,14 @@ function kindsToTry(lines: readonly Line[]): RowKind[][] {
   ];
 }
 
+/** Most bills are printed in capitals, which read as shouting. An acronym such as "BBQ" stays. */
+const calm = (name: string) =>
+  /\p{Ll}/u.test(name)
+    ? name
+    : name.replace(/\p{Lu}{2,}(?:['’]\p{Lu}(?!\p{Lu}))?/gu, (word) =>
+        /[AEIOUÁÉÍÓÚÜ]/.test(word) ? word[0] + word.slice(1).toLowerCase() : word
+      );
+
 function nameAndQuantity(label: string) {
   const match =
     label.match(/^(\d{1,2})\s*[x×]?\s+(?!(?:oz|lb|kg|g|l|cl|ml|cm|in)\b)(?=\p{L})/iu) ??
@@ -236,7 +244,7 @@ function nameAndQuantity(label: string) {
     label.match(/\s*\b(\d{1,2})\s*[x×]\s*$/iu);
   const name = match ? label.replace(match[0], ' ').trim() : label;
   return {
-    name: (name.replace(/[\s.:·-]+$/, '') || label).slice(0, 80).trim(),
+    name: calm((name.replace(/[\s.:·-]+$/, '') || label).slice(0, 80).trim()),
     quantity: Number(match?.[1]) || 1,
   };
 }
@@ -353,7 +361,7 @@ export function readReceipt(text: string, labels: ReceiptLabels = {}): Receipt |
   const { reading } = (best.score < BALANCED && withoutMisreadDigit(lines, tries)) || best;
   const named = lines.find(({ kind }) => kind === 'title') ?? lines[0];
   const checked = receipt.safeParse({
-    title: named?.cents === null ? named.text.slice(0, 80) : null,
+    title: named?.cents === null ? calm(named.text.slice(0, 80)) : null,
     currency: printedCurrency(lines.map((line) => line.text).join('\n')) ?? labels.currency ?? null,
     ...reading,
   });

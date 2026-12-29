@@ -147,8 +147,8 @@ export function assertFiatCustomerCopy(text: string): void {
 
 export function sanitizeCustomerWarningText(raw: string): string {
   return raw
-    .replace(/\b[GC][A-Z2-7]{55}\b/g, (addr) => `${addr.slice(0, 4)}…${addr.slice(-4)}`)
-    .replace(/\b0x[a-fA-F0-9]{16,}\b/g, (addr) => `${addr.slice(0, 6)}…${addr.slice(-4)}`)
+    .replace(/\b[GC][A-Z2-7]{55}\b/gi, (addr) => `${addr.slice(0, 4)}…${addr.slice(-4)}`)
+    .replace(/\b0x[a-f0-9]{16,}\b/gi, (addr) => `${addr.slice(0, 6)}…${addr.slice(-4)}`)
     .replace(/\bUSDC\b/gi, 'USD')
     .replace(/\bEURC\b/gi, 'EUR')
     .replace(/\bXLM\b/gi, 'Stellar')
@@ -287,6 +287,15 @@ export function renderErrorPageHtml(input: {
 </html>`;
   assertFiatCustomerCopy(extractVisibleHtmlText(html));
   return html;
+}
+
+/** Only an expired link asks for a new one. Whoever used a link may have paid with it already. */
+export function renderClosedLinkHtml(bundle: LocaleBundle, used: boolean) {
+  const msgs = bundle.messages.approval;
+  const [title, body] = used
+    ? [msgs.errorUsedTitle, msgs.errorUsedBody]
+    : [msgs.errorExpiredTitle, msgs.errorExpiredBody];
+  return renderErrorPageHtml({ bundle, title, body });
 }
 
 export function renderOnboardingPageHtml(input: {
@@ -1867,6 +1876,7 @@ function paymentPage(
     <h1>${heading}</h1>
     ${amountHero(claim ? words.receive : msgs.rowYouSend, amount, link.currency)}
     ${detailRow(claim ? words.sender : words.requester, from)}
+    ${link.note ? detailRow(words.note, link.note) : ''}
     ${claim ? '' : detailRow(words.delivery, rail)}
     ${detailRow(words.expires, deadline(link.expiresAt, bundle.language))}
     ${

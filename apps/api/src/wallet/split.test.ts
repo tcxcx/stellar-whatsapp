@@ -1,3 +1,4 @@
+import type { ActivityPage } from '@stellar-whatsapp/activity';
 import { MAX_SEATS, type GuestView, type HostView, type SplitView } from '@stellar-whatsapp/nearby';
 import { expect, test } from 'bun:test';
 import { byName, dinner, names, phones, refused, tableFixture, type Name } from '../testing/table';
@@ -285,6 +286,43 @@ test('cash and close lose to a payment that already started', async () => {
   const closed = await f.asHost(f.split('ana', { op: 'close', splitId }));
   expect(closed.state).toBe('closed');
   expect(closed.seats.map(({ state }) => state)).toEqual(['seated', 'paid', 'stopped']);
+});
+
+test('a dinner is one line in the history of whoever paid it, and each guest sees their own share', async () => {
+  using f = await tableFixture();
+  const history = async (who: Name, query = '') => {
+    const res = await f.get(who, 'activity?kind=split' + query);
+    expect(res.status).toBe(200);
+    return ((await res.json()) as ActivityPage).activity;
+  };
+  const { splitId, seats } = await f.asked();
+  const [leo, maya] = ['Leo', 'Maya'].map((name) => seats.find((seat) => seat.name === name)!);
+  const all = leo!.shareCents! + maya!.shareCents!;
+  const line = { kind: 'split', title: 'Mango & Mint', group: { id: splitId } };
+  expect(await history('ana')).toMatchObject([
+    { ...line, status: 'waiting', amountCents: all, people: [{ status: 'waiting' }, {}] },
+  ]);
+
+  expect((await f.pay('leo', splitId)).status).toBe(200);
+  await f.asHost(f.split('ana', { op: 'cash', splitId, seatId: maya!.seatId }));
+  const [dinner, ...rest] = await history('ana');
+  expect(rest).toEqual([]);
+  expect(dinner).toMatchObject({ ...line, status: 'completed', amountCents: leo!.shareCents });
+  const shares = Object.fromEntries(dinner!.people!.map((person) => [person.amountCents, person]));
+  expect(shares).toMatchObject({
+    [leo!.shareCents!]: { party: 'Leo', status: 'completed' },
+    [maya!.shareCents!]: { status: 'cancelled', state: 'cash' },
+  });
+
+  expect(await history('leo')).toMatchObject([
+    { ...line, party: 'Ana', status: 'completed', amountCents: -leo!.shareCents!, note: null },
+  ]);
+  expect(await history('maya')).toMatchObject([
+    { ...line, party: 'Ana', state: 'cash', amountCents: -maya!.shareCents! },
+  ]);
+  const file = await (await f.get('ana', 'activity.csv?kind=split&locale=en')).text();
+  expect(file.match(/"Paid in cash"/g)).toHaveLength(1);
+  expect(file).toContain(splitId);
 });
 
 test('nobody can pay a part that was settled in cash or closed while they were approving it', async () => {

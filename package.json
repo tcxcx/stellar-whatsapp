@@ -9,8 +9,8 @@
   "type": "module",
   "scripts": {
     "dev": "turbo run dev --parallel",
-    "dev:pasillo": "bun --filter @stellar-whatsapp/api build:wallet && bun scripts/dev-pasillo.ts",
     "local": "bun --no-env-file scripts/local/start.ts",
+    "local:prove": "bun --no-env-file scripts/local/prove.ts",
     "dev:api": "bun --filter @stellar-whatsapp/api dev",
     "dev:memory": "bun --filter @stellar-whatsapp/memory dev",
     "dev:web": "bun --filter @stellar-whatsapp/web dev",
@@ -63,5 +63,8 @@
     "typescript": "^5.9.3",
     "wrangler": "4.160.1"
   },
-  "packageManager": "bun@1.4.4"
+  "packageManager": "bun@1.4.4",
+  "patchedDependencies": {
+    "@shopify/react-native-skia@2.14.0": "patches/@shopify%2Freact-native-skia@2.14.0.patch"
+  }
 }

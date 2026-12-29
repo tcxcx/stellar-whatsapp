@@ -37,6 +37,7 @@ export function openHome(origin: string) {
     keys: file('keys.json'),
     settings: file('worker.env'),
     config: file('wrangler.json'),
+    site: file('site'),
     state: file('state'),
     database: file('state/v3/d1/miniflare-D1DatabaseObject'),
     messages: file('whatsapp.jsonl'),
