@@ -262,7 +262,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     return messages.at(-1)?.text ?? '';
   }
   const text = (who: Name, body: string) => say(who, { type: 'text', text: { body } });
-  const photo = (who: Name, caption: string) =>
+  const photo = (who: Name, caption?: string) =>
     say(who, { type: 'image', image: { id: 'photo', mime_type: 'image/jpeg', caption } });
   /** Opens a chat with Pasillo from a link and sends the text it filled in. */
   function tap(who: Name, link: string) {
