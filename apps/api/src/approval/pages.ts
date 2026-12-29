@@ -922,7 +922,10 @@ function buildApprovalRowsHtml(input: {
           receiveFormatted,
           true
         ) +
-        detailRow(msgs.rowDestination, phone ? '+' + phone.replace(/^\+/, '') : destinationLabel) +
+        detailRow(
+          msgs.rowDestination,
+          phone ? '+' + phone.replace(/^\+/, '') : (meta('phoneEnding') ?? destinationLabel)
+        ) +
         (concept ? detailRow(msgs.rowDetails, concept) : '')
       );
     }
@@ -1318,6 +1321,10 @@ export function renderApprovalPageHtml(
         },ttl+1);
       }
 
+      function returnToApp(){
+        if(new URLSearchParams(window.location.search).get('return')==='app')window.location.href='pasillo://nearby';
+      }
+
       function revealReceipt(authData){
           lockControls();
           clearToken();
@@ -1422,6 +1429,7 @@ export function renderApprovalPageHtml(
           setBusy(true);
           if(ui.transfer||ui.funded)showFlight();
           receiptBox.scrollIntoView?.({block:'nearest'});
+          returnToApp();
       }
 
       approveBtn.addEventListener('click', async function () {
@@ -1573,6 +1581,7 @@ export function renderApprovalPageHtml(
           cachedStepProofs = [];
           if(authRes.status===202||['submitted','awaiting_conversion','processing','awaiting_settlement'].includes(authData.status)){
             watchCeremony(intentId,'approved',revealReceipt);
+            returnToApp();
             return;
           }
           if(authData.status!=='approved'){
@@ -1629,6 +1638,7 @@ export function renderApprovalPageHtml(
           clearToken();
           cancelledBox.hidden = false;
           setBusy(true);
+          returnToApp();
         } catch (err) {
           showError(err instanceof Error && err.message ? err.message : ui.errorGeneric);
           setBusy(false);

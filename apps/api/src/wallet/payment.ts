@@ -160,13 +160,25 @@ export async function resolveWalletPayment(input: {
       actionMetadata: { requestId: request.link.id, mode: 'pay' },
     } as const;
   }
+  const note = value(payload['note'])?.slice(0, 140);
+  const nearbyCustomerId = value(payload['nearbyCustomerId']);
+  if (nearbyCustomerId) {
+    const peer = await store.getCustomerWallet(nearbyCustomerId);
+    if (!peer?.stellarDeployed) throw new Error('RECIPIENT_REQUIRED');
+    if (peer.stellarNetwork !== wallet.stellarNetwork) throw new Error('WALLET_NETWORK_MISMATCH');
+    const phoneEnding = '•• ' + addressedPhone(peer.whatsappUserId)?.slice(-2);
+    return transfer(peer.stellarAddress, peer.customerId, peer.displayName || phoneEnding, {
+      note,
+      nearbyCustomerId,
+      phoneEnding,
+    });
+  }
   const explicitPhone = value(payload['recipientPhone']) ?? value(payload['payerWaId']);
   const phone = addressedPhone(
     explicitPhone ?? value(payload['recipientHint']) ?? value(payload['counterparty'])
   );
   if (explicitPhone && !phone) throw new Error('INVALID_PHONE');
   if (phone && phone === sender) throw new Error('SELF_PAYMENT');
-  const note = value(payload['note'])?.slice(0, 140);
   const address = value(payload['recipientAddress']) ?? value(payload['destinationAddress']);
   const linked =
     actionType === 'wallet.claimable_payment_link' || actionType === 'wallet.payment_request';

@@ -9,6 +9,7 @@ import {
   type DraftLimitView,
   type preparationBounds,
 } from '@stellar-whatsapp/intelligence';
+import { nearbyRecipient } from '@stellar-whatsapp/nearby';
 import { z } from 'zod';
 import type { WalletInsightsSnapshot, WalletInsightsUiSpec } from '@stellar-whatsapp/intelligence';
 import {
@@ -102,6 +103,7 @@ export const walletActionSchema = z.discriminatedUnion('kind', [
           .regex(/^[GCM][A-Z2-7]{55,68}$/),
       }),
       z.strictObject({ kind: z.literal('link') }),
+      nearbyRecipient,
     ]),
     note: memo,
   }),

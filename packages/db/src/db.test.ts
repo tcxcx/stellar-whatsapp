@@ -6263,6 +6263,44 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
     }
   });
 
+  test('0037 creates the same meeting table as the runtime schema and rejects impossible states', async () => {
+    const migrated = new Database(':memory:');
+    const { d1, sqlite, close } = createSqliteBackedD1Shim();
+    try {
+      migrated.exec(
+        await Bun.file(new URL('../migrations/0037_nearby_meetings.sql', import.meta.url)).text()
+      );
+      await ensureD1Schema(d1);
+      const shape = (db: Database) =>
+        (
+          db
+            .query(
+              "SELECT name, sql FROM sqlite_schema WHERE tbl_name='nearby_meetings' AND sql IS NOT NULL ORDER BY name"
+            )
+            .all() as Array<{ name: string; sql: string }>
+        ).map(({ name, sql }) => [name, sql.replace(/\s+/g, ' ')]);
+      expect(shape(migrated)).toHaveLength(3);
+      expect(shape(sqlite)).toEqual(shape(migrated));
+      const insert = (state: string, sender: string | null, reason: string | null = null) =>
+        migrated
+          .query(
+            `INSERT INTO nearby_meetings
+              (id,beacon,receiver_customer_id,sender_customer_id,number,choices_json,state,closed_reason,expires_at)
+            VALUES (?,?,'receiver',?,421,'[421,500,600]',?,?,1)`
+          )
+          .run(crypto.randomUUID(), crypto.randomUUID(), sender, state, reason);
+      expect(() => insert('open', null)).not.toThrow();
+      expect(() => insert('closed', null, 'left')).not.toThrow();
+      expect(() => insert('ready', null)).toThrow();
+      expect(() => insert('ready', 'receiver')).toThrow();
+      expect(() => insert('paying', 'sender')).toThrow();
+      expect(() => insert('closed', 'sender')).toThrow();
+    } finally {
+      migrated.close();
+      close();
+    }
+  });
+
   test('createSqliteBackedD1Shim enforces atomic batch rollback, multiline exec guard, and file dbPath persistence', async () => {
     const tmpDbPath = join(tmpdir(), `stellar-d1-shim-${crypto.randomUUID()}.sqlite`);
     try {
