@@ -3,7 +3,15 @@ const glyph = (path, fill = 'none') =>
   `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="${fill}" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7"><path d="${path}"/></svg>`;
 const toggle = (id, label, name) =>
   `<button aria-expanded="false" aria-controls="${id}" aria-label="${name}">${label}</button>`;
-window.mountLanding = function ({ content, films, portrait, ridge, whatsapp, moneygram }) {
+window.mountLanding = function ({
+  content,
+  currencies,
+  films,
+  portrait,
+  ridge,
+  whatsapp,
+  moneygram,
+}) {
   const ease = flight.ease;
 
   const root = document.createElement('div');
@@ -37,7 +45,7 @@ window.mountLanding = function ({ content, films, portrait, ridge, whatsapp, mon
     ${sceneNames
       .map(
         (name, i) => `<section class="beat chapter-${i}">
-      <h2 tabindex="-1"></h2><p></p><button class="tour-button" data-wallet="${name}"></button>
+      <h2 tabindex="-1"></h2><p></p>${name === 'swap' ? '<ul class="purse"></ul>' : ''}<button class="tour-button" data-wallet="${name}"></button>
     </section>`
       )
       .join('')}
@@ -183,15 +191,19 @@ window.mountLanding = function ({ content, films, portrait, ridge, whatsapp, mon
     const t = content[lang];
     document.documentElement.lang = lang;
     document.documentElement.dir = t.dir;
-    const canonical = document.querySelector('link[rel="alternate"][hreflang="'+lang+'"]')?.href;
-    if(canonical){
-      document.querySelector('link[rel="canonical"]').href=canonical;
-      document.querySelector('link[rel="manifest"]').href='/manifest.webmanifest?lang='+lang;
-      document.querySelector('meta[property="og:url"]').content=canonical;
-      document.querySelector('meta[property="og:title"]').content='Pasillo · '+t.headline.join(' ');
-      document.querySelector('meta[property="og:description"]').content=t.intro;
-      document.querySelector('meta[name="twitter:title"]').content='Pasillo · '+t.headline.join(' ');
-      document.querySelector('meta[name="twitter:description"]').content=t.intro;
+    const canonical = document.querySelector(
+      'link[rel="alternate"][hreflang="' + lang + '"]'
+    )?.href;
+    if (canonical) {
+      document.querySelector('link[rel="canonical"]').href = canonical;
+      document.querySelector('link[rel="manifest"]').href = '/manifest.webmanifest?lang=' + lang;
+      document.querySelector('meta[property="og:url"]').content = canonical;
+      document.querySelector('meta[property="og:title"]').content =
+        'Pasillo · ' + t.headline.join(' ');
+      document.querySelector('meta[property="og:description"]').content = t.intro;
+      document.querySelector('meta[name="twitter:title"]').content =
+        'Pasillo · ' + t.headline.join(' ');
+      document.querySelector('meta[name="twitter:description"]').content = t.intro;
     }
     document.title = 'Pasillo · ' + t.headline.join(' ');
     document.querySelector('meta[name="description"]').content = t.intro;
@@ -207,6 +219,13 @@ window.mountLanding = function ({ content, films, portrait, ridge, whatsapp, mon
       node.querySelector('p').innerHTML = marks(scene.body);
       node.querySelector('button').innerHTML = marks(scene.action) + icon('next');
     });
+    const currencyNames = new Intl.DisplayNames([lang], { type: 'currency' });
+    tour.querySelector('.purse').innerHTML = currencies
+      .map(
+        (code) =>
+          `<li title="${currencyNames.of(code)}"><img alt="" src="${walletArt[code].flag}"><bdi dir="ltr">${code}</bdi><span class="sr">${currencyNames.of(code)}</span></li>`
+      )
+      .join('');
     messaging();
   }
   function playback(run) {

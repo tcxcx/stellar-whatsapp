@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { content } from './content';
+import { content, supportedCurrencies } from './content';
 import { printedNotes } from '../../apps/api/src/wallet/currency-art';
 import { getCanonicalArcRegistry, isStableFxAsset } from '../../apps/api/src/fx/stablefx/registry';
 import { render } from './export';
@@ -104,4 +104,17 @@ test('every Arc currency offered by either chain has a unique banknote and flag 
     ).toBe(true);
     expect(html.includes('/wallet/banknotes/' + code + '.webp')).toBe(true);
   }
+});
+
+test('the landing page lists every currency the exchange engine supports, and no others', () => {
+  const engine = new Set(
+    ([5042002, 5042] as const).flatMap((chain) =>
+      getCanonicalArcRegistry(chain)
+        .assetList.filter((asset) => isStableFxAsset(asset.symbol))
+        .map((asset) => asset.currency)
+    )
+  );
+  expect([...supportedCurrencies].sort()).toEqual([...engine].sort());
+  for (const { scenes } of Object.values(content))
+    expect(scenes.swap.title).toContain(String(engine.size));
 });

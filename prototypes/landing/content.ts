@@ -1,4 +1,16 @@
-import {landingCopy as copy, startWhatsapp as whatsappEntry, getLocaleBundle, SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
+import { printedNotes } from '../../apps/api/src/wallet/currency-art';
+import {
+  landingCopy as copy,
+  startWhatsapp as whatsappEntry,
+  getLocaleBundle,
+  SUPPORTED_LANGUAGE_CODES,
+} from '@stellar-whatsapp/i18n';
+
+const regionalNotes = ['EC', 'SV', 'XLM'];
+export const supportedCurrencies = Object.keys(printedNotes).filter(
+  (code) => !regionalNotes.includes(code)
+);
+const count = supportedCurrencies.length;
 
 const tourCopy = {
   en: {
@@ -13,8 +25,8 @@ const tourCopy = {
         action: 'Send money',
       },
       swap: {
-        title: 'From dollars to euros',
-        body: 'Check the rate and see how many euros you’ll get before you confirm.',
+        title: count + ' currencies, one wallet',
+        body: 'Check the rate and see what you’ll get before you confirm. Availability can vary by country.',
         action: 'Exchange currency',
       },
       merchant: {
@@ -23,7 +35,7 @@ const tourCopy = {
         action: 'Create a charge',
       },
       moneygram: {
-        title: 'Cash with MoneyGram',
+        title: 'Cash out with MoneyGram',
         body: 'Check whether cash deposits and withdrawals are available near you.',
         action: 'Check availability',
       },
@@ -41,8 +53,8 @@ const tourCopy = {
         action: 'Enviar dinero',
       },
       swap: {
-        title: 'De dólares a euros',
-        body: 'Consulta el tipo de cambio y mira cuántos euros recibirás antes de confirmar.',
+        title: count + ' monedas, una billetera',
+        body: 'Consulta el tipo de cambio y mira cuánto recibirás antes de confirmar. La disponibilidad puede variar según el país.',
         action: 'Cambiar moneda',
       },
       merchant: {
@@ -51,7 +63,7 @@ const tourCopy = {
         action: 'Crear un cobro',
       },
       moneygram: {
-        title: 'Efectivo con MoneyGram',
+        title: 'Retira efectivo con MoneyGram',
         body: 'Consulta si puedes depositar o retirar efectivo cerca de ti.',
         action: 'Consultar disponibilidad',
       },
@@ -69,8 +81,8 @@ const tourCopy = {
         action: 'Enviar dinheiro',
       },
       swap: {
-        title: 'De dólares para euros',
-        body: 'Confira a taxa de câmbio e veja quantos euros você vai receber antes de confirmar.',
+        title: count + ' moedas, uma carteira',
+        body: 'Confira a taxa de câmbio e veja quanto você vai receber antes de confirmar. A disponibilidade pode variar por país.',
         action: 'Trocar moeda',
       },
       merchant: {
@@ -79,7 +91,7 @@ const tourCopy = {
         action: 'Criar cobrança',
       },
       moneygram: {
-        title: 'Saques e depósitos com MoneyGram',
+        title: 'Saque dinheiro com MoneyGram',
         body: 'Confira se há depósitos ou saques em dinheiro perto de você.',
         action: 'Consultar disponibilidade',
       },
@@ -97,8 +109,8 @@ const tourCopy = {
         action: 'إرسال الأموال',
       },
       swap: {
-        title: 'من الدولار إلى اليورو',
-        body: 'راجع سعر الصرف واعرف كم ستحصل عليه باليورو قبل التأكيد.',
+        title: count + ' عملة في محفظة واحدة',
+        body: 'راجع سعر الصرف واعرف كم ستحصل عليه قبل التأكيد. قد يختلف التوفر حسب البلد.',
         action: 'تحويل العملة',
       },
       merchant: {
@@ -107,7 +119,7 @@ const tourCopy = {
         action: 'إنشاء طلب دفع',
       },
       moneygram: {
-        title: 'السحب والإيداع مع MoneyGram',
+        title: 'اسحب النقد مع MoneyGram',
         body: 'تحقّق من إمكانية إيداع النقود أو سحبها بالقرب منك.',
         action: 'تحقق من التوفر',
       },
