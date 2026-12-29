@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { recurringHandler } from '../../scripts/check-event-driven';
 import { printedNotes, currencyArt } from '../../apps/api/src/wallet/currency-art';
-import { content } from './content';
+import { content, supportedCurrencies } from './content';
 
 const read = (file: string) => readFileSync(join(import.meta.dir, file));
 const asset = (file: string, mime = 'image/webp') =>
@@ -91,6 +91,7 @@ export function render(splitAssets = false, emit?: (file: string, content: strin
   );
   const site = {
     content,
+    currencies: supportedCurrencies,
     films,
     portrait: photo('evening.webp'),
     ridge: photo('ridge.webp'),
