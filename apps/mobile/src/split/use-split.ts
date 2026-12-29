@@ -57,7 +57,7 @@ export function useSplit(api: Api, onSignedOut: () => void) {
       }
       case 'prepare': {
         const { run, requestId, key } = effect;
-        api.prepareShare(requestId, key).then(
+        api.review({ kind: 'pay', id: requestId }, key).then(
           ({ intentId, approvalUrl }) => send({ type: 'prepared', run, intentId, approvalUrl }),
           (error: unknown) =>
             failed(error, { type: 'prepare_failed', run, refused: isRefusal(error) })

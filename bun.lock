@@ -64,7 +64,9 @@
       "dependencies": {
         "@expo-google-fonts/manrope": "^0.4.1",
         "@shopify/react-native-skia": "2.14.0",
+        "@stellar-whatsapp/activity": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
+        "@stellar-whatsapp/i18n": "workspace:*",
         "@stellar-whatsapp/nearby": "workspace:*",
         "expo": "~58.1.5",
         "expo-build-properties": "~58.0.12",
@@ -78,6 +80,7 @@
         "expo-image-picker": "~58.0.10",
         "expo-keep-awake": "~58.0.4",
         "expo-localization": "~58.0.5",
+        "expo-sharing": "~58.0.25",
         "expo-status-bar": "~58.0.6",
         "expo-web-browser": "~58.1.0",
         "react": "19.3.0",
@@ -1482,6 +1485,8 @@
     "expo-modules-macros": ["expo-modules-macros@0.33.0", "", { "optionalDependencies": { "@expo/modules-macros-linux-arm64": "0.33.0", "@expo/modules-macros-linux-x64": "0.33.0", "@expo/modules-macros-win32-arm64": "0.33.0", "@expo/modules-macros-win32-x64": "0.33.0" } }, "sha512-ddrT2jbYPYmiHmzcYOixRemFUUK9qQEb5pOBWgoFoW0gj3sGld1CZX0GwblUXeZMyEX65S9vc1bEhIAGVDRA9w=="],
 
     "expo-server": ["expo-server@58.1.2", "", {}, "sha512-scpiqNAaRtWYfLIgRPECPg5qsclbLZrdGyVCZH7yFZPZBA1jEwxswyOqo6cNUlr0kfjL/4RpENldrvxYqvrJIg=="],
+
+    "expo-sharing": ["expo-sharing@58.0.25", "", { "dependencies": { "@expo/config-plugins": "^58.0.15", "@expo/config-types": "^58.0.3", "@expo/plist": "^0.10.3" }, "peerDependencies": { "expo": "*", "react": "*", "react-native": "*" } }, "sha512-Sn1VZC/4ppEXiCeA4TLdDgB34OY6OBmMat+mh1nqEiUdnNnsFkdjIfcT25zjoY2OmVb6t5tuSuPJi0QvPdiKfg=="],
 
     "expo-status-bar": ["expo-status-bar@58.0.6", "", { "peerDependencies": { "expo": "*", "react": "*", "react-native": "*" } }, "sha512-gIIWZtPJlLmVBpsEfNxVZ+w0K0vahcVUxtqEt+JyaZ62hONFljnNVf4OCGUPu6dEaR+Tur9/EkkfYf+Gwynuag=="],
 

@@ -259,6 +259,28 @@ test('leaving the screen does not call off requests that are out', () => {
   expect(commands(effects)).toHaveLength(1);
 });
 
+test('a bill that is discarded before anyone was asked is gone, and later it only stops asking', () => {
+  const early = play(...opened(ana, seat('leo')), { type: 'end' });
+  expect(commands(early.effects).at(-1)).toEqual({ op: 'close', splitId: 'dinner' });
+  const discarded = view(table([ana, seat('leo', { state: 'stopped' })], { state: 'closed' }));
+  expect(step(early.state, discarded(early.state))[0].at).toBe('home');
+
+  const asked = [ana, seat('leo', { state: 'asked', shareCents: 2100 })];
+  const late = play(
+    ...opened(ana, seat('leo')),
+    view(table(asked, { state: 'requested', mode: 'equal', table: null })),
+    { type: 'end' },
+    view(
+      table([ana, seat('leo', { state: 'stopped', shareCents: 2100 })], {
+        state: 'closed',
+        mode: 'equal',
+        table: null,
+      })
+    )
+  );
+  expect(late.state).toMatchObject({ at: 'hosting', page: 'list', split: { state: 'closed' } });
+});
+
 test('a table that opened after the person left is closed again', () => {
   const { effects } = play(...scanned, read('ready'), { type: 'cancel' }, () => ({
     type: 'view',

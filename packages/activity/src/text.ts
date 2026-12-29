@@ -1,4 +1,4 @@
-import type { ActivityLine } from './index';
+import type { ActivityEntry, ActivityLine } from './index';
 
 const en = {
   kinds: {
@@ -27,6 +27,10 @@ const en = {
   } satisfies Record<ActivityLine['status'], string>,
   /** A share of a bill that changed hands without Pasillo. */
   cash: 'Paid in cash',
+  everyonePaid: 'Everyone paid',
+  paidOf: '{0} of {1} paid',
+  toPerson: 'To {0}',
+  waitingForYou: 'Waiting for you',
   flows: { in: 'In', out: 'Out', self: 'Between your balances' } satisfies Record<
     ActivityLine['flow'],
     string
@@ -84,6 +88,10 @@ export const activityText: Readonly<Record<'en' | 'es' | 'pt' | 'ar', ActivityTe
       returned: 'Devuelto',
     },
     cash: 'Pagado en efectivo',
+    everyonePaid: 'Todos pagaron',
+    paidOf: 'Pagaron {0} de {1}',
+    toPerson: 'Para {0}',
+    waitingForYou: 'Te toca a ti',
     flows: { in: 'Entrada', out: 'Salida', self: 'Entre tus saldos' },
     columns: {
       date: 'Fecha',
@@ -134,6 +142,10 @@ export const activityText: Readonly<Record<'en' | 'es' | 'pt' | 'ar', ActivityTe
       returned: 'Devolvido',
     },
     cash: 'Pago em dinheiro',
+    everyonePaid: 'Todos pagaram',
+    paidOf: '{0} de {1} pagaram',
+    toPerson: 'Para {0}',
+    waitingForYou: 'Aguardando você',
     flows: { in: 'Entrada', out: 'Saída', self: 'Entre seus saldos' },
     columns: {
       date: 'Data',
@@ -184,6 +196,10 @@ export const activityText: Readonly<Record<'en' | 'es' | 'pt' | 'ar', ActivityTe
       returned: 'مُعاد',
     },
     cash: 'دُفع نقدًا',
+    everyonePaid: 'دفع الجميع',
+    paidOf: 'دفع {0} من {1}',
+    toPerson: 'إلى {0}',
+    waitingForYou: 'بانتظارك',
     flows: { in: 'وارد', out: 'صادر', self: 'بين أرصدتك' },
     columns: {
       date: 'التاريخ',
@@ -249,4 +265,53 @@ export function lineTitle(lang: ActivityLanguage, line: ActivityLine) {
     return (line.amountCents ?? 0) > 0 ? text.fromSavings : text.toSavings;
   if (line.kind === 'cash_in' || line.kind === 'cash_out') return text.kinds[line.kind];
   return line.party ?? text.kinds[line.kind];
+}
+
+const completed = ({ status }: ActivityLine) => status === 'completed';
+/** Nobody owes this any more, whether or not the money went through Pasillo. */
+export const isSettled = (line: ActivityLine) => completed(line) || line.state === 'cash';
+/** A split shows what has come back so far, so it counts as soon as one person has paid. */
+export const hasMoved = (entry: ActivityEntry) => (entry.people ?? [entry]).some(completed);
+export const waitsForMe = ({ next }: ActivityLine) =>
+  next?.kind === 'pay' || next?.kind === 'approval';
+
+/** The small print under a line. The status is null when the words already say how it stands. */
+export function lineCaption(lang: ActivityLanguage, entry: ActivityEntry) {
+  const text = activityText[lang];
+  const { kind, party, note, nearby, group, people, status } = entry;
+  const type = text.kinds[kind];
+  const paid = people?.filter(isSettled).length ?? 0;
+  const words = people
+    ? [
+        type,
+        paid === people.length
+          ? text.everyonePaid
+          : fill(text.paidOf, String(paid), String(people.length)),
+      ]
+    : [
+        lineTitle(lang, entry) === type ? (party ?? note) : type,
+        nearby && text.nearby,
+        group && party && completed(entry) && fill(text.toPerson, party),
+        waitsForMe(entry) && text.waitingForYou,
+      ];
+  const isTold = people
+    ? paid > 0 || status === 'waiting'
+    : completed(entry) || (status === 'waiting' && waitsForMe(entry));
+  return {
+    words: words.filter(Boolean).join(' · '),
+    status: isTold ? null : statusText(lang, entry),
+  };
+}
+
+export function dayOf(lang: ActivityLanguage, at: string, now = new Date()) {
+  const date = new Date(at);
+  const isThisYear = date.getFullYear() === now.getFullYear();
+  return capital(
+    date.toLocaleDateString(lang, {
+      weekday: 'long',
+      month: 'long',
+      day: 'numeric',
+      year: isThisYear ? undefined : 'numeric',
+    })
+  );
 }

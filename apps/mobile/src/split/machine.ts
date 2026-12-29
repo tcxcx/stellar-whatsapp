@@ -88,6 +88,7 @@ export type Event =
   | { readonly type: 'add'; readonly name: string; readonly phone: string }
   | { readonly type: 'remove' | 'cash'; readonly seatId: string }
   | { readonly type: 'request' }
+  /** Nobody can pay their part any more. Before anyone was asked, it forgets the bill. */
   | { readonly type: 'end' }
   | { readonly type: 'approve'; readonly key: string }
   | {
@@ -181,6 +182,8 @@ function change(state: Hosting, command: SplitCommand): Step {
 
 function hosting(state: State, split: HostSplit): Step {
   const before = state.at === 'hosting' ? state : null;
+  const wasDiscarded = split.state === 'closed' && split.mode === null;
+  if (wasDiscarded) return stay({ at: 'home', run: state.run + 1 });
   if (split.state !== 'gathering')
     return stay({
       at: 'hosting',

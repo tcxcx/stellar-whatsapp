@@ -1,7 +1,7 @@
 /** The phone of whoever paid the bill, from the camera until everyone is square. */
 import * as Haptics from 'expo-haptics';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Alert, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { HostSplit } from '../api';
@@ -255,7 +255,7 @@ function Page(props: {
       ) : (
         <>
           <View style={{ paddingTop: props.insetTop }}>
-            <Bar title={state.split.title} onClose={() => send({ type: 'cancel' })} />
+            <Bar title={state.split.title} onClose={() => leaveBill(send)} />
           </View>
           <TablePage state={state} radioWords={props.radioWords} send={send} onOpen={onOpen} />
         </>
@@ -264,6 +264,12 @@ function Page(props: {
       return null;
   }
 }
+
+const leaveBill = (send: (event: Event) => void) =>
+  Alert.alert('Finish this later?', 'You can open it again from the first screen.', [
+    { text: 'Discard it', style: 'destructive', onPress: () => send({ type: 'end' }) },
+    { text: 'Keep it', isPreferred: true, onPress: () => send({ type: 'cancel' }) },
+  ]);
 
 /** Who is splitting it. Phones that come close join with the number, and everyone else by invitation. */
 function TablePage(props: {

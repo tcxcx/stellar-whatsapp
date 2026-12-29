@@ -2,10 +2,13 @@ import { useMemo } from 'react';
 import type { ActivityEntry, ActivityLine } from '../../../packages/activity/src';
 import {
   activityText,
-  capital,
+  dayOf,
   fill,
+  hasMoved,
+  lineCaption,
   lineTitle,
   statusText,
+  waitsForMe,
 } from '../../../packages/activity/src/text';
 import { isolateLtr } from '../../../packages/i18n/src/locales';
 import { historyFile, toWalletUrl, type HistoryFilter } from './api';
@@ -35,28 +38,10 @@ import {
   type WalletView,
 } from './ui';
 
-const completed = (line: ActivityLine) => line.status === 'completed';
-/** A split shows what has come back so far, so it counts as soon as one person has paid. */
-const moved = (entry: ActivityEntry) => (entry.people ?? [entry]).some(completed);
-const waitsForMe = ({ next }: ActivityLine) => next?.kind === 'pay' || next?.kind === 'approval';
-
 function symbol({ kind, flow, status }: ActivityLine) {
   if (status === 'returned') return 'reset';
   if (kind === 'savings') return 'savings';
   return ({ in: 'withdraw', out: 'send', self: 'swap' } as const)[flow];
-}
-
-function dayOf(lang: string, at: string) {
-  const date = new Date(at);
-  const thisYear = date.getFullYear() === new Date().getFullYear();
-  return capital(
-    date.toLocaleDateString(lang, {
-      weekday: 'long',
-      month: 'long',
-      day: 'numeric',
-      year: thisYear ? undefined : 'numeric',
-    })
-  );
 }
 
 /** A day from a date field has no time zone, so it must not move when it is shown. */
@@ -83,7 +68,7 @@ function Sum({ entry }: { entry: ActivityEntry }) {
   const { amountCents, currency, received, flow } = entry;
   if (amountCents === null) return <Currency currency={currency} />;
   return (
-    <span className="w-sum" data-moved={moved(entry)}>
+    <span className="w-sum" data-moved={hasMoved(entry)}>
       <Money cents={amountCents} currency={currency} plus={flow === 'in'} />
       {received && <Money cents={received.amountCents} currency={received.currency} plus />}
     </span>
@@ -91,31 +76,11 @@ function Sum({ entry }: { entry: ActivityEntry }) {
 }
 
 function Caption({ entry }: { entry: ActivityEntry }) {
-  const { t, lang } = useLocale();
-  const text = activityText[lang];
-  const { kind, status, party, note, nearby, group, people } = entry;
-  const type = text.kinds[kind];
-  const paid = people?.filter((person) => completed(person) || person.state === 'cash').length ?? 0;
-  const words = people
-    ? [
-        type,
-        paid === people.length
-          ? t('everyonePaid')
-          : fill(t('paidOf'), String(paid), String(people.length)),
-      ]
-    : [
-        lineTitle(lang, entry) === type ? (party ?? note) : type,
-        nearby && text.nearby,
-        group && party && completed(entry) && fill(t('toPerson'), party),
-        waitsForMe(entry) && t('waitingForYou'),
-      ];
-  const told = people
-    ? paid > 0 || status === 'waiting'
-    : completed(entry) || (status === 'waiting' && waitsForMe(entry));
+  const { lang } = useLocale();
+  const { words, status } = lineCaption(lang, entry);
   return (
     <>
-      <bdi>{words.filter(Boolean).join(' · ')}</bdi>{' '}
-      {!told && <Status value={status}>{statusText(lang, entry)}</Status>}
+      <bdi>{words}</bdi> {status && <Status value={entry.status}>{status}</Status>}
     </>
   );
 }
@@ -419,7 +384,7 @@ function People({ people }: { people: ActivityLine[] }) {
           title={<bdi>{person.party ?? lineTitle(lang, person)}</bdi>}
           detail={
             <>
-              {completed(person) ? (
+              {person.status === 'completed' ? (
                 fill(t('paidOn'), when(lang, person.at))
               ) : (
                 <Status value={person.status}>{statusText(lang, person)}</Status>
@@ -437,17 +402,17 @@ function People({ people }: { people: ActivityLine[] }) {
 
 function Facts({ entry }: { entry: ActivityEntry }) {
   const { t, description, lang } = useLocale();
-  const { columns, kinds, nearby } = activityText[lang];
+  const { columns, kinds, nearby, waitingForYou } = activityText[lang];
   const { currency, received, rate, feeCents, status, party, note } = entry;
   const arrives = status === 'completed' || status === 'waiting';
-  const exact = waitsForMe(entry) ? t('waitingForYou') : description(entry.state);
+  const exact = waitsForMe(entry) ? waitingForYou : description(entry.state);
   const settled = statusText(lang, entry);
   const plain = [settled, t('open'), t('unavailableStatus')];
   return (
     <Group>
       <Row
         title={columns.status}
-        detail={!completed(entry) && !plain.includes(exact) && exact}
+        detail={status !== 'completed' && !plain.includes(exact) && exact}
         side={<Status value={status}>{settled}</Status>}
       />
       <Row title={columns.type} side={kinds[entry.kind] + (entry.nearby ? ' · ' + nearby : '')} />
@@ -513,7 +478,7 @@ export function Receipt({ id }: { id: string }) {
         ) : (
           <Money code={false} cents={Math.abs(amountCents)} currency={currency} />
         )}
-        {people && moved(entry) && (
+        {people && hasMoved(entry) && (
           <span>{fill(t('backOf'), isolateLtr(money(lang, asked, currency), lang))}</span>
         )}
         <bdi>{lineTitle(lang, entry)}</bdi>

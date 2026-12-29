@@ -7,6 +7,7 @@ import {
   Platform,
   Pressable,
   StyleSheet,
+  Text,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -23,7 +24,7 @@ import { type Event, holdFor, roleOf, type State } from './meeting/machine';
 import { useMeeting } from './meeting/use-meeting';
 import { wordsFor } from './meeting/words';
 import { NumberPill } from './pill';
-import { Button, color, Copy, CURRENCIES, Keypad, Panel, Row, Tabs } from './ui';
+import { Button, color, Copy, CURRENCIES, font, Keypad, Panel, Row, Tabs } from './ui';
 
 const arrive = () =>
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -35,6 +36,7 @@ type NearbyProps = {
   readonly onPaid: () => void;
   readonly onTuning?: () => void;
   readonly onSplit: () => void;
+  readonly onHistory: () => void;
   /** Bills that are still open. They show only while nothing else is going on. */
   readonly children?: ReactNode;
 };
@@ -109,6 +111,19 @@ export function Nearby(props: NearbyProps) {
       >
         <Image source={require('../assets/brand.png')} style={styles.lockup} resizeMode="contain" />
       </Pressable>
+      {state.at === 'home' ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="History"
+          hitSlop={12}
+          onPress={props.onHistory}
+          style={[styles.history, { top: insets.top + 18 }]}
+        >
+          <Text style={styles.historyLabel} maxFontSizeMultiplier={1.3}>
+            History
+          </Text>
+        </Pressable>
+      ) : null}
       {number !== null ? (
         <NumberPill number={number} matched={hold === 1} top={insets.top + 8} />
       ) : null}
@@ -283,10 +298,14 @@ function available(overview: Overview, currency: 'USD' | 'EUR') {
   return held ? held.reduce((sum, balance) => sum + balance.availableCents, 0) : null;
 }
 function have(overview: Overview, currencies: readonly ('USD' | 'EUR')[]) {
-  const amounts = currencies.flatMap((currency) => {
+  const held = currencies.flatMap((currency) => {
     const cents = available(overview, currency);
-    return cents === null ? [] : [money(cents, currency)];
+    return cents === null ? [] : [{ cents, currency }];
   });
+  const some = held.filter(({ cents }) => cents > 0);
+  const amounts = (some.length ? some : held.slice(0, 1)).map((held) =>
+    money(held.cents, held.currency)
+  );
   return amounts.length
     ? `You have ${amounts.join(' and ')}.`
     : 'Your balance is not available right now.';
@@ -296,4 +315,6 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.night },
   brand: { position: 'absolute', alignSelf: 'center' },
   lockup: { width: 108, height: 45 },
+  history: { position: 'absolute', right: 24 },
+  historyLabel: { color: color.iris, fontFamily: font.strong, fontSize: 15, lineHeight: 24 },
 });

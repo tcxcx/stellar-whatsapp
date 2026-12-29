@@ -177,11 +177,7 @@ const strings = {
     'لا نتائج حتى الآن. اضغط على «الأقدم» لمتابعة البحث.',
   ],
   toPay: ['Requests to pay', 'Solicitudes por pagar', 'Pedidos a pagar', 'طلبات بانتظار دفعك'],
-  waitingForYou: ['Waiting for you', 'Te toca a ti', 'Aguardando você', 'بانتظارك'],
-  everyonePaid: ['Everyone paid', 'Todos pagaron', 'Todos pagaram', 'دفع الجميع'],
-  paidOf: ['{0} of {1} paid', 'Pagaron {0} de {1}', '{0} de {1} pagaram', 'دفع {0} من {1}'],
   paidOn: ['Paid {0}', 'Pagó el {0}', 'Pagou em {0}', 'دُفع في {0}'],
-  toPerson: ['To {0}', 'Para {0}', 'Para {0}', 'إلى {0}'],
   backOf: ['back of {0}', 'recuperado de {0}', 'recebido de {0}', 'تم استرداده من {0}'],
   seeCharge: ['View charge', 'Ver cobro', 'Ver cobrança', 'عرض طلب التحصيل'],
   seeCash: [
