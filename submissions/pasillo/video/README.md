@@ -1,6 +1,6 @@
 # Pasillo launch film
 
-A 2 min 10 s film for Stellar Hacks Full Orbit 2026, built with Remotion. It is drawn at 1920x1080 and rendered at double scale, so the master is 3840x2160 at 60 frames per second.
+A 2 min 4 s film for Stellar Hacks Full Orbit 2026, built with Remotion. It is drawn at 1920x1080 and rendered at double scale, so the master is 3840x2160 at 60 frames per second.
 
 - `src/launch.tsx` holds the running order. Each row is the bars on screen, the bars the scene was drawn for, and the scene.
 - `src/near.tsx` simulates the drop that senses the other phone and carries the payment across.

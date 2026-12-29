@@ -7,7 +7,7 @@ import { Balances, Chat, Orbit, Pairs, Site } from './mid';
 import { Climax, FloodOpen, Match, NearTitle, Sense } from './near';
 import { Problem, ProblemTunnel } from './open';
 import { Approve, Hook, Trust } from './pay';
-import { Rush, Spin } from './reel';
+import { Spin } from './reel';
 
 /** [bars on screen, bars the scene was drawn for, scene]. The order here is the film. */
 const cut: [number, number, React.ReactNode][] = [
@@ -26,7 +26,6 @@ const cut: [number, number, React.ReactNode][] = [
   [1, 1, <Match />],
   [7, 7, <Climax />],
   [1, 1, <Spin />],
-  [3, 4, <Rush />],
   [6, 6, <End />],
 ];
 const starts = cut.map((_, i) => cut.slice(0, i).reduce((n, [b]) => n + b, 0));
