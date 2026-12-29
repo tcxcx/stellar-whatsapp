@@ -4,7 +4,6 @@ import {
   buildCctpForwarderHookData,
   type CanonicalTransferIntent,
   canTransitionTreasuryTransferStatus,
-  type CctpPolicyCheck,
   contractStrkeyToBytes32,
   decodeCctpForwarderHookData,
   encodeLayerZeroPeerBytes32,
@@ -92,12 +91,6 @@ function makeBaseUsage(
   };
 }
 
-const VALID_CCTP_CHECK: CctpPolicyCheck = {
-  mintRecipientMatchesForwarder: true,
-  destinationCallerMatchesForwarder: true,
-  hookDataValid: true,
-};
-
 const VALID_LZ_CHECK: LayerZeroPolicyCheck = {
   pathwayActive: true,
   hasDeprecatedDvn: false,
@@ -136,7 +129,6 @@ function makeBaseEvalInput(
     nonce: 'tnonce_1',
     expiresAt: '2026-01-01T12:10:00.000Z',
     quoteExpiresAt: '2026-01-01T12:05:00.000Z',
-    cctpCheck: VALID_CCTP_CHECK,
     now: BASE_NOW,
     ...overrides,
   };
@@ -153,17 +145,10 @@ function createMulberry32(seed: number): () => number {
 }
 
 describe('treasury-policy binary codecs and validators', () => {
-  test('validates all pinned Stellar strkeys in TREASURY_CHAIN_REGISTRY and L2 asymmetric finality flags', () => {
+  test('validates all pinned Stellar strkeys in TREASURY_CHAIN_REGISTRY', () => {
     for (const chainId of TREASURY_CHAIN_IDS) {
       const spec = TREASURY_CHAIN_REGISTRY[chainId];
       expect(spec.chainId).toBe(chainId);
-      const expectedL2 =
-        chainId === 'base-sepolia' ||
-        chainId === 'base-mainnet' ||
-        chainId === 'arbitrum-sepolia' ||
-        chainId === 'arbitrum-mainnet';
-      expect(spec.isL2AsymmetricFinality).toBe(expectedL2);
-
       if (spec.family === 'stellar') {
         const stellarContracts = [
           spec.cctp?.tokenMessenger,
@@ -367,11 +352,7 @@ describe('selectTreasuryBridgeRail decision matrix', () => {
         destinationChain: 'stellar-mainnet',
         asset: 'USDC',
       })
-    ).toMatchObject({
-      ok: true,
-      rail: 'cctp',
-      warnings: [expect.stringContaining('asymmetric finality')],
-    });
+    ).toMatchObject({ ok: true, rail: 'cctp' });
 
     expect(
       selectTreasuryBridgeRail({
@@ -389,7 +370,7 @@ describe('selectTreasuryBridgeRail decision matrix', () => {
         asset: 'USDC',
         preferredRail: 'layerzero',
       })
-    ).toMatchObject({ ok: true, rail: 'layerzero', mode: 'token_transfer' });
+    ).toMatchObject({ ok: false, code: 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE' });
 
     expect(
       selectTreasuryBridgeRail({
@@ -432,7 +413,7 @@ describe('selectTreasuryBridgeRail decision matrix', () => {
         mode: 'gmp_contract_call',
         preferredRail: 'layerzero',
       })
-    ).toMatchObject({ ok: true, rail: 'layerzero', mode: 'gmp_contract_call' });
+    ).toMatchObject({ ok: false, code: 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE' });
 
     expect(
       selectTreasuryBridgeRail({
@@ -483,7 +464,6 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
       selectedRail: 'cctp',
       selectedMode: 'token_transfer',
       requiredAuth: 'passkey_webauthn',
-      warnings: [],
       effectiveDailySpentUsdCents: 0,
       effectiveDailyRemainingUsdCents: 2_500_000,
       effectiveWeeklySpentUsdCents: 0,
@@ -706,13 +686,6 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
           'native gas exceeded',
           makeBaseEvalInput({ estimatedNativeGasStroops: '50000001' }),
           'DENY_NATIVE_GAS_EXCEEDED',
-        ],
-        [
-          'CCTP forwarder invariant missing hookDataValid',
-          makeBaseEvalInput({
-            cctpCheck: { ...VALID_CCTP_CHECK, hookDataValid: false },
-          }),
-          'DENY_CCTP_FORWARDER_INVARIANT',
         ],
         [
           'LZ pathway inactive',
@@ -1040,7 +1013,6 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
 
       const railChoice = i % 3;
       const evmChain = evmMains[Math.floor(rand() * evmMains.length)]!;
-      const cctpOk = rand() > 0.2;
       const lzOk = rand() > 0.2;
       const axelarOk = rand() > 0.2;
 
@@ -1068,17 +1040,13 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
           destinationChain: 'stellar-mainnet',
           asset: 'USDC',
           destinationAddress: STELLAR_ACCOUNT,
-          cctpCheck: {
-            mintRecipientMatchesForwarder: cctpOk,
-            destinationCallerMatchesForwarder: true,
-            hookDataValid: true,
-          },
         };
-        railInvariantHolds = cctpOk;
+        railInvariantHolds = true;
       } else if (railChoice === 1) {
+        const hasUsdt0 = TREASURY_CHAIN_REGISTRY[evmChain].layerZero?.usdt0Deployed;
         input = {
           ...base,
-          sourceChain: evmChain,
+          sourceChain: hasUsdt0 ? evmChain : 'ethereum-mainnet',
           destinationChain: 'stellar-mainnet',
           asset: 'USDT0',
           destinationAddress: STELLAR_ACCOUNT,

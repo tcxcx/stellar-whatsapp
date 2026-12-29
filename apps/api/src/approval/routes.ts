@@ -2438,27 +2438,6 @@ export function mountApprovalRoutes<
       const rejectedMeta = rejectedParsedSession?.actionMetadata;
       if (record.sessionKind === 'transfer')
         await options.merchant?.release({ record, actionMetadata: rejectedMeta, env: c.env });
-      if (record.sessionKind === 'treasury_transfer' && !record.approvalId) {
-        const transferId = readNonEmptyString(rejectedMeta?.['transferId']);
-        if (transferId) {
-          const existingTransfer = await store.getTreasuryTransfer(transferId);
-          if (
-            existingTransfer &&
-            existingTransfer.workspaceId === record.workspaceId &&
-            existingTransfer.status === 'staged_approval'
-          ) {
-            await store.saveTreasuryTransfer({
-              ...existingTransfer,
-              status: 'cancelled',
-              history: [
-                ...existingTransfer.history,
-                { status: 'cancelled', at: nowIso, actorId: record.customerId },
-              ],
-              updatedAt: nowIso,
-            });
-          }
-        }
-      }
       if (record.sessionKind === 'session_delegation') {
         const delegationId =
           readNonEmptyString(rejectedMeta?.['delegationId']) ??
@@ -4474,10 +4453,6 @@ export function mountApprovalRoutes<
       receiptBody = t(rMsgs.receiptConfirmedAction, {
         summary: waBold(persistedSessionDelegation?.delegateLabel ?? record.recipientDisplayName),
       });
-    } else if (sessionKind === 'treasury_transfer') {
-      receiptBody = t(rMsgs.receiptConfirmedAction, {
-        summary: `${sendBold} · ${waBold(record.recipientDisplayName)}`,
-      });
     } else {
       receiptBody = t(rMsgs.receiptConfirmedAction, {
         summary: t(sMsgs.anchorReadySummary, { anchor: waBold(record.bankDisplayName) }),
@@ -5026,32 +5001,12 @@ export function mountApprovalRoutes<
       if (approvedItem) {
         treasuryOutcome = await applyTreasuryApprovalDecision({
           store,
+          env,
           approval: approvedItem,
           decision: 'approved',
           actorId: record.customerId,
           nowIso,
         });
-      }
-    } else if (sessionKind === 'treasury_transfer') {
-      const transferId = readNonEmptyString(actionMetadata?.['transferId']);
-      if (transferId) {
-        const existingTransfer = await store.getTreasuryTransfer(transferId);
-        if (
-          existingTransfer &&
-          existingTransfer.workspaceId === record.workspaceId &&
-          existingTransfer.status === 'staged_approval'
-        ) {
-          const approvedTransfer = await store.saveTreasuryTransfer({
-            ...existingTransfer,
-            status: 'approved',
-            history: [
-              ...existingTransfer.history,
-              { status: 'approved', at: nowIso, actorId: record.customerId },
-            ],
-            updatedAt: nowIso,
-          });
-          treasuryOutcome = { treasuryTransfer: approvedTransfer };
-        }
       }
     }
 

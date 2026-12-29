@@ -12,7 +12,6 @@ import { createUrlServiceFetcher } from './pasillo-wiring';
 import { createStableFxClient } from './fx/stablefx/client';
 import { startAnchorSession } from './ramp/provider';
 import { cctpTerms, openCctpTransfer, quoteCctp } from './cctp';
-import { submitTreasuryTransfer } from './treasury-submission';
 import { signedDeskRequest } from '../../web/src/lib/desk-session';
 import { GET as verifyWebhook } from '../../web/src/app/api/webhook/whatsapp/route';
 
@@ -55,10 +54,6 @@ export default { async fetch(request) {
       claimId:'claim',recipientAddress:account.publicKey(),
       funding:{status:'confirmed',network,txHash:'ab'.repeat(32),escrowAddress:signer.publicKey(),asset:'USDC',amountMinor:'50000000'},
       beforeBroadcast:async()=>{throw new Error('Unexpected broadcast')},
-    }),
-    () => submitTreasuryTransfer({
-      transfer:{transferId:'test',sourceChain:'stellar-testnet'},policy:{policyVersion:1},approval:{termsHash:'fixture'},now:new Date(),
-      env:{TREASURY_SOURCE_SUBMITTER:{fetch:request=>fetch(request)}},
     }),
     () => quoteCctp({from:network,to:'arc-testnet',amount:'1000000'}),
     async () => openCctpTransfer(
@@ -152,7 +147,6 @@ test('Workers send signed requests and reject redirects across providers, Desk a
       'arc.example.org',
       'anchor.example.org',
       'claim.example.org',
-      'treasury.internal',
       'iris-api-sandbox.circle.com',
       'evm.example.org',
     ]);

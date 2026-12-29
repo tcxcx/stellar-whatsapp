@@ -66,6 +66,8 @@ interface Burn {
 export interface SimulatedNetwork {
   readonly id: TreasuryChainId;
   balances: Map<string, bigint>;
+  /** What accounts hold of the network's own coin, when it is not plenty. */
+  readonly coins: Map<string, bigint>;
   allowances: Map<string, bigint>;
   sequences: Map<string, number>;
   usedNonces: Set<string>;
@@ -115,6 +117,7 @@ export function simulateCctp() {
     networks.set(id, {
       id,
       balances: new Map(),
+      coins: new Map(),
       allowances: new Map(),
       sequences: new Map(),
       usedNonces: new Set(),
@@ -145,6 +148,13 @@ export function simulateCctp() {
     const found = networks.get(id);
     if (!found) throw new Error(`No simulated network ${id}`);
     return found;
+  };
+  const coin = (at: SimulatedNetwork, owner: string) => {
+    const key = owner.toLowerCase();
+    const { nativeGasAsset, nativeGasDecimals } = getTreasuryChainSpec(at.id);
+    return nativeGasAsset === 'USDC'
+      ? (at.balances.get(key) ?? 0n) * 10n ** 12n
+      : (at.coins.get(key) ?? 10n ** BigInt(nativeGasDecimals));
   };
   const add = (at: SimulatedNetwork, owner: string, change: bigint) => {
     const key = owner.toLowerCase();
@@ -305,6 +315,8 @@ export function simulateCctp() {
         return toHex(1_000_000_000);
       case 'eth_getBlockByNumber':
         return { number: toHex(at.height), baseFeePerGas: toHex(20_000_000_000), transactions: [] };
+      case 'eth_getBalance':
+        return toHex(coin(at, params[0]));
       case 'eth_getTransactionCount':
         return toHex(at.sequences.get(params[0].toLowerCase()) ?? 0);
       case 'eth_sendRawTransaction':
@@ -369,8 +381,13 @@ export function simulateCctp() {
       operation.func.type !== 'hostFunctionTypeInvokeContract'
     )
       throw new Error('Expected one contract call');
-    const { functionName, args } = operation.func.invokeContract;
-    return { tx, method: functionName.toString(), args: args.map((arg) => scValToNative(arg)) };
+    const { contractAddress, functionName, args } = operation.func.invokeContract;
+    return {
+      tx,
+      contract: Address.fromScAddress(contractAddress).toString(),
+      method: functionName.toString(),
+      args: args.map((arg) => scValToNative(arg)),
+    };
   }
   const messageOf = (bytes: Uint8Array) => {
     const nonce = `0x${Buffer.from(bytes.slice(12, 44)).toString('hex')}`;
@@ -414,7 +431,11 @@ export function simulateCctp() {
         const [first] = call.args;
         const i128 = (value: bigint) => nativeToScVal(value * 10n, { type: 'i128' });
         let result: xdr.ScVal = xdr.ScVal.scvVoid();
-        if (call.method === 'balance') result = i128(at.balances.get(first.toLowerCase()) ?? 0n);
+        if (call.method === 'balance')
+          result =
+            call.contract === getTreasuryChainSpec(at.id).cctp?.usdcContract
+              ? i128(at.balances.get(first.toLowerCase()) ?? 0n)
+              : nativeToScVal(coin(at, first), { type: 'i128' });
         if (call.method === 'allowance')
           result = i128(at.allowances.get(first.toLowerCase()) ?? 0n);
         if (call.method === 'is_nonce_used')

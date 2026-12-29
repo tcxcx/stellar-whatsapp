@@ -2,7 +2,7 @@ import { setSystemTime } from 'bun:test';
 import { Keypair } from '@stellar/stellar-sdk';
 import { simulateCctp } from '../../../../packages/wallet-evm/src/testing/cctp-world';
 import { type CctpEnv, type CctpProgress, readCctpTransfer } from '../cctp';
-import { CctpTransfers, type CctpTransfersState } from '../cctp-transfers';
+import { type CctpOwners, CctpTransfers, type CctpTransfersState } from '../cctp-transfers';
 
 type Stored = NonNullable<ReturnType<CctpTransfersState['storage']['kv']['get']>>;
 
@@ -25,7 +25,7 @@ export const treasuryKeys = {
  * The transport as a deploy runs it, on simulated networks and a clock the test moves. Call
  * `restore` when done, because it replaces the global fetch and Date.
  */
-export function openCctp(extra?: object) {
+export function openCctp(extra?: object, owners?: CctpOwners) {
   const world = simulateCctp();
   const realFetch = globalThis.fetch;
   globalThis.fetch = world.fetch;
@@ -44,7 +44,7 @@ export function openCctp(extra?: object) {
       get: (id: unknown) => ({
         // A new actor each time, because a real one can be evicted between any two calls.
         fetch: (request: Request) =>
-          new CctpTransfers(objectOf(String(id)).state, env).fetch(request),
+          new CctpTransfers(objectOf(String(id)).state, env, owners).fetch(request),
       }),
     },
   };
@@ -84,7 +84,7 @@ export function openCctp(extra?: object) {
     while (object.alarm !== null && object.alarm <= end) {
       setSystemTime(new Date(Math.max(Date.now(), object.alarm)));
       object.alarm = null;
-      await new CctpTransfers(object.state, env).alarm();
+      await new CctpTransfers(object.state, env, owners).alarm();
     }
     setSystemTime(new Date(end));
     const transfer = await readCctpTransfer(env, id);

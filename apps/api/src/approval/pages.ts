@@ -894,20 +894,27 @@ function buildApprovalRowsHtml(input: {
       );
     }
     case 'treasury_transfer': {
-      const minimum = meta('minimumReceived');
-      const maximumFee = meta('maximumTransferFee');
+      const { recipientAddress, network } = session.prepared.intent;
+      const amount = (field: string, currency?: string) =>
+        formatQuoteAmount(meta(field) ?? '', bundle.language, currency);
+      const coin = meta('networkFeeCoin');
       return (
         hero(msgs.rowYouSend) +
-        (minimum
-          ? detailRow(words.minimum, formatQuoteAmount(minimum, bundle.language, 'USD'), true)
-          : '') +
+        detailRow(words.route, record.bankDisplayName, true) +
+        detailRow(words.arrives, amount('minimumReceived', 'USD'), true) +
+        detailRow(words.fee, amount('maximumTransferFee', 'USD'), true) +
         detailRow(
-          msgs.rowEstimatedFee,
-          maximumFee ? formatQuoteAmount(maximumFee, bundle.language, 'USD') : feeFormatted,
+          words.networkFee,
+          coin === 'USDC'
+            ? amount('maximumNetworkFee', 'USD')
+            : `${amount('maximumNetworkFee')} ${coin === 'XLM' ? words.lumens : coin}`,
           true
         ) +
-        detailRow(msgs.rowDestination, recipient) +
-        detailRow(msgs.rowDetails, destinationLabel)
+        detailRow(
+          msgs.rowDestination,
+          words.accountEnding.replace('{end}', recipientAddress.slice(-6))
+        ) +
+        (network === 'stellar-testnet' ? `<p>${words.testMoney}</p>` : '')
       );
     }
     case 'transfer':
@@ -992,13 +999,19 @@ export function renderApprovalPageHtml(
       ? words.readyLink
       : transfer
         ? msgs.receiptTitle
-        : words.confirmed;
+        : kind === 'treasury_transfer'
+          ? words.treasuryApproved
+          : words.confirmed;
   const stageSend = transfer
     ? words.send
     : kind === 'cctp_convert'
       ? words.processingFx
       : words.process;
-  const stageDone = transfer ? words.done : words.confirmed;
+  const stageDone = transfer
+    ? words.done
+    : kind === 'treasury_transfer'
+      ? words.treasuryApproved
+      : words.confirmed;
   const note = readMetaString(session.actionMetadata, 'note');
   const hint = readMetaString(session.actionMetadata, 'recipientHint')?.replace(/^\+/, '');
   const to = hint && /^[1-9]\d{6,14}$/.test(hint) ? hint : '';
@@ -1042,7 +1055,8 @@ export function renderApprovalPageHtml(
     statusCancelled: msgs.statusCancelled,
     receiptConfirmedFx: msgs.receiptConfirmedFx,
     receiptConfirmedTransfer: msgs.receiptConfirmedTransfer,
-    receiptConfirmedAction: msgs.receiptConfirmedAction,
+    receiptConfirmedAction:
+      kind === 'treasury_transfer' ? words.treasuryMoving : msgs.receiptConfirmedAction,
     receiptUpdatedBalanceLabel: msgs.receiptUpdatedBalanceLabel.replace(/\*/g, ''),
     stageVerify: words.verify,
     stageSend,

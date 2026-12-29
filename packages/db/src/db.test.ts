@@ -4720,155 +4720,127 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
       }
     });
 
-    test(`${label}: releaseTreasuryPolicyBudgetPreBurn refunds when sourceTxHash is null, refuses once broadcast, and guards cross-day buckets`, async () => {
+    test(`${label}: closeTreasuryTransfer ends a transfer that moved nothing and gives its budget back once`, async () => {
       const store = await create();
       try {
+        const workspaceId = 'ws_close';
         await store.upsertTreasuryPolicy({
           expectedPolicyVersion: 0,
-          workspaceId: 'ws_preburn',
-          customerId: 'cust_preburn',
+          workspaceId,
+          customerId: 'cust_close',
           maxSingleTransferUsdCents: 100_000,
           maxDailyVolumeUsdCents: 200_000,
           maxWeeklyVolumeUsdCents: 500_000,
           updatedByUserId: 'usr_owner',
         });
-
-        const baseTransfer: SaveTreasuryTransferInput = {
-          transferId: 'trf_preburn_1',
-          workspaceId: 'ws_preburn',
-          customerId: 'cust_preburn',
-          idempotencyKey: 'idem_preburn_1',
-          rail: 'layerzero',
-          status: 'approved',
-          sourceChain: 'stellar-testnet',
-          destinationChain: 'arbitrum-sepolia',
-          asset: 'USDC',
-          sourceAddress: 'GPRE',
-          destinationAddress: '0x3333333333333333333333333333333333333333',
-          amountSourceMinor: '300000000',
-          expectedDestinationMinor: '299000000',
-          amountUsdCents: 30_000,
-          quote: { rail: 'layerzero' },
-          preparedPayload: { xdr: 'CCCC' },
-          quoteExpiresAt: '2026-12-31T00:00:00.000Z',
-          createdAt: '2026-12-25T10:00:00.000Z',
-          updatedAt: '2026-12-25T10:00:00.000Z',
+        const spent = async () => {
+          const policy = await store.getTreasuryPolicy(workspaceId);
+          return [policy?.dailySpentUsdCents, policy?.weeklySpentUsdCents];
         };
-        const trf1 = await store.saveTreasuryTransfer(baseTransfer);
+        const approve = (transferId: string, amountUsdCents: number) =>
+          store.saveTreasuryTransfer({
+            transferId,
+            workspaceId,
+            customerId: 'cust_close',
+            idempotencyKey: `idem_${transferId}`,
+            rail: 'cctp',
+            status: 'approved',
+            sourceChain: 'stellar-testnet',
+            destinationChain: 'arc-testnet',
+            asset: 'USDC',
+            sourceAddress: 'GCLOSE',
+            destinationAddress: '0x3333333333333333333333333333333333333333',
+            amountSourceMinor: String(amountUsdCents * 100_000),
+            expectedDestinationMinor: String(amountUsdCents * 10_000),
+            amountUsdCents,
+            approvalId: `apr_${transferId}`,
+            quote: {},
+            preparedPayload: {},
+            history: [{ status: 'approved', at: '2026-12-25T10:00:00.000Z' }],
+            quoteExpiresAt: '2026-12-31T00:00:00.000Z',
+          });
+        const consume = (transferId: string, amountUsdCents: number, nowIso: string) =>
+          store.consumeTreasuryPolicyBudget({
+            workspaceId,
+            transferId,
+            amountUsdCents,
+            submission: {
+              customerId: 'cust_close',
+              approvalId: `apr_${transferId}`,
+              policyVersion: 1,
+              termsHash: 'a'.repeat(64),
+            },
+            nowIso,
+          });
+        const close = (transferId: string, nowIso: string) =>
+          store.closeTreasuryTransfer({
+            workspaceId,
+            transferId,
+            status: 'failed',
+            errorCode: 'TREASURY_NEVER_SENT',
+            nowIso,
+          });
 
+        await approve('trf_lost', 30_000);
+        expect((await consume('trf_lost', 30_000, '2026-12-25T10:01:00.000Z')).ok).toBe(true);
+        const consumed = await store.getTreasuryTransfer('trf_lost');
+        if (!consumed) throw new Error('Expected the transfer');
+        const sent = await store.transitionTreasuryTransfer({
+          expected: consumed,
+          next: { ...consumed, status: 'source_submitted', sourceTxHash: 'f'.repeat(64) },
+        });
+        expect(sent?.status).toBe('source_submitted');
+        expect(await spent()).toEqual([30_000, 30_000]);
+
+        const closed = await close('trf_lost', '2026-12-25T10:05:00.000Z');
+        expect(closed).toMatchObject({
+          status: 'failed',
+          errorCode: 'TREASURY_NEVER_SENT',
+          budgetConsumed: false,
+          budgetDayUtcIso: null,
+          budgetWeekUtcIso: null,
+        });
+        expect(closed?.history.at(-1)).toEqual({
+          status: 'failed',
+          errorCode: 'TREASURY_NEVER_SENT',
+          at: '2026-12-25T10:05:00.000Z',
+        });
+        expect(closed?.history).toHaveLength(2);
+        expect(await spent()).toEqual([0, 0]);
+
+        await approve('trf_other', 15_000);
+        expect((await consume('trf_other', 15_000, '2026-12-25T10:06:00.000Z')).ok).toBe(true);
+        expect(await close('trf_lost', '2026-12-25T10:07:00.000Z')).toBeNull();
+        expect(await spent()).toEqual([15_000, 15_000]);
         expect(
-          await store.releaseTreasuryPolicyBudgetPreBurn({
-            workspaceId: 'ws_preburn',
-            transferId: trf1.transferId,
+          await store.closeTreasuryTransfer({
+            workspaceId: 'ws_someone_else',
+            transferId: 'trf_other',
+            status: 'failed',
+            errorCode: 'TREASURY_NEVER_SENT',
           })
-        ).toBe(false);
+        ).toBeNull();
+        expect(await spent()).toEqual([15_000, 15_000]);
 
-        const burn1 = await store.consumeTreasuryPolicyBudget({
-          workspaceId: 'ws_preburn',
-          transferId: trf1.transferId,
-          amountUsdCents: 30_000,
-          nowIso: '2026-12-25T10:01:00.000Z',
-        });
-        expect(burn1.ok).toBe(true);
+        await approve('trf_late', 20_000);
+        expect((await consume('trf_late', 20_000, '2026-12-25T23:59:50.000Z')).ok).toBe(true);
+        await approve('trf_next_day', 5_000);
+        expect((await consume('trf_next_day', 5_000, '2026-12-26T00:01:00.000Z')).ok).toBe(true);
+        expect((await close('trf_late', '2026-12-26T00:02:00.000Z'))?.status).toBe('failed');
+        expect(await spent()).toEqual([5_000, 20_000]);
 
-        const released = await store.releaseTreasuryPolicyBudgetPreBurn({
-          workspaceId: 'ws_preburn',
-          transferId: trf1.transferId,
-          nowIso: '2026-12-25T10:01:05.000Z',
-        });
-        expect(released).toBe(true);
-
+        await approve('trf_unused', 10_000);
         expect(
-          await store.releaseTreasuryPolicyBudgetPreBurn({
-            workspaceId: 'ws_preburn',
-            transferId: trf1.transferId,
-            nowIso: '2026-12-25T10:01:06.000Z',
+          await store.closeTreasuryTransfer({
+            workspaceId,
+            transferId: 'trf_unused',
+            status: 'expired',
+            errorCode: 'TREASURY_TOO_LATE',
           })
-        ).toBe(false);
-
-        const policyAfterRelease = await store.getTreasuryPolicy('ws_preburn');
-        expect(policyAfterRelease?.dailySpentUsdCents).toBe(0);
-        expect(policyAfterRelease?.weeklySpentUsdCents).toBe(0);
-        const transferAfterRelease = await store.getTreasuryTransfer(trf1.transferId);
-        expect(transferAfterRelease?.budgetConsumed).toBe(false);
-        expect(transferAfterRelease?.budgetDayUtcIso).toBeNull();
-        expect(transferAfterRelease?.budgetWeekUtcIso).toBeNull();
-
-        const burn2 = await store.consumeTreasuryPolicyBudget({
-          workspaceId: 'ws_preburn',
-          transferId: trf1.transferId,
-          amountUsdCents: 30_000,
-          nowIso: '2026-12-25T10:02:00.000Z',
-        });
-        expect(burn2.ok).toBe(true);
-
-        const submitted = await store.saveTreasuryTransfer({
-          ...trf1,
-          status: 'source_submitted',
-          sourceTxHash: '0xdeadbeef01',
-          updatedAt: '2026-12-25T10:02:05.000Z',
-        });
-        expect(submitted.budgetConsumed).toBe(true);
-        expect(submitted.budgetDayUtcIso).toBe('2026-12-25');
-        expect(submitted.budgetWeekUtcIso).toBe('2026-W52');
-
-        const refusedAfterBroadcast = await store.releaseTreasuryPolicyBudgetPreBurn({
-          workspaceId: 'ws_preburn',
-          transferId: trf1.transferId,
-          nowIso: '2026-12-25T10:02:10.000Z',
-        });
-        expect(refusedAfterBroadcast).toBe(false);
-        const policyStillCharged = await store.getTreasuryPolicy('ws_preburn');
-        expect(policyStillCharged?.dailySpentUsdCents).toBe(30_000);
-        expect(policyStillCharged?.weeklySpentUsdCents).toBe(30_000);
-
-        const trfFri = await store.saveTreasuryTransfer({
-          ...baseTransfer,
-          transferId: 'trf_fri_unbroadcast',
-          idempotencyKey: 'idem_fri_unbroadcast',
-          amountUsdCents: 20_000,
-        });
-        expect(
-          (
-            await store.consumeTreasuryPolicyBudget({
-              workspaceId: 'ws_preburn',
-              transferId: trfFri.transferId,
-              amountUsdCents: 20_000,
-              nowIso: '2026-12-25T23:59:50.000Z',
-            })
-          ).ok
-        ).toBe(true);
-
-        const trfSat = await store.saveTreasuryTransfer({
-          ...baseTransfer,
-          transferId: 'trf_sat_broadcast',
-          idempotencyKey: 'idem_sat_broadcast',
-          amountUsdCents: 15_000,
-        });
-        expect(
-          (
-            await store.consumeTreasuryPolicyBudget({
-              workspaceId: 'ws_preburn',
-              transferId: trfSat.transferId,
-              amountUsdCents: 15_000,
-              nowIso: '2026-12-26T00:01:00.000Z',
-            })
-          ).ok
-        ).toBe(true);
-
-        expect(
-          await store.releaseTreasuryPolicyBudgetPreBurn({
-            workspaceId: 'ws_preburn',
-            transferId: trfFri.transferId,
-            nowIso: '2026-12-26T00:02:00.000Z',
-          })
-        ).toBe(true);
-
-        const policyCrossDay = await store.getTreasuryPolicy('ws_preburn');
-        expect(policyCrossDay?.spentDayUtcIso).toBe('2026-12-26');
-        expect(policyCrossDay?.dailySpentUsdCents).toBe(15_000);
-        expect(policyCrossDay?.spentWeekUtcIso).toBe('2026-W52');
-        expect(policyCrossDay?.weeklySpentUsdCents).toBe(45_000);
+        ).toMatchObject({ status: 'expired', budgetConsumed: false });
+        expect(await spent()).toEqual([5_000, 20_000]);
+        await expect(approve('trf_unused', 10_000)).rejects.toThrow('TREASURY_SUBMISSION_LOCKED');
+        expect((await store.getTreasuryTransfer('trf_unused'))?.status).toBe('expired');
       } finally {
         store.close?.();
       }

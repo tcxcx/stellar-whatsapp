@@ -163,6 +163,39 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
       'Confirmar rebalanceamento de tesouraria',
       'تأكيد إعادة موازنة الخزينة'
     ),
+    treasuryApproved: local(
+      'Rebalance approved',
+      'Rebalanceo aprobado',
+      'Rebalanceamento aprovado',
+      'تمت الموافقة على إعادة الموازنة'
+    ),
+    treasuryMoving: local(
+      'Pasillo is moving the money now. Ask in the chat to see when it arrives.',
+      'Pasillo ya está moviendo el dinero. Pregunta en el chat para saber cuándo llega.',
+      'O Pasillo já está movendo o dinheiro. Pergunte no chat para saber quando chega.',
+      'ينقل Pasillo المال الآن. اسأل في المحادثة لمعرفة موعد وصوله.'
+    ),
+    arrives: local(
+      'Arrives, at least',
+      'Llega, como mínimo',
+      'Chega, no mínimo',
+      'الحد الأدنى الذي سيصل'
+    ),
+    networkFee: local(
+      'Network cost, at most',
+      'Costo de red, como máximo',
+      'Custo de rede, no máximo',
+      'تكلفة الشبكة كحد أقصى'
+    ),
+    lumens: local('lumens', 'lúmenes', 'lumens', 'لومن'),
+    route: local('Route', 'Ruta', 'Rota', 'المسار'),
+    accountEnding: local(
+      'Account ending in {end}',
+      'Cuenta terminada en {end}',
+      'Conta com final {end}',
+      'الحساب المنتهي بـ {end}'
+    ),
+    testMoney: local('Test money', 'Dinero de prueba', 'Dinheiro de teste', 'أموال تجريبية'),
     withdrawalTitle: local(
       'Confirm savings withdrawal',
       'Confirmar retiro de ahorros',

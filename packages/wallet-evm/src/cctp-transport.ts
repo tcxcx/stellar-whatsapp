@@ -28,6 +28,8 @@ export interface EvmCctpNetwork {
   readonly rpcUrl: string;
   /** The widest block range the public node accepts in one log search. */
   readonly logRange: number;
+  /** Arc charges its network cost in USDC, out of the same balance that is being sent. */
+  readonly paysInUsdc: boolean;
   readonly usdc: Hex;
   readonly tokenMessenger: Hex;
   readonly messageTransmitter: Hex;
@@ -149,6 +151,24 @@ export async function quoteEvmBurnCost(network: EvmCctpNetwork): Promise<bigint>
   return 250_000n * maxFeePerGas * 3n;
 }
 
+/** USDC with 6 decimals, and the network's own coin in its smallest unit. */
+export async function readEvmBalances(
+  network: EvmCctpNetwork,
+  owner: Hex
+): Promise<{ readonly usdc: bigint; readonly coin: bigint }> {
+  const client = connect(network);
+  const [usdc, coin] = await Promise.all([
+    client.readContract({
+      address: network.usdc,
+      abi: erc20Abi,
+      functionName: 'balanceOf',
+      args: [owner],
+    }),
+    client.getBalance({ address: owner }),
+  ]);
+  return { usdc, coin };
+}
+
 /** Signs the burn without sending it. Raising the allowance moves no money, so ask again after it. */
 export async function signEvmBurn(
   network: EvmCctpNetwork,
@@ -157,21 +177,23 @@ export async function signEvmBurn(
   maxCost?: bigint
 ): Promise<SignedEvmBurn | 'allowance_raised' | 'balance_too_low' | 'cost_too_high'> {
   const owner = evmAddress(privateKey);
-  const client = connect(network);
-  const usdc = { address: network.usdc, abi: erc20Abi } as const;
-  const [balance, allowance] = await Promise.all([
-    client.readContract({ ...usdc, functionName: 'balanceOf', args: [owner] }),
-    client.readContract({
-      ...usdc,
+  const [held, allowance] = await Promise.all([
+    readEvmBalances(network, owner),
+    connect(network).readContract({
+      address: network.usdc,
+      abi: erc20Abi,
       functionName: 'allowance',
       args: [owner, network.tokenMessenger],
     }),
   ]);
-  if (balance < burn.amount) return 'balance_too_low';
+  if (held.usdc < burn.amount) return 'balance_too_low';
   const calls = evmBurnCalls(network, burn);
   const raise = allowance < burn.amount;
   const signed = await sign(network, privateKey, raise ? calls.approve : calls.burn);
   if (maxCost !== undefined && signed.cost > maxCost) return 'cost_too_high';
+  // Nodes turn away a transaction its sender cannot pay for, and then nothing could cancel it either.
+  const spent = network.paysInUsdc ? burn.amount * 10n ** 12n : 0n;
+  if (held.coin < signed.cost + spent) return 'balance_too_low';
   if (!raise) return signed;
   await sendEvmTransaction(network, signed.raw);
   return 'allowance_raised';

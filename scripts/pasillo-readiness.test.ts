@@ -232,7 +232,8 @@ test('release reports rejected configuration values without including credential
     MONEYGRAM_WEBHOOK_PUBLIC_KEY: privateValue,
     SEP24_WEBHOOK_KEYS: '{}',
     STELLAR_SAVINGS_VAULTS: privateValue,
-    TREASURY_ROUTES: '[]',
+    TREASURY_STELLAR_SECRET: privateValue,
+    TREASURY_EVM_PRIVATE_KEY: privateValue,
     ARC_SUBMITTER_URL: 'http://localhost',
   };
   const keys = {
@@ -257,7 +258,9 @@ test('release reports rejected configuration values without including credential
     'MONEYGRAM_CONTRACT_ACCOUNTS_ENABLED',
     'SEP24_WEBHOOK_KEYS',
     'STELLAR_SAVINGS_VAULTS',
-    'TREASURY_ROUTES',
+    'TREASURY_WORKSPACE_ID',
+    'TREASURY_STELLAR_SECRET',
+    'TREASURY_EVM_PRIVATE_KEY',
     'ARC_SPONSOR_PRIVATE_KEY',
   ])
     expect(missing).toContain(key);

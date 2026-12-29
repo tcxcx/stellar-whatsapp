@@ -16,11 +16,7 @@ import {
 } from '../packages/wallet-stellar/src';
 import { institutionalBrokerUrl, validateArcContractAddress } from '../apps/api/src/fx/stablefx';
 import { parseArcSponsorPrivateKey } from '../apps/api/src/fx/routes';
-import {
-  axelarGasLimit,
-  layerZeroQuoteEndpoint,
-  supportedTreasuryRoutes,
-} from '../apps/api/src/treasury-submission';
+import { cctpSender } from '../apps/api/src/cctp';
 import { moneyGramClientToml, rampConfig } from '../apps/api/src/ramp/provider';
 import { cashCorridors, cashMarkets } from '../apps/api/src/ramp/estimate';
 import { templateConfig } from '../apps/api/src/whatsapp-template';
@@ -499,34 +495,16 @@ export function evaluateRelease(
       .some((id) => !vaults.some((v) => v.id === id.trim()))
   )
     savings.push('STELLAR_SAVINGS_VAULTS');
-  const treasury = required('Treasury', ['TREASURY_ROUTES', 'TREASURY_WEBHOOK_SECRET']);
-  if (!profile.api.services?.some((v) => v.binding === 'TREASURY_SOURCE_SUBMITTER'))
-    treasury.push('TREASURY_SOURCE_SUBMITTER');
-  if (text('TREASURY_ROUTES')) {
-    const routes = supportedTreasuryRoutes(text('TREASURY_ROUTES'), target);
-    if (!routes.length) treasury.push('TREASURY_ROUTES');
-    if (
-      routes.some(
-        (r) =>
-          r.rail === 'axelar' &&
-          (!has('AXELAR_GAS_LIMITS') ||
-            (localSecrets &&
-              !axelarGasLimit(
-                text('AXELAR_GAS_LIMITS'),
-                r.sourceChain,
-                r.destinationChain,
-                'its_transfer'
-              )))
-      )
-    )
-      treasury.push('AXELAR_GAS_LIMITS');
-    if (
-      routes.some((r) => r.rail === 'layerzero') &&
-      (!has('LAYERZERO_METADATA_URL') ||
-        (localSecrets && !layerZeroQuoteEndpoint(text('LAYERZERO_METADATA_URL'))))
-    )
-      treasury.push('LAYERZERO_METADATA_URL');
-  }
+  const treasury = required('Treasury', [
+    'TREASURY_WORKSPACE_ID',
+    'TREASURY_STELLAR_SECRET',
+    'TREASURY_EVM_PRIVATE_KEY',
+  ]);
+  for (const [network, key] of [
+    [`stellar-${target}`, 'TREASURY_STELLAR_SECRET'],
+    [`arc-${target}`, 'TREASURY_EVM_PRIVATE_KEY'],
+  ] as const)
+    if (localSecrets && text(key) && !cctpSender(values, 'treasury', network)) treasury.push(key);
   if (localSecrets) {
     report.push({ feature: 'Key separation', issues: reusedSecrets(localSecrets) });
   }

@@ -1,7 +1,7 @@
 import {
   advanceCctpTransfer,
   type CctpBurnSource,
-  type CctpEnv,
+  type CctpPermission,
   type CctpProgress,
   type CctpPurpose,
   type CctpTerms,
@@ -9,14 +9,23 @@ import {
   hasCctpEnded,
   openCctpTransfer,
 } from './cctp';
+import { mayTreasurySign, onTreasuryChange, type TreasuryRunEnv } from './treasury-run';
 
-/**
- * What each purpose does when its transfer moves on. A handler can run more than once for the same
- * step, and it is asked again until it succeeds.
- */
-const ON_CHANGE: Partial<
-  Record<CctpPurpose, (env: CctpEnv, transfer: CctpTransfer) => Promise<void>>
-> = {};
+type TransfersEnv = TreasuryRunEnv;
+
+/** What the feature behind a transfer adds to it. */
+export interface CctpOwner {
+  /** Asked before this Worker signs. Without it, a transfer is signed as soon as it starts. */
+  maySign?(env: TransfersEnv, transfer: CctpTransfer): Promise<CctpPermission>;
+  /** Told of each step. It can run more than once for the same one, and again until it succeeds. */
+  onChange?(env: TransfersEnv, transfer: CctpTransfer): Promise<void>;
+}
+
+export type CctpOwners = Partial<Record<CctpPurpose, CctpOwner>>;
+
+const OWNERS: CctpOwners = {
+  treasury: { maySign: mayTreasurySign, onChange: onTreasuryChange },
+};
 
 interface Stored {
   readonly transfer: CctpTransfer;
@@ -40,7 +49,8 @@ const LATEST = 60 * 60_000;
 export class CctpTransfers {
   constructor(
     private readonly state: CctpTransfersState,
-    private readonly env: CctpEnv
+    private readonly env: TransfersEnv,
+    private readonly owners: CctpOwners = OWNERS
   ) {}
 
   async fetch(request: Request): Promise<Response> {
@@ -88,11 +98,15 @@ export class CctpTransfers {
     };
     save({ checkedAt: Date.now() });
     try {
-      const transfer = await advanceCctpTransfer(this.env, stored.transfer, (next) =>
-        save({ transfer: next })
+      const owner = this.owners[stored.transfer.terms.purpose];
+      const transfer = await advanceCctpTransfer(
+        this.env,
+        stored.transfer,
+        (next) => save({ transfer: next }),
+        async (asked) => (await owner?.maySign?.(this.env, asked)) ?? 'yes'
       );
       if (stored.told !== transfer.progress.at) {
-        await ON_CHANGE[transfer.terms.purpose]?.(this.env, transfer);
+        await owner?.onChange?.(this.env, transfer);
         save({ told: transfer.progress.at });
       }
       if (hasCctpEnded(transfer)) await storage.deleteAlarm();

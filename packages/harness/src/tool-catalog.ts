@@ -20,8 +20,6 @@ const TREASURY_CHAIN_ENUM = [
 const TREASURY_ASSET_ENUM = ['USDC', 'USDT0', 'XLM', 'EURC', 'ITS_TOKEN'] as const;
 const TREASURY_RAIL_ENUM = ['cctp', 'layerzero', 'axelar'] as const;
 const TREASURY_PREFERRED_RAIL_ENUM = ['auto', 'cctp', 'layerzero', 'axelar'] as const;
-const TREASURY_MODE_ENUM = ['token_transfer', 'its_transfer', 'gmp_contract_call'] as const;
-const TREASURY_FINALITY_ENUM = ['fast', 'standard'] as const;
 const TREASURY_TRANSFER_STATUS_ENUM = [
   'quoted',
   'staged_approval',
@@ -1594,26 +1592,12 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         },
         destinationAddress: {
           type: 'string',
-          description: 'Destination Stellar G.../C... strkey or 0x EVM address for quote.',
+          description: 'Where it arrives. Leave it out for the treasury account on that network.',
         },
         preferredRail: {
           type: 'string',
           enum: TREASURY_PREFERRED_RAIL_ENUM,
           description: 'Preferred bridge rail (default auto).',
-        },
-        mode: {
-          type: 'string',
-          enum: TREASURY_MODE_ENUM,
-          description: 'Bridge mode (token_transfer, its_transfer, or gmp_contract_call).',
-        },
-        itsTokenId: {
-          type: 'string',
-          description: 'Canonical 32-byte 0x hex Axelar ITS token_id.',
-        },
-        finalityPreference: {
-          type: 'string',
-          enum: TREASURY_FINALITY_ENUM,
-          description: 'CCTP finality preference (fast or standard).',
         },
         rail: {
           type: 'string',
@@ -1636,7 +1620,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.treasury_read(args?: { action?: "status" | "quote" | "track"; transferId?: string; sourceTxHash?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; mode?: "token_transfer" | "its_transfer" | "gmp_contract_call"; itsTokenId?: string; finalityPreference?: "fast" | "standard"; rail?: "cctp" | "layerzero" | "axelar"; status?: "quoted" | "staged_approval" | "approved" | "source_submitted" | "awaiting_l1_finality" | "attesting_or_verifying" | "destination_pending_relay" | "completed" | "failed" | "failed_stranded" | "cancelled" | "expired"; limit?: number }): Promise<{ action: "status" | "quote" | "track"; policy?: { environment: "testnet" | "mainnet"; enabled: boolean; killSwitchEngaged: boolean; allowedRails: string[]; allowedChains: string[]; allowedAssets: string[]; maxSingleTransferUsdCents: number; maxDailyVolumeUsdCents: number; maxWeeklyVolumeUsdCents: number; minLayerZeroDvnCount: number }; usage?: { dailySpentUsdCents: number; dailyRemainingUsdCents: number; weeklySpentUsdCents: number; weeklyRemainingUsdCents: number }; railReadiness?: Array<{ rail: "cctp" | "layerzero" | "axelar"; ready: boolean; reason?: string }>; quote?: { quoteId: string; selectedRail: "cctp" | "layerzero" | "axelar"; mode: "token_transfer" | "its_transfer" | "gmp_contract_call"; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents: number; bridgeFeeUsdCents: number; nativeGasFeeStroopsOrWei: string; estimatedSeconds: number; policyDecision: { allowed: boolean; reasons: string[] }; expiresAt: string }; transfer?: { id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; sourceTxHash?: string | null; destinationTxHash?: string | null; explorerUrl?: string | null }; recentTransfers?: Array<{ id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents?: number | null; createdAt: string }> }>',
+      'wallet.treasury_read(args?: { action?: "status" | "quote" | "track"; transferId?: string; sourceTxHash?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; rail?: "cctp" | "layerzero" | "axelar"; status?: "quoted" | "staged_approval" | "approved" | "source_submitted" | "awaiting_l1_finality" | "attesting_or_verifying" | "destination_pending_relay" | "completed" | "failed" | "failed_stranded" | "cancelled" | "expired"; limit?: number }): Promise<{ action: "status" | "quote" | "track"; policy?: { environment: "testnet" | "mainnet"; enabled: boolean; killSwitchEngaged: boolean; allowedRails: string[]; allowedChains: string[]; allowedAssets: string[]; maxSingleTransferUsdCents: number; maxDailyVolumeUsdCents: number; maxWeeklyVolumeUsdCents: number; minLayerZeroDvnCount: number }; usage?: { dailySpentUsdCents: number; dailyRemainingUsdCents: number; weeklySpentUsdCents: number; weeklyRemainingUsdCents: number }; railReadiness?: Array<{ rail: "cctp" | "layerzero" | "axelar"; ready: boolean; reason?: string }>; quote?: { quoteId: string; selectedRail: "cctp" | "layerzero" | "axelar"; mode: "token_transfer" | "its_transfer" | "gmp_contract_call"; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents: number; bridgeFeeUsdCents: number; nativeGasFeeStroopsOrWei: string; estimatedSeconds: number; policyDecision: { allowed: boolean; reasons: string[] }; expiresAt: string }; transfer?: { id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; sourceTxHash?: string | null; destinationTxHash?: string | null; explorerUrl?: string | null }; recentTransfers?: Array<{ id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents?: number | null; createdAt: string }> }>',
     intentTags: [
       'treasury',
       'treasury status',
@@ -1731,26 +1715,12 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         },
         destinationAddress: {
           type: 'string',
-          description: 'Destination Stellar G.../C... strkey or 0x EVM address.',
+          description: 'Where it arrives. Leave it out for the treasury account on that network.',
         },
         preferredRail: {
           type: 'string',
           enum: TREASURY_PREFERRED_RAIL_ENUM,
           description: 'Preferred bridge rail (default auto).',
-        },
-        mode: {
-          type: 'string',
-          enum: TREASURY_MODE_ENUM,
-          description: 'Bridge mode.',
-        },
-        itsTokenId: {
-          type: 'string',
-          description: 'Canonical 32-byte 0x hex Axelar ITS token_id.',
-        },
-        finalityPreference: {
-          type: 'string',
-          enum: TREASURY_FINALITY_ENUM,
-          description: 'CCTP finality preference.',
         },
         summary: {
           type: 'string',
@@ -1825,7 +1795,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         },
         maxNativeGasStroops: {
           type: 'string',
-          description: 'Maximum native gas payment in stroops or wei.',
+          description: 'Highest network fee on Stellar, in stroops (10000000 is one lumen).',
         },
         minLayerZeroDvnCount: {
           type: 'integer',
@@ -1853,7 +1823,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.stage_treasury(args: { action: "transfer" | "policy" | "kill_switch"; idempotencyKey?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; mode?: "token_transfer" | "its_transfer" | "gmp_contract_call"; itsTokenId?: string; finalityPreference?: "fast" | "standard"; summary?: string; locale?: string; environment?: "testnet" | "mainnet"; enabled?: boolean; killSwitchEngaged?: boolean; allowedRails?: string[]; allowedChains?: string[]; allowedAssets?: string[]; allowedDestinationAddresses?: string[]; requireOwnTreasuryDestination?: boolean; maxSingleTransferUsdCents?: number; maxDailyVolumeUsdCents?: number; maxWeeklyVolumeUsdCents?: number; maxSlippageBps?: number; maxBridgeFeeUsdCents?: number; maxNativeGasStroops?: string; minLayerZeroDvnCount?: number; requiredLayerZeroDvns?: string[]; allowedAxelarItsTokenIds?: string[]; cooldownSeconds?: number }): Promise<{ action: "transfer"; transferId: string; idempotencyKey: string; approval: { id: string; actionType: "wallet.execute_treasury_transfer"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; rail: "cctp" | "layerzero" | "axelar"; requiresPasskey: true } | { action: "policy" | "kill_switch"; mode: "kill_switch_engaged" | "approval_staged"; killSwitchEngaged: boolean; approval?: { id: string; actionType: "wallet.update_treasury_policy"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; requiresPasskey?: true }>',
+      'wallet.stage_treasury(args: { action: "transfer" | "policy" | "kill_switch"; idempotencyKey?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; summary?: string; locale?: string; environment?: "testnet" | "mainnet"; enabled?: boolean; killSwitchEngaged?: boolean; allowedRails?: string[]; allowedChains?: string[]; allowedAssets?: string[]; allowedDestinationAddresses?: string[]; requireOwnTreasuryDestination?: boolean; maxSingleTransferUsdCents?: number; maxDailyVolumeUsdCents?: number; maxWeeklyVolumeUsdCents?: number; maxSlippageBps?: number; maxBridgeFeeUsdCents?: number; maxNativeGasStroops?: string; minLayerZeroDvnCount?: number; requiredLayerZeroDvns?: string[]; allowedAxelarItsTokenIds?: string[]; cooldownSeconds?: number }): Promise<{ action: "transfer"; transferId: string; idempotencyKey: string; approval: { id: string; actionType: "wallet.execute_treasury_transfer"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; rail: "cctp" | "layerzero" | "axelar"; requiresPasskey: true } | { action: "policy" | "kill_switch"; mode: "kill_switch_engaged" | "approval_staged"; killSwitchEngaged: boolean; approval?: { id: string; actionType: "wallet.update_treasury_policy"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; requiresPasskey?: true }>',
     intentTags: [
       'treasury',
       'stage treasury',

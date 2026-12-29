@@ -10,7 +10,8 @@
  *   const transfer = await readCctpTransfer(env, id); // reading also asks for a fresh check
  *
  * Amounts are USDC with 6 decimals on every network. `burn` says who burns:
- *   { by: 'worker', before }    this Worker, with the key SIGNERS names, and never after `before`
+ *   { by: 'worker', before }    this Worker, with the key CCTP_KEYS names, and never after `before`. If
+ *                               the purpose has a maySign, it waits for that answer first
  *   { by: 'wallet' }            a person, by sending cctpBurnCalls(terms) from their own EVM wallet
  *   { by: 'sent', txHash }      it was already sent, for example through a passkey approval. That
  *                               burn must carry exactly these terms, hook data included
@@ -21,7 +22,8 @@
  * else is still being worked on, and cctpStatus calls it `checking` once it takes longer than it
  * should. A burn that its network drops goes back a step, so `burned` can turn into `failed`.
  *
- * To act on each change, add a handler for your purpose in cctp-transfers.ts.
+ * To act on each change, or to decide when this Worker may sign, add your purpose to OWNERS in
+ * cctp-transfers.ts.
  *
  * Into Stellar this Worker pays for the mint, so it needs STELLAR_SPONSOR_SECRET or a Channels key.
  * Into an EVM network Circle mints for a fee taken from the amount, so no key is needed there.
@@ -43,6 +45,8 @@ import {
   type EvmCctpNetwork,
   findEvmBurn,
   isEvmMessageUsed,
+  quoteEvmBurnCost,
+  readEvmBalances,
   readEvmBlock,
   readEvmTransaction,
   readIrisCctpV2Attestation,
@@ -53,9 +57,11 @@ import {
   buildCctpForwarderMintAndForwardHostFunction,
   createStellarRelayerFromEnv,
   isStellarMessageUsed,
+  readStellarBalances,
   readStellarTransaction,
   sendStellarTransaction,
   signStellarBurn,
+  STELLAR_BURN_MAX_COST,
   stellarAddress,
   stellarAddressBytes32,
   type StellarNetwork,
@@ -67,7 +73,7 @@ type Hex = `0x${string}`;
 
 export type CctpPurpose = 'treasury' | 'deposit' | 'exchange';
 
-const SIGNERS = {
+export const CCTP_KEYS = {
   treasury: { stellar: 'TREASURY_STELLAR_SECRET', evm: 'TREASURY_EVM_PRIVATE_KEY' },
   exchange: { stellar: undefined, evm: 'ARC_SPONSOR_PRIVATE_KEY' },
   deposit: { stellar: undefined, evm: undefined },
@@ -142,7 +148,13 @@ export type CctpProgress =
     }
   | {
       readonly at: 'failed';
-      readonly reason: 'never_sent' | 'reverted' | 'too_late' | 'balance_too_low' | 'fee_rose';
+      readonly reason:
+        | 'never_sent'
+        | 'reverted'
+        | 'too_late'
+        | 'balance_too_low'
+        | 'fee_rose'
+        | 'refused';
     };
 
 export interface CctpTransfer {
@@ -151,6 +163,10 @@ export interface CctpTransfer {
   /** When `progress.at` last changed, in milliseconds. */
   readonly since: number;
 }
+
+/** Whether this Worker may sign now. Asked before each transaction, so it has to be safe to repeat. */
+export type CctpPermission = 'yes' | 'not_yet' | 'no';
+type AskPermission = (transfer: CctpTransfer) => Promise<CctpPermission>;
 
 const MINUTE = 60_000;
 const WATCH_WALLET_FOR = 7 * 24 * 60 * MINUTE;
@@ -232,7 +248,7 @@ export function isCctpRoute(from: TreasuryChainId, to: TreasuryChainId): boolean
 }
 
 function evmNetwork(env: CctpEnv | undefined, network: TreasuryChainId): EvmCctpNetwork {
-  const { cctp, evmChainId } = cctpSpec(network);
+  const { cctp, evmChainId, nativeGasAsset } = cctpSpec(network);
   const node = EVM_NODES[network];
   if (!node || !evmChainId) throw new Error('CCTP_NETWORK_UNAVAILABLE');
   const arcUrl = network === 'arc-testnet' && env?.ARC_RPC_URL?.trim();
@@ -240,6 +256,7 @@ function evmNetwork(env: CctpEnv | undefined, network: TreasuryChainId): EvmCctp
     chainId: evmChainId,
     rpcUrl: arcUrl || node.rpcUrl,
     logRange: node.logRange,
+    paysInUsdc: nativeGasAsset === 'USDC',
     usdc: cctp.usdcContract as Hex,
     tokenMessenger: cctp.tokenMessenger as Hex,
     messageTransmitter: cctp.messageTransmitter as Hex,
@@ -344,6 +361,28 @@ export async function quoteCctp(route: {
   };
 }
 
+/** A good `maxNetworkCost`. A burn takes up to two transactions, and each can cost this much. */
+export async function quoteCctpNetworkCost(
+  env: CctpEnv | undefined,
+  from: TreasuryChainId
+): Promise<string> {
+  const stellar = cctpSpec(from).family === 'stellar';
+  return String(stellar ? STELLAR_BURN_MAX_COST : await quoteEvmBurnCost(evmNetwork(env, from)));
+}
+
+/** USDC with 6 decimals, and the network's own coin in its smallest unit. On Arc both are the same money. */
+export async function readCctpBalances(
+  env: CctpEnv | undefined,
+  network: TreasuryChainId,
+  address: string
+): Promise<{ readonly usdc: string; readonly coin: string }> {
+  const stellar = cctpSpec(network).family === 'stellar';
+  const { usdc, coin } = stellar
+    ? await readStellarBalances(stellarNetwork(env, network), address)
+    : await readEvmBalances(evmNetwork(env, network), address as Hex);
+  return { usdc: String(stellar ? usdc / 10n : usdc), coin: String(coin) };
+}
+
 /** https://developers.circle.com/cctp/references/technical-guide.md */
 export function readCctpMessage(
   terms: CctpTerms,
@@ -382,14 +421,19 @@ export function readCctpMessage(
 
 function signerOf(env: CctpEnv | undefined, purpose: CctpPurpose, network: TreasuryChainId) {
   const { family } = cctpSpec(network);
-  const setting = SIGNERS[purpose][family];
+  const setting = CCTP_KEYS[purpose][family];
   const key = setting && env?.[setting]?.trim();
-  if (!setting || !key) return { setting: setting ?? 'CCTP_SIGNER', key: null, address: null };
-  const address = family === 'stellar' ? stellarAddress(key) : evmAddress(key).toLowerCase();
-  return { setting, key, address };
+  const unset = { setting: setting ?? 'CCTP_SIGNER', key: null, address: null };
+  if (!setting || !key) return unset;
+  try {
+    const address = family === 'stellar' ? stellarAddress(key) : evmAddress(key).toLowerCase();
+    return { setting, key, address };
+  } catch {
+    return unset;
+  }
 }
 
-/** The account this Worker burns from for a purpose, or null when its key is not set. */
+/** The account this Worker burns from for a purpose, or null when it has no working key. */
 export function cctpSender(
   env: CctpEnv | undefined,
   purpose: CctpPurpose,
@@ -448,11 +492,15 @@ const failed = (reason: Extract<CctpProgress, { at: 'failed' }>['reason']): Step
 
 async function signBurn(
   env: CctpEnv,
-  terms: CctpTerms,
+  transfer: CctpTransfer,
   progress: Extract<CctpProgress, { at: 'signing' }>,
-  now: number
+  now: number,
+  maySign: AskPermission
 ): Promise<Step | null> {
+  const { terms } = transfer;
   if (now > progress.before) return failed('too_late');
+  const allowed = await maySign(transfer);
+  if (allowed !== 'yes') return allowed === 'no' ? failed('refused') : null;
   const { key, address } = signerOf(env, terms.purpose, terms.from);
   if (!key || address !== terms.sender) throw new Error('CCTP_SENDER_MISMATCH');
   // Circle leaves an underpaid transfer unminted, so stop while the money is still here.
@@ -605,7 +653,12 @@ function hexBytes(hex: Hex) {
   return Uint8Array.from(hex.slice(2).match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
 }
 
-async function step(env: CctpEnv, transfer: CctpTransfer, now: number): Promise<Step | null> {
+async function step(
+  env: CctpEnv,
+  transfer: CctpTransfer,
+  now: number,
+  maySign: AskPermission
+): Promise<Step | null> {
   const { terms, progress, since } = transfer;
   switch (progress.at) {
     case 'waiting': {
@@ -622,7 +675,7 @@ async function step(env: CctpEnv, transfer: CctpTransfer, now: number): Promise<
       return { progress: { at: 'waiting', fromBlock: nextBlock } };
     }
     case 'signing':
-      return signBurn(env, terms, progress, now);
+      return signBurn(env, transfer, progress, now, maySign);
     case 'burning':
       return settleBurn(env, transfer, progress, now);
     case 'burned': {
@@ -655,7 +708,8 @@ async function step(env: CctpEnv, transfer: CctpTransfer, now: number): Promise<
 export async function advanceCctpTransfer(
   env: CctpEnv,
   transfer: CctpTransfer,
-  save: (transfer: CctpTransfer) => void
+  save: (transfer: CctpTransfer) => void,
+  maySign: AskPermission
 ): Promise<CctpTransfer> {
   let current = transfer;
   const keep = (progress: CctpProgress) => {
@@ -665,7 +719,7 @@ export async function advanceCctpTransfer(
     return moved;
   };
   for (;;) {
-    const next = await step(env, current, Date.now());
+    const next = await step(env, current, Date.now(), maySign);
     if (!next) return current;
     const moved = keep(next.progress);
     const after = await next.broadcast?.();

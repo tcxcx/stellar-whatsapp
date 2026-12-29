@@ -20,6 +20,7 @@ import {
   cloneRecordArray,
   cloneStringArray,
   constantTimeEqual,
+  ENDED_TREASURY_STATUSES,
   isMerchantChargeStatus,
   isTreasuryCooldownSatisfied,
   matchesCashflowLeg,
@@ -3655,46 +3656,45 @@ export function createMemoryHarnessStore(): HarnessStore {
       };
     },
 
-    async releaseTreasuryPolicyBudgetPreBurn(input) {
+    async closeTreasuryTransfer(input) {
       const transfer = treasuryTransfers.get(input.transferId);
       if (
         !transfer ||
         transfer.workspaceId !== input.workspaceId ||
-        !transfer.budgetConsumed ||
-        transfer.tracking !== null ||
-        transfer.sourceTxHash !== null
-      ) {
-        return false;
-      }
+        ENDED_TREASURY_STATUSES.includes(transfer.status)
+      )
+        return null;
+      const { status, errorCode } = input;
       const nowIso = normalizeTreasuryNowIso(input.nowIso);
-      const refundAmount = transfer.amountUsdCents;
-      const budgetDay = transfer.budgetDayUtcIso;
-      const budgetWeek = transfer.budgetWeekUtcIso;
-
-      treasuryTransfers.set(transfer.transferId, {
-        ...transfer,
-        budgetConsumed: false,
-        budgetDayUtcIso: null,
-        budgetWeekUtcIso: null,
-        updatedAt: nowIso,
-      });
-
       const policy = treasuryPolicies.get(input.workspaceId);
-      if (policy) {
+      if (policy && transfer.budgetConsumed) {
+        const refund = (spent: number, sameBucket: boolean) =>
+          sameBucket ? Math.max(0, spent - transfer.amountUsdCents) : spent;
         treasuryPolicies.set(policy.workspaceId, {
           ...policy,
-          dailySpentUsdCents:
-            budgetDay !== null && policy.spentDayUtcIso === budgetDay
-              ? Math.max(0, policy.dailySpentUsdCents - refundAmount)
-              : policy.dailySpentUsdCents,
-          weeklySpentUsdCents:
-            budgetWeek !== null && policy.spentWeekUtcIso === budgetWeek
-              ? Math.max(0, policy.weeklySpentUsdCents - refundAmount)
-              : policy.weeklySpentUsdCents,
+          dailySpentUsdCents: refund(
+            policy.dailySpentUsdCents,
+            policy.spentDayUtcIso === transfer.budgetDayUtcIso
+          ),
+          weeklySpentUsdCents: refund(
+            policy.weeklySpentUsdCents,
+            policy.spentWeekUtcIso === transfer.budgetWeekUtcIso
+          ),
           updatedAt: nowIso,
         });
       }
-      return true;
+      const closed: TreasuryTransferStoreRecord = {
+        ...transfer,
+        status,
+        errorCode,
+        budgetConsumed: false,
+        budgetDayUtcIso: null,
+        budgetWeekUtcIso: null,
+        history: [...transfer.history, { status, errorCode, at: nowIso }],
+        updatedAt: nowIso,
+      };
+      treasuryTransfers.set(transfer.transferId, closed);
+      return cloneTreasuryTransfer(closed);
     },
 
     async saveTreasuryTransfer(input) {
@@ -3711,7 +3711,11 @@ export function createMemoryHarnessStore(): HarnessStore {
         );
       }
       const existing = treasuryTransfers.get(transferId);
-      if (existing?.tracking?.['termsHash']) throw new Error('TREASURY_SUBMISSION_LOCKED');
+      if (
+        existing &&
+        (existing.tracking?.['termsHash'] || ENDED_TREASURY_STATUSES.includes(existing.status))
+      )
+        throw new Error('TREASURY_SUBMISSION_LOCKED');
       if (existing) {
         const oldWsIdemKey = treasuryTransferWorkspaceIdempotencyKey(
           existing.workspaceId,
@@ -3864,16 +3868,6 @@ export function createMemoryHarnessStore(): HarnessStore {
       });
       treasuryTransfers.set(previous.transferId, updated);
       return cloneTreasuryTransfer(updated);
-    },
-
-    async getTreasuryTransferByTransaction(network, txHash) {
-      const hash = txHash.toLowerCase();
-      const [row, ambiguous] = [...treasuryTransfers.values()].filter(
-        (item) =>
-          (item.sourceChain === network && item.sourceTxHash === hash) ||
-          (item.destinationChain === network && item.destinationTxHash === hash)
-      );
-      return row && !ambiguous ? cloneTreasuryTransfer(row) : null;
     },
 
     async getTreasuryTransfer(transferId) {

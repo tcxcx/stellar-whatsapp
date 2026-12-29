@@ -132,48 +132,38 @@ and underlying USDC have been verified. The mainnet choices are
 `blend-usdc-mainnet` and `defindex-soroswap-usdc-mainnet`. Never substitute
 a test token for the wallet's USDC. Test both deposit and withdrawal.
 
-**Operator treasury.** Configure `TREASURY_ROUTES`, operator policy, an
-enrolled passkey, a dedicated `TREASURY_WEBHOOK_SECRET` and the private
-`TREASURY_SOURCE_SUBMITTER` service binding. A route binds the workspace,
-operator, source account, networks, rail and asset. Customer accounts cannot
-be treasury sources. Require evidence for the source and destination.
-Reconcile ambiguous submissions with the operator before another attempt.
+**Operator treasury.** One workspace can hold a treasury that moves its own
+USDC between networks. Set `TREASURY_WORKSPACE_ID` to that workspace. Set
+`TREASURY_STELLAR_SECRET` to the secret key of its Stellar account and
+`TREASURY_EVM_PRIVATE_KEY` to the private key of its account on Arc and the
+other networks. Create both accounts for the treasury alone, because an account
+that also belongs to a customer wallet is refused. Keep the `CCTP_TRANSFERS`
+Durable Object binding from the checked-in configuration. Money that comes back
+to Stellar also needs the Stellar sponsor or a Channels relayer. While a setting
+is missing, a rebalance answers HTTP 503 before anyone is asked to approve it.
 
-The [submission contract](../../apps/api/src/treasury-submission.ts) uses two
-private service calls. Keep both behind the Worker binding.
+Prepare the accounts and the policy:
 
-1. `POST https://treasury.internal/v1/estimates` receives `requestHash` and
-   `terms`. Recompute SHA-256 over the canonical JSON terms. Check workspace,
-   operator, policy version, route, addresses, amounts, prepared payload,
-   quote ID and expiry. Simulate the exact source transaction without signing.
-   Echo the lowercase hash. Return positive decimal strings for
-   `nativeGasFeeMinor` (total source cost including any prepaid gas) and
-   `gasCostStroops` (the same cost in policy units). They must match on
-   Stellar. On EVM, use verified pricing for the policy conversion.
-   Supply `estimatedSeconds` only with a supported estimate. LayerZero also
-   requires `discoveryMinAmountLD` equal to the string `0`. A missing estimate
-   prevents staging. Requote any earlier approval without verified costs.
-2. After passkey approval a separate authorized operator request to
-   `POST /v1/treasury/transfers/:id/execute` can submit the approved terms.
-   The binding receives `POST https://treasury.internal/v1/transfers` with
-   `Idempotency-Key` equal to the transfer ID. Reject changed or expired
-   terms. Echo `transferId` and `termsHash` with `sourceTxHash` and a
-   `status` of `submitted`, `confirmed` or `failed`. A final response must
-   include `blockOrLedger`. Include the block hash and log index where
-   available. Send each leg and any removal to the
-   [signed treasury webhook](../architecture/PASILLO-EVENTS.md).
-   A source submission alone cannot complete the destination leg.
+1. Give the Stellar account a USDC trustline, USDC and a few lumens for network
+   costs. Give the Arc account USDC, which also pays the network there.
+2. Save a spending policy with `PUT /v1/treasury/policy` and approve it with the
+   owner's passkey. A new policy allows no network and no amount, so name the
+   networks, the two accounts and the limits.
+3. Read `GET /v1/treasury/policy`. `railReadiness` says what can send and what
+   is still missing.
 
-For LayerZero configure `LAYERZERO_METADATA_URL` as a trusted HTTPS quote
-endpoint. Its GET request carries `srcEid`, `dstEid`, `amountSourceMinor`,
-`asset`, `recipientBytes32` and `minAmountLD=0`. The source record must echo
-the destination, amount, asset and recipient. Include the V2 deployment,
-selected verifier addresses and their metadata, current `nativeFee` and
-integer `oftFeeBps`. A general deployment directory lacks this evidence.
-For Axelar configure `AXELAR_GAS_LIMITS` as a JSON object keyed by
-`sourceChain:destinationChain:mode` with positive integer destination gas
-limits validated for each route. For CCTP verify gross, maximum fee and
-actual destination amount separately.
+Then move a small amount in each direction before you raise the limits.
+`POST /v1/treasury/transfers` or the `wallet.stage_treasury` tool prices the
+rebalance and returns a one-time approval link. The owner has 10 minutes to
+approve the exact route, amount and costs. After that the
+[transfer runs by itself](../../apps/api/src/cctp-transfers.ts): it burns the
+USDC, waits for Circle's attestation and reads the arrival from the network.
+`GET /v1/treasury/transfers/:id` shows where it stands. A late transfer shows
+that it is being checked and is never sent a second time. A transfer that
+provably never left gives its budget back.
+
+LayerZero is not available on the test networks. It carries USDT0, and no test
+version of USDT0 exists.
 
 ## 4. Check schema and release artifacts
 

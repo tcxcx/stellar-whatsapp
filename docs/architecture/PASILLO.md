@@ -110,7 +110,7 @@ before sending. Merchant callbacks use a separate signed delivery channel.
 | Deposit or withdraw cash | [Anchor configuration](../../apps/api/src/ramp/provider.ts) determines support, including MoneyGram. A partner session, funding transfer and completed pickup are separate facts. A country flag alone offers no payout route.                   |
 | Verify identity          | [Didit](../../apps/api/src/didit) supplies the verification session. Its authenticated result updates the associated customer.                                                                                                                   |
 | Move savings             | [Vault checks](../../apps/api/src/savings.ts) require the configured network and underlying asset.                                                                                                                                               |
-| Rebalance operator funds | [Treasury routes](../../apps/api/src/treasury-submission.ts) bind the operator, source, destination network, asset and bridge. The operator has a separate passkey approval and budget. A customer account cannot supply the treasury source.    |
+| Rebalance operator funds | [Treasury runs](../../apps/api/src/treasury-run.ts) sign only for the workspace that holds the treasury keys, and only what its owner approved with a passkey. The [CCTP transport](../../apps/api/src/cctp.ts) moves the USDC. A customer account cannot be the source. |
 
 The [event contracts](PASILLO-EVENTS.md) define proof, replay, removal and
 notification behavior. The [release checks](../handoff/PASILLO-RELEASE.md)

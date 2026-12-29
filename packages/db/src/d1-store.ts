@@ -28,12 +28,14 @@ import {
   lt,
   lte,
   not,
+  notInArray,
   or,
   sql,
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import {
   clampWalletCashflowListLimit,
+  ENDED_TREASURY_STATUSES,
   hasProtocolDetails,
   isDuplicateColumnError,
   isMerchantChargeStatus,
@@ -4537,60 +4539,40 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
       return { ok: false, reason: 'limit_or_cooldown_exceeded' };
     },
 
-    async releaseTreasuryPolicyBudgetPreBurn(input) {
+    async closeTreasuryTransfer(input) {
+      const t = treasuryTransfers;
+      const p = treasuryPolicies;
+      const { status, errorCode } = input;
       const nowIso = normalizeTreasuryNowIso(input.nowIso);
-      const [claimed] = await db
-        .update(treasuryTransfers)
+      const open = and(
+        eq(t.transferId, input.transferId),
+        eq(t.workspaceId, input.workspaceId),
+        notInArray(t.status, [...ENDED_TREASURY_STATUSES])
+      );
+      const charged = sql`SELECT ${t.amountUsdCents} FROM ${t} WHERE ${open} AND ${t.budgetConsumed} = 1`;
+      const refund = db
+        .update(p)
         .set({
+          dailySpentUsdCents: sql`MAX(0, ${p.dailySpentUsdCents} - coalesce((${charged} AND ${t.budgetDayUtcIso} = ${p.spentDayUtcIso}), 0))`,
+          weeklySpentUsdCents: sql`MAX(0, ${p.weeklySpentUsdCents} - coalesce((${charged} AND ${t.budgetWeekUtcIso} = ${p.spentWeekUtcIso}), 0))`,
+          updatedAt: nowIso,
+        })
+        .where(and(eq(p.workspaceId, input.workspaceId), sql`EXISTS (${charged})`));
+      const close = db
+        .update(t)
+        .set({
+          status,
+          errorCode,
           budgetConsumed: false,
-          updatedAt: nowIso,
-        })
-        .where(
-          and(
-            eq(treasuryTransfers.transferId, input.transferId),
-            eq(treasuryTransfers.workspaceId, input.workspaceId),
-            eq(treasuryTransfers.budgetConsumed, true),
-            isNull(treasuryTransfers.trackingJson),
-            isNull(treasuryTransfers.sourceTxHash)
-          )
-        )
-        .returning();
-      if (!claimed) return false;
-
-      const refundAmount = claimed.amountUsdCents;
-      const nextDailyExpr =
-        claimed.budgetDayUtcIso !== null
-          ? sql`CASE WHEN ${treasuryPolicies.spentDayUtcIso} = ${claimed.budgetDayUtcIso} THEN MAX(0, ${treasuryPolicies.dailySpentUsdCents} - ${refundAmount}) ELSE ${treasuryPolicies.dailySpentUsdCents} END`
-          : treasuryPolicies.dailySpentUsdCents;
-      const nextWeeklyExpr =
-        claimed.budgetWeekUtcIso !== null
-          ? sql`CASE WHEN ${treasuryPolicies.spentWeekUtcIso} = ${claimed.budgetWeekUtcIso} THEN MAX(0, ${treasuryPolicies.weeklySpentUsdCents} - ${refundAmount}) ELSE ${treasuryPolicies.weeklySpentUsdCents} END`
-          : treasuryPolicies.weeklySpentUsdCents;
-
-      await db
-        .update(treasuryPolicies)
-        .set({
-          dailySpentUsdCents: nextDailyExpr,
-          weeklySpentUsdCents: nextWeeklyExpr,
-          updatedAt: nowIso,
-        })
-        .where(eq(treasuryPolicies.workspaceId, input.workspaceId));
-
-      await db
-        .update(treasuryTransfers)
-        .set({
           budgetDayUtcIso: null,
           budgetWeekUtcIso: null,
+          historyJson: sql`json_insert(${t.historyJson}, '$[#]', json(${JSON.stringify({ status, errorCode, at: nowIso })}))`,
+          updatedAt: nowIso,
         })
-        .where(
-          and(
-            eq(treasuryTransfers.transferId, input.transferId),
-            eq(treasuryTransfers.workspaceId, input.workspaceId),
-            eq(treasuryTransfers.budgetConsumed, false)
-          )
-        );
-
-      return true;
+        .where(open)
+        .returning();
+      const [, rows] = await db.batch([refund, close]);
+      return rows[0] ? toTreasuryTransferRecord(rows[0]) : null;
     },
 
     async saveTreasuryTransfer(input) {
@@ -4619,7 +4601,7 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         quoteExpiresAt: input.quoteExpiresAt,
         updatedAt,
         // Never allow a stale transfer write to reset budget_consumed from 1 to 0;
-        // only releaseTreasuryPolicyBudgetPreBurn can release a pre-burned budget claim.
+        // only closeTreasuryTransfer can give a budget back.
         budgetConsumed: sql`CASE WHEN ${treasuryTransfers.budgetConsumed} = 1 THEN 1 ELSE excluded.budget_consumed END`,
       };
       if (input.budgetDayUtcIso !== undefined) {
@@ -4707,7 +4689,10 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         .onConflictDoUpdate({
           target: treasuryTransfers.transferId,
           set: updateSet,
-          setWhere: sql`json_extract(${treasuryTransfers.trackingJson}, '$.termsHash') IS NULL`,
+          setWhere: and(
+            sql`json_extract(${treasuryTransfers.trackingJson}, '$.termsHash') IS NULL`,
+            notInArray(treasuryTransfers.status, [...ENDED_TREASURY_STATUSES])
+          ),
         })
         .returning();
       if (!row) throw new Error('TREASURY_SUBMISSION_LOCKED');
@@ -4760,22 +4745,6 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         if (isUniqueConstraintError(error)) return null;
         throw error;
       }
-    },
-
-    async getTreasuryTransferByTransaction(network, txHash) {
-      const t = treasuryTransfers;
-      const hash = txHash.toLowerCase();
-      const [row, ambiguous] = await db
-        .select()
-        .from(t)
-        .where(
-          or(
-            and(eq(t.sourceChain, network), eq(t.sourceTxHash, hash)),
-            and(eq(t.destinationChain, network), eq(t.destinationTxHash, hash))
-          )
-        )
-        .limit(2);
-      return row && !ambiguous ? toTreasuryTransferRecord(row) : null;
     },
 
     async getTreasuryTransfer(transferId) {
