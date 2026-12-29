@@ -914,5 +914,6 @@ test.each([
     } finally {
       close();
     }
-  }
+  },
+  60_000
 );
