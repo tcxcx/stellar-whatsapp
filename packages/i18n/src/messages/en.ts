@@ -234,6 +234,8 @@ export const MESSAGES_EN: AppMessages = {
     errorNotFoundBody: 'This approval link does not exist or has already been removed.',
     errorExpiredTitle: 'Link expired',
     errorExpiredBody: 'This link expired. Ask Pasillo in WhatsApp for a fresh confirmation link.',
+    errorUsedTitle: 'This link was already used',
+    errorUsedBody: 'Open your wallet to see the result.',
     errorInvalidTitle: 'Invalid link',
     errorInvalidBody: 'This link is missing a valid confirmation token.',
     errorCancelledByUser: 'Biometric signing was cancelled.',
