@@ -1610,7 +1610,7 @@ export function mountApprovalRoutes<
       }
       wallet = linked;
     }
-    await connectWalletOwner(store, wallet);
+    await connectWalletOwner(store, wallet, session.createdAt);
     const completed = await store.updateWalletApprovalSessionExecution(
       sessionId,
       {
@@ -4308,7 +4308,12 @@ export function mountApprovalRoutes<
     if (!owner || owner.workspaceId !== record.workspaceId) return;
     const channel =
       record.sessionKind === 'onboarding' && owner.whatsappUserId === to
-        ? { kind: 'chat' as const, to, locale: resolveLanguageCode(owner.locale, 'es') }
+        ? {
+            kind: 'chat' as const,
+            to,
+            locale: resolveLanguageCode(owner.locale, 'es'),
+            consented: false,
+          }
         : await receiptChannel(store, owner, to, nowFn(), record.consumedAt ?? undefined);
     if (!channel) {
       await store.updateWalletApprovalSessionExecution(

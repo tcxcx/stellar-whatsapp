@@ -358,7 +358,8 @@ export async function walletOverview(
     },
     profile: {
       receiptOptIn: noticeIdentity
-        ? noticeIdentity.receiptOptIn && !noticeIdentity.optedOutAt
+        ? !noticeIdentity.optedOutAt &&
+          (noticeIdentity.receiptOptIn || !noticeIdentity.receiptChoiceAt)
         : null,
       name: wallet.displayName,
       phone: wallet.whatsappUserId!,
