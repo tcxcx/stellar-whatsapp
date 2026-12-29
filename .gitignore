@@ -15,3 +15,4 @@ target/
 .dev.vars
 .DS_Store
 coverage/
+.pasillo-local/
