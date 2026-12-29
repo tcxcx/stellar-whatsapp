@@ -1276,6 +1276,11 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     updated_at TEXT NOT NULL,
     created_at TEXT NOT NULL
   );`,
+  `CREATE TABLE IF NOT EXISTS stellar_fee_payer_turns (
+  account TEXT PRIMARY KEY NOT NULL,
+  sequence INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_wallets_whatsapp_user ON customer_wallets (whatsapp_user_id) WHERE whatsapp_user_id IS NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS idx_customer_wallets_ws ON customer_wallets (workspace_id);`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_customer ON wallet_approval_sessions (customer_id, created_at DESC);`,
