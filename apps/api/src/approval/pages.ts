@@ -1254,9 +1254,6 @@ export function renderApprovalPageHtml(
         if (code === 'DIDIT_TRANSACTION_DECLINED') {
           return ui.errorBlockedByCompliance;
         }
-        if (code === 'DIDIT_SCREENING_UNAVAILABLE') {
-          return ui.errorBlockedByCompliance;
-        }
         if (code === 'PROVIDER_NOT_CONFIGURED') {
           return ui.errorProviderUnavailable;
         }

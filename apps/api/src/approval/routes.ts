@@ -2587,6 +2587,7 @@ export function mountApprovalRoutes<
             ok: false,
             code: 'DIDIT_SCREENING_UNAVAILABLE',
             error: 'Compliance monitoring service is unavailable.',
+            retry: true,
           },
           503
         );

@@ -1631,8 +1631,9 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     readonly rpcFetch?: typeof fetch;
     readonly relayFetch: typeof fetch;
     readonly now?: () => Date;
+    readonly diditClient?: DiditKycClient;
   }) {
-    const { store, rpcFetch = TEST_CHAIN_RPC_FETCH, relayFetch, now } = input;
+    const { store, rpcFetch = TEST_CHAIN_RPC_FETCH, relayFetch, now, diditClient } = input;
     const stellarAdapter = createStellarWalletAdapter({
       fetchImpl: rpcFetch,
       relayerProxy: createOpenZeppelinChannelsRelayerProxy({
@@ -1646,6 +1647,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       store,
       stellarAdapter,
       now,
+      diditClient,
       sessionSecret: () => secret,
       rpId: 'approve.pasillo.app',
     });
@@ -1904,6 +1906,37 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(text).not.toContain('Pide un nuevo enlace');
     expect((await payment.send(payment.posted[0]!)).status).toBe(409);
     expect(await payment.request()).toBe('paying');
+    expect(sent).toBe(1);
+  });
+
+  test('a payment whose safety check could not run is not called blocked, and can be approved again', async () => {
+    let down = true;
+    let sent = 0;
+    const payment = await openPayment({
+      store: createMemoryHarnessStore(),
+      diditClient: {
+        ...createDiditKycClient({}),
+        async screenTransaction({ transactionId }) {
+          if (down) throw new Error('screening is down');
+          const screenedAt = new Date().toISOString();
+          return { transactionId, status: 'APPROVED', score: 0, ruleRuns: [], screenedAt };
+        },
+      },
+      relayFetch: (async () => {
+        sent++;
+        return relayAccepts('d'.repeat(64));
+      }) as unknown as typeof fetch,
+    });
+    await payment.approve();
+    expect(payment.node('error-box').textContent).toBe(
+      'No se envió nada. Puedes confirmar otra vez.'
+    );
+    expect(await payment.status()).toBe('pending');
+    expect(sent).toBe(0);
+
+    down = false;
+    await payment.approve();
+    expect(await payment.status()).toBe('submitted');
     expect(sent).toBe(1);
   });
 
@@ -4034,7 +4067,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(html).toContain('Confirmando con Face ID...');
     expect(html).toContain('Procesando el cambio');
     expect(html).toContain('DIDIT_TRANSACTION_DECLINED');
-    expect(html).toContain('DIDIT_SCREENING_UNAVAILABLE');
     expect(html).not.toContain('USDC');
     expect(() => assertFiatCustomerCopy(stripTagsAndAssets(html))).not.toThrow();
 
