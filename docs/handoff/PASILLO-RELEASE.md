@@ -177,11 +177,11 @@ actual destination amount separately.
 
 ## 4. Check schema and release artifacts
 
-1. Review the remote migration inventory, duplicate checks and indexes. Preserve
-   a restorable database checkpoint. Apply the pending numbered files in
-   [migration order](../../packages/db/migrations) only after rollout approval.
-   Files are ordered by name. Do not infer a missing migration from a gap in
-   numbering. The API checks schema compatibility without applying DDL.
+1. Review the remote migration inventory, duplicate checks and indexes. The
+   deploy applies the pending numbered files in
+   [migration order](../../packages/db/migrations). Files are ordered by name.
+   Do not infer a missing migration from a gap in numbering. The API checks
+   schema compatibility without applying DDL.
 2. Plan reissuance of external MCP credentials from before the `0028` grant
    ledger. Confirm older tokens are rejected. Check `0031` on installations
    where referral uniqueness was absent. Inspect any conflict before proceeding.
@@ -194,8 +194,7 @@ actual destination amount separately.
 ```sh
 bun run verify:all
 bun --no-env-file test apps/api/src/mcp
-bun run cf:build:web
-bunx wrangler deploy --dry-run --config apps/web/wrangler.jsonc
+bun run cf:dry-run:web
 ```
 
 4. With explicit rollout approval, use the intended Cloudflare account for
@@ -208,6 +207,65 @@ bunx wrangler deploy --dry-run --config apps/web/wrangler.jsonc
    same result in wallet, WhatsApp and the scoped MCP view. Replay an event.
    Expect no second payment or notice. Use a separate approved test plan for
    real messages, transfers or any mainnet operation.
+
+## 5. Deploy
+
+Write down where you are, so that you can go back. Run the first line for
+`apps/memory` and `apps/web` too.
+
+```sh
+bunx wrangler deployments status --config apps/api/wrangler.jsonc
+bunx wrangler d1 time-travel info DB --config apps/api/wrangler.jsonc
+bun run cf:deploy:all
+```
+
+The deploy applies the pending migrations first, without asking. If one fails,
+no Worker is deployed. Migrations before it stay applied. `bun run cf:deploy:api`
+does the same for the API alone.
+
+Migrations run while the earlier code is still live. A migration may only add
+tables, columns and indexes. Remove something in a later release, when no live
+code uses it.
+
+Afterwards `/health` must answer with `"stuckPayments":0`. Sign in once.
+
+## Roll back
+
+Go back with the code and leave the database as it is.
+
+1. Return each Worker to the version that you wrote down. Start with Desk, then
+   the API, then memory.
+
+```sh
+bunx wrangler rollback <version-id> --config apps/api/wrangler.jsonc
+```
+
+2. [Cloudflare refuses](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/)
+   when a Durable Object class was added, renamed or deleted in between. The
+   release with `payment-checks-v1` adds one. Then revert the faulty commits,
+   but keep the class, its binding and every entry under `migrations` in the
+   [API manifest](../../apps/api/wrangler.jsonc). Run `bun run cf:deploy:api`.
+3. Check `/health` again. A rollback does not undo migrations. They only add,
+   so the earlier code keeps working.
+
+[Restoring the database](https://developers.cloudflare.com/d1/reference/time-travel/)
+is the last resort, for damaged data only. It overwrites the database in place
+and forgets payments that the network keeps. A link that was claimed after the
+restore point looks unclaimed and could be paid out twice.
+
+1. Take the API offline. Set `"workers_dev": false` in its manifest and run
+   `bun run cf:deploy:api`.
+2. Restore. The command prints the bookmark that undoes it. Keep it.
+
+```sh
+bunx wrangler d1 time-travel restore DB --bookmark=<bookmark> --config apps/api/wrangler.jsonc
+```
+
+3. Compare every payment, link and charge since that point with the network.
+   Correct the records before any customer comes back.
+4. Repeat the [erase requests](#erase-a-customer) since that point.
+5. Wait until the point is an hour old. Until then an approval that was used
+   after it looks unused. Then remove the setting and deploy again.
 
 ## When something fails
 
@@ -274,7 +332,7 @@ It is safe to run again.
 | Contacts, payees, guardians and chats of other people | They stay. Those people saved or wrote them. The command counts them. |
 | Everything else, and what the assistant remembers | Deleted. |
 
-The database's own history keeps erased customers for up to 30 days. After you
-restore an earlier point, run the command again for every request since then.
+The database's own history keeps erased customers for up to 30 days. After a
+[restore](#roll-back), run the command again for every request since that point.
 
 A new table needs a line in the command's plan. The tests fail without it.

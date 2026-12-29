@@ -408,3 +408,23 @@ test('sponsor pushes require the active RPC fee payer and never print a key', ()
     })
   ).toEqual([]);
 });
+
+test('no deploy of the API can leave a migration behind', async () => {
+  const { scripts } = (await Bun.file(new URL('../package.json', import.meta.url)).json()) as {
+    scripts: Record<string, string>;
+  };
+  const steps = (name: string): string[] =>
+    scripts[name]!.split(' && ').flatMap((step) => {
+      const [, setting = '', nested] = /^(CI=true )?bun run (\S+)$/.exec(step) ?? [];
+      return nested ? steps(nested).map((inner) => setting + inner) : [step];
+    });
+  // Asked whether to continue, wrangler takes a "no" as success and the deploy would go on.
+  const migrates = /^CI=true .*wrangler d1 migrations apply .* --remote/;
+  const deploys = /wrangler deploy (?!.*--dry-run).*apps\/api\//;
+  const releases = Object.keys(scripts).filter((name) =>
+    steps(name).some((step) => deploys.test(step))
+  );
+  expect(releases).toContain('cf:deploy:all');
+  for (const name of releases)
+    expect(steps(name)[0], `${name} starts with the migrations`).toMatch(migrates);
+});
