@@ -211,7 +211,8 @@ bun run cf:dry-run:web
 ## 5. Deploy
 
 Write down where you are, so that you can go back. Run the first line for
-`apps/memory` and `apps/web` too.
+`apps/memory` and `apps/web` too. With several Cloudflare accounts it asks which
+one to use and remembers it. The deploy itself cannot ask.
 
 ```sh
 bunx wrangler deployments status --config apps/api/wrangler.jsonc
@@ -223,9 +224,9 @@ The deploy applies the pending migrations first, without asking. If one fails,
 no Worker is deployed. Migrations before it stay applied. `bun run cf:deploy:api`
 does the same for the API alone.
 
-Migrations run while the earlier code is still live. A migration may only add
-tables, columns and indexes. Remove something in a later release, when no live
-code uses it.
+Migrations run before the new code is live, so they must suit the code that is.
+A migration may only add tables, columns and indexes. Remove something in a later
+release, when no live code uses it.
 
 Afterwards `/health` must answer with `"stuckPayments":0`. Sign in once.
 
@@ -246,7 +247,7 @@ bunx wrangler rollback <version-id> --config apps/api/wrangler.jsonc
    but keep the class, its binding and every entry under `migrations` in the
    [API manifest](../../apps/api/wrangler.jsonc). Run `bun run cf:deploy:api`.
 3. Check `/health` again. A rollback does not undo migrations. They only add,
-   so the earlier code keeps working.
+   so the version you return to keeps working.
 
 [Restoring the database](https://developers.cloudflare.com/d1/reference/time-travel/)
 is the last resort, for damaged data only. It overwrites the database in place
@@ -254,7 +255,14 @@ and forgets payments that the network keeps. A link that was claimed after the
 restore point looks unclaimed and could be paid out twice.
 
 1. Take the API offline. Set `"workers_dev": false` in its manifest and run
-   `bun run cf:deploy:api`.
+   `bun run cf:deploy:api`. Its timers keep running, and one of them sends
+   expired links back. If payment links are on, make sure that you hold a copy of
+   their key, and then remove it.
+
+```sh
+bunx wrangler secret delete STELLAR_CLAIM_ESCROW_SECRET --config apps/api/wrangler.jsonc
+```
+
 2. Restore. The command prints the bookmark that undoes it. Keep it.
 
 ```sh
@@ -263,14 +271,23 @@ bunx wrangler d1 time-travel restore DB --bookmark=<bookmark> --config apps/api/
 
 3. Compare every payment, link and charge since that point with the network.
    Correct the records before any customer comes back.
-4. Repeat the [erase requests](#erase-a-customer) since that point.
-5. Wait until the point is an hour old. Until then an approval that was used
-   after it looks unused. Then remove the setting and deploy again.
+4. Repeat the [erase requests](#erase-a-customer) since that point. Then end every
+   session, because the restore forgets who signed out.
+
+```sh
+bunx wrangler d1 execute DB --remote --command "DELETE FROM wallet_browser_sessions" --config apps/api/wrangler.jsonc
+```
+
+5. Wait until the point is a day old. A request can stay open that long, and one
+   that was approved after the point looks open again. Then put the key back,
+   remove the setting and deploy again. Links that expired meanwhile return by
+   themselves.
 
 ## When something fails
 
 Watch `stuckPayments` on `/health`. It counts payments and claims that a
-customer approved more than 10 minutes ago and that still have no result.
+customer approved more than 10 minutes ago and that still have no result. It
+also counts links that expired more than 10 minutes ago and still hold money.
 Expect `0`. A number above zero needs a person. `null` means the database did
 not answer. Payments through a relay can take up to an hour to be declared
 failed.
