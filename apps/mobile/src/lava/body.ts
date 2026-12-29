@@ -47,11 +47,13 @@ export function shapes(canvas: SkCanvas, paint: SkPaint, frame: Frame, drops: Sk
   if (hold > 0) {
     // The receiver draws the tip too. Most of it is off its glass, but it shapes the light at the edge.
     const lift = Math.sin(time * 1.6) * 4 * (1 - near);
-    const breath = 1 + Math.sin(time * 2.3) * 0.012 * (1 - near);
+    // Linked phones can wait a few seconds for a confirmation. The lava breathes from one to the other.
+    const swell = Math.sin(time * 2.3) * mix(0.012, 0.035, near);
+    const breath = 1 + swell;
     if (role === 'sender' || joined(near) > 0)
       tube(canvas, paint, reach, near, hold * breath, lift);
     const { x, y } = reach.bead;
-    const size = beadRadius(near) * hold;
+    const size = beadRadius(near) * hold * (1 - swell);
     const inward = 0.12 * size * (1 - joined(near));
     const side = role === 'sender' ? 1 : -1;
     if (size > 0.4) canvas.drawCircle(x * side, y * side - inward, size, paint);

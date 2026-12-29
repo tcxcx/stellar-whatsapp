@@ -11,6 +11,7 @@
     "dev": "turbo run dev --parallel",
     "local": "bun --no-env-file scripts/local/start.ts",
     "local:prove": "bun --no-env-file scripts/local/prove.ts",
+    "local:air": "bun --no-env-file scripts/local/air.ts",
     "dev:api": "bun --filter @stellar-whatsapp/api dev",
     "dev:memory": "bun --filter @stellar-whatsapp/memory dev",
     "dev:web": "bun --filter @stellar-whatsapp/web dev",

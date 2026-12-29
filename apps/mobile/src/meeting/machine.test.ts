@@ -129,6 +129,13 @@ test('the lava holds on harder with each step the two people take', () => {
   expect(holdFor(play(matched).state)).toBe(1);
 });
 
+test('the drops are still linked when the money leaves, on both phones', () => {
+  const sent = play([...approving, seen(paying('sender', 'confirmed'))]).state;
+  const got = play([...showing, seen(paying('receiver', 'confirmed'))]).state;
+  expect([sent.at, got.at]).toEqual(['sent', 'received']);
+  expect([holdFor(sent), holdFor(got)]).toEqual([1, 1]);
+});
+
 test('both phones keep showing the number they matched', () => {
   expect(play(ready).state).toMatchObject({ at: 'review', number: 222 });
   expect(play(approving).state).toMatchObject({ at: 'approving', number: 222 });

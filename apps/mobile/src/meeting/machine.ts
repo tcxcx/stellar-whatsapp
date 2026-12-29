@@ -194,7 +194,8 @@ export function radioFor(state: State, toward: string | null): Radio | null {
 }
 /**
  * The least the lava reaches, 0 to 1, whatever the radio hears. Matching the number is what links two
- * phones, so from then on they stay linked on screen even if someone lifts one to read it.
+ * phones, so from then on they stay linked on screen even if someone lifts one to read it. A confirmed
+ * payment is let go a moment later, and it has to leave from a drop that is still linked.
  */
 export function holdFor(state: State): number {
   switch (state.at) {
@@ -208,6 +209,8 @@ export function holdFor(state: State): number {
     case 'approving':
     case 'settling':
     case 'incoming':
+    case 'sent':
+    case 'received':
       return 1;
     default:
       return 0;

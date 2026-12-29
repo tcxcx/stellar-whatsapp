@@ -23,6 +23,7 @@ import {
   opacity,
   REFORMED,
   scaleOf,
+  showsAmount,
   softness,
   turnedFrom,
 } from './scene';
@@ -127,7 +128,7 @@ export function drawStage(canvas: SkCanvas, bench: Bench, paints: Paints, stage:
     }
   );
 
-  if (text) {
+  if (text && showsAmount(frame)) {
     const size = amountScale(frame);
     const before = { ...frame, since: since - 1 / 60 };
     // At rest a dot has no length. While it rides, it is drawn along the way it came.

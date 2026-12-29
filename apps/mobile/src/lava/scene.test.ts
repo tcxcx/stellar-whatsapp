@@ -11,6 +11,7 @@ import {
   opacity,
   REFORMED,
   scaleOf,
+  showsAmount,
 } from './scene';
 import { HOME, type Point, RADIUS } from './shape';
 
@@ -67,6 +68,13 @@ test('the amount loosens while the money crosses, then is sharp on the phone tha
   const at = middle(placed(paid));
   expect(Math.abs(at.x)).toBeLessThan(12);
   expect(Math.abs(at.y - HOME)).toBeLessThan(20);
+});
+
+test('the phone that is paid shows no amount until the lava brings it', () => {
+  const at = (since: number) => showsAmount(frame('receiver', { since }));
+  expect([-1, -0.5, -0.01].map(at)).toEqual([false, false, false]);
+  expect([0, LANDED, REFORMED].map(at)).toEqual([true, true, true]);
+  expect(showsAmount(frame('sender'))).toBe(true);
 });
 
 test('two phones held top to top show one amount passing between them', () => {

@@ -71,6 +71,11 @@ export const turnedFrom = ({ role, since }: Frame) => {
   return role === 'sender' ? 0 : 1 - ease(ramp(since, LANDED, REFORM[1]));
 };
 
+/** The lava carries the amount, so the phone that is paid shows nothing before it comes. */
+export const showsAmount = (frame: Frame) => {
+  'worklet';
+  return frame.role === 'sender' || frame.calm || isPouring(frame);
+};
 /** How large the amount is. It lands half as large again, on a rounder body. */
 export const amountScale = (frame: Frame) => {
   'worklet';

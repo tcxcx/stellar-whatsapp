@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { uuidToSignal } from '@stellar-whatsapp/nearby';
-import * as Bluetooth from '../../modules/nearby-beacon';
+import { bluetooth } from '../../modules/nearby-beacon';
 import { hasMagnetKit, listenToMagnet } from '../lava/magnet';
 import { FEEL } from '../lava/tuning';
 import { GUESS, hear, type Signals } from '../meeting/closeness';
@@ -54,7 +54,7 @@ export function Tuning({ onClose }: { readonly onClose: () => void }) {
       }
     );
     let signals: Signals = {};
-    const sightings = Bluetooth.addSightingListener(({ uuid, rssi }) => {
+    const sightings = bluetooth.onSighting(({ uuid, rssi }) => {
       const beacon = uuidToSignal(uuid)?.beacon;
       if (!beacon) return;
       const now = Date.now();
@@ -64,10 +64,10 @@ export function Tuning({ onClose }: { readonly onClose: () => void }) {
       change({ raw: rssi, smooth });
       if (saving.current) trace.bluetooth(now, rssi, smooth);
     });
-    Bluetooth.requestAccess().then(
+    bluetooth.requestAccess().then(
       (access) => {
         change({ access });
-        if (access === 'ready') Bluetooth.startScanning().catch(() => change({ access: 'failed' }));
+        if (access === 'ready') bluetooth.startScanning().catch(() => change({ access: 'failed' }));
       },
       () => change({ access: 'failed' })
     );
@@ -75,7 +75,7 @@ export function Tuning({ onClose }: { readonly onClose: () => void }) {
       clearInterval(redraw);
       stopMagnet();
       sightings.remove();
-      void Bluetooth.stopScanning();
+      void bluetooth.stopScanning();
     };
   }, [trace]);
 

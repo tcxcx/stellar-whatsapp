@@ -2,7 +2,6 @@ import * as Haptics from 'expo-haptics';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
   BackHandler,
-  Image,
   Linking,
   Platform,
   Pressable,
@@ -20,6 +19,7 @@ import { Drop } from './lava/drop';
 import { useMagnet } from './lava/magnet';
 import { homeOf, scaleOf } from './lava/scene';
 import { RADIUS } from './lava/shape';
+import { Logo } from './logo';
 import { type Event, holdFor, roleOf, type State } from './meeting/machine';
 import { useMeeting } from './meeting/use-meeting';
 import { crossingWords, wordsFor } from './meeting/words';
@@ -80,8 +80,6 @@ export function Nearby(props: NearbyProps) {
     if (!paid) setArrived(false);
   }, [paid]);
   const crossing = paid && !arrived;
-  // The lava and the number use the space around the logo from the moment two phones are linked.
-  const logo = hold === 0 && !crossing;
   const letGoAt = 'letGoAt' in state ? state.letGoAt : null;
   const number = !paid && 'number' in state ? state.number : null;
 
@@ -103,14 +101,7 @@ export function Nearby(props: NearbyProps) {
         letGoAt={letGoAt}
         onArrive={onArrive}
       />
-      <Pressable
-        accessibilityRole="image"
-        accessibilityLabel="Pasillo"
-        onLongPress={onTuning}
-        style={[styles.brand, { top: insets.top + 8, opacity: logo ? 1 : 0 }]}
-      >
-        <Image source={require('../assets/brand.png')} style={styles.lockup} resizeMode="contain" />
-      </Pressable>
+      <Logo closeness={closeness} linked={paid ? !arrived : hold > 0} onLongPress={onTuning} />
       {state.at === 'home' ? (
         <Pressable
           accessibilityRole="button"
@@ -319,8 +310,6 @@ function have(overview: Overview, currencies: readonly ('USD' | 'EUR')[]) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.night },
-  brand: { position: 'absolute', alignSelf: 'center' },
-  lockup: { width: 108, height: 45 },
   history: { position: 'absolute', right: 24 },
   historyLabel: { color: color.iris, fontFamily: font.strong, fontSize: 15, lineHeight: 24 },
 });

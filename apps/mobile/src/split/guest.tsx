@@ -1,13 +1,13 @@
 /** The phone of someone who shares a bill that another person paid. */
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StyleSheet, Text, View } from 'react-native';
 import type { GuestSplit } from '../api';
 import { newKey } from '../approval';
 import { money } from '../dots';
 import { Drop } from '../lava/drop';
 import { useMagnet } from '../lava/magnet';
+import { Logo } from '../logo';
 import { crossingWords } from '../meeting/words';
 import { Button, color, font, Panel, Row } from '../ui';
 import type { Event, State } from './machine';
@@ -19,7 +19,6 @@ const landed = () =>
 
 export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
   const { state, send, closeness } = flow;
-  const insets = useSafeAreaInsets();
   const { tooClose, ...magnet } = useMagnet(state.at !== 'stopped');
   const split = state.at === 'guest' ? state.split : null;
   const seat = split?.seat ?? null;
@@ -52,12 +51,7 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
         letGoAt={seat?.letGoAt ?? null}
         onArrive={onArrive}
       />
-      <Image
-        source={require('../../assets/brand.png')}
-        accessibilityLabel="Pasillo"
-        style={[styles.brand, { top: insets.top + 8, opacity: hold > 0 && !arrived ? 0 : 1 }]}
-        resizeMode="contain"
-      />
+      <Logo closeness={closeness} linked={hold > 0 && !arrived} />
       <Panel
         title={title}
         line={line}
@@ -168,7 +162,6 @@ function Actions(props: {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.night },
-  brand: { position: 'absolute', alignSelf: 'center', width: 108, height: 45 },
   had: {
     paddingVertical: 12,
     paddingHorizontal: 16,

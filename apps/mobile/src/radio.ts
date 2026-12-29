@@ -1,6 +1,6 @@
 import { type Signal, signalToUuid, uuidToSignal } from '@stellar-whatsapp/nearby';
 import { useEffect, useRef, useState } from 'react';
-import * as Bluetooth from '../modules/nearby-beacon';
+import { bluetooth } from '../modules/nearby-beacon';
 import { radioProblem, type RadioProblem } from './radio-problem';
 
 export type { RadioProblem };
@@ -29,18 +29,18 @@ export function useRadio(radio: Radio | null, listener: Listener) {
     const blocked = (problem: RadioProblem | null) => {
       if (live && problem) latest.current.onBlocked(problem);
     };
-    const access = Bluetooth.addAccessListener((next) => blocked(next === 'ready' ? null : next));
-    const failed = Bluetooth.addScanFailedListener(() => blocked(waiting ? null : 'failed'));
-    const sightings = Bluetooth.addSightingListener(({ uuid, rssi }) => {
+    const access = bluetooth.onAccess((next) => blocked(next === 'ready' ? null : next));
+    const failed = bluetooth.onScanFailed(() => blocked(waiting ? null : 'failed'));
+    const sightings = bluetooth.onSighting(({ uuid, rssi }) => {
       const signal = uuidToSignal(uuid);
       if (live && signal?.kind === hearing) latest.current.onHeard(signal.beacon, rssi);
     });
     void (async () => {
-      const answer = await Bluetooth.requestAccess().catch(() => 'failed' as const);
+      const answer = await bluetooth.requestAccess().catch(() => 'failed' as const);
       if (!live) return;
       if (answer !== 'ready') return blocked(answer);
       setReady(true);
-      await Bluetooth.startScanning().catch((error: unknown) => {
+      await bluetooth.startScanning().catch((error: unknown) => {
         if (!waiting) blocked(radioProblem(error, false));
       });
     })();
@@ -50,20 +50,20 @@ export function useRadio(radio: Radio | null, listener: Listener) {
       access.remove();
       failed.remove();
       sightings.remove();
-      void Bluetooth.stopScanning();
+      void bluetooth.stopScanning();
     };
   }, [hearing, waiting]);
 
   useEffect(() => {
     if (!ready || !saying) return;
     let live = true;
-    Bluetooth.startAdvertising(saying).catch((error: unknown) => {
+    bluetooth.startAdvertising(saying).catch((error: unknown) => {
       const problem = radioProblem(error, true);
       if (live && waiting && problem) latest.current.onBlocked(problem);
     });
     return () => {
       live = false;
-      void Bluetooth.stopAdvertising();
+      void bluetooth.stopAdvertising();
     };
   }, [ready, saying, waiting]);
 }
