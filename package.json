@@ -2,12 +2,11 @@
   "name": "stellar-whatsapp",
   "version": "1.0.0",
   "private": true,
-  "type": "module",
-  "packageManager": "bun@1.4.4",
   "workspaces": [
     "apps/*",
     "packages/*"
   ],
+  "type": "module",
   "scripts": {
     "dev": "turbo run dev --parallel",
     "dev:pasillo": "bun --filter @stellar-whatsapp/api build:wallet && bun scripts/dev-pasillo.ts",
@@ -27,7 +26,7 @@
     "cf:d1:migrate:local": "bunx wrangler d1 migrations apply stellar-whatsapp-db --local --config apps/api/wrangler.jsonc",
     "cf:d1:migrate:remote": "bunx wrangler d1 migrations apply stellar-whatsapp-db --remote --config apps/api/wrangler.jsonc",
     "test": "bun run test:ts",
-    "test:ts": "bun test packages/ apps/api/ apps/web/ apps/memory/test/ scripts/ prototypes/landing/",
+    "test:ts": "bun test packages/ apps/api/ apps/web/ apps/mobile/src/ apps/memory/test/ scripts/ prototypes/landing/",
     "test:rust": "cargo test --manifest-path crates/worker-wasm-kit/Cargo.toml && cargo test --manifest-path apps/memory/crates/memory-core/Cargo.toml",
     "typecheck": "turbo run typecheck",
     "lint": "bunx oxlint -c .oxlintrc.lint.json packages apps scripts",
@@ -62,5 +61,6 @@
     "turbo": "^2.9.5",
     "typescript": "^5.9.3",
     "wrangler": "4.160.1"
-  }
+  },
+  "packageManager": "bun@1.4.4"
 }
