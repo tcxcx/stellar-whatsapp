@@ -210,6 +210,7 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
     ),
     splitTitle: local('Split the bill', 'Dividir la cuenta', 'Dividir a conta', 'تقسيم الفاتورة'),
     splitDone: local('Bill split', 'Cuenta dividida', 'Conta dividida', 'تم تقسيم الفاتورة'),
+    splitBill: local('The bill', 'La cuenta', 'A conta', 'الفاتورة'),
     splitYours: local('Your part', 'Tu parte', 'Sua parte', 'حصتك'),
     splitHint: local(
       'Each person approves their own part. No money leaves your wallet.',

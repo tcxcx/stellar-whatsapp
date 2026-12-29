@@ -1526,7 +1526,7 @@ export type WalletHistorySource = 'approval' | 'link' | 'sale' | 'cash' | 'movem
 /** The payment requests that ask each person at a table for their share. */
 export interface SplitRequests {
   readonly splitId: string;
-  readonly title: string;
+  readonly title: string | null;
   readonly requestIds: readonly string[];
   /** Requests that ended because the person paid in cash. */
   readonly cashRequestIds: readonly string[];

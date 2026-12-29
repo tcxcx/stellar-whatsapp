@@ -48,7 +48,7 @@ export function ListPage(props: {
   const problem = refusal(failed);
   return (
     <View style={[styles.page, { paddingTop: insets.top }]}>
-      <Bar title={bill.title} onClose={() => send({ type: 'cancel' })} />
+      <Bar title={bill.title ?? 'Shared bill'} onClose={() => send({ type: 'cancel' })} />
       <Animated.ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}

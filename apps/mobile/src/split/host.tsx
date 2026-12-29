@@ -269,7 +269,7 @@ function Page(props: {
       ) : (
         <>
           <View style={{ paddingTop: props.insetTop }}>
-            <Bar title={state.split.title} onClose={() => leaveBill(send)} />
+            <Bar title={state.split.title ?? 'Shared bill'} onClose={() => leaveBill(send)} />
           </View>
           <TablePage state={state} radioWords={props.radioWords} send={send} onOpen={onOpen} />
         </>

@@ -76,19 +76,20 @@ export function OpenSplits(props: {
     });
 }
 function cardWords(split: Split): readonly [string, string] {
+  const title = split.title ?? 'Shared bill';
   if (split.role === 'host') {
     if (split.state === 'gathering')
-      return [split.title, `${money(split.totalCents, split.currency)} to split`];
+      return [title, `${money(split.totalCents, split.currency)} to split`];
     const { backCents, askedCents } = progressOf(split);
     return [
-      split.title,
+      title,
       `${money(backCents, split.currency)} of ${money(askedCents, split.currency)} is back`,
     ];
   }
   const share = split.seat?.shareCents;
   return share
-    ? [split.title, `Your share is ${money(share, split.currency)}`]
-    : [split.title, `You're at ${split.host.name}'s table`];
+    ? [title, `Your share is ${money(share, split.currency)}`]
+    : [title, `You're at ${split.host.name}'s table`];
 }
 
 const styles = StyleSheet.create({

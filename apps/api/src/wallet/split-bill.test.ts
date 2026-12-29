@@ -360,10 +360,14 @@ test('the host gets a message to send to everyone Pasillo may not write to', asy
   );
   const forLeo = new URL(seats['Leo']!.messageUrl!);
   expect(forLeo.pathname).toBe('/' + phones.leo);
-  expect(forLeo.searchParams.get('text')).toStartWith('Hi Leo. Your share of Pizza is $20.00.');
+  expect(forLeo.searchParams.get('text')).toStartWith(
+    'Hi Leo. Your share of the bill from Pizza is $20.00.'
+  );
 
   const welcome = await f.text('sam', 'Hello');
-  expect(said(welcome).words).toStartWith('*Ana* is splitting *Pizza*. Your share is *$20.00*.');
+  expect(said(welcome).words).toStartWith(
+    '*Ana* is splitting the bill from *Pizza*. Your share is *$20.00*.'
+  );
   await f.openWallet('sam', welcome);
   const after = byName(await f.asHost(f.read('ana', split!.splitId)));
   expect(after['•• 88']).toMatchObject({ isNew: true, state: 'asked' });
@@ -410,12 +414,14 @@ test('nobody hearing from Pasillo leaves the split in the app, with every messag
   using f = await chat();
   f.model.says = { people: ['Maya', 'Leo'], amountCents: 8_000 };
   const review = said(await f.text('ana', 'Split 80 with Maya and Leo'));
+  expect(review.words).toStartWith('*$80.00*. Each person approves their own part.');
+  expect(await f.page(review.url!)).toContain('You request $53.33 USD The bill $80.00 USD Maya');
   f.messages.length = 0;
   f.whatsAppTakes(false);
   expect((await f.approve('ana', linkOf(review.url))).status).toBe(200);
   expect(f.messages).toEqual([]);
   const [split] = (await f.splitsOf('ana')) as HostView[];
-  expect(split!.title).toBe('Shared bill');
+  expect(split).toMatchObject({ title: null, bill: { title: null } });
   for (const name of ['Maya', 'Leo'])
     expect(byName(split!)[name]).toMatchObject({
       state: 'asked',

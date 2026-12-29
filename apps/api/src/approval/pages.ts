@@ -840,7 +840,7 @@ function buildApprovalRowsHtml(input: {
           detailRow(sanitizeCustomerWarningText(name), formatCents(cents, currency), true);
         return (
           hero(words.requestAmount) +
-          row(split.bill.title, split.bill.totalCents) +
+          row(split.bill.title ?? words.splitBill, split.bill.totalCents) +
           guests
             .map((guest) => row(isolateLtr(labelOf(guest), bundle.language), guest.cents))
             .join('') +

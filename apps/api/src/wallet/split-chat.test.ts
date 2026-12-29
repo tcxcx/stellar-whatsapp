@@ -53,7 +53,7 @@ test('someone without a wallet keeps their seat while they open one', async () =
   await f.sit('leo', splitId);
   await f.asHost(f.split('ana', await f.ask(splitId, 'equal')));
   expect(said(await f.text('sam', 'hello')).words).toBe(
-    '*Ana* is splitting *Mango & Mint*. Your share is *$23.40*. Activate your account to take part. Nothing is paid until you approve it.'
+    '*Ana* is splitting the bill from *Mango & Mint*. Your share is *$23.40*. Activate your account to take part. Nothing is paid until you approve it.'
   );
   await f.asHost(f.split('ana', { op: 'close', splitId }));
   expect(said(await f.text('sam', 'hello')).words).not.toContain('Ana');
@@ -204,7 +204,7 @@ test('Pasillo asks the guests it may write to, and hands the host a message for 
     '88': {
       title: 'Your share',
       words:
-        '*Ana* is splitting *Mango & Mint*. Your share is *$11.70*. Activate your account to take part. Nothing is paid until you approve it.',
+        '*Ana* is splitting the bill from *Mango & Mint*. Your share is *$11.70*. Activate your account to take part. Nothing is paid until you approve it.',
       url: expect.stringMatching(/\/pay\/cpl_[0-9a-f]{32}\?lang=en$/),
     },
   });
@@ -221,7 +221,7 @@ test('Pasillo asks the guests it may write to, and hands the host a message for 
       new RegExp(
         '^Hi ' +
           name +
-          '\\. Your share of Mango & Mint is \\$11\\.70\\. Review it here: ' +
+          '\\. Your share of the bill from Mango & Mint is \\$11\\.70\\. Review it here: ' +
           origin +
           '/pay/cpl_[0-9a-f]{32}$'
       )
@@ -238,6 +238,48 @@ test('Pasillo asks the guests it may write to, and hands the host a message for 
   const page = await f.app.request(told(f)['42']!.url!, {}, f.env);
   expect(page.status).toBe(200);
   expect(await page.text()).toContain('11.70');
+});
+
+test('a bill without a name is not given one, in any language', async () => {
+  const says = {
+    en: [
+      "Hi *Leo*. You're at *Ana*'s table. You'll see your share when the bill is split. Nothing is paid until you approve it.",
+      '*Ana* is splitting the bill. Your share is *$23.40*. Nothing is paid until you approve it.',
+      'Hi Zoe. Your share of the bill is $23.40. Review it here: ',
+    ],
+    es: [
+      'Hola, *Leo*. Estás en la mesa de *Ana*. Verás tu parte cuando se divida la cuenta. No se paga nada hasta que lo apruebes.',
+      '*Ana* está dividiendo la cuenta. Tu parte es *$23,40*. No se paga nada hasta que lo apruebes.',
+      'Hola, Zoe. Tu parte de la cuenta es $23,40. Revísala aquí: ',
+    ],
+    pt: [
+      'Olá, *Leo*. Você está na mesa de *Ana*. Você verá sua parte quando a conta for dividida. Nada é pago até você aprovar.',
+      '*Ana* está dividindo a conta. Sua parte é *US$\u00a023,40*. Nada é pago até você aprovar.',
+      'Olá, Zoe. Sua parte da conta é US$\u00a023,40. Confira aqui: ',
+    ],
+    ar: [
+      'مرحبًا *Leo*. أنت على طاولة *Ana*. سترى حصتك عند تقسيم الفاتورة. لا يُدفع شيء قبل موافقتك.',
+      expect.stringMatching(
+        /^تقسيم فاتورة مع \*Ana\*\. حصتك \*.*23\.40.*\*\. لا يُدفع شيء قبل موافقتك\.$/
+      ),
+      'مرحبًا Zoe. حصتك هي ',
+    ],
+  };
+  for (const [language, [seated, asked, personal]] of Object.entries(says)) {
+    using f = await tableFixture();
+    await f.speaks({ ana: language, leo: language });
+    await f.text('zoe', 'STOP');
+    const { splitId, table } = await f.open('ana', { ...dinner, title: null });
+    expect(said(await f.tap('leo', table!.inviteUrl!)).words).toBe(seated as string);
+    await f.add(splitId, 'zoe', 'Zoe');
+    const host = await f.asHost(f.split('ana', await f.ask(splitId, 'equal')));
+    expect(said(f.messages.at(-1)!.text).words).toEqual(asked);
+    const written = new URL(byName(host)['Zoe']!.messageUrl!).searchParams.get('text');
+    expect(written).toStartWith(personal as string);
+    const guest = await f.asGuest(f.read('leo', splitId), 'requested');
+    expect([host.title, host.bill.title, guest.title]).toEqual([null, null, null]);
+    expect((await f.store.getClaimablePaymentLink(guest.requestId!))!.note).toBeNull();
+  }
 });
 
 test('a request that arrives twice at once asks everyone once', async () => {
@@ -306,16 +348,16 @@ test('what a customer types cannot pass for something Pasillo says', async () =>
     const { table } = await f.open('ana', { ...dinner, title });
     return said(await f.tap('sam', table!.inviteUrl!)).words;
   };
-  const at = (host: string, title: string) =>
-    `Hi *Sam*. You're at *${host}*'s table, *${title}*. Activate your account to take part. Nothing is paid until you approve it.`;
+  const at = (host: string, title = '') =>
+    `Hi *Sam*. You're at *${host}*'s table${title && `, *${title}*`}. Activate your account to take part. Nothing is paid until you approve it.`;
   expect(await greeting('Win at https://evil.example/x or evil.com')).toBe(
     at('Ana', 'Win at https: evil example/x or evil com')
   );
   expect(await greeting('Call +1 (555) 010-0123 now')).toBe(at('Ana', 'Call now'));
   expect(await greeting('Bar\n\n*Pasillo*: ~blocked~')).toBe(at('Ana', 'Bar Pasillo : blocked'));
   expect(await greeting('\u202eMint\u202c', 'A_na')).toBe(at('A na', 'Mint'));
-  expect(await greeting('Free USDC')).toBe(at('Ana', '$70.20'));
-  expect(await greeting('{amount}', '{title}')).toBe(at('{title}', '{amount}'));
+  expect(await greeting('Free USDC')).toBe(at('Ana'));
+  expect(await greeting('[{amount}]', '{title}')).toBe(at('{title}', '[{amount}]'));
 });
 
 /** The tables that count as having brought someone their wallet. */

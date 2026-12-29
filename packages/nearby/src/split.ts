@@ -11,6 +11,8 @@ const itemId = z.string().regex(/^[a-z0-9_-]{1,40}$/);
 const cents = z.number().int().positive().max(10_000_000);
 const extra = z.number().int().nonnegative().max(10_000_000);
 const label = z.string().trim().min(1).max(80);
+/** Null when nobody named the bill. Nothing makes a name up for it. */
+const title = label.nullable();
 
 const item = z.strictObject({
   id: itemId,
@@ -33,7 +35,7 @@ const oneOfEach = ({ items }: { items: readonly { id: string }[] }) =>
 /** What a photo says. It is a reading to check, so nothing here has been agreed by a person. */
 export const receipt = z
   .strictObject({
-    title: label.nullable(),
+    title,
     /** As printed. Pasillo can only split dollars and euros. */
     currency: z
       .string()
@@ -47,7 +49,7 @@ export const receipt = z
 export type Receipt = z.infer<typeof receipt>;
 
 export const bill = z
-  .strictObject({ title: label, currency: z.enum(['USD', 'EUR']), ...lines })
+  .strictObject({ title, currency: z.enum(['USD', 'EUR']), ...lines })
   .refine(oneOfEach, 'Every item needs its own id');
 export type Bill = z.infer<typeof bill>;
 
@@ -145,7 +147,7 @@ export type Seat = z.infer<typeof seat>;
 
 const base = {
   splitId,
-  title: label,
+  title,
   currency: z.enum(['USD', 'EUR']),
   totalCents: cents,
   createdAt: z.iso.datetime(),

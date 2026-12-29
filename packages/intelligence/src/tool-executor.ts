@@ -1871,24 +1871,18 @@ async function stageWalletAction(
  * dollars only for a number from the United States, El Salvador, Panama or Ecuador, as on the phone.
  */
 const PAYS_IN_DOLLARS = /^(?:1|503|507|593)/;
-const SHARED_BILL: Record<SupportedLanguageCode, string> = {
-  en: 'Shared bill',
-  es: 'Cuenta compartida',
-  pt: 'Conta compartilhada',
-  ar: 'فاتورة مشتركة',
-};
 
 /** A model never gives a photographed bill its total. It can only repeat what the photo says. */
 function billToSplit(
   ctx: ToolExecutorContext,
   { amountCents, currency, memo }: z.infer<typeof splitInput>,
-  owner: { readonly phone: string; readonly language: SupportedLanguageCode }
+  ownPhone: string
 ): Bill {
-  const title = memo?.slice(0, 80).trim() ?? SHARED_BILL[owner.language];
+  const title = memo?.slice(0, 80).trim() || null;
   const spoken = amountCents && {
     title,
     currency: currency ?? null,
-    items: [{ id: 'all', name: title, quantity: 1, cents: amountCents }],
+    items: [{ id: 'all', name: title ?? 'Total', quantity: 1, cents: amountCents }],
     taxCents: 0,
     tipCents: 0,
     feesCents: 0,
@@ -1915,7 +1909,7 @@ function billToSplit(
       409,
       'AMOUNT_MISMATCH'
     );
-  const named = lines.currency ?? currency ?? (PAYS_IN_DOLLARS.test(owner.phone) ? 'USD' : null);
+  const named = lines.currency ?? currency ?? (PAYS_IN_DOLLARS.test(ownPhone) ? 'USD' : null);
   if (!named)
     throw new ToolExecutionError(
       'Ask whether the bill is in US dollars or euros.',
@@ -1977,8 +1971,7 @@ async function prepareSplit(ctx: ToolExecutorContext, details: z.infer<typeof sp
     throw new ToolExecutionError('Connect your wallet to continue.', 403, 'WALLET_NOT_LINKED');
   if (!details.people.length)
     throw new ToolExecutionError('Ask who else shares the bill.', 400, 'RECIPIENT_REQUIRED');
-  const language = resolveLanguageCode(ctx.locale ?? wallet.locale, 'es');
-  const bill = billToSplit(ctx, details, { phone, language });
+  const bill = billToSplit(ctx, details, phone);
   const guests = await guestsToAsk(ctx, details.people, phone);
   const split: PreparedSplit = {
     id: 'sp_' + crypto.randomUUID(),

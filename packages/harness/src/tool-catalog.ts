@@ -305,7 +305,10 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
           enum: ['whatsapp_stellar_transfer'],
           description: 'Direct payment.',
         },
-        memo: { type: 'string', description: 'Optional payment note. For split, the place.' },
+        memo: {
+          type: 'string',
+          description: 'Optional payment note. For split, the place if the owner names one.',
+        },
         requestId: { type: 'string', description: 'Existing payment request.' },
         chargeId: { type: 'string', description: 'Merchant charge ID.' },
         paymentCode: { type: 'string', description: 'Six digits, including any leading zeroes.' },

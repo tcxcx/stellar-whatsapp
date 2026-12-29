@@ -1,5 +1,12 @@
 import { expect, test } from 'bun:test';
-import { activityLine, csvFile, lineTitle, type ActivityLine } from './index';
+import {
+  activityLine,
+  csvFile,
+  lineCaption,
+  lineTitle,
+  type ActivityEntry,
+  type ActivityLine,
+} from './index';
 
 const line = (over: Partial<ActivityLine> = {}): ActivityLine =>
   activityLine.parse({
@@ -88,6 +95,29 @@ test('text written by other people can neither start a formula nor open a new ce
   expect(row('Taxi, 2-4 people')).toBe('"Taxi, 2-4 people"');
 });
 
+test('the bill someone split says once what it is and who is on the other side', () => {
+  const group = { kind: 'split', id: 'SPL-1', title: null } as const;
+  const share = line({
+    kind: 'split',
+    title: null,
+    note: null,
+    party: 'Ana',
+    group,
+    state: 'open',
+  });
+  const words = (entry: ActivityEntry) => [lineTitle('en', entry), lineCaption('en', entry).words];
+  expect(words(share)).toEqual(['Split', 'To Ana']);
+  expect(words({ ...share, status: 'waiting', next: { kind: 'pay', id: 'cpl_1' } })).toEqual([
+    'Split',
+    'Ana · Waiting for you',
+  ]);
+  const people = [share, { ...share, status: 'waiting' as const }];
+  expect(words({ ...share, party: null, people })).toEqual(['Split', '1 of 2 paid']);
+  const named = { ...share, title: 'Dinner' };
+  expect(words(named)).toEqual(['Dinner', 'Split · To Ana']);
+  expect(words({ ...named, party: null, people })).toEqual(['Dinner', 'Split · 1 of 2 paid']);
+});
+
 test('each language has its own words, and a title falls back to what the record is', () => {
   const plain = { title: null, party: null, note: null } as const;
   const share = line({
@@ -99,6 +129,8 @@ test('each language has its own words, and a title falls back to what the record
   expect(file([share], 'es')).toContain(
     '"Cuenta dividida","Dinner","Diego","Salida",-12.50,-12.50,USD,"Completado","PAS-1A2B3C4D","SPL-1"'
   );
+  const unnamed = { ...plain, kind: 'split', group: { ...share.group!, title: null } } as const;
+  expect(lineTitle('es', line(unnamed))).toBe('Cuenta dividida');
   expect(lineTitle('en', line({ ...plain, kind: 'savings', amountCents: -10000 }))).toBe(
     'Moved to savings'
   );

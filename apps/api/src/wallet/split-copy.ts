@@ -12,11 +12,12 @@ import { ceremonyCopy } from '../approval/ceremony';
 import { CRYPTO_JARGON_RE } from '../approval/pages';
 import { randomBelow } from './nearby';
 
+/** What stands in brackets names the bill, and is left out when it has no name. */
 const en = {
   hello: 'Hi {guest}.',
-  atTable: "You're at {host}'s table, {title}.",
+  atTable: "You're at {host}'s table[, {title}].",
   later: "You'll see your share when the bill is split.",
-  asked: '{host} is splitting {title}. Your share is {amount}.',
+  asked: '{host} is splitting the bill[ from {title}]. Your share is {amount}.',
   activate: 'Activate your account to take part.',
   approve: 'Nothing is paid until you approve it.',
   closed: 'This invitation is no longer open. Ask for a new one.',
@@ -24,7 +25,7 @@ const en = {
   own: 'This is your own table. Send the invitation to the people who ate with you.',
   yourShare: 'Your share',
   review: 'Review',
-  personal: 'Your share of {title} is {amount}. Review it here: {url}',
+  personal: 'Your share of the bill[ from {title}] is {amount}. Review it here: {url}',
   sent: 'Done. I sent a request to {names}.',
   sendAll: 'Done. Now send each person their part.',
   sendOne: "I can't write to {name} yet. Send their part from your own WhatsApp.",
@@ -34,9 +35,9 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
   en,
   es: {
     hello: 'Hola, {guest}.',
-    atTable: 'Estás en la mesa de {host}, {title}.',
+    atTable: 'Estás en la mesa de {host}[, {title}].',
     later: 'Verás tu parte cuando se divida la cuenta.',
-    asked: '{host} está dividiendo la cuenta de {title}. Tu parte es {amount}.',
+    asked: '{host} está dividiendo la cuenta[ de {title}]. Tu parte es {amount}.',
     activate: 'Activa tu cuenta para participar.',
     approve: 'No se paga nada hasta que lo apruebes.',
     closed: 'Esta invitación ya no está abierta. Pide una nueva.',
@@ -44,7 +45,7 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
     own: 'Esta es tu propia mesa. Envía la invitación a quienes comieron contigo.',
     yourShare: 'Tu parte',
     review: 'Revisar',
-    personal: 'Tu parte de {title} es {amount}. Revísala aquí: {url}',
+    personal: 'Tu parte de la cuenta[ de {title}] es {amount}. Revísala aquí: {url}',
     sent: 'Listo. Envié una solicitud a {names}.',
     sendAll: 'Listo. Ahora envía a cada persona su parte.',
     sendOne: 'Aún no puedo escribir a {name}. Envía su parte desde tu propio WhatsApp.',
@@ -52,9 +53,9 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
   },
   pt: {
     hello: 'Olá, {guest}.',
-    atTable: 'Você está na mesa de {host}, {title}.',
+    atTable: 'Você está na mesa de {host}[, {title}].',
     later: 'Você verá sua parte quando a conta for dividida.',
-    asked: '{host} está dividindo a conta de {title}. Sua parte é {amount}.',
+    asked: '{host} está dividindo a conta[ de {title}]. Sua parte é {amount}.',
     activate: 'Ative sua conta para participar.',
     approve: 'Nada é pago até você aprovar.',
     closed: 'Este convite não está mais aberto. Peça um novo.',
@@ -62,7 +63,7 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
     own: 'Esta é a sua própria mesa. Envie o convite a quem comeu com você.',
     yourShare: 'Sua parte',
     review: 'Revisar',
-    personal: 'Sua parte de {title} é {amount}. Confira aqui: {url}',
+    personal: 'Sua parte da conta[ de {title}] é {amount}. Confira aqui: {url}',
     sent: 'Pronto. Enviei uma solicitação a {names}.',
     sendAll: 'Pronto. Agora envie a cada pessoa a parte dela.',
     sendOne: 'Ainda não posso escrever para {name}. Envie a parte pelo seu próprio WhatsApp.',
@@ -70,9 +71,9 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
   },
   ar: {
     hello: 'مرحبًا {guest}.',
-    atTable: 'أنت على طاولة {host}، {title}.',
+    atTable: 'أنت على طاولة {host}[، {title}].',
     later: 'سترى حصتك عند تقسيم الفاتورة.',
-    asked: 'تقسيم فاتورة {title} مع {host}. حصتك {amount}.',
+    asked: 'تقسيم فاتورة[ {title}] مع {host}. حصتك {amount}.',
     activate: 'فعّل حسابك للمشاركة.',
     approve: 'لا يُدفع شيء قبل موافقتك.',
     closed: 'هذه الدعوة لم تعد مفتوحة. اطلب دعوة جديدة.',
@@ -80,7 +81,7 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
     own: 'هذه طاولتك. أرسل الدعوة إلى من أكلوا معك.',
     yourShare: 'حصتك',
     review: 'مراجعة',
-    personal: 'حصتك من فاتورة {title} هي {amount}. راجعها هنا: {url}',
+    personal: 'حصتك[ من فاتورة {title}] هي {amount}. راجعها هنا: {url}',
     sent: 'تم. أرسلت طلبًا إلى {names}.',
     sendAll: 'تم. أرسل الآن إلى كل شخص حصته.',
     sendOne: 'لا يمكنني مراسلة {name} بعد. أرسل الحصة من واتساب لديك.',
@@ -120,6 +121,10 @@ function plain(typed: string) {
 }
 const spoken = (typed: string) => waBold(plain(typed));
 
+type Named = Readonly<Record<string, string>> & { readonly title: string };
+const fill = (template: string, values: Named) =>
+  formatTemplate(template.replace(/\[(.*?)\]/g, values.title && '$1'), values);
+
 const money = (cents: number, currency: string, language: SupportedLanguageCode) =>
   isolateLtr(formatLocaleMoney(cents, currency, language), language);
 
@@ -129,7 +134,7 @@ export const refusal = (why: 'closed' | 'full' | 'own', locale?: string | null) 
 
 /** What Pasillo tells a guest about their table. Null when there is nothing left for them to do. */
 export function guestWords(
-  { host, title, totalCents, seat, state, currency }: GuestView,
+  { host, title, seat, state, currency }: GuestView,
   locale: string | null | undefined,
   hasWallet: boolean
 ) {
@@ -144,10 +149,10 @@ export function guestWords(
     hasWallet ? !asked && words.later : words.activate,
     words.approve,
   ];
-  return formatTemplate(sentences.filter(Boolean).join(' '), {
+  return fill(sentences.filter(Boolean).join(' '), {
     guest: guest || '',
     host: spoken(host.name) || '•• ' + host.phoneEnding,
-    title: spoken(title) || waBold(money(totalCents, currency, language)),
+    title: spoken(title ?? ''),
     amount: waBold(money(seat.shareCents ?? 0, currency, language)),
   });
 }
@@ -181,15 +186,15 @@ export function personalMessage(
     title,
     cents,
     currency,
-  }: { name: string; title: string; cents: number; currency: string },
+  }: { name: string; title: string | null; cents: number; currency: string },
   url: string,
   locale: string | null | undefined
 ) {
   const language = resolveLanguageCode(locale, 'es');
   const { hello, personal } = copy[language];
-  return formatTemplate(isName(name) ? hello + ' ' + personal : personal, {
+  return fill(isName(name) ? hello + ' ' + personal : personal, {
     guest: name,
-    title,
+    title: title ?? '',
     amount: money(cents, currency, language),
     url,
   });
@@ -205,7 +210,9 @@ export function splitCard(split: PreparedSplit, language: SupportedLanguageCode)
   const room = Math.min(40, Math.floor(800 / guests.length) - 25);
   const short = (name: string) =>
     name.length > room ? name.slice(0, room - 1).trimEnd() + '…' : name;
-  const paid = [spoken(bill.title), waBold(amount(bill.totalCents))].filter(Boolean).join(', ');
+  const paid = [spoken(bill.title ?? ''), waBold(amount(bill.totalCents))]
+    .filter(Boolean)
+    .join(', ');
   return {
     cardTitle: words.splitTitle,
     baseCardBody: paid + '. ' + words.splitHint,

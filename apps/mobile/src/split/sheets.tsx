@@ -28,7 +28,7 @@ export function Sheets(props: {
     case 'invite':
       return split.table?.inviteUrl ? (
         <Invite
-          title={split.title}
+          title={split.title ?? 'Shared bill'}
           url={split.table.inviteUrl}
           onPhone={() => onOpen({ sheet: 'phone' })}
           onClose={close}
