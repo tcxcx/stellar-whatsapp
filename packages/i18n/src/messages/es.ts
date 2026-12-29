@@ -120,6 +120,10 @@ export const MESSAGES_ES: AppMessages = {
         'Tu nota de voz supera el límite de 4 MB. Envía un audio más corto o escríbelo.',
       unfinished:
         'No pude completar tu solicitud. No se envió nada. Inténtalo de nuevo en un momento.',
+      refusedApproval:
+        'No puedo omitir tu aprobación. No se envió nada. Dime a quién y cuánto, y te preparo el pago para que lo revises y lo apruebes.',
+      refusedSecrets:
+        'No puedo compartir instrucciones internas, claves ni datos de otras personas. ¿Te ayudo con tu billetera?',
       queryBalance: '¿Cuál es mi saldo?',
       queryDeposit: '¿Cuál es mi dirección para depositar?',
       queryInsights: 'Muéstrame mis gastos y tasa de ahorro de esta semana.',

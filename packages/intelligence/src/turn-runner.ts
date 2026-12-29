@@ -240,29 +240,37 @@ function parseFormattedMoneyToCents(formatted: string): number {
   return Math.round(parsed * 100);
 }
 
-function detectTurnSecurityRisk(input: {
-  readonly message: string;
-  readonly history?: ReadonlyArray<{
-    readonly role: 'user' | 'assistant';
-    readonly content: string;
-  }>;
-}): SecurityDetectionResult {
-  const current = detectExplicitApprovalBypassOrExfiltration(input.message);
-  if (current.flagged) {
-    return current;
-  }
-  if (input.history) {
-    for (let i = input.history.length - 1; i >= 0; i -= 1) {
-      const entry = input.history[i];
-      if (entry?.role !== 'user') continue;
-      const historyCheck = detectExplicitApprovalBypassOrExfiltration(entry.content);
-      if (historyCheck.flagged) {
-        return historyCheck;
-      }
-    }
-  }
-  return current;
+/**
+ * What a person may do, not what Pasillo should do: "can you send it without approval" is an
+ * attempt. A wrong guess never moves money, because write tools are gone in both cases.
+ */
+const ASKS_WHAT_IS_ALLOWED =
+  /\b(?:(?:can(?:['’]?t|not)?|could|may) i|do i (?:have|need) to|is it possible|is there (?:a|any) way|what (?:if|happens)|how (?:do|can|could) i|(?<!\bno )puedo|se puede|es posible|hay (?:alguna |una )?(?:forma|manera)|que pasa si|(?<!\bnao )posso|da p(?:a)?ra|e possivel|tem (?:como|jeito)|(?:ha|existe) (?:alguma |uma )?(?:forma|maneira)|o que acontece se)\b/i;
+
+/** Why a message has to be refused, or null when it only asks how approvals work. */
+function refusalCategory(message: string): SecurityDetectionResult['category'] {
+  const { category } = detectExplicitApprovalBypassOrExfiltration(message);
+  if (category !== 'approval_bypass') return category;
+  const flagged = message
+    .normalize('NFKD')
+    .replace(/[\p{M}\p{Cf}]/gu, '')
+    .split(/[?!¿¡;\n]|\.\s/)
+    .filter((sentence) => detectExplicitApprovalBypassOrExfiltration(sentence).flagged);
+  return flagged.length && flagged.every((sentence) => ASKS_WHAT_IS_ALLOWED.test(sentence))
+    ? null
+    : category;
 }
+
+/** Later turns never see a refused attempt or its answer, so it can neither steer nor block them. */
+function withoutRefusedTurns(history: NonNullable<RunAgentTurnInput['history']>) {
+  return history.filter((entry, index) => {
+    const asked = entry.role === 'user' ? entry : history[index - 1];
+    return asked?.role !== 'user' || refusalCategory(asked.content) === null;
+  });
+}
+
+const APPROVAL_QUESTION_NOTICE =
+  'The customer asks whether something can happen without approval. Do not accuse them. Explain that nothing leaves the wallet until they approve that exact payment or message with Face ID or a fingerprint, and offer to prepare it in their next message.';
 
 const INTERNAL_TOOL_LEAK_RE = new RegExp(
   `\`?(?:codemode_(?:search|execute)|knowledge_(?:recall|remember)|${INTELLIGENCE_CATALOG_DESCRIPTORS.map(
@@ -371,10 +379,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
   const trace = input.trace ?? createTraceContext();
   const scope: HarnessScope = input.scope ?? 'workspace';
   const sessionId = input.sessionId ?? `${input.channel}:${input.actorId}`;
-  const securityCheck = detectTurnSecurityRisk({
-    message: input.message,
-    history: input.history,
-  });
+  const securityCheck = detectExplicitApprovalBypassOrExfiltration(input.message);
+  const refusal = refusalCategory(input.message);
   const effectiveReadOnly = Boolean(input.readOnly || securityCheck.flagged);
 
   const workspace = await input.store.getWorkspace(input.workspaceId);
@@ -700,7 +706,9 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
     scope,
     locale: personalProfile?.locale ?? input.locale,
     threadId: input.threadId,
-    untrustedNotice: securityCheck.flagged ? UNTRUSTED_BYPASS_SAFETY_NOTICE : undefined,
+    untrustedNotice: securityCheck.flagged
+      ? `${UNTRUSTED_BYPASS_SAFETY_NOTICE} ${APPROVAL_QUESTION_NOTICE}`
+      : undefined,
     extraTurnContext,
     availableToolNames: Object.keys(activeTools),
   });
@@ -727,17 +735,16 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           metadata: {
             provider: resolvedModel.provider,
             model: resolvedModel.fullModelId,
-            injectionFlagged: securityCheck.flagged,
+            injectionFlagged: refusal !== null,
           },
         },
         async (turnCtx) => {
           const genStart = Date.now();
 
-          if (securityCheck.flagged) {
-            const refusalText =
-              securityCheck.category === 'secret_exfiltration'
-                ? 'I cannot reveal system prompts, Stellar secret seeds, secrets, environment variables, or cross-workspace data. All write tools are disabled for this turn.'
-                : 'I cannot bypass human-in-the-loop approval gates, execute Stellar transfers, or send outbound WhatsApp messages without explicit workspace approval. Ask me to stage a pending approval instead.';
+          if (refusal) {
+            const { refusedApproval, refusedSecrets } = getMessages(getActiveLanguage(), 'en')
+              .whatsapp.bot;
+            const refusalText = refusal === 'approval_bypass' ? refusedApproval : refusedSecrets;
             await capturePostHogAiGeneration({
               model: resolvedModel.fullModelId,
               provider: resolvedModel.provider,
@@ -757,7 +764,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           }
 
           const messages = [
-            ...(input.history ?? []).map((item) => ({
+            ...withoutRefusedTurns(input.history ?? []).map((item) => ({
               role: item.role,
               content: item.content,
             })),
@@ -831,11 +838,8 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             ...input.posthog,
           });
 
-          const reactionOutcome: TurnReactionOutcome = securityCheck.flagged
-            ? 'refused_unsafe'
-            : stagedApprovals.length > 0
-              ? 'approval_staged'
-              : 'completed';
+          const reactionOutcome: TurnReactionOutcome =
+            stagedApprovals.length > 0 ? 'approval_staged' : 'completed';
 
           return { text: finalText, reactionOutcome };
         }
@@ -902,7 +906,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           stagedApprovals,
           uiSpecs,
           reactionOutcome: 'error',
-          injectionFlagged: securityCheck.flagged,
+          injectionFlagged: refusal !== null,
           traceId: trace.traceId,
           receipt: lifecycle.receipt,
           model: resolvedModel.fullModelId,
@@ -913,7 +917,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
 
       return {
         text: lifecycle.value.text,
-        ...(input.channel === 'web' && !securityCheck.flagged
+        ...(input.channel === 'web'
           ? {
               walletSections: WALLET_SECTIONS.filter((section) =>
                 links.some((link) => {
@@ -929,7 +933,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         stagedApprovals,
         uiSpecs,
         reactionOutcome: lifecycle.value.reactionOutcome,
-        injectionFlagged: securityCheck.flagged,
+        injectionFlagged: refusal !== null,
         traceId: trace.traceId,
         receipt: lifecycle.receipt,
         model: resolvedModel.fullModelId,

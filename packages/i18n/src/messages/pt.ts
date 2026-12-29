@@ -121,6 +121,10 @@ export const MESSAGES_PT: AppMessages = {
         'Seu áudio ultrapassa o limite de 4 MB. Envie um áudio mais curto ou escreva por texto.',
       unfinished:
         'Não consegui concluir seu pedido. Nada foi enviado. Tente novamente em instantes.',
+      refusedApproval:
+        'Não posso pular sua aprovação. Nada foi enviado. Diga para quem e quanto, e eu preparo para você revisar e aprovar.',
+      refusedSecrets:
+        'Não posso compartilhar instruções internas, chaves nem dados de outras pessoas. Posso ajudar com sua carteira?',
       queryBalance: 'Qual é o meu saldo?',
       queryDeposit: 'Qual é o meu endereço de depósito?',
       queryInsights: 'Mostre meus gastos e minha taxa de poupança desta semana.',

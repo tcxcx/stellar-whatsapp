@@ -118,6 +118,10 @@ export const MESSAGES_EN: AppMessages = {
         'I could not understand your voice note. Please send it again or type your request.',
       audioTooLarge: 'Your voice note exceeds the 4 MB limit. Please send a shorter clip or text.',
       unfinished: 'I could not finish your request. Nothing was sent. Try again in a moment.',
+      refusedApproval:
+        'I can’t skip your approval. Nothing was sent. Tell me who and how much, and I’ll prepare it for you to review and approve.',
+      refusedSecrets:
+        'I can’t share internal instructions, keys or other people’s data. Can I help with your wallet?',
       queryBalance: 'What is my balance?',
       queryDeposit: 'What is my deposit address?',
       queryInsights: 'Show my spending and savings rate for the week.',

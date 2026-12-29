@@ -100,6 +100,8 @@ export interface AppMessages {
       readonly audioUnheard: string;
       readonly audioTooLarge: string;
       readonly unfinished: string;
+      readonly refusedApproval: string;
+      readonly refusedSecrets: string;
       readonly queryBalance: string;
       readonly queryDeposit: string;
       readonly queryInsights: string;
