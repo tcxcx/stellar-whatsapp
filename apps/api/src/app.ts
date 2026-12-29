@@ -2651,6 +2651,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   app.post('/v1/wallet/cash-reference', walletHandler);
   app.post('/v1/wallet/webhooks', walletHandler);
   app.post('/v1/wallet/actions', walletHandler);
+  app.post('/v1/wallet/nearby', walletHandler);
+  app.get('/v1/wallet/nearby/:id', walletHandler);
 
   app.get('/v1/wallet/events', async (c) => {
     const config = walletSessionConfig(c.env);

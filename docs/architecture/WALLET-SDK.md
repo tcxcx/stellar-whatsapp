@@ -39,11 +39,17 @@ passkey ceremonies have separate lifetimes.
 | `POST /v1/wallet/cash-estimate` and `POST /v1/wallet/cash-reference` | Provider estimate or private pickup reference               |
 | `GET /v1/wallet/preview` and `POST /v1/wallet/preview`               | The relevant payment or claim details                       |
 | `POST /v1/wallet/actions`                                            | A validated wallet command with an `Idempotency-Key` header |
+| `POST /v1/wallet/nearby`                                             | Opens, joins, confirms or leaves a meeting of two phones    |
+| `GET /v1/wallet/nearby/:id`                                          | Meeting state, readable only by the two people in it        |
 | `GET /v1/wallet/events`                                              | An authenticated WebSocket upgrade for owner changes        |
 
 The [action schema](../../apps/api/src/wallet/contract.ts) defines valid
-commands. The [operation store](../../apps/api/src/wallet/operations.ts)
-handles retries. A transfer draft returns a review step. The separate
+commands. The [meeting schema](../../packages/nearby/src/index.ts) defines the
+nearby commands and replies. A meeting can be joined for 60 seconds, then lasts
+three minutes from the join. It only selects who receives the money. A `send` command turns a ready meeting into one approval,
+and the sender still signs it with a passkey. The
+[operation store](../../apps/api/src/wallet/operations.ts) handles retries. A transfer
+draft returns a review step. The separate
 [signing ceremony](../security/SIGNING-ARCHITECTURE.md) binds the approved
 operation to the credential.
 

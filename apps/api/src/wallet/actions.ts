@@ -22,6 +22,7 @@ import { readAnchorWithdrawal } from '../ramp/settlement';
 import { addressedPhone, returnExpiredClaim } from '../approval/claims';
 import { readVerification } from './verification';
 import { editContact } from './contacts';
+import { payMeeting } from './nearby';
 import type { WalletAction } from './contract';
 import type { WalletContext } from './context';
 import { WalletFailure, type ActionSuccess, type Execution } from './operations';
@@ -323,18 +324,29 @@ export async function executeWalletAction(
         !(await findWalletByPhone(store, recipient.phone))
       )
         return unavailable();
-      const destination =
+      const pay = (destination: Record<string, string>) =>
+        stage(
+          recipient.kind === 'link' ? 'wallet.claimable_payment_link' : 'whatsapp.execute_transfer',
+          'Send payment',
+          amountCents,
+          currency,
+          {
+            ...destination,
+            source: 'primary',
+            note: action.note,
+            preparationId: action.delegationId,
+          }
+        );
+      if (recipient.kind === 'nearby')
+        return payMeeting(ctx, recipient.meetingId, { amountCents, currency }, (receiver) =>
+          pay({ nearbyCustomerId: receiver })
+        );
+      return pay(
         recipient.kind === 'wallet'
           ? { recipientAddress: recipient.address }
           : recipient.kind === 'phone'
             ? { recipientPhone: recipient.phone }
-            : {};
-      return stage(
-        recipient.kind === 'link' ? 'wallet.claimable_payment_link' : 'whatsapp.execute_transfer',
-        'Send payment',
-        amountCents,
-        currency,
-        { ...destination, source: 'primary', note: action.note, preparationId: action.delegationId }
+            : {}
       );
     }
     case 'request': {

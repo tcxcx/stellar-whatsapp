@@ -2,7 +2,9 @@ import {
   type HarnessStore,
   hashSecretToken,
   type MerchantChargeRecord,
+  type WalletApprovalSessionRecord,
 } from '@stellar-whatsapp/db';
+import { z } from 'zod';
 
 import {
   type EventRoomState,
@@ -93,6 +95,8 @@ export async function subscribeToChanges(
   );
 }
 
+const nearbyReceiver = z.object({ actionMetadata: z.object({ nearbyCustomerId: z.string() }) });
+
 export class WalletChanges {
   private readonly topics = new Set<WalletTopic>();
   private readonly stores = new WeakMap<HarnessStore, HarnessStore>();
@@ -126,12 +130,13 @@ export class WalletChanges {
   observe(source: HarnessStore): HarnessStore {
     const previous = this.stores.get(source);
     if (previous) return previous;
-    const ceremony = <T extends { readonly intentId: string; readonly customerId: string } | null>(
-      record: T
-    ): T => {
+    const ceremony = <T extends WalletApprovalSessionRecord | null>(record: T): T => {
       if (record) {
         this.topics.add(`ceremony:${record.intentId}`);
         this.customer(record.customerId);
+        this.customer(
+          nearbyReceiver.safeParse(record.prepared).data?.actionMetadata.nearbyCustomerId
+        );
       }
       return record;
     };
