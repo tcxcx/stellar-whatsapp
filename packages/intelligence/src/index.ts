@@ -17,6 +17,7 @@ export * from './ramp-core';
 export * from './rust-memory-client';
 export * from './stellar-raven';
 export * from './stellar-tools';
+export * from './split-bill';
 export * from './telemetry/posthog';
 export * from './tool-executor';
 export * from './tool-visibility';

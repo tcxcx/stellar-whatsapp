@@ -22,6 +22,7 @@ import { merchantSettings } from './wallet/webhooks';
 import { merchantReportStatus } from './merchant/reports';
 import { publicSite } from './public-site';
 import { whatsappNumber } from '@stellar-whatsapp/i18n';
+import type { Receipt } from '@stellar-whatsapp/nearby';
 import {
   activeNetwork,
   canRelay,
@@ -1373,6 +1374,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     readonly locale?: string;
     readonly memoryBackend?: TurnMemoryBackend;
     readonly personalWalletStore?: PersonalWalletMemoryStore;
+    readonly scannedBill?: Receipt;
     readonly env: ApiWorkerEnv | undefined;
     readonly store: HarnessStore;
     readonly workspaceId: string;
@@ -1418,6 +1420,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       ...(approvalPublicUrl ? { approvalPublicUrl } : {}),
       publicAppUrl: resolveAppBaseUrl(env),
       ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(params.scannedBill ? { scannedBill: params.scannedBill } : {}),
       capabilities: buildUnifiedToolCapabilities({
         ...(params.approvalCards ? { approvalCards: params.approvalCards } : {}),
         env,
@@ -1793,6 +1796,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     async onWalletOpened(wallet, env) {
       const { DB: db, [walletChanges]: changes } = (env ?? {}) as ApiWorkerEnv;
       if (db) await walletOpened({ db, changed: (id) => changes?.customer(id) }, wallet);
+    },
+    async tableOf(wallet, env) {
+      const chat = tableChat(await resolveStore(env as ApiWorkerEnv), env as ApiWorkerEnv);
+      return chat && { ...chat, wallet };
     },
     ...((deps?.approvalPublicUrl ?? deps?.appBaseUrl)
       ? { origin: deps?.approvalPublicUrl ?? deps?.appBaseUrl }
@@ -2438,6 +2445,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         locale: turnInput.locale,
         memoryBackend: turnInput.memoryBackend,
         personalWalletStore: turnInput.personalWalletStore,
+        scannedBill: turnInput.scannedBill,
       });
       if (turnInput.walletDraft) {
         const stagedApprovals: PendingApprovalRecord[] = [];

@@ -1,5 +1,6 @@
 import { hashSecretToken, type CustomerWalletRecord } from '@stellar-whatsapp/db';
 import { whatsappNumber } from '@stellar-whatsapp/i18n';
+import { partsOf, type PreparedSplit } from '@stellar-whatsapp/intelligence';
 import {
   MAX_SEATS,
   sharesOf,
@@ -21,7 +22,9 @@ import type { WalletContext } from './context';
 import { drawNumbers, letGoLeadMs } from './nearby';
 import { WalletFailure } from './operations';
 import {
+  askedWords,
   chatLink,
+  forwardCard,
   invitation,
   inviteCode,
   nameOf,
@@ -43,6 +46,8 @@ export interface TableContext extends Pick<
   wallet: Person;
   env: Pick<WalletContext['env'], 'PASILLO_WHATSAPP_NUMBER'>;
 }
+/** Someone with a wallet, wherever they approved from. */
+export type HostContext = TableContext & Pick<WalletContext, 'wallet'>;
 
 type Mode = NonNullable<HostView['mode']>;
 type SplitRow = {
@@ -584,28 +589,19 @@ async function remove(ctx: WalletContext, id: string, seatId: string) {
   if (after.seats.some((one) => one.id === seatId && isSeated(one))) throw changed();
 }
 
-async function request(
-  ctx: WalletContext,
-  { splitId, mode, picks, shares }: Extract<SplitCommand, { op: 'request' }>
-) {
-  const { db, wallet, now } = ctx;
-  const { row, bill, seats } = await findHosted(ctx, splitId);
-  if (row.state !== 'gathering') return;
-  const seated = seats.filter(isSeated);
-  if (seated.length < 2) throw new WalletFailure('NOBODY_SEATED');
-  const everyone = seated.map(({ id }) => id);
-  const agreed = sharesOf(bill, mode, picks, everyone);
-  if (
-    Object.keys(shares).length !== everyone.length ||
-    everyone.some((id) => shares[id] !== agreed.shares[id])
-  )
-    throw changed();
-  if (agreed.openCents) throw new WalletFailure('ITEMS_OPEN');
+/** Gives every seat of a split that was just requested its share, and asks each guest who owes one. */
+async function askEveryone(
+  { db, wallet, now }: HostContext,
+  splitId: string,
+  currency: Bill['currency'],
+  seats: readonly Pick<SeatRow, 'id' | 'via' | 'phone'>[],
+  shares: Readonly<Record<string, number>>
+): Promise<Statement[]> {
   // A request belongs to one seat for good, so asking again can only find the one already there.
   const asked = JSON.stringify(
     await Promise.all(
-      seated.map(async ({ id, via, phone }) => {
-        const cents = agreed.shares[id]!;
+      seats.map(async ({ id, via, phone }) => {
+        const cents = shares[id]!;
         const owes = via !== 'host' && cents > 0;
         return {
           id,
@@ -619,28 +615,9 @@ async function request(
       })
     )
   );
-  const kept = Object.fromEntries(
-    bill.items.flatMap(({ id }) => {
-      const who = picks[id]?.filter((seat) => everyone.includes(seat)) ?? [];
-      return who.length ? [[id, who]] : [];
-    })
-  );
   const nowIso = now.toISOString();
   const isRequested = `EXISTS (SELECT 1 FROM splits WHERE id=? AND state='requested')`;
-  const done = await change(ctx, splitId, [
-    walletStatement(
-      db,
-      `UPDATE splits SET state='requested',mode=?,picks_json=? WHERE id=? AND state='gathering'
-       AND ${seatsTaken('splits.id')}=? AND NOT EXISTS (
-         SELECT 1 FROM split_seats WHERE split_id=splits.id AND state='seated'
-         AND id NOT IN (SELECT json_extract(value,'$.id') FROM json_each(?))
-       ) RETURNING id`,
-      mode,
-      JSON.stringify(kept),
-      splitId,
-      everyone.length,
-      asked
-    ),
+  return [
     walletStatement(
       db,
       `INSERT INTO claimable_payment_links(id,workspace_id,sender_customer_id,kind,claim_code_hash,recipient_hint,asset_code,amount_cents,currency,status,expires_at,created_at,updated_at)
@@ -650,8 +627,8 @@ async function request(
        ON CONFLICT(id) DO NOTHING`,
       wallet.workspaceId,
       wallet.customerId,
-      bill.currency === 'USD' ? 'USDC' : 'EURC',
-      bill.currency,
+      currency === 'USD' ? 'USDC' : 'EURC',
+      currency,
       new Date(now.getTime() + requestMs).toISOString(),
       nowIso,
       nowIso,
@@ -668,6 +645,46 @@ async function request(
       splitId,
       splitId
     ),
+  ];
+}
+
+async function request(
+  ctx: WalletContext,
+  { splitId, mode, picks, shares }: Extract<SplitCommand, { op: 'request' }>
+) {
+  const { row, bill, seats } = await findHosted(ctx, splitId);
+  if (row.state !== 'gathering') return;
+  const seated = seats.filter(isSeated);
+  if (seated.length < 2) throw new WalletFailure('NOBODY_SEATED');
+  const everyone = seated.map(({ id }) => id);
+  const agreed = sharesOf(bill, mode, picks, everyone);
+  if (
+    Object.keys(shares).length !== everyone.length ||
+    everyone.some((id) => shares[id] !== agreed.shares[id])
+  )
+    throw changed();
+  if (agreed.openCents) throw new WalletFailure('ITEMS_OPEN');
+  const kept = Object.fromEntries(
+    bill.items.flatMap(({ id }) => {
+      const who = picks[id]?.filter((seat) => everyone.includes(seat)) ?? [];
+      return who.length ? [[id, who]] : [];
+    })
+  );
+  const done = await change(ctx, splitId, [
+    walletStatement(
+      ctx.db,
+      `UPDATE splits SET state='requested',mode=?,picks_json=? WHERE id=? AND state='gathering'
+       AND ${seatsTaken('splits.id')}=? AND NOT EXISTS (
+         SELECT 1 FROM split_seats WHERE split_id=splits.id AND state='seated'
+         AND id NOT IN (SELECT value FROM json_each(?))
+       ) RETURNING id`,
+      mode,
+      JSON.stringify(kept),
+      splitId,
+      everyone.length,
+      JSON.stringify(everyone)
+    ),
+    ...(await askEveryone(ctx, splitId, bill.currency, seated, agreed.shares)),
   ]);
   if (done) await tellGuests(ctx, splitId);
   else if ((await findHosted(ctx, splitId)).row.state === 'gathering') throw changed();
@@ -677,7 +694,7 @@ async function request(
  * Pasillo may write only to someone who wrote to it within a day and has not told it to stop. The
  * host sees who heard, and is given a message to send to everyone else.
  */
-async function tellGuests(ctx: WalletContext, id: string) {
+async function tellGuests(ctx: TableContext, id: string) {
   const { db, now, send, origin } = ctx;
   if (!send) return;
   const table = await findTable(ctx, id);
@@ -714,6 +731,68 @@ async function tellGuests(ctx: WalletContext, id: string) {
     at,
     JSON.stringify(told.flat())
   ).run();
+}
+
+/** Opens the table of a split its host approved in a chat, and asks everyone at once. */
+export async function openPrepared(ctx: HostContext, split: PreparedSplit) {
+  const { db, wallet, now } = ctx;
+  const { id, bill, hostSeatId, guests } = split;
+  const phone = addressedPhone(wallet.whatsappUserId);
+  if (!phone) throw new WalletFailure('WALLET_NOT_LINKED', 403);
+  const seats = [
+    { id: hostSeatId, via: 'host' as const, phone, name: nameOf(wallet.displayName, phone) },
+    ...guests.map(({ seatId, ...guest }) => ({ id: seatId, via: 'contact' as const, ...guest })),
+  ];
+  const at = now.getTime();
+  const { number, choices } = drawNumbers();
+  await change(ctx, id, [
+    walletStatement(
+      db,
+      `INSERT INTO splits(id,host_customer_id,bill_json,beacon,invite_code,number,choices_json,state,mode,table_ends_at,created_at)
+       VALUES(?,?,?,?,?,?,?,'requested','equal',?,?) RETURNING id`,
+      id,
+      wallet.customerId,
+      JSON.stringify(bill),
+      generateRandomTokenHex(12),
+      inviteCode(),
+      number,
+      JSON.stringify(choices),
+      at,
+      at
+    ),
+    walletStatement(
+      db,
+      `INSERT INTO split_seats(id,split_id,position,phone,name,via,state,joined_at)
+       SELECT json_extract(value,'$.id'),?,key,json_extract(value,'$.phone'),
+         json_extract(value,'$.name'),json_extract(value,'$.via'),'seated',? FROM json_each(?)`,
+      id,
+      at,
+      JSON.stringify(seats)
+    ),
+    ...(await askEveryone(ctx, id, bill.currency, seats, partsOf(split).shares)),
+  ]);
+  await tellGuests(ctx, id);
+}
+
+/** Answers the host in their chat, with a message to pass on to everyone Pasillo may not write to. */
+export async function answerHost<Notice extends { receipt: { ok: boolean } }>(
+  ctx: HostContext,
+  id: string,
+  answer: (words: string) => Promise<Notice | undefined>
+) {
+  const { locale, whatsappUserId } = ctx.wallet;
+  const { seats } = describe(ctx, await findTable(ctx, id)) as HostView;
+  const asked = seats.filter(({ state }) => state === 'asked');
+  const notice = await answer(askedWords(asked, locale));
+  if (notice?.receipt.ok)
+    await Promise.all(
+      asked.flatMap((seat) => {
+        const url = seat.messageUrl;
+        const card = url && forwardCard(seat, url, addressedPhone(whatsappUserId)!, locale);
+        return card ? [ctx.send?.(card).catch(() => false)] : [];
+      })
+    );
+  return notice;
 }
 
 async function cash(ctx: WalletContext, id: string, seatId: string) {

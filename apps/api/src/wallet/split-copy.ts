@@ -5,8 +5,10 @@ import {
   resolveLanguageCode,
   type SupportedLanguageCode,
 } from '@stellar-whatsapp/i18n';
-import type { GuestView } from '@stellar-whatsapp/nearby';
+import { labelOf, partsOf, type PreparedSplit } from '@stellar-whatsapp/intelligence';
+import type { GuestView, HostView } from '@stellar-whatsapp/nearby';
 import { waBold, type OutboundChannelReply } from '@stellar-whatsapp/whatsapp';
+import { ceremonyCopy } from '../approval/ceremony';
 import { CRYPTO_JARGON_RE } from '../approval/pages';
 import { randomBelow } from './nearby';
 
@@ -23,6 +25,10 @@ const en = {
   yourShare: 'Your share',
   review: 'Review',
   personal: 'Your share of {title} is {amount}. Review it here: {url}',
+  sent: 'Done. I sent a request to {names}.',
+  sendAll: 'Done. Now send each person their part.',
+  sendOne: "I can't write to {name} yet. Send their part from your own WhatsApp.",
+  openChat: 'Open chat',
 };
 const copy: Record<SupportedLanguageCode, typeof en> = {
   en,
@@ -39,6 +45,10 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
     yourShare: 'Tu parte',
     review: 'Revisar',
     personal: 'Tu parte de {title} es {amount}. Revísala aquí: {url}',
+    sent: 'Listo. Envié una solicitud a {names}.',
+    sendAll: 'Listo. Ahora envía a cada persona su parte.',
+    sendOne: 'Aún no puedo escribir a {name}. Envía su parte desde tu propio WhatsApp.',
+    openChat: 'Abrir chat',
   },
   pt: {
     hello: 'Olá, {guest}.',
@@ -53,6 +63,10 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
     yourShare: 'Sua parte',
     review: 'Revisar',
     personal: 'Sua parte de {title} é {amount}. Confira aqui: {url}',
+    sent: 'Pronto. Enviei uma solicitação a {names}.',
+    sendAll: 'Pronto. Agora envie a cada pessoa a parte dela.',
+    sendOne: 'Ainda não posso escrever para {name}. Envie a parte pelo seu próprio WhatsApp.',
+    openChat: 'Abrir conversa',
   },
   ar: {
     hello: 'مرحبًا {guest}.',
@@ -67,6 +81,10 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
     yourShare: 'حصتك',
     review: 'مراجعة',
     personal: 'حصتك من فاتورة {title} هي {amount}. راجعها هنا: {url}',
+    sent: 'تم. أرسلت طلبًا إلى {names}.',
+    sendAll: 'تم. أرسل الآن إلى كل شخص حصته.',
+    sendOne: 'لا يمكنني مراسلة {name} بعد. أرسل الحصة من واتساب لديك.',
+    openChat: 'فتح المحادثة',
   },
 };
 
@@ -91,15 +109,16 @@ const isName = (name: string) => !name.startsWith('••');
  * Customers type names and titles, and these go out under Pasillo's name. A link, a phone number, a
  * new line or a change of direction in one could pass for something Pasillo says.
  */
-function spoken(typed: string) {
-  const plain = typed
+function plain(typed: string) {
+  const text = typed
     .replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/[*_~`@]|\/\/|\+?\d[\d\s().-]{5,}\d|(?<=[\p{L}\d])\.(?=\p{L})/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 60);
-  return CRYPTO_JARGON_RE.test(plain) ? '' : waBold(plain);
+  return CRYPTO_JARGON_RE.test(text) ? '' : text;
 }
+const spoken = (typed: string) => waBold(plain(typed));
 
 const money = (cents: number, currency: string, language: SupportedLanguageCode) =>
   isolateLtr(formatLocaleMoney(cents, currency, language), language);
@@ -174,4 +193,62 @@ export function personalMessage(
     amount: money(cents, currency, language),
     url,
   });
+}
+
+/** What someone reviews when they asked for a split in a chat. */
+export function splitCard(split: PreparedSplit, language: SupportedLanguageCode) {
+  const { bill } = split;
+  const { guests, hostCents } = partsOf(split);
+  const words = ceremonyCopy(language);
+  const amount = (cents: number) => money(cents, bill.currency, language);
+  // WhatsApp cuts a card at 1,024 characters. The page it opens has every name in full.
+  const room = Math.min(40, Math.floor(800 / guests.length) - 25);
+  const short = (name: string) =>
+    name.length > room ? name.slice(0, room - 1).trimEnd() + '…' : name;
+  const paid = [spoken(bill.title), waBold(amount(bill.totalCents))].filter(Boolean).join(', ');
+  return {
+    cardTitle: words.splitTitle,
+    baseCardBody: paid + '. ' + words.splitHint,
+    fields: [
+      ...guests.map(({ name, phone, cents }) => ({
+        label: isolateLtr(labelOf({ name: nameOf(short(plain(name)), phone), phone }), language),
+        value: amount(cents),
+      })),
+      { label: words.splitYours, value: amount(hostCents) },
+    ],
+  };
+}
+
+type Asked = HostView['seats'][number];
+const calledOut = ({ name, phoneEnding }: Asked) => spoken(name) || '•• ' + phoneEnding;
+
+/** What the host hears once everyone was asked. Whoever Pasillo could not write to has a link. */
+export function askedWords(seats: readonly Asked[], locale: string | null | undefined) {
+  const language = resolveLanguageCode(locale, 'es');
+  const { sent, sendAll } = copy[language];
+  const told = seats.filter(({ messageUrl }) => !messageUrl).map(calledOut);
+  if (!told.length) return sendAll;
+  // The Arabic "and" touches the next word, and WhatsApp then shows the asterisk of a bold name.
+  const names = language === 'ar' ? told.join('، ') : new Intl.ListFormat(language).format(told);
+  return formatTemplate(sent, { names });
+}
+
+/** Lets the host write to someone Pasillo may not write to, with the words already there. */
+export function forwardCard(
+  seat: Asked,
+  url: string,
+  to: string,
+  locale: string | null | undefined
+): OutboundChannelReply {
+  const language = resolveLanguageCode(locale, 'es');
+  const { sendOne, openChat: label } = copy[language];
+  const text = formatTemplate(sendOne, { name: calledOut(seat) });
+  const title = plain(seat.name) || '•• ' + seat.phoneEnding;
+  return {
+    channel: 'whatsapp',
+    threadId: to,
+    text,
+    locale: language,
+    card: { title, body: text, locale: language, actions: [{ kind: 'url', label, url }] },
+  };
 }

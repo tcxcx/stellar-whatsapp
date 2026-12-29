@@ -10,6 +10,7 @@ import { readApprovalToken, approvalCardCopy } from './approval/finality';
 import { walletIdentity } from './wallet/identity';
 import { readAnchorWithdrawal } from './ramp/settlement';
 import { resolveWalletPayment, findWalletByPhone } from './wallet/payment';
+import { splitCard } from './wallet/split-copy';
 import {
   type CustomerWalletRecord,
   type HarnessStore,
@@ -28,6 +29,7 @@ import {
 import {
   readWalletBalanceContext,
   requireAvailableBalances,
+  splitIn,
   type WalletPortfolioSummary,
 } from '@stellar-whatsapp/intelligence';
 import { buildStellarAccountRecord, resolveLiveCustomerBalances } from './balances';
@@ -270,7 +272,8 @@ function classifyApprovalKind(approval: PendingApprovalRecord): PasilloApprovalK
   }
   if (
     approval.actionType === 'wallet.claimable_payment_link' ||
-    approval.actionType === 'wallet.payment_request'
+    approval.actionType === 'wallet.payment_request' ||
+    approval.actionType === 'wallet.split_bill'
   ) {
     return 'claimable_link';
   }
@@ -907,26 +910,32 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
           : sessionKind === 'claimable_link'
             ? approvalMsgs.claimLinkHeading
             : cardMsgs.confirmTransferHeader;
+        const split = splitIn(actionMetadata);
+        const card = split
+          ? splitCard(split, resolvedLocale)
+          : {
+              cardTitle: title,
+              baseCardBody:
+                title +
+                ' · ' +
+                amountFormatted +
+                ' · ' +
+                recipientDisplayName +
+                '. ' +
+                cardMsgs.fallbackCardBody,
+              fields: [
+                { label: cardMsgs.fieldRecipient, value: recipientDisplayName },
+                { label: cardMsgs.fieldAmount, value: amountFormatted },
+              ],
+            };
         return stageIntentAndBuildCard({
           sessionKind,
           recipientDisplayName,
           bankDisplayName: 'Pasillo',
-          destinationCity: title,
+          destinationCity: card.cardTitle,
           prepared,
           actionMetadata,
-          cardTitle: title,
-          baseCardBody:
-            title +
-            ' · ' +
-            amountFormatted +
-            ' · ' +
-            recipientDisplayName +
-            '. ' +
-            cardMsgs.fallbackCardBody,
-          fields: [
-            { label: cardMsgs.fieldRecipient, value: recipientDisplayName },
-            { label: cardMsgs.fieldAmount, value: amountFormatted },
-          ],
+          ...card,
         });
       }
 

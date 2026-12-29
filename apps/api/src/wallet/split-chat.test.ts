@@ -1,27 +1,14 @@
 import { MAX_SEATS } from '@stellar-whatsapp/nearby';
 import { expect, test } from 'bun:test';
-import { byName, dinner, origin, phones, tableFixture, type Name } from '../testing/table';
+import { byName, dinner, origin, phones, said, tableFixture, type Name } from '../testing/table';
 
 type Fixture = Awaited<ReturnType<typeof tableFixture>>;
-const speak = (f: Fixture, who: Name, language: string) =>
-  f.store.updateCustomerWalletLocale(f.owners[who].customerId, language);
-/** What a message says, without how WhatsApp wraps it. */
-function said(message: string) {
-  const { text, interactive } = JSON.parse(message) as {
-    text?: { body: string };
-    interactive?: { body: { text: string }; action: { parameters: { url: string } } };
-  };
-  return {
-    words: text?.body ?? interactive!.body.text,
-    url: interactive?.action.parameters.url ?? null,
-  };
-}
 const told = (f: Fixture) =>
   Object.fromEntries(f.messages.map(({ to, text }) => [to.slice(-2), said(text)]));
 
 test('an invitation seats whoever sends it, once, and answers in their language', async () => {
   using f = await tableFixture();
-  await speak(f, 'leo', 'en');
+  await f.speaks({ leo: 'en' });
   const { splitId, table } = await f.open();
   const { searchParams } = new URL(table!.inviteUrl!);
   expect(searchParams.get('text')).toMatch(/^Join [2-9A-Z]{8}$/);
@@ -43,7 +30,7 @@ test('an invitation seats whoever sends it, once, and answers in their language'
     ['Leo', 'link', false],
   ]);
 
-  await speak(f, 'maya', 'pt');
+  await f.speaks({ maya: 'pt' });
   expect(said(await f.tap('maya', table!.inviteUrl!)).words).toBe(
     'Olá, *Maya*. Você está na mesa de *Ana*, *Mango & Mint*. Você verá sua parte quando a conta for dividida. Nada é pago até você aprovar.'
   );
@@ -51,7 +38,7 @@ test('an invitation seats whoever sends it, once, and answers in their language'
 
 test('someone without a wallet keeps their seat while they open one', async () => {
   using f = await tableFixture();
-  await speak(f, 'ana', 'en');
+  await f.speaks({ ana: 'en' });
   const { splitId, table } = await f.open();
   const card = said(await f.tap('sam', table!.inviteUrl!));
   expect(card.words).toBe(
@@ -189,8 +176,7 @@ test('two people who send the invitation at once both sit down, up to the last s
 
 test('Pasillo asks the guests it may write to, and hands the host a message for the rest', async () => {
   using f = await tableFixture();
-  await speak(f, 'ana', 'en');
-  await speak(f, 'leo', 'pt');
+  await f.speaks({ ana: 'en', leo: 'pt' });
   const { splitId, table } = await f.open();
   await f.sit('leo', splitId);
   await f.sit('maya', splitId);
@@ -210,11 +196,13 @@ test('Pasillo asks the guests it may write to, and hands the host a message for 
   const { requestId } = await f.asGuest(f.read('leo', splitId), 'requested');
   expect(told(f)).toEqual({
     '42': {
+      title: 'Sua parte',
       words:
         '*Ana* está dividindo a conta de *Mango & Mint*. Sua parte é *US$\u00a011,70*. Nada é pago até você aprovar.',
       url: origin + '/pay/' + requestId + '?lang=pt',
     },
     '88': {
+      title: 'Your share',
       words:
         '*Ana* is splitting *Mango & Mint*. Your share is *$11.70*. Activate your account to take part. Nothing is paid until you approve it.',
       url: expect.stringMatching(/\/pay\/cpl_[0-9a-f]{32}\?lang=en$/),
@@ -310,7 +298,7 @@ test("nobody can use Pasillo's number to pester someone", async () => {
 
 test('what a customer types cannot pass for something Pasillo says', async () => {
   using f = await tableFixture();
-  await speak(f, 'ana', 'en');
+  await f.speaks({ ana: 'en' });
   const greeting = async (title: string, name = 'Ana') => {
     f.advance(1_000);
     await f.addWallet('ana', { displayName: name, locale: 'en' });

@@ -155,6 +155,7 @@
         "@stellar-whatsapp/db": "workspace:*",
         "@stellar-whatsapp/harness": "workspace:*",
         "@stellar-whatsapp/i18n": "workspace:*",
+        "@stellar-whatsapp/nearby": "workspace:*",
         "@stellar-whatsapp/ui": "workspace:*",
         "@stellar-whatsapp/wallet-core": "workspace:*",
         "@stellar-whatsapp/wallet-stellar": "workspace:*",

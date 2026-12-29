@@ -29,7 +29,7 @@ export const phones = {
   leo: '15550100042',
   maya: '15550100077',
   sam: '15550100088',
-  zoe: '15550100099',
+  zoe: '5215550100099',
 };
 export type Name = keyof typeof phones;
 export const names = Object.keys(phones) as Name[];
@@ -91,14 +91,23 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
   let nowMs = Date.parse('2026-12-20T00:00:00Z');
   let outcome: 'confirmed' | 'submitted' | 'failed' = 'confirmed';
   let broadcasts = 0;
-  let whatsAppTakes = true;
   const messages: { to: string; text: string }[] = [];
+  let whatsAppTakes = (_message: string) => true;
+  function arrives(text: string) {
+    if (!whatsAppTakes(text)) throw new Error('WhatsApp is not answering');
+    messages.push({ to: JSON.parse(text).to, text });
+  }
   const woken: string[] = [];
   /** Answers for every service outside, by address. The network answers by itself. */
   let outside: ((url: URL, init?: RequestInit) => unknown) | undefined;
   const rpc = Object.assign(
     async (input: RequestInfo | URL, init?: RequestInit) => {
-      const answer = await outside?.(new URL(String(input)), init);
+      const url = new URL(String(input));
+      if (url.host === 'graph.facebook.com' && init?.method === 'POST') {
+        arrives(String(init.body));
+        return Response.json({ messages: [{ id: crypto.randomUUID() }] });
+      }
+      const answer = await outside?.(url, init);
       if (answer instanceof Response) return answer;
       const body = JSON.parse(String(init?.body));
       if (body.method !== 'simulateTransaction') throw new Error('Unexpected call ' + body.method);
@@ -126,8 +135,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
       whatsappPhoneNumberId: 'fixture',
     },
     async sendWhatsAppReplyImpl(payload) {
-      if (!whatsAppTakes) throw new Error('WhatsApp is not answering');
-      messages.push({ to: payload.to, text: JSON.stringify(payload) });
+      arrives(JSON.stringify(payload));
       return { ok: true, status: 200, responseBody: {} };
     },
     stellarAdapter: {
@@ -210,7 +218,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     });
     await connectWalletOwner(store, wallet, wallet.createdAt);
   }
-  async function text(who: Name, body: string) {
+  async function say(who: Name, message: object) {
     const raw = JSON.stringify({
       entry: [
         {
@@ -220,9 +228,8 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
                 contacts: [{ wa_id: phones[who], profile: { name: called(who) } }],
                 messages: [
                   {
+                    ...message,
                     id: crypto.randomUUID(),
-                    type: 'text',
-                    text: { body },
                     timestamp: String(Math.floor(nowMs / 1000)),
                     from: phones[who],
                   },
@@ -249,6 +256,9 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     expect(res.status).toBe(200);
     return messages.at(-1)?.text ?? '';
   }
+  const text = (who: Name, body: string) => say(who, { type: 'text', text: { body } });
+  const photo = (who: Name, caption: string) =>
+    say(who, { type: 'image', image: { id: 'photo', mime_type: 'image/jpeg', caption } });
   /** Opens a chat with Pasillo from a link and sends the text it filled in. */
   function tap(who: Name, link: string) {
     const url = new URL(link);
@@ -277,6 +287,10 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
       env
     );
     expect(res.status).toBe(200);
+  }
+  async function speaks(languages: Partial<Record<Name, string>>) {
+    for (const [who, language] of Object.entries(languages))
+      await store.updateCustomerWalletLocale(owners[who as Name].customerId, language);
   }
   const cookies: Partial<Record<Name, string>> = {};
   async function login(name: Name) {
@@ -481,8 +495,10 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     ledgerSays,
     requests,
     text,
+    photo,
     tap,
     openWallet,
+    speaks,
     before(sql: string, act: () => unknown) {
       ahead = { sql, act };
     },
@@ -496,8 +512,8 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     ledgerIs: (next: typeof outcome) => {
       outcome = next;
     },
-    whatsAppTakes: (next: boolean) => {
-      whatsAppTakes = next;
+    whatsAppTakes: (next: boolean | typeof whatsAppTakes) => {
+      whatsAppTakes = typeof next === 'boolean' ? () => next : next;
     },
     async wakes(action: () => unknown) {
       woken.length = 0;
@@ -518,6 +534,22 @@ export async function refused(res: Response | Promise<Response>, status = 404) {
   const response = await res;
   expect(response.status).toBe(status);
   return (await response.json()) as { ok: false; code: string };
+}
+/** What a message says, without how WhatsApp wraps it. */
+export function said(message: string) {
+  const { text, interactive } = JSON.parse(message) as {
+    text?: { body: string };
+    interactive?: {
+      header: { text: string };
+      body: { text: string };
+      action: { parameters: { url: string } };
+    };
+  };
+  return {
+    title: interactive?.header.text ?? null,
+    words: text?.body ?? interactive!.body.text,
+    url: interactive?.action.parameters.url ?? null,
+  };
 }
 export const byName = (seen: HostView) =>
   Object.fromEntries(seen.seats.map((seat) => [seat.name, seat]));

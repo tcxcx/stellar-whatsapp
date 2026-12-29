@@ -52,6 +52,7 @@ import { matchesSwapApproval, protectedQuote } from './swap';
 import { configuredReferralReward, renderSavedReceipt, receiptLinks } from '../receipts';
 import { sealValue, approvalCardCopy } from './finality';
 import { connectWalletOwner } from '../wallet/identity';
+import { answerHost, openPrepared, type HostContext } from '../wallet/split';
 import {
   confirmAnchorWithdrawal,
   reserveAnchorWithdrawal,
@@ -85,6 +86,7 @@ import {
 } from '@stellar-whatsapp/i18n';
 import {
   assessStellarCounterpartyRisk,
+  splitIn,
   type StellarRavenKnowledgeProvider,
 } from '@stellar-whatsapp/intelligence';
 import {
@@ -811,6 +813,11 @@ export interface CreateWalletApprovalAppOptions {
     wallet: CustomerWalletRecord,
     env?: WalletApprovalEnv
   ) => Promise<void>;
+  /** Where someone who approved a split hosts its table. */
+  readonly tableOf?: (
+    wallet: CustomerWalletRecord,
+    env?: WalletApprovalEnv
+  ) => Promise<HostContext | undefined>;
   readonly fxService?: ServiceFetcher;
   readonly rampService?: ServiceFetcher;
   readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
@@ -4430,6 +4437,17 @@ export function mountApprovalRoutes<
       receiptBundle.language
     );
     const sendBold = waBold(sendLabel);
+    const notice = (text: string) => {
+      const body = formatWhatsAppMarkdown(sanitizeCustomerWarningText(text));
+      assertFiatCustomerCopy(body);
+      return sendApprovalNotice(store, env, record, channelThreadId, body, waConfig);
+    };
+    const split = splitIn(session.actionMetadata);
+    if (split) {
+      const host = wallet && { ...wallet, locale: receiptBundle.language };
+      const table = host && (await options.tableOf?.(host, env));
+      return table ? answerHost(table, split.id, notice) : undefined;
+    }
 
     let receiptBody: string;
     if (sessionKind === 'transfer') {
@@ -4490,9 +4508,7 @@ export function mountApprovalRoutes<
       });
     }
 
-    const safeReceiptBody = formatWhatsAppMarkdown(sanitizeCustomerWarningText(receiptBody));
-    assertFiatCustomerCopy(safeReceiptBody);
-    return sendApprovalNotice(store, env, record, channelThreadId, safeReceiptBody, waConfig);
+    return notice(receiptBody);
   }
 
   async function finishApproval({
@@ -4522,6 +4538,7 @@ export function mountApprovalRoutes<
     let persistedSettlement: RemittanceSettlementRecord | undefined;
     let qualifiedReferral: ReferralRecord | null = null;
     let persistedSessionDelegation: SessionDelegationRecord | undefined;
+    const split = splitIn(actionMetadata);
     const merchantSession =
       sessionKind === 'transfer' &&
       (Boolean(
@@ -4836,6 +4853,10 @@ export function mountApprovalRoutes<
         );
         return Response.json({ ok: false, code: 'DELEGATION_UNAVAILABLE' }, { status: 409 });
       }
+    } else if (split) {
+      const table = wallet && (await options.tableOf?.(wallet, env));
+      if (!table) throw new Error('SPLIT_UNAVAILABLE');
+      await openPrepared(table, split);
     } else if (sessionKind === 'payment_request') {
       const requestId =
         readNonEmptyString(actionMetadata?.['requestId']) ??
