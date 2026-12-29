@@ -1061,6 +1061,93 @@ describe('wallet.get_spending_and_savings end-to-end via executeCanonicalTool', 
     expect(unexpectedQuotes).toBe(0);
   });
 
+  test('an account that cannot be read is named, and the money in the other one stays visible', async () => {
+    const { store, workspace, user, ctx } = await setupToolContext();
+    const wallet = await store.upsertCustomerWallet({
+      customerId: user.id,
+      workspaceId: workspace.id,
+      whatsappUserId: '15550199011',
+      displayName: 'Maria',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: OWN_STELLAR,
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: OWN_ARC,
+      arcDeployed: true,
+      passkeyCredentialId: 'cred',
+      passkeyPublicKeySpki: 'spki',
+      passkeyRpId: 'pasillo.app',
+      passkeyCounter: 1,
+      holdings: [],
+    });
+    const during = (
+      down: string,
+      network: string,
+      row: { assetCode: string; currency: string; availableCents: number }
+    ): ToolExecutorContext => ({
+      ...ctx,
+      capabilities: {
+        resolveBalances: async () => ({
+          wallet,
+          walletLinked: true,
+          stellarNetwork: 'stellar-testnet',
+          totalUsdCents: row.currency === 'USD' ? row.availableCents : 0,
+          totalEurCents: row.currency === 'EUR' ? row.availableCents : 0,
+          supportedCurrencies: ['USD', 'EUR', 'MXN'],
+          currencies: [{ currency: row.currency, availableCents: row.availableCents }],
+          balances: [{ ...row, network }],
+          rpcErrors: [{ network: down, reason: 'offline' }],
+          updatedAt: ctx.now!().toISOString(),
+        }),
+      },
+    });
+    const main = during('arc-testnet', 'stellar-testnet', {
+      assetCode: 'USDC',
+      currency: 'USD',
+      availableCents: 10_000,
+    });
+    const known = [{ account: 'primary', currency: 'USD', availableCents: 10_000 }];
+    expect(await executeCanonicalTool(main, 'wallet.get_fiat_balance', {})).toMatchObject({
+      mainAccountAvailableCents: 10_000,
+      totalAvailableCents: null,
+      accounts: known,
+      unavailableAccounts: ['secondary'],
+    });
+    expect(
+      await executeCanonicalTool(main, 'wallet.get_fiat_balance', { primaryCurrency: 'MXN' })
+    ).toMatchObject({ mainAccountAvailableCents: 0, totalAvailableCents: null });
+    expect(await executeCanonicalTool(main, 'whatsapp.get_wallet', {})).toMatchObject({
+      available: true,
+      accounts: known,
+      unavailableAccounts: ['secondary'],
+      totalDisplayUsdCents: null,
+    });
+    const summary = await executeCanonicalTool(main, 'wallet.get_spending_and_savings', {});
+    expect(summary).toMatchObject({
+      balanceStatus: 'unavailable',
+      netWorthCents: null,
+      liquidBalanceCents: null,
+      accounts: known,
+      unavailableAccounts: ['secondary'],
+    });
+    expect(summary['whatsappCard']).toContain(
+      'Main account $100.00 · Currency account Unavailable'
+    );
+
+    const second = during('stellar-testnet', 'arc-testnet', {
+      assetCode: 'EURC',
+      currency: 'EUR',
+      availableCents: 2_300,
+    });
+    expect(await executeCanonicalTool(second, 'wallet.get_fiat_balance', {})).toMatchObject({
+      primaryCurrency: 'EUR',
+      mainAccountAvailableCents: null,
+      totalAvailableCents: null,
+      accounts: [{ account: 'secondary', currency: 'EUR', availableCents: 2_300 }],
+      unavailableAccounts: ['primary'],
+    });
+  });
+
   test('executes in readOnly mode with zero D1 writes, handles unlinked and linked wallets, and enforces strictUsd 503 vs transient live FX', async () => {
     const { store, workspace, user, ctx } = await setupToolContext();
     const auditsBefore = await store.listAuditEvents(workspace.id);

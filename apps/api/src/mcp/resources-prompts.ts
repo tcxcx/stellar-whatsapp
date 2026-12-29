@@ -947,9 +947,10 @@ export async function readMcpResource(
     return json({
       walletLinked: live.walletLinked,
       accounts: value.accounts,
+      unavailableAccounts: value.unavailableAccounts,
       savingsBalanceCents: value.savingsVaultsUsdCents,
-      totalUsdCents: live.totalUsdCents,
-      totalEurCents: live.totalEurCents,
+      totalUsdCents: value.liquidUsdCents,
+      totalEurCents: value.liquidEurCents,
       currencies: live.currencies,
       balances: live.balances,
       updatedAt: live.updatedAt,

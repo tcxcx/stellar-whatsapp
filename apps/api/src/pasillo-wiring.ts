@@ -1226,6 +1226,7 @@ export function createPasilloWalletPortfolioProvider(
         currencies: live.currencies,
         supportedCurrencies: live.supportedCurrencies,
         balances: live.balances,
+        rpcErrors: live.rpcErrors,
         updatedAt: live.updatedAt,
       },
       wallet: {

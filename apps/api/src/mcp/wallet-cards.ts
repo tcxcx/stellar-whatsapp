@@ -99,6 +99,7 @@ const account = z.object({
   available: z.boolean(),
   balances: z.array(balance),
   accounts: z.array(balance),
+  unavailableAccounts: z.array(z.enum(['primary', 'secondary'])).default([]),
   savingsBalanceCents: cents.nullable(),
   totalDisplayUsdCents: cents.nullable(),
   unquotedCurrencies: z.array(currency),
@@ -523,6 +524,7 @@ function accountCard(b: Builder, args: Record<string, unknown>, data: Record<str
       row.account ? t(row.account) + ' · ' + row.currency : row.currency,
       money(row.availableCents, row.currency),
     ]);
+  for (const name of overview.unavailableAccounts) values.push([t(name), t('unavailable')]);
   values.push([t('savings'), money(overview.savingsBalanceCents, 'USD')]);
   grid(values);
   if (overview.unquotedCurrencies.length)

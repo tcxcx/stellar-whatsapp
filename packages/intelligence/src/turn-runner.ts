@@ -100,6 +100,7 @@ export interface WalletPortfolioSummary extends PortfolioBalanceSummary {
     | 'updatedAt'
     | 'supportedCurrencies'
     | 'savings'
+    | 'rpcErrors'
   >;
   readonly wallet?: WalletAccountSummary;
 }

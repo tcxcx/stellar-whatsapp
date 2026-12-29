@@ -840,17 +840,17 @@ export function connectMcpView(
         offerConnection(true);
         return;
       }
-      if (!Array.isArray(data.currencies) || !data.currencies.length) throw new Error();
+      if (!Array.isArray(data.currencies)) throw new Error();
       const rows =
         Array.isArray(data.accounts) && data.accounts.length ? data.accounts : data.currencies;
-      const items = rows.map(({ account, currency, availableCents }) => {
-        const name =
-          account === 'primary' ? copy.primary : account === 'secondary' ? copy.secondary : '';
-        return {
-          label: name ? name + ' · ' + currency : currency,
-          value: money(availableCents, currency),
-        };
-      });
+      const names: Record<string, string> = { primary: copy.primary, secondary: copy.secondary };
+      const items = rows.map(({ account, currency, availableCents }) => ({
+        label: names[account] ? names[account] + ' · ' + currency : currency,
+        value: money(availableCents, currency),
+      }));
+      for (const account of data.unavailableAccounts ?? [])
+        items.push({ label: names[account]!, value: copy.unavailable });
+      if (!items.length) throw new Error();
       if (data.savingsBalanceCents === null || data.savingsBalanceCents > 0) {
         items.push({
           label: copy.savings,

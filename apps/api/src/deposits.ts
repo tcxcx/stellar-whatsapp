@@ -1242,7 +1242,7 @@ export async function processInboundDepositNotification(
         actorId: input.wallet.customerId,
         customerId: input.wallet.customerId,
       });
-      if (portfolio) {
+      if (portfolio && !portfolio.liquid?.rpcErrors?.length) {
         newBalanceText = extractPortfolioBalanceText(portfolio, record.currency);
       }
     } catch {

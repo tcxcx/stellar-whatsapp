@@ -290,7 +290,7 @@ export async function resolveLiveCustomerBalances(
     }
   }
 
-  const balances = [...balancesByKey.values()];
+  let balances = [...balancesByKey.values()];
   const totals = new Map<string, number>([
     ['USD', 0],
     ['EUR', 0],
@@ -299,15 +299,19 @@ export async function resolveLiveCustomerBalances(
     const sum = (totals.get(currency) ?? 0) + availableCents;
     if (!Number.isSafeInteger(sum)) {
       rpcErrors.push({ network: 'wallet', reason: 'Balance too large' });
+      balances = [];
+      totals.clear();
       break;
     }
     totals.set(currency, sum);
   }
-  const totalUsdCents = totals.get('USD')!;
-  const totalEurCents = totals.get('EUR')!;
-  const currencies = rpcErrors.length
-    ? []
-    : Array.from(totals, ([currency, availableCents]) => ({ currency, availableCents }));
+  const totalUsdCents = totals.get('USD') ?? 0;
+  const totalEurCents = totals.get('EUR') ?? 0;
+  // A currency with nothing in the accounts that answered may still be held in one that did not.
+  const currencies = Array.from(totals, ([currency, availableCents]) => ({
+    currency,
+    availableCents,
+  })).filter((row) => !rpcErrors.length || row.availableCents > 0);
   const primary = currencies.find((row) => row.availableCents > 0);
 
   return {

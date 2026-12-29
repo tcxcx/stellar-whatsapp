@@ -6,6 +6,7 @@ import {
   createStellarWalletAdapter,
   STELLAR_PINNED_CONTRACTS,
 } from '@stellar-whatsapp/wallet-stellar';
+import { readWalletBalanceContext, unavailableAccounts } from '@stellar-whatsapp/intelligence';
 import { resolveLiveCustomerBalances } from './balances';
 import { createPasilloWalletPortfolioProvider } from './pasillo-wiring';
 
@@ -197,6 +198,82 @@ test('a mainnet wallet reads its pinned networks even with testnet RPC overrides
     ])
   );
   expect(live.totalEurCents).toBe(550);
+});
+
+/** $100 in the main account and €2 in the other one, on a network that can be down. */
+function accountsRpc(down: readonly ('primary' | 'secondary')[]): typeof fetch {
+  const offline = () => new Response('unavailable', { status: 503 });
+  return Object.assign(
+    async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const { method, params, id } = JSON.parse(String(init?.body));
+      if (method === 'simulateTransaction') {
+        if (down.includes('primary')) return offline();
+        const net = STELLAR_PINNED_CONTRACTS.mainnet;
+        const [op] = new Transaction(params.transaction, net.networkPassphrase).operations;
+        if (op?.type !== 'invokeHostFunction' || op.func.type !== 'hostFunctionTypeInvokeContract')
+          throw new Error('Expected a Stellar balance query');
+        const token = Address.fromScAddress(op.func.invokeContract.contractAddress).toString();
+        const amount = token === net.eurcSac ? 0n : 1_000_000_000n;
+        const xdr = nativeToScVal(amount, { type: 'i128' }).toXdr('base64');
+        return Response.json({ result: { results: [{ xdr }] } });
+      }
+      if (down.includes('secondary')) return offline();
+      const euros = EVM_PINNED_CONTRACTS.networks['arc-mainnet'].eurcAddress.toLowerCase();
+      const amount =
+        method === 'eth_call' && params[0].to.toLowerCase() === euros ? 2_000_000n : 0n;
+      return Response.json({
+        jsonrpc: '2.0',
+        id,
+        result: method === 'eth_chainId' ? '0x13b2' : `0x${amount.toString(16).padStart(64, '0')}`,
+      });
+    },
+    { preconnect: fetch.preconnect }
+  );
+}
+
+test('an outage of one network keeps the money on the other in view and never shows a zero for it', async () => {
+  const wallet = await linkedWallet({ stellarAddress, arcAddress });
+  const dollars = { currency: 'USD', availableCents: 10_000 };
+  const euros = { currency: 'EUR', availableCents: 200 };
+  const without = (...down: ('primary' | 'secondary')[]) => {
+    const fetchImpl = accountsRpc(down);
+    const stellarAdapter = createStellarWalletAdapter({ fetchImpl });
+    return { ...wallet, fetchImpl, stellarAdapter, now: () => new Date() };
+  };
+
+  const withoutSecond = without('secondary');
+  const main = await resolveLiveCustomerBalances(withoutSecond);
+  expect(unavailableAccounts(main)).toEqual(['secondary']);
+  expect(main.currencies).toEqual([dollars]);
+  expect(main.balances).toMatchObject([dollars]);
+  expect(await readWalletBalanceContext(main)).toMatchObject({
+    status: 'unavailable',
+    accounts: [{ account: 'primary', ...dollars }],
+    unavailableAccounts: ['secondary'],
+    totalsByCurrency: [{ currency: 'USD', totalCents: 10_000 }],
+    totalNetWorthUsdCents: null,
+    liquidUsdCents: null,
+    liquidEurCents: null,
+  });
+  const portfolio = await createPasilloWalletPortfolioProvider(withoutSecond)(wallet);
+  expect(portfolio?.balances).toEqual([{ currency: 'USD', formattedAmount: '$100.00' }]);
+  expect(portfolio?.totalDisplayUsdCents).toBeNull();
+
+  const second = await resolveLiveCustomerBalances(without('primary'));
+  expect(unavailableAccounts(second)).toEqual(['primary']);
+  expect(second.currencies).toEqual([euros]);
+
+  const nothing = without('primary', 'secondary');
+  const unknown = await resolveLiveCustomerBalances(nothing);
+  expect(unavailableAccounts(unknown)).toEqual(['primary', 'secondary']);
+  expect(unknown.currencies).toEqual([]);
+  await expect(createPasilloWalletPortfolioProvider(nothing)(wallet)).rejects.toMatchObject({
+    code: 'PROVIDER_NOT_CONFIGURED',
+  });
+
+  const healthy = await resolveLiveCustomerBalances(without());
+  expect(unavailableAccounts(healthy)).toEqual([]);
+  expect(healthy.currencies).toEqual(expect.arrayContaining([dollars, euros]));
 });
 
 test('the portfolio cannot mix test funds with a mainnet balance', async () => {

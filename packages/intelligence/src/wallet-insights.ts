@@ -6,13 +6,14 @@ import type {
   WalletInsightsDailyBar,
   WalletInsightsWeekPoint,
 } from '@stellar-whatsapp/ui/spec';
-import type {
-  HarnessStore,
-  WalletCashflowCategory,
-  WalletCashflowDirection,
-  WalletCashflowFxSource,
-  WalletCashflowKind,
-  WalletCashflowProvenance,
+import {
+  deployedArcAddress,
+  type HarnessStore,
+  type WalletCashflowCategory,
+  type WalletCashflowDirection,
+  type WalletCashflowFxSource,
+  type WalletCashflowKind,
+  type WalletCashflowProvenance,
 } from '@stellar-whatsapp/db';
 import {
   formatLocaleMoney,
@@ -130,8 +131,10 @@ export interface WalletInsightsCurrencyBalance {
   readonly availableCents: number;
 }
 
+export type WalletAccountName = 'primary' | 'secondary';
+
 interface AccountBalance extends WalletInsightsCurrencyBalance {
-  readonly account: 'primary' | 'secondary';
+  readonly account: WalletAccountName;
 }
 
 export interface WalletInsightsYieldPosition {
@@ -146,7 +149,7 @@ export interface WalletInsightsYieldPosition {
 
 export interface ReduceWalletInsightsInput {
   readonly walletLinked: boolean;
-  readonly balanceUnavailable?: boolean;
+  readonly unavailableAccounts?: readonly WalletAccountName[];
   readonly unavailableSavings?: readonly string[];
   readonly events: readonly WalletCashflowAtom[];
   readonly anchorAtMs: number;
@@ -245,6 +248,8 @@ export interface WalletInsightsBalanceContext {
   readonly liquidEurCents: number | null;
   readonly liquidValueUsdCents: number | null;
   readonly savingsVaultsUsdCents: number | null;
+  /** Accounts that did not answer. The amounts here leave their money out. */
+  readonly unavailableAccounts: readonly WalletAccountName[];
   readonly unavailableSavings: readonly string[];
   readonly totalNetWorthUsdCents: number | null;
   readonly totalsByCurrency: readonly { readonly currency: string; readonly totalCents: number }[];
@@ -675,6 +680,8 @@ function computeBalanceContext(
     });
   }
 
+  const unavailableAccounts = input.unavailableAccounts ?? [];
+  const partial = unavailableAccounts.length > 0;
   const unavailableSavings = input.unavailableSavings ?? [];
   const savingsUnknown =
     unavailableSavings.length > 0 || !Number.isSafeInteger(savingsVaultsUsdCents);
@@ -683,7 +690,7 @@ function computeBalanceContext(
       ? Math.round(weightedApyNumerator / savingsVaultsUsdCents)
       : null;
   const totals = new Map<string, number>();
-  if (!input.balanceUnavailable && input.walletLinked) {
+  if (input.walletLinked) {
     for (const entry of input.currencies)
       totals.set(
         normalizeCurrencyCode(entry.currency),
@@ -715,22 +722,23 @@ function computeBalanceContext(
   const total = liquidValue + savingsVaultsUsdCents;
   const status: WalletBalanceStatus = !input.walletLinked
     ? 'unlinked'
-    : input.balanceUnavailable || savingsUnknown || !Number.isSafeInteger(total)
+    : partial || savingsUnknown || !Number.isSafeInteger(total)
       ? 'unavailable'
       : 'live';
   return {
     status,
-    accounts: input.balanceUnavailable || !input.walletLinked ? [] : (input.accounts ?? []),
-    liquidUsdCents: input.balanceUnavailable ? null : liquidUsdCents,
-    liquidEurCents: input.balanceUnavailable ? null : liquidEurCents,
+    accounts: input.walletLinked ? (input.accounts ?? []) : [],
+    liquidUsdCents: partial ? null : liquidUsdCents,
+    liquidEurCents: partial ? null : liquidEurCents,
     liquidValueUsdCents:
-      input.balanceUnavailable || unquotedCurrencies.length || !Number.isSafeInteger(liquidValue)
+      partial || unquotedCurrencies.length || !Number.isSafeInteger(liquidValue)
         ? null
         : liquidValue,
     savingsVaultsUsdCents: savingsUnknown ? null : savingsVaultsUsdCents,
+    unavailableAccounts,
     unavailableSavings,
     totalNetWorthUsdCents: status === 'unavailable' || unquotedCurrencies.length ? null : total,
-    totalsByCurrency: status === 'live' ? totalsByCurrency : [],
+    totalsByCurrency: input.walletLinked ? totalsByCurrency : [],
     unquotedCurrencies,
     weightedSavingsApyBps,
     currencies,
@@ -1390,16 +1398,24 @@ function balanceDisplays(
   const estimate =
     balance.totalNetWorthUsdCents !== null && liquid.some((row) => row.currency !== 'USD');
   const netWorthDisplay =
-    balance.unquotedCurrencies.length && balance.totalsByCurrency.length
+    balance.status === 'live' &&
+    balance.unquotedCurrencies.length &&
+    balance.totalsByCurrency.length
       ? balance.totalsByCurrency.map((row) => native(row.totalCents, row.currency)).join(' · ')
       : (estimate ? '≈ ' : '') + formatUsdDisplay(balance.totalNetWorthUsdCents, lang, locale);
   const amounts = (rows: readonly WalletInsightsCurrencyBalance[]) =>
     rows.map((row) => native(row.availableCents, row.currency)).join(' · ');
-  const liquidBalanceDisplay = balance.accounts.some((row) => row.account === 'secondary')
+  const byAccount =
+    balance.unavailableAccounts.length > 0 ||
+    balance.accounts.some((row) => row.account === 'secondary');
+  const liquidBalanceDisplay = byAccount
     ? (['primary', 'secondary'] as const)
         .flatMap((account) => {
+          const copy = INSIGHTS_COPY[lang];
+          if (balance.unavailableAccounts.includes(account))
+            return [copy[account] + ' ' + copy.unavailable];
           const rows = balance.accounts.filter((row) => row.account === account);
-          return rows.length ? [INSIGHTS_COPY[lang][account] + ' ' + amounts(rows)] : [];
+          return rows.length ? [copy[account] + ' ' + amounts(rows)] : [];
         })
         .join(' · ')
     : liquid.length
@@ -1851,13 +1867,27 @@ function balanceInput(liveBalances: LiveCustomerWalletBalances, linked: boolean)
   return {
     unavailableSavings,
     walletLinked: linked,
-    balanceUnavailable: linked && Boolean(liveBalances.rpcErrors?.length),
+    unavailableAccounts: linked ? unavailableAccounts(liveBalances) : [],
     accounts: linked ? accountBalances(liveBalances) : [],
     liquidUsdCents: linked ? liveBalances.totalUsdCents : 0,
     liquidEurCents: linked ? liveBalances.totalEurCents : 0,
     currencies: linked ? liveBalances.currencies : [],
     yieldPositions,
   };
+}
+
+/** The accounts that could not be read. Their money is missing from every amount in `live`. */
+export function unavailableAccounts(live: LiveCustomerWalletBalances): WalletAccountName[] {
+  const failed = live.walletLinked ? (live.rpcErrors ?? []) : [];
+  const { wallet } = live;
+  return (['primary', 'secondary'] as const).filter(
+    (account) =>
+      (account === 'primary' || (wallet && deployedArcAddress(wallet))) &&
+      failed.some(
+        ({ network }) =>
+          network === 'wallet' || (network === live.stellarNetwork) === (account === 'primary')
+      )
+  );
 }
 
 function accountBalances(live: LiveCustomerWalletBalances) {

@@ -1119,6 +1119,55 @@ test('a slow currency catalog is isolated from cash, activity and unrelated oper
   expect(reads).toBe(1);
 });
 
+test('a customer still sees and can spend the main account while the other one is offline', async () => {
+  let mainOffline = false;
+  const fetchImpl = Object.assign(
+    async (url: RequestInfo | URL, init?: RequestInit) =>
+      !mainOffline && String(url) === STELLAR_PINNED_CONTRACTS.testnet.sorobanRpcUrl
+        ? savingsRpc({ liquid: 1_000_000_000n, shares: 0n })(url, init)
+        : new Response('offline', { status: 503 }),
+    { preconnect: fetch.preconnect }
+  );
+  const linked = { ...wallet, arcDeployed: true, arcAddress: '0x' + '8'.repeat(40) };
+  using f = await setup(
+    { fetchImpl, liveRpc: true, stellarAdapter: createStellarWalletAdapter({ fetchImpl }) },
+    linked
+  );
+  await f.store.ensurePersonalWorkspace(linked);
+  await f.webhook([{ id: 'partial.outage' }]);
+  const cookie = (await f.redeem(f.sent[0]!.text!.body.match(/[A-F0-9]{16}/)![0]!)).headers
+    .get('set-cookie')!
+    .split(';')[0]!;
+  const get = async (name: string) =>
+    (await f.app.request(origin + '/v1/wallet/' + name, { headers: { cookie } }, f.env)).json();
+  const dollars = {
+    currency: 'USD',
+    assetCode: 'USDC',
+    network: 'stellar-testnet',
+    availableCents: 10_000,
+  };
+  expect(await get('session')).toMatchObject({ connected: true, balances: [dollars] });
+  expect(await get('overview')).toMatchObject({
+    balances: [dollars],
+    insights: {
+      balanceContext: {
+        accounts: [{ account: 'primary', currency: 'USD', availableCents: 10_000 }],
+        unavailableAccounts: ['secondary'],
+        totalsByCurrency: [{ currency: 'USD', totalCents: 10_000 }],
+        totalNetWorthUsdCents: null,
+      },
+    },
+  });
+  mainOffline = true;
+  expect(await get('session')).toMatchObject({ balances: null });
+  expect(await get('overview')).toMatchObject({
+    balances: null,
+    insights: {
+      balanceContext: { accounts: [], unavailableAccounts: ['primary', 'secondary'] },
+    },
+  });
+});
+
 test('cash estimates use enabled markets and current provider terms without starting a session', async () => {
   const calls: string[] = [];
   let fee: number | undefined = 0.25;

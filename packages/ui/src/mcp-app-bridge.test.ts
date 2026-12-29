@@ -93,6 +93,25 @@ test('a standard read-capable app checks its own approval, retires actions on re
   expect(element('#pasillo-ui-spec').textContent).not.toContain('private');
 });
 
+test('the balance card names an account it could not read instead of leaving its money out', () => {
+  const { output, element } = mcpAppHost(html, {});
+  const known = { account: 'primary', currency: 'USD', availableCents: 10_000 };
+  const offline = {
+    walletLinked: true,
+    currencies: [known],
+    accounts: [known],
+    unavailableAccounts: ['secondary'],
+    savingsBalanceCents: 0,
+  };
+  output('wallet.get_fiat_balance', {}, offline);
+  expect(element('main').innerHTML).toContain('$100.00');
+  expect(element('main').innerHTML).toContain('Currency account');
+  expect(element('main').innerHTML).toContain('Unavailable');
+  output('wallet.get_fiat_balance', {}, { ...offline, currencies: [], accounts: [] });
+  expect(element('main').innerHTML).toContain('Currency account');
+  expect(element('main').innerHTML).toContain('Unavailable');
+});
+
 test('a new notification during a read discards the stale balance and a rejected subscription still permits refresh', () => {
   const { calls, output, element, result, receive, notify } = mcpAppHost(html, {
     serverResources: { subscribe: true },

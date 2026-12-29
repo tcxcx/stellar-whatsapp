@@ -6,6 +6,7 @@ import {
   type HarnessStore,
   hashSecretToken,
 } from '@stellar-whatsapp/db';
+import { unavailableAccounts } from '@stellar-whatsapp/intelligence';
 import type { ChannelBotDeps } from '@stellar-whatsapp/whatsapp';
 import type { Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
@@ -246,7 +247,7 @@ export async function handleWalletSession(c: Context, config: Config, options: B
   if (live && (!live.wallet || (await hashBinding(origin, live.wallet)) !== session.binding_hash))
     return disconnected();
   const balances =
-    !live || live.rpcErrors?.length
+    !live || unavailableAccounts(live).includes('primary')
       ? null
       : live.balances.map(({ currency, availableCents, assetCode, network }) => ({
           currency,

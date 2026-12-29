@@ -2,7 +2,7 @@ import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
 import { webhookAccess } from './webhooks';
 import { linkedWhatsAppIdentity } from '../whatsapp-template';
 import { walletPolicy, resolveEffectiveWalletPolicy, limitView } from '../approval/limits';
-import { fxAlertViews } from '@stellar-whatsapp/intelligence';
+import { fxAlertViews, unavailableAccounts } from '@stellar-whatsapp/intelligence';
 import {
   ownsAnchorSession,
   merchantChargePage,
@@ -382,7 +382,7 @@ export async function walletOverview(
         : []),
     ],
     balances:
-      live.walletLinked && !live.rpcErrors?.length
+      live.walletLinked && !unavailableAccounts(live).includes('primary')
         ? live.balances.map(({ currency, assetCode, network: source, availableCents }) => ({
             currency,
             assetCode,

@@ -147,6 +147,7 @@ import {
 } from './treasury-ui';
 import {
   readWalletBalanceContext,
+  unavailableAccounts,
   readWalletInsights,
   WALLET_INSIGHTS_UI_RESOURCE_URI,
   type WalletInsightsFocus,
@@ -849,7 +850,7 @@ async function resolveBalancesForContext(
 }
 
 export function requireAvailableBalances(live: LiveCustomerWalletBalances) {
-  if (live.walletLinked && live.rpcErrors?.length)
+  if (unavailableAccounts(live).includes('primary') && !live.balances.length)
     throw new ProviderNotConfiguredError(
       'WALLET_BALANCES',
       [],
@@ -3033,6 +3034,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         wallet: null,
         balances: [],
         accounts: [],
+        unavailableAccounts: [],
         savingsBalanceCents: 0,
         unquotedCurrencies: [],
         totalDisplayUsdCents: 0,
@@ -3056,6 +3058,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         availableCents: entry.availableCents,
       })),
       accounts: value.accounts,
+      unavailableAccounts: value.unavailableAccounts,
       savingsBalanceCents: value.savingsVaultsUsdCents,
       unquotedCurrencies: value.unquotedCurrencies,
       totalDisplayUsdCents: value.totalNetWorthUsdCents,
@@ -3520,6 +3523,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         totalAvailableCents: 0,
         mainAccountAvailableCents: 0,
         accounts: [],
+        unavailableAccounts: [],
         savingsBalanceCents: 0,
         currencies: [],
         updatedAt: live.updatedAt,
@@ -3533,16 +3537,19 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         'INVALID_ARGS'
       );
     }
-    const totalAvailableCents = selected?.availableCents ?? 0;
     const value = await readWalletBalanceContext(live);
+    const unread = value.unavailableAccounts;
     return {
       walletLinked: true,
       primaryCurrency,
-      totalAvailableCents,
+      totalAvailableCents: unread.length ? null : (selected?.availableCents ?? 0),
       accounts: value.accounts,
-      mainAccountAvailableCents:
-        value.accounts.find((row) => row.account === 'primary' && row.currency === primaryCurrency)
-          ?.availableCents ?? 0,
+      unavailableAccounts: unread,
+      mainAccountAvailableCents: unread.includes('primary')
+        ? null
+        : (value.accounts.find(
+            (row) => row.account === 'primary' && row.currency === primaryCurrency
+          )?.availableCents ?? 0),
       savingsBalanceCents: value.savingsVaultsUsdCents,
       currencies: live.currencies,
       updatedAt: live.updatedAt,
@@ -5083,6 +5090,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       liquidBalanceCents: insights.balanceContext.liquidValueUsdCents,
       currencies: insights.balanceContext.currencies,
       accounts: insights.balanceContext.accounts,
+      unavailableAccounts: insights.balanceContext.unavailableAccounts,
       savingsBalanceCents: insights.balanceContext.savingsVaultsUsdCents,
       weeklySpendingCents: insights.current7d.netSpendingUsdCents,
       spendingDeltaPct:
