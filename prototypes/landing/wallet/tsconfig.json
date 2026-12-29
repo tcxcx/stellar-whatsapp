@@ -6,6 +6,7 @@
       "react": ["../../../apps/web/node_modules/@types/react/index.d.ts"],
       "react/jsx-runtime": ["../../../apps/web/node_modules/@types/react/jsx-runtime.d.ts"],
       "react-dom/client": ["../../../apps/web/node_modules/@types/react-dom/client.d.ts"],
+      "@stellar-whatsapp/ui/landing": ["../../../packages/ui/src/landing.tsx"],
       "@stellar-whatsapp/ui/json-render": ["../../../packages/ui/src/json-render.tsx"]
     }
   },

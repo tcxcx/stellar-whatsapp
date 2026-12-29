@@ -24,7 +24,7 @@ const client = await Bun.build({
         build.onResolve(
           {
             filter:
-              /^(react|react\/jsx-runtime|react-dom\/client|@stellar-whatsapp\/ui\/json-render)$/,
+              /^(react|react\/jsx-runtime|react-dom\/client|@stellar-whatsapp\/ui\/(json-render|landing))$/,
           },
           (args) => ({ path: Bun.resolveSync(args.path, web) })
         );
@@ -33,10 +33,21 @@ const client = await Bun.build({
   ],
 });
 if (!client.success) throw new AggregateError(client.logs, 'Wallet client build failed');
-const script = (await client.outputs[0]!.text()).replace(/<\/script/gi, '<\\/script');
+const script = (await client.outputs.find((o) => o.path.endsWith('.js'))!.text()).replace(
+  /<\/script/gi,
+  '<\\/script'
+);
+const landingStyles = await client.outputs.find((o) => o.path.endsWith('.css'))!.text();
 const brand = '../../apps/web/public/brand/';
 
 const outputDir = join(import.meta.dir, '../../apps/api/public/wallet');
+
+export const launchMedia = [
+  'launch-v1.mp4',
+  'launch-v1.webp',
+  'launch-v1-magnetic.mp4',
+  'launch-v1-magnetic.webp',
+];
 
 const publicIcons = [
   'favicon.ico',
@@ -49,6 +60,7 @@ const publicIcons = [
   'icon-512.png',
 ];
 const media = {
+  ...Object.fromEntries(launchMedia.map((file) => [file, brand + file])),
   'brand.svg': shared + 'art/brand.svg',
   'share.png': brand + 'share.png',
   'whatsapp.svg': 'whatsapp.svg',
@@ -140,6 +152,7 @@ export function render(splitAssets = false, emit?: (file: string, content: strin
     read('shell.css') +
     read(shared + 'journey.css') +
     read('site.css') +
+    landingStyles +
     read('wallet.css') +
     read('wallet/app.css');
   const styleHash = digest(css);

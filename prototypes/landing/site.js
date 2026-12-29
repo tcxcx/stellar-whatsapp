@@ -13,6 +13,8 @@ window.mountLanding = function ({
   moneygram,
 }) {
   const ease = flight.ease;
+  document.documentElement.toggleAttribute('data-reduced-motion', params.get('reducedMotion') === '1');
+  let unmountHighlights;
 
   const root = document.createElement('div');
   root.id = 'public';
@@ -26,7 +28,7 @@ window.mountLanding = function ({
     paused = false,
     manual = false,
     direction = 1;
-  let film, hero, guide, city, edge, bubble, shade, nav, turns, foot, progress, player;
+  let film, hero, guide, city, edge, bubble, shade, nav, turns, progress, player;
   const tour = byId('tour');
   const stepHeight = () => tour.offsetHeight / 7;
   const open = () => !byId('account').open;
@@ -64,10 +66,12 @@ window.mountLanding = function ({
   const pause = glyph('M6 5h3v14H6zM15 5h3v14h-3z', 'currentColor');
   const copy = glyph('M9 9h12v12H9zM15 6V3H3v12h3');
   function build() {
+    unmountHighlights?.();
     const t = content[lang];
     const entry = (kind = 'send') =>
       `<a class="enter" data-chat="${kind}" aria-disabled="true" rel="noopener noreferrer" target="_blank">${kind === 'send' ? whatsapp + '<span>' + t.start + '</span>' : '<span>' + marks(t.openMenu) + '</span>'}</a>`;
-    const links = `<button data-stop="1">${t.how}</button><button data-stop="2">${t.tour}</button><button data-stop="7">${t.security}</button><button data-stop="8">${t.help}</button>`;
+    const links = `<button data-stop="1">${t.how}</button><button data-stop="2">${t.tour}</button><button data-stop="9">${t.security}</button><button data-stop="10">${t.help}</button>`;
+    const highlights = `<button data-stop="7">${icon('exchange')} ${t.magnetic.title}</button><button data-stop="8">${play} ${t.trailer.title}</button>`;
     const wallet = `<button data-wallet="home">${icon('wallet')} ${t.openWallet}</button>${entry('menu')}`;
     const locales = Object.entries(content)
       .map(
@@ -76,18 +80,18 @@ window.mountLanding = function ({
       )
       .join('');
 
-    const logo = `<button class="logo" data-stop="0" aria-label="Pasillo">${brand.replace('class="brand"', '')}</button>`;
+    const logo = `<button class="logo" data-stop="0" aria-label="Pasillo"></button>`;
     root.dir = t.dir;
     root.lang = lang;
     root.innerHTML = `
       <header class="mast"><div class="rail">
         ${logo}
         <div class="group locales">${toggle('languages', lang.toUpperCase() + icon('abroad') + icon('down'), t.language)}<div id="languages" hidden>${locales}</div></div>
-        <div class="group accounts">${toggle('accounts', t.wallet + icon('down'), t.wallet)}<div id="accounts" hidden>${wallet}</div></div>
+        <div class="group accounts">${toggle('accounts', t.wallet + icon('down'), t.wallet)}<div id="accounts" hidden>${wallet}${highlights}</div></div>
         <div class="links">${links}</div>
         ${entry()}
         <div class="group mobile">${toggle('mobile', glyph('M3 8h18M3 16h18'), t.menu)}
-          <div id="mobile" hidden>${links}${wallet}<div class="choices">${locales}</div></div>
+          <div id="mobile" hidden>${links}${highlights}${wallet}<div class="choices">${locales}</div></div>
         </div>
       </div><div class="reading"></div></header>
       <div id="opening">
@@ -99,7 +103,7 @@ window.mountLanding = function ({
             <p>${marks(t.intro)}</p>
             <div class="actions">${entry()}<button data-stop="1" class="watch"><i>${play}</i>${t.watch}</button></div>
           </div>
-          <div class="draft"><span>${t.entry.send.text}</span><button aria-label="${t.copy}" data-copy>${copy}</button><span class="sr" role="status"></span></div>
+          <div class="draft"></div>
           <button class="explore" data-stop="2">${icon('down')}${t.tour}</button>
         </section>
         <section class="guide">
@@ -121,6 +125,7 @@ window.mountLanding = function ({
       </div>
       <div class="end">
         <img class="colophon" src="${ridge}" alt="">
+        <div class="launch"></div>
         <section class="safety">
           <div><span class="eyebrow">${icon('shield')} ${t.security}</span>
           <h2 tabindex="-1">${marks(t.safetyTitle)}</h2><p>${marks(t.safety)}</p>${entry()}</div>
@@ -137,8 +142,8 @@ window.mountLanding = function ({
         <footer>${logo}${wallet}</footer>
       </div>`;
     const find = (s) => root.querySelector(s);
-    [film, hero, guide, city, edge, bubble, shade, nav, turns, foot, progress, player] = [
-      'video',
+    [film, hero, guide, city, edge, bubble, shade, nav, turns, progress, player] = [
+      '.reel video',
       '.welcome',
       '.guide',
       '.city',
@@ -147,10 +152,10 @@ window.mountLanding = function ({
       '.shade',
       '.mast',
       '.page-turns',
-      '.end',
       '.reading',
       '.player',
     ].map(find);
+    unmountHighlights = window.mountHighlights(root, t);
     film.muted = true;
     const updatePlayer = () => {
       player.setAttribute('aria-label', film.paused ? t.play : t.pause);
@@ -250,19 +255,26 @@ window.mountLanding = function ({
       walletView(view || 'home', lang, content[lang]);
     }
   }
+  function stops() {
+    return [hero, guide, ...tour.querySelectorAll('.beat'), ...root.querySelectorAll('.end section')];
+  }
   function go(stop) {
     closeMenus();
-    const index = Math.min(8, Math.max(0, stop));
-    const top =
-      index === 8
-        ? root.querySelector('.faq').getBoundingClientRect().top + scrollY - nav.offsetHeight
-        : index * stepHeight();
-    target = { index, top: Math.min(top, document.documentElement.scrollHeight - innerHeight) };
+    const sections = stops();
+    const index = Math.min(sections.length - 1, Math.max(0, stop));
+    const section = sections[index];
+    const top = index < 7
+      ? index * stepHeight()
+      : section.getBoundingClientRect().top + scrollY - nav.offsetHeight;
+    target = { index, heading: section.querySelector('h1,h2'), top: Math.min(top, document.documentElement.scrollHeight - innerHeight) };
     window.scrollTo({ top: target.top, behavior: lessMotion() ? 'instant' : 'smooth' });
     journey.queue();
   }
   function step(delta) {
-    go((target?.index ?? Math.round(position)) + delta);
+    const current = position < 6.5
+      ? Math.round(position)
+      : Math.max(7, stops().findLastIndex((s) => s.getBoundingClientRect().top < innerHeight * 0.4));
+    go((target?.index ?? current) + delta);
   }
   function frame({ w, h, x, y, reduce }) {
     const unit = stepHeight();
@@ -284,14 +296,7 @@ window.mountLanding = function ({
       root.dataset.scene = cut;
     }
     if (target && Math.abs(target.top - scrollY) < 1.5) {
-      const heads = [
-        hero,
-        guide,
-        ...tour.querySelectorAll('.beat'),
-        foot,
-        root.querySelector('.faq'),
-      ];
-      const heading = heads[target.index].querySelector('h1,h2');
+      const { heading } = target;
       requestAnimationFrame(() => heading.focus({ preventScroll: true }));
       target = null;
     }
@@ -328,32 +333,16 @@ window.mountLanding = function ({
     return (s - 2) / 4;
   }
   function closeMenus() {
-    for (const b of root.querySelectorAll('[aria-expanded=true]')) {
+    for (const b of nav.querySelectorAll('[aria-expanded=true]')) {
       b.setAttribute('aria-expanded', 'false');
       byId(b.getAttribute('aria-controls')).hidden = true;
-    }
-  }
-  async function copyDraft(b) {
-    try {
-      await navigator.clipboard.writeText(content[lang].entry.send.text);
-      b.innerHTML = icon('check');
-      b.nextElementSibling.textContent = content[lang].copied;
-      setTimeout(() => {
-        b.innerHTML = copy;
-        b.nextElementSibling.textContent = '';
-      }, 1900);
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(b.previousElementSibling);
-      window.getSelection().removeAllRanges();
-      window.getSelection().addRange(range);
     }
   }
   document.addEventListener(
     'click',
     (e) => {
       const b = e.target.closest('button,a');
-      const id = b?.getAttribute('aria-controls');
+      const id = nav.contains(b) && b.getAttribute('aria-controls');
       const expand = id && byId(id)?.hidden;
       closeMenus();
       if (!b || !open()) return;
@@ -369,7 +358,6 @@ window.mountLanding = function ({
         journey.queue();
         root.querySelector('.logo').focus({ preventScroll: true });
       }
-      if ('copy' in b.dataset) copyDraft(b);
       if (b.dataset.chat && contact === null) {
         const msg = content[lang].entry[b.dataset.chat].text;
         navigator.clipboard
@@ -396,12 +384,16 @@ window.mountLanding = function ({
     'keydown',
     (e) => {
       if (!open()) return;
+      if (e.target instanceof HTMLVideoElement) {
+        e.stopPropagation();
+        return;
+      }
       if (e.target.closest('[data-chat][role="button"]') && ['Enter', ' '].includes(e.key)) {
         e.preventDefault();
         e.target.click();
       }
       if (e.key === 'Escape') {
-        root.querySelector('[aria-expanded=true]')?.focus();
+        nav.querySelector('[aria-expanded=true]')?.focus();
         closeMenus();
       }
       if (['1', '2', '3', 'p', 'r'].includes(e.key)) e.stopPropagation();
