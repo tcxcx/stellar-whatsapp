@@ -20,13 +20,14 @@ import {
   BLEND_V2_REQUEST_TYPE,
   findPinnedStellarYieldVault,
   getStellarNetworkContracts,
-  MAX_RESOURCE_FEE_STROOPS,
   STELLAR_PINNED_CONTRACTS,
   type StellarNetwork,
   type StellarYieldVaultDescriptor,
 } from './constants';
+import { parseStellarExchangeCall } from './exchange';
 import {
   assembleSorobanSubmission,
+  maxResourceFeeStroops,
   stellarInvocationHash,
   stellarEnvelopeInvocation,
   type BeforeStellarBroadcast,
@@ -307,20 +308,18 @@ function assertValidBlendV2SubmitArgs(
 export function validateRelayerHostFunction(
   input: ValidateRelayerHostFunctionInput
 ): ValidatedRelayerHostFunction {
-  if (
-    input.estimatedResourceFeeStroops < 0n ||
-    input.estimatedResourceFeeStroops > MAX_RESOURCE_FEE_STROOPS
-  ) {
-    throw new Error(
-      `SECURITY_BLOCK: Estimated resource fee ${input.estimatedResourceFeeStroops.toString()} stroops exceeds MAX_RESOURCE_FEE_STROOPS (${MAX_RESOURCE_FEE_STROOPS.toString()}).`
-    );
-  }
-
   let hostFunction: xdr.HostFunction;
   try {
     hostFunction = xdr.HostFunction.fromXdr(input.funcXdrBase64, 'base64');
   } catch {
     throw new Error('SECURITY_BLOCK: Invalid Soroban HostFunction base64 XDR.');
+  }
+
+  const ceiling = maxResourceFeeStroops(hostFunction);
+  if (input.estimatedResourceFeeStroops < 0n || input.estimatedResourceFeeStroops > ceiling) {
+    throw new Error(
+      `SECURITY_BLOCK: Estimated resource fee ${input.estimatedResourceFeeStroops.toString()} stroops exceeds MAX_RESOURCE_FEE_STROOPS (${ceiling.toString()}).`
+    );
   }
 
   if (hostFunction.type === 'hostFunctionTypeCreateContractV2') {
@@ -383,6 +382,10 @@ export function validateRelayerHostFunction(
       if (functionName === 'add_context_rule') assertPasskeySpendingRule(invoke.args, net);
       return { kind: 'invoke_contract', contractAddress, functionName };
     }
+
+    const exchange = parseStellarExchangeCall(input.network, invoke);
+    if (exchange && exchange.owner === input.allowedSmartAccountAddress)
+      return { kind: 'invoke_contract', contractAddress, functionName };
 
     const pinnedVault = findPinnedStellarYieldVault(input.network, contractAddress);
     if (pinnedVault && (pinnedVault.allowedMethods as readonly string[]).includes(functionName)) {

@@ -169,6 +169,12 @@ export const SOROBAN_DOMAINS_REGISTRIES = {
   },
 } as const;
 
+/** Aquarius routers: https://docs.aqua.network/developers/reference/addresses-and-networks.md */
+export const STELLAR_EXCHANGE_ROUTERS: Readonly<Record<StellarNetwork, string>> = {
+  'stellar-testnet': 'CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD',
+  'stellar-mainnet': 'CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK',
+};
+
 export const BLEND_V2_REQUEST_TYPE = {
   supply: 0,
   withdraw: 1,

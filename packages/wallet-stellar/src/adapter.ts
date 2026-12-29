@@ -34,7 +34,6 @@ import {
   assertApprovedAccountWasmHash,
   assertSafeSessionRuleRemoval,
   findPinnedStellarYieldVault,
-  MAX_RESOURCE_FEE_STROOPS,
   STELLAR_LEDGERS_PER_DAY,
   STELLAR_PINNED_CONTRACTS,
   STELLAR_USDC_DECIMALS,
@@ -44,7 +43,13 @@ import {
 import { callSorobanJsonRpc, type StellarFetch } from './stellar-rpc';
 import type { BeforeStellarBroadcast, StellarRelayerProxy } from './relayer-proxy';
 import {
+  buildStellarExchangeAuthEntry,
+  type StellarExchange,
+  stellarExchangeCall,
+} from './exchange';
+import {
   bytesToHex,
+  maxResourceFeeStroops,
   type RelayerSubmissionResult,
   stellarSubmissionReceipt,
   stellarTransactionHash,
@@ -70,6 +75,7 @@ import {
   credentialIdToBytes,
   deriveSorobanAuthNonce,
   encodeEvmAddressToBytes32,
+  passkeyRuleIds,
   type SmartAccountSignerInput,
   spkiBase64UrlToUncompressedP256,
 } from './soroban-xdr';
@@ -133,7 +139,8 @@ export type PreparedSorobanStepKind =
   | 'add_spending_limit_rule'
   | 'add_guardian_rule'
   | 'yield_deposit'
-  | 'yield_withdraw';
+  | 'yield_withdraw'
+  | 'currency_exchange';
 
 export type PreparedSorobanStepFunctionName =
   | 'approve'
@@ -141,7 +148,8 @@ export type PreparedSorobanStepFunctionName =
   | 'add_context_rule'
   | 'deposit'
   | 'withdraw'
-  | 'submit';
+  | 'submit'
+  | 'swap_chained';
 
 export interface PreparedSorobanStep {
   readonly kind: PreparedSorobanStepKind;
@@ -204,6 +212,16 @@ export interface PrepareYieldVaultStepInput {
   readonly minAmountStroops?: bigint | string;
   readonly invest?: boolean;
   readonly nonce?: string;
+  readonly expiresAt?: string;
+  readonly expirationLedger?: number;
+}
+
+export interface PrepareExchangeStepInput extends Pick<
+  StellarExchange,
+  'fromAsset' | 'poolIndex' | 'amountStroops' | 'minimumStroops'
+> {
+  readonly account: WalletAccountRecord;
+  readonly nonce: string;
   readonly expiresAt?: string;
   readonly expirationLedger?: number;
 }
@@ -276,6 +294,7 @@ export interface StellarWalletAdapter extends WalletAdapter {
   prepareSpendingLimitRule(input: PrepareSpendingLimitRuleInput): Promise<PreparedSorobanStep>;
   prepareGuardianRule(input: PrepareGuardianRuleInput): Promise<PreparedSorobanStep>;
   prepareYieldVaultStep(input: PrepareYieldVaultStepInput): Promise<PreparedSorobanStep>;
+  prepareExchangeStep(input: PrepareExchangeStepInput): Promise<PreparedSorobanStep>;
   inspectContractInstance(
     input: InspectContractInstanceInput
   ): Promise<ContractInstanceInspectionResult>;
@@ -572,13 +591,14 @@ export function createStellarWalletAdapter(
     expirationLedger?: number
   ) {
     const net = getNetworkConfig(network);
+    const func = xdr.HostFunction.fromXdr(funcXdr, 'base64');
     const tx = new TransactionBuilder(createReadOnlyDummyAccount(), {
       fee: BASE_FEE,
       networkPassphrase: net.networkPassphrase,
     })
       .addOperation(
         Operation.invokeHostFunction({
-          func: xdr.HostFunction.fromXdr(funcXdr, 'base64'),
+          func,
           auth: authXdrs.map((value) => xdr.SorobanAuthorizationEntry.fromXdr(value, 'base64')),
         })
       )
@@ -612,7 +632,7 @@ export function createStellarWalletAdapter(
     )
       throw new Error('SOROBAN_SIMULATION_UNAVAILABLE');
     const fee = BigInt(result.minResourceFee);
-    if (fee > MAX_RESOURCE_FEE_STROOPS) throw new Error('SOROBAN_SIMULATION_REJECTED');
+    if (fee > maxResourceFeeStroops(func)) throw new Error('SOROBAN_SIMULATION_REJECTED');
     return fee;
   }
 
@@ -1480,6 +1500,61 @@ export function createStellarWalletAdapter(
       };
     },
 
+    async prepareExchangeStep(input) {
+      const { account, nonce, fromAsset, poolIndex, amountStroops, minimumStroops } = input;
+      assertApprovedAccountWasmHash(account.codeHashOrWasmHash);
+      const { network, address: owner } = account;
+      if (network !== 'stellar-testnet' && network !== 'stellar-mainnet')
+        throw new Error(`Unsupported Stellar network "${network}".`);
+      const net = getNetworkConfig(network);
+      const exchange = { network, owner, fromAsset, poolIndex, amountStroops, minimumStroops };
+      const call = stellarExchangeCall(exchange);
+      const expirationLedger = input.expirationLedger ?? (await resolveExpirationLedger(network));
+      const authNonce = deriveSorobanAuthNonce(nonce);
+      const authEntry = buildStellarExchangeAuthEntry(exchange, {
+        nonce: authNonce,
+        signatureExpirationLedger: expirationLedger,
+      });
+      const contextRuleIds = passkeyRuleIds(authEntry);
+      const digest = computePreimageV1AuthDigest({
+        networkPassphrase: net.networkPassphrase,
+        authEntry,
+        expirationLedger,
+        contextRuleIds,
+      });
+      const args = {
+        fromAsset,
+        poolIndex,
+        amountStroops: amountStroops.toString(),
+        minimumStroops: minimumStroops.toString(),
+      };
+      const kind = 'currency_exchange';
+      return {
+        kind,
+        scheme: 'preimage-v1',
+        networkPassphrase: net.networkPassphrase,
+        smartAccount: owner,
+        accountWasmHash: account.codeHashOrWasmHash,
+        verifierContract: net.webAuthnVerifier,
+        contractAddress: Address.fromScAddress(call.contractAddress).toString(),
+        sacContract: ALLOWED_SAC_ASSETS[network][fromAsset].contractId,
+        functionName: 'swap_chained',
+        args,
+        intentHash: await computeStepIntentHash({ kind, network, owner, ...args, nonce }),
+        nonce,
+        authNonce: authNonce.toString(),
+        expiresAt: input.expiresAt ?? new Date(nowFn().getTime() + 5 * 60 * 1000).toISOString(),
+        expirationLedger,
+        contextRuleIds,
+        hostFunctionXdr: xdr.HostFunction.hostFunctionTypeInvokeContract(call).toXdr('base64'),
+        authEntryXdr: authEntry.toXdr('base64'),
+        authDigestPreimageXdr: digest.preimageXdrBase64,
+        signaturePayloadHex: digest.signaturePayloadHex,
+        authDigestHex: digest.authDigestHex,
+        authDigestBase64Url: digest.authDigestBase64Url,
+      };
+    },
+
     inspectContractInstance,
 
     async submitSignedSorobanStep(input) {
@@ -1544,7 +1619,8 @@ export function createStellarWalletAdapter(
       if (
         input.estimatedResourceFeeStroops !== undefined &&
         (!/^\d+$/.test(input.estimatedResourceFeeStroops) ||
-          BigInt(input.estimatedResourceFeeStroops) > MAX_RESOURCE_FEE_STROOPS)
+          BigInt(input.estimatedResourceFeeStroops) >
+            maxResourceFeeStroops(xdr.HostFunction.fromXdr(input.step.hostFunctionXdr, 'base64')))
       ) {
         throw new Error('Estimated Soroban resource fee exceeds relayer safety ceiling.');
       }
@@ -1693,6 +1769,7 @@ export function createStellarWalletAdapter(
             'cross_chain_cctp_rebalance',
             'yield_deposit',
             'yield_withdraw',
+            'currency_exchange',
           ].includes(intent.actionKind)
         )
           return failure('INVALID_SOROBAN_INVOCATION');
