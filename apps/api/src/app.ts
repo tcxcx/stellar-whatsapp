@@ -35,6 +35,7 @@ import { walletSwapRuntime } from './wallet/swap';
 import { walletNetwork } from './wallet/context';
 import { respondToWallet } from './wallet/routes';
 import { WalletFailure } from './wallet/operations';
+import { MAX_RECEIPT_BYTES, readInboundPhoto } from './wallet/receipt';
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
 import { d1WhatsAppReplay } from './whatsapp-replay';
@@ -112,6 +113,7 @@ import {
   type WorkersAiRunner,
 } from '@stellar-whatsapp/whatsapp';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { createFactory } from 'hono/factory';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
@@ -2531,6 +2533,9 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         ),
       ...(audioConfig ? { audioConfig } : {}),
       ...(visionConfig ? { visionConfig } : {}),
+      ...(visionConfig && c.env?.DB
+        ? { extractInboundVisionImpl: readInboundPhoto(c.env.DB, nowFn) }
+        : {}),
       ...(flowIds ? { flowIds } : {}),
       deliverOtp: deps?.deliverOtp,
       now: nowFn,
@@ -2604,6 +2609,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         secret: env.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
         stellarAdapter: resolveStellarAdapter(env),
         liveRpc: resolveLiveRpc(env),
+        vision: resolveVisionConfig(env),
         fetchImpl: deps?.fetchImpl,
         tools,
         changed: (id = customerId) => env[walletChanges]?.customer(id),
@@ -2656,6 +2662,14 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   app.post('/v1/wallet/nearby', walletHandler);
   app.get('/v1/wallet/nearby/:id', walletHandler);
   app.post('/v1/wallet/splits', walletHandler);
+  app.post(
+    '/v1/wallet/receipts',
+    bodyLimit({
+      maxSize: MAX_RECEIPT_BYTES,
+      onError: (c) => c.json({ ok: false, code: 'PHOTO_TOO_LARGE' }, 413),
+    }),
+    walletHandler
+  );
 
   app.get('/v1/wallet/events', async (c) => {
     const config = walletSessionConfig(c.env);

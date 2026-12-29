@@ -63,6 +63,74 @@ describe('WhatsApp Vision OCR MIME normalization, JSON parsing, and fail-closed 
     expect(parseVisionExtractionJson('not json at all')).toBeNull();
   });
 
+  test('takes the amounts of a bill from its printed rows, and only their kinds from the model', () => {
+    const rows = [
+      { kind: 'title', text: 'Trattoria Nona' },
+      { kind: 'item', text: 'Gnocchi 14.00' },
+      { kind: 'item', text: '2 Tiramisu 12.00' },
+      { kind: 'fee', text: 'Kitchen appreciation 3.00' },
+      { kind: 'total', text: 'Total 29.00' },
+    ];
+    const said = { summary: 'Dinner for 99.00', amount: '99.00', currency: 'eur' };
+    const read = parseVisionExtractionJson(JSON.stringify({ kind: 'receipt', ...said, rows }));
+    expect(read).toEqual({
+      kind: 'receipt',
+      summary: 'Trattoria Nona',
+      amount: '29.00',
+      currency: 'EUR',
+      receipt: expect.objectContaining({ feesCents: 300, totalCents: 2_900, balanced: true }),
+    });
+    expect(read?.receipt?.items.map(({ name }) => name)).toEqual(['Gnocchi', 'Tiramisu']);
+    expect(formatVisionExtractionContext(read!, 'split this')).not.toMatch(/Gnocchi|99/);
+
+    const invented = rows.map((row) => ({ ...row, kind: 'dessert' }));
+    const guessed = parseVisionExtractionJson(JSON.stringify({ kind: 'receipt', rows: invented }));
+    expect(guessed?.receipt).toMatchObject({ totalCents: 2_900, balanced: true });
+
+    expect(parseVisionExtractionJson(JSON.stringify({ kind: 'receipt', ...said }))).toEqual({
+      kind: 'receipt',
+      summary: 'A bill that could not be read',
+    });
+    const slip = { kind: 'bank_slip', summary: 'Produbanco', accountNumber: '2200456789' };
+    expect(parseVisionExtractionJson(JSON.stringify({ ...slip, rows }))).toEqual(slip as never);
+  });
+
+  test('gives up on a provider that hangs and asks the next one', async () => {
+    const asked: Record<string, unknown>[] = [];
+    let abandoned = false;
+    const read = (config: object) =>
+      extractWhatsAppVisionFromBytes({
+        bytes: new Uint8Array([0xff, 0xd8, 0xff]),
+        mimeType: 'image/jpeg',
+        timeoutMs: 20,
+        config: {
+          googleApiKey: 'gm',
+          openaiApiKey: 'oa',
+          ...config,
+          fetchImpl: asFetch(async (input, init) => {
+            asked.push(JSON.parse(String(init?.body)));
+            if (!String(input).includes('googleapis.com'))
+              return Response.json({
+                choices: [{ message: { content: '{"kind":"other","summary":"A cat"}' } }],
+              });
+            init?.signal?.addEventListener('abort', () => (abandoned = true));
+            return new Promise(() => {});
+          }),
+        },
+      });
+    expect(await read({})).toMatchObject({ ok: true, provider: 'openai' });
+    expect(abandoned).toBe(true);
+    for (const body of asked)
+      expect(JSON.stringify(body)).not.toMatch(/"(temperature|max_tokens)"/);
+    expect(asked[1]).toMatchObject({
+      model: DEFAULT_OPENAI_VISION_MODEL,
+      reasoning_effort: 'none',
+    });
+    await read({ openaiVisionModel: 'chosen' });
+    expect(asked[3]).toMatchObject({ model: 'chosen' });
+    expect(asked[3]).not.toHaveProperty('reasoning_effort');
+  });
+
   test('fails cleanly with vision_not_configured without making network calls when API keys are unset', async () => {
     let fetchCalls = 0;
     const guardFetch = asFetch(async () => {
@@ -145,7 +213,7 @@ describe('WhatsApp Vision OCR MIME normalization, JSON parsing, and fail-closed 
 });
 
 describe('WhatsApp Vision OCR Gemini primary and OpenAI fallback', () => {
-  test('downloads Meta image and extracts bank slip JSON via Gemini 2.5 Flash', async () => {
+  test('downloads Meta image and extracts bank slip JSON via Gemini', async () => {
     const sampleJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
     const calledUrls: string[] = [];
     let geminiRequestBody: Record<string, unknown> | null = null;
@@ -221,7 +289,7 @@ describe('WhatsApp Vision OCR Gemini primary and OpenAI fallback', () => {
     expect(geminiRequestBody).not.toBeNull();
   });
 
-  test('falls back to OpenAI gpt-4o-mini for PDF utility bill when Gemini fails', async () => {
+  test('falls back to OpenAI for PDF utility bill when Gemini fails', async () => {
     const samplePdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
     let openAiModel = '';
     let openAiPartType = '';

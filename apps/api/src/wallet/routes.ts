@@ -17,6 +17,7 @@ import { commandKey, chargeLookup, walletActionSchema } from './contract';
 import { activity, cashHistory, walletCharges, walletOverview } from './overview';
 import { changeMeeting, readMeeting } from './nearby';
 import { runWalletCommand, WalletFailure } from './operations';
+import { scanReceipt } from './receipt';
 import { changeSplit, listSplits, readSplit } from './split';
 
 const walletLocale = z.enum(['en', 'es', 'pt', 'ar']).optional();
@@ -68,6 +69,8 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
       if (!command.success) throw new WalletFailure('INVALID_REQUEST', 400);
       return c.json(await changeMeeting(ctx, command.data));
     }
+    case '/v1/wallet/receipts':
+      return c.json(await scanReceipt(ctx, new Uint8Array(await req.arrayBuffer())));
     case '/v1/wallet/splits': {
       if (req.method === 'GET') return c.json(await listSplits(ctx));
       if (req.header('content-type')?.split(';')[0]?.trim() !== 'application/json')

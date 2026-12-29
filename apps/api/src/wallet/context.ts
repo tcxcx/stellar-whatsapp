@@ -1,6 +1,6 @@
 import type { CustomerWalletRecord, D1DatabaseLike, HarnessStore } from '@stellar-whatsapp/db';
 import type { ToolExecutorCapabilities } from '@stellar-whatsapp/intelligence';
-import type { PasilloChannelHooks } from '@stellar-whatsapp/whatsapp';
+import type { PasilloChannelHooks, WhatsAppVisionConfig } from '@stellar-whatsapp/whatsapp';
 import type { StellarNetwork, StellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import type { ApiWorkerEnv } from '../app';
 import type { walletSwapRuntime } from './swap';
@@ -20,6 +20,7 @@ export interface WalletContext {
   secret?: string;
   hooks?: PasilloChannelHooks;
   liveRpc?: boolean;
+  vision?: WhatsAppVisionConfig;
   stellarAdapter: StellarWalletAdapter;
   fetchImpl?: typeof fetch;
   tools: ToolExecutorCapabilities;
