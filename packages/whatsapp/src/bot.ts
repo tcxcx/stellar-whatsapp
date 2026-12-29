@@ -217,7 +217,8 @@ export interface ChannelBotDeps {
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
   readonly replayStore?: WebhookReplayStore | DurableWebhookReplayStore;
-  readonly handleStatus?: (event: WhatsAppStatusEvent) => Promise<void>;
+  /** Meta can repeat a status. `first` is true once, so a reply to it is never sent twice. */
+  readonly handleStatus?: (event: WhatsAppStatusEvent, first: boolean) => Promise<void>;
   readonly dispatchOutboundReply?: boolean;
   readonly privateWebhookAck?: boolean;
   readonly sendReplyImpl?: typeof sendWhatsAppCloudReply;
@@ -1505,13 +1506,13 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         );
       }
       for (const event of batch.statuses ?? []) {
-        if (event.callbackData && deps.handleStatus) await deps.handleStatus(event);
-        if ('claim' in replayStore) {
-          const source = event.receivingPhoneNumberId ?? adapterConfig.whatsappPhoneNumberId ?? '';
-          if (await replayStore.status(source, event.id, event.status, replayTtlSeconds))
-            processedCount++;
-          else duplicateCount++;
-        }
+        const source = event.receivingPhoneNumberId ?? adapterConfig.whatsappPhoneNumberId ?? '';
+        const durable = 'claim' in replayStore;
+        const first =
+          durable && (await replayStore.status(source, event.id, event.status, replayTtlSeconds));
+        if (event.callbackData) await deps.handleStatus?.(event, first);
+        if (first) processedCount++;
+        else if (durable) duplicateCount++;
       }
       inboundMessages = batch.messages;
     } else {

@@ -4,7 +4,7 @@ import {
   type PendingApprovalRecord,
 } from '@stellar-whatsapp/db';
 import { constantTimeEqualHex } from '@stellar-whatsapp/harness';
-import { MESSAGE_REVIEW, resolveLanguageCode } from '@stellar-whatsapp/i18n';
+import { MESSAGE_FAILURES, MESSAGE_REVIEW, resolveLanguageCode } from '@stellar-whatsapp/i18n';
 import { ToolExecutionError, type ToolExecutorCapabilities } from '@stellar-whatsapp/intelligence';
 import {
   ChannelOnboardingCore,
@@ -14,6 +14,8 @@ import {
   sendWhatsAppCloudReply,
 } from '@stellar-whatsapp/whatsapp';
 import { z } from 'zod';
+import { receiptCallback } from './whatsapp-receipts';
+import { linkedWhatsAppRecipient } from './whatsapp-template';
 
 const draftSchema = z
   .object({
@@ -47,6 +49,7 @@ interface MessageContext {
   now: () => Date;
   config: ChannelAdapterConfig;
   origin?: string;
+  callbackSecret?: string;
   send?: typeof sendWhatsAppCloudReply;
 }
 interface Owner {
@@ -76,8 +79,57 @@ export function whatsAppMessages({
   config,
   origin,
   now,
+  callbackSecret,
   send = sendWhatsAppCloudReply,
 }: MessageContext) {
+  function submit(to: string, text: string, callbackData?: string) {
+    return send(
+      {
+        messaging_product: 'whatsapp',
+        recipient_type: 'individual',
+        to,
+        type: 'text',
+        text: { body: text, preview_url: false },
+      },
+      {
+        accessToken: config.whatsappAccessToken,
+        phoneNumberId: config.whatsappPhoneNumberId,
+        callbackData,
+      }
+    ).catch(() => null);
+  }
+
+  async function typedStop(phone: string) {
+    const identities = await Promise.all(
+      [phone, '+' + phone].map((id) => store.getActiveChannelIdentity('whatsapp', id))
+    );
+    return identities.some((identity) => identity?.optedOutAt);
+  }
+
+  async function deliver(approvalId: string, to: string, text: string) {
+    if (await typedStop(to)) return 'undelivered';
+    const callbackData = await receiptCallback(callbackSecret, config.whatsappPhoneNumberId, to, {
+      kind: 'message',
+      id: approvalId,
+      attempt: approvalId,
+    });
+    const result = await submit(to, text, callbackData);
+    if (result?.ok) return result.messageId ? 'accepted' : 'unconfirmed';
+    return result && result.status >= 400 && result.status < 500 ? 'undelivered' : 'unconfirmed';
+  }
+
+  /** WhatsApp can accept a message and report later that it never arrived. */
+  async function reportUndelivered(approvalId: string) {
+    const approval = await store.getPendingApproval(approvalId);
+    const message = approval && draftSchema.safeParse(approval.payload).data;
+    const sender = approval && (await store.getCustomerWallet(approval.createdByUserId));
+    if (!message || sender?.workspaceId !== approval.workspaceId) return;
+    const to = await linkedWhatsAppRecipient(store, sender);
+    if (!to) return;
+    const { undelivered } = MESSAGE_REVIEW[resolveLanguageCode(sender.locale, 'es')];
+    if ((await submit(to, undelivered))?.ok) await submit(to, message.body);
+  }
+
   async function mint(approval: PendingApprovalRecord, locale?: string, ttlSeconds?: number) {
     if (!origin || !deliveryReady(config))
       throw new ToolExecutionError(
@@ -197,20 +249,10 @@ export function whatsAppMessages({
       now: now(),
     });
     if (!updated) return unavailable;
-    let delivery: 'accepted' | 'declined' | 'unconfirmed' = 'declined';
-    if (decision === 'approved') {
-      const submitted = await send(
-        {
-          messaging_product: 'whatsapp',
-          recipient_type: 'individual',
-          to: message.recipientWaId,
-          type: 'text',
-          text: { body: message.body, preview_url: false },
-        },
-        { accessToken: config.whatsappAccessToken, phoneNumberId: config.whatsappPhoneNumberId }
-      ).catch(() => null);
-      delivery = submitted?.ok && submitted.messageId ? 'accepted' : 'unconfirmed';
-    }
+    const delivery =
+      decision === 'approved'
+        ? await deliver(approval.id, message.recipientWaId, message.body)
+        : 'declined';
     await store.recordAuditEvent({
       workspaceId: owner.workspaceId,
       actorUserId: owner.actorId,
@@ -220,6 +262,8 @@ export function whatsAppMessages({
       targetId: approval.id,
       metadata: { decision },
     });
+    if (delivery === 'undelivered')
+      return { ok: false, status: 502, code: 'WHATSAPP_NOT_DELIVERED' } as const;
     if (delivery === 'unconfirmed')
       return { ok: false, status: 502, code: 'WHATSAPP_SUBMISSION_UNCONFIRMED' } as const;
     return { ok: true, status: 200, approval: updated, delivery } as const;
@@ -298,16 +342,16 @@ export function whatsAppMessages({
       );
     }
     const result = await decide(approval, owner, decision, { id, tokenHash });
+    if (result.ok) return html(l[result.delivery], result.status);
+    if (result.status !== 502)
+      return html(result.status === 503 ? l.offline : l.unavailable, result.status);
+    const copy = `<p>${l[MESSAGE_FAILURES[result.code] ?? 'failed']}</p>`;
     return html(
-      result.ok
-        ? l[result.delivery]
-        : result.status === 502
-          ? l.failed
-          : result.status === 503
-            ? l.offline
-            : l.unavailable,
+      result.code === 'WHATSAPP_NOT_DELIVERED'
+        ? copy + `<pre dir="auto">${escape(message.body)}</pre>`
+        : copy,
       result.status
     );
   }
-  return { decide, mint, page, stage };
+  return { decide, mint, page, reportUndelivered, stage };
 }

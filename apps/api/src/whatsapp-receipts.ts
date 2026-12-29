@@ -5,7 +5,14 @@ import { openValue, sealValue } from './approval/finality';
 
 const prefix = 'pasillo:v1:';
 const target = z.strictObject({
-  kind: z.enum(['approval', 'deposit', 'settlement', 'merchant_payment', 'merchant_refund']),
+  kind: z.enum([
+    'approval',
+    'deposit',
+    'settlement',
+    'merchant_payment',
+    'merchant_refund',
+    'message',
+  ]),
   id: z.string().min(1).max(140),
   attempt: z.string().min(1).max(100),
 });
@@ -55,7 +62,8 @@ export async function applyReceiptStatus(
   store: HarnessStore,
   secret: string | undefined,
   source: string | undefined,
-  event: WhatsAppStatusEvent
+  event: WhatsAppStatusEvent,
+  messageFailed?: (approvalId: string) => Promise<void>
 ) {
   const { recipientId, receivingPhoneNumberId, callbackData } = event;
   if (
@@ -74,6 +82,10 @@ export async function applyReceiptStatus(
   const parsed = target.safeParse(opened);
   if (!parsed.success) return;
   const { kind, id, attempt } = parsed.data;
+  if (kind === 'message') {
+    if (event.status === 'failed') await messageFailed?.(id);
+    return;
+  }
   if (kind === 'merchant_payment' || kind === 'merchant_refund') {
     const charge = await store.getMerchantCharge(id);
     const payment = kind === 'merchant_payment';

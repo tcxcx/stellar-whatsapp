@@ -1018,6 +1018,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       now: nowFn,
       origin: resolveApprovalPublicUrl(env),
       config: resolveAdapterConfig(env),
+      callbackSecret: env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
       send: resolveSendWhatsAppReply(),
     });
   }
@@ -2492,12 +2493,13 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         });
         return (await paymentContactChoices(context)).contacts;
       },
-      handleStatus: (event) =>
+      handleStatus: (event, first) =>
         applyReceiptStatus(
           store,
           c.env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(c.env),
           adapterConfig.whatsappPhoneNumberId,
-          event
+          event,
+          first ? messagesFor(store, c.env).reportUndelivered : undefined
         ),
       privateWebhookAck: !deps || c.env?.ENVIRONMENT === 'production',
       appBaseUrl: resolveAppBaseUrl(c.env),
