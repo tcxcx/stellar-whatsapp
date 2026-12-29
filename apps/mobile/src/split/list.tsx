@@ -1,11 +1,12 @@
-import { useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { HostSplit } from '../api';
 import { money } from '../dots';
 import { Bar, Button, color, Copy, font, Row, Tabs } from '../ui';
 import { type Currency, extrasOf } from './bill';
-import { canRequest, type Event, type Hosting, progressOf, sharesFor } from './machine';
+import { canRequest, type Event, type Hosting, landed, progressOf, sharesFor } from './machine';
 import { type HostSeat, initialsOf } from './people';
 import type { Open } from './sheets';
 import { type Board, type Box, MARGIN } from './stage';
@@ -23,7 +24,8 @@ export function ListPage(props: {
   readonly onOpen: (open: Open) => void;
 }) {
   const { state, board, send, onOpen } = props;
-  const { split, mode, doing, failed } = state;
+  const { mode, doing, failed } = state;
+  const split = useLanded(state.split);
   const { bill, seats, currency } = split;
   const insets = useSafeAreaInsets();
   const { scroll, view, rows } = board;
@@ -116,6 +118,17 @@ export function ListPage(props: {
       </View>
     </View>
   );
+}
+function useLanded(split: HostSplit) {
+  const [, look] = useState(0);
+  const shown = landed(split, Date.now());
+  const { next } = shown;
+  useEffect(() => {
+    if (next === null) return;
+    const timer = setTimeout(() => look(next), next - Date.now() + 20);
+    return () => clearTimeout(timer);
+  }, [next]);
+  return shown.split;
 }
 const stopAsking = (onStop: () => void) =>
   Alert.alert(

@@ -643,15 +643,16 @@ async function request(
     ),
     walletStatement(
       db,
-      `INSERT INTO claimable_payment_links(id,workspace_id,sender_customer_id,kind,claim_code_hash,recipient_hint,asset_code,amount_cents,currency,status,expires_at,created_at,updated_at)
+      `INSERT INTO claimable_payment_links(id,workspace_id,sender_customer_id,kind,claim_code_hash,recipient_hint,asset_code,amount_cents,currency,note,status,expires_at,created_at,updated_at)
        SELECT json_extract(value,'$.requestId'),?,?,'payment_request',json_extract(value,'$.codeHash'),
-         json_extract(value,'$.phone'),?,json_extract(value,'$.cents'),?,'open',?,?,?
+         json_extract(value,'$.phone'),?,json_extract(value,'$.cents'),?,?,'open',?,?,?
        FROM json_each(?) WHERE json_extract(value,'$.requestId') IS NOT NULL AND ${isRequested}
        ON CONFLICT(id) DO NOTHING`,
       wallet.workspaceId,
       wallet.customerId,
       bill.currency === 'USD' ? 'USDC' : 'EURC',
       bill.currency,
+      bill.title,
       new Date(now.getTime() + requestMs).toISOString(),
       nowIso,
       nowIso,

@@ -1,6 +1,7 @@
 /** What this phone is doing about a shared bill. The server's view is the truth once there is one. */
 import { type Bill, sharesOf, type SplitCommand } from '@stellar-whatsapp/nearby';
 import type { GuestSplit, HostSplit, Split } from '../api';
+import { FILL, reachesAt } from '../lava/pour';
 import type { Radio } from '../radio';
 import { type Currency, isComplete, type Reading, typedBill } from './bill';
 import type { Photo } from './read';
@@ -143,6 +144,32 @@ export function progressOf({ seats }: HostSplit) {
     some.reduce((cents, { shareCents }) => cents + shareCents!, 0);
   const back = others.filter(({ state }) => state === 'paid' || state === 'cash');
   return { askedCents: sum(others), backCents: sum(back), settled: back.length === others.length };
+}
+
+type HostSeat = HostSplit['seats'][number];
+/**
+ * The split as a person sees it at a moment. Words never run ahead of the lava, so a share that is
+ * still falling is on its way. `next` is when the first of those lands.
+ */
+export function landed(
+  split: HostSplit,
+  clock: number
+): { readonly split: HostSplit; readonly next: number | null } {
+  const lands = ({ letGoAt }: HostSeat) =>
+    letGoAt === null ? Number.NEGATIVE_INFINITY : letGoAt + reachesAt(FILL) * 1000;
+  const falling = split.seats.map(lands).filter((moment) => moment > clock);
+  if (!falling.length) return { split, next: null };
+  const seats = split.seats.map((seat): HostSeat =>
+    lands(seat) > clock ? { ...seat, state: 'submitted' } : seat
+  );
+  return { split: { ...split, seats }, next: Math.min(...falling) };
+}
+
+/** Whether a bill still waits for somebody. A guest is done with it once their own part is paid. */
+export function isWaiting(split: Split) {
+  if (split.state === 'closed') return false;
+  if (split.role === 'host' || split.state !== 'requested') return true;
+  return split.seat?.state === 'asked' || split.seat?.state === 'submitted';
 }
 
 /** The split whose changes this phone listens for. */

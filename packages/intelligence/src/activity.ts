@@ -68,7 +68,9 @@ function reader({ store, wallet, now, contacts = [] }: ActivityContext) {
     if (!split || row.source !== 'link') return line;
     const { splitId: id, title } = split;
     const state = split.cashRequestIds.includes(row.link.id) ? 'cash' : line.state;
-    return { ...line, state, kind: 'split', title, group: { kind: 'split', id, title } };
+    // Its note repeats the title, for the pages that know only the request.
+    const group = { kind: 'split', id, title } as const;
+    return { ...line, state, kind: 'split', title, note: null, group };
   };
   /** Every split among these rows, by the id of each request in it. */
   const splitsOf = async (rows: readonly WalletHistoryRow[]) => {

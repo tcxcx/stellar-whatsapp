@@ -7,7 +7,7 @@ import { color, font } from '../ui';
 import { useWatch } from '../watch';
 import { GuestScreen } from './guest';
 import { Host } from './host';
-import { type Event, progressOf } from './machine';
+import { type Event, isWaiting, progressOf } from './machine';
 import type { SplitFlow } from './use-split';
 
 export { useSplit } from './use-split';
@@ -47,30 +47,33 @@ export function OpenSplits(props: {
     until: () => Date.now() + 60_000,
     onSignedOut,
   });
-  return splits.slice(0, SHOWN).map((split) => {
-    const [title, line] = cardWords(split);
-    return (
-      <Pressable
-        key={split.splitId}
-        accessibilityRole="button"
-        accessibilityLabel={`${title}. ${line}`}
-        onPress={() => send({ type: 'resume', splitId: split.splitId })}
-        style={({ pressed }) => [styles.card, pressed && styles.pressed]}
-      >
-        <View style={styles.words}>
-          <Text style={styles.title} numberOfLines={1}>
-            {title}
+  return splits
+    .filter(isWaiting)
+    .slice(0, SHOWN)
+    .map((split) => {
+      const [title, line] = cardWords(split);
+      return (
+        <Pressable
+          key={split.splitId}
+          accessibilityRole="button"
+          accessibilityLabel={`${title}. ${line}`}
+          onPress={() => send({ type: 'resume', splitId: split.splitId })}
+          style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+        >
+          <View style={styles.words}>
+            <Text style={styles.title} numberOfLines={1}>
+              {title}
+            </Text>
+            <Text style={styles.line} numberOfLines={1}>
+              {line}
+            </Text>
+          </View>
+          <Text style={styles.arrow} allowFontScaling={false}>
+            ›
           </Text>
-          <Text style={styles.line} numberOfLines={1}>
-            {line}
-          </Text>
-        </View>
-        <Text style={styles.arrow} allowFontScaling={false}>
-          ›
-        </Text>
-      </Pressable>
-    );
-  });
+        </Pressable>
+      );
+    });
 }
 function cardWords(split: Split): readonly [string, string] {
   if (split.role === 'host') {

@@ -315,7 +315,7 @@ test('a dinner is one line in the history of whoever paid it, and each guest see
   });
 
   expect(await history('leo')).toMatchObject([
-    { ...line, party: 'Ana', status: 'completed', amountCents: -leo!.shareCents! },
+    { ...line, party: 'Ana', status: 'completed', amountCents: -leo!.shareCents!, note: null },
   ]);
   expect(await history('maya')).toMatchObject([
     { ...line, party: 'Ana', state: 'cash', amountCents: -maya!.shareCents! },
