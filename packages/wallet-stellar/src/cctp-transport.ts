@@ -97,13 +97,22 @@ async function read(at: StellarCctpNetwork, contract: string, call: ReadCall): P
   return scValToNative(result.result.retval);
 }
 
-export async function readStellarUsdcBalance(
+async function balanceOf(at: StellarCctpNetwork, contract: string, owner: string) {
+  const args = [new Address(owner).toScVal()];
+  return BigInt((await read(at, contract, { method: 'balance', args })) as bigint);
+}
+
+/** USDC and XLM, both with the 7 decimals Stellar uses. */
+export async function readStellarBalances(
   at: StellarCctpNetwork,
   owner: string
-): Promise<bigint> {
-  const { usdcSac } = getStellarNetworkContracts(at.network);
-  const args = [new Address(owner).toScVal()];
-  return BigInt((await read(at, usdcSac, { method: 'balance', args })) as bigint);
+): Promise<{ readonly usdc: bigint; readonly coin: bigint }> {
+  const { usdcSac, xlmSac } = getStellarNetworkContracts(at.network);
+  const [usdc, coin] = await Promise.all([
+    balanceOf(at, usdcSac, owner),
+    balanceOf(at, xlmSac, owner),
+  ]);
+  return { usdc, coin };
 }
 
 async function sign(at: StellarCctpNetwork, secret: string, contract: string, call: ReadCall) {
@@ -143,7 +152,7 @@ export async function signStellarBurn(
   const minter = new Address(tokenMessengerMinter).toScVal();
   const amount = burn.amount * 10n;
   const [balance, allowance] = await Promise.all([
-    readStellarUsdcBalance(at, stellarAddress(secret)),
+    balanceOf(at, usdcSac, stellarAddress(secret)),
     read(at, usdcSac, { method: 'allowance', args: [owner, minter] }),
   ]);
   if (balance < amount) return 'balance_too_low';

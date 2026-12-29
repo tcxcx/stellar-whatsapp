@@ -41,7 +41,6 @@ between senders. Configure the two chain sources with the [Turbo renderer](../..
 | `/v1/webhooks/transactions`                               | The relayer signs the [service request](../../packages/harness/src/hmac.ts) with `TRANSACTION_RECEIPT_SECRET`.                    | A [finality message](../../apps/api/src/approval/finality.ts) includes network, transaction hash, confirmed or failed status, block or ledger and optional block hash. |
 | `/v1/webhooks/fx-events`                                  | [FX request signature](../../apps/api/src/fx/stablefx/client.ts) in `X-Bufi-Motora-Fx-Signature` using `STABLEFX_HMAC_SECRET`.    | Advance the identified conversion on matching transfer, removal or attestation evidence.                                                                               |
 | `/v1/webhooks/fx-rates`                                   | Sign the exact JSON body with `FX_RATES_WEBHOOK_SECRET` and `x-harness-signature`.                                                | Evaluate opted-in alerts for the configured direction. A rate push cannot execute a swap.                                                                              |
-| `/v1/webhooks/treasury`                                   | Sign the exact JSON body with `TREASURY_WEBHOOK_SECRET` and `x-harness-signature`.                                                | Apply [treasury evidence](../../apps/api/src/treasury-receipts.ts) to an authorized transfer.                                                                          |
 | `/v1/webhooks/moneygram` and `/v1/webhooks/ramp?anchor=…` | Verify `Signature` or `X-Stellar-Signature` with the [pinned provider key](../../apps/api/src/ramp/provider.ts) and callback URL. | Match the anchor session and reconcile the provider state with the on-chain payment.                                                                                   |
 | `/v1/kyc/didit/webhook`                                   | Didit signature and timestamp bound to the registered verification session.                                                       | Update the matching identity check.                                                                                                                                    |
 
@@ -50,6 +49,12 @@ signatures use `signHmacPayload`. These sign different inputs. An internal
 service key does not authorize either production chain sink. The separate
 `/v1/webhooks/deposits` route takes a signed internal service request.
 Never give a chain indexer the internal service credential.
+
+Treasury rebalances and other USDC transfers between networks have no webhook.
+Each [transfer](../../apps/api/src/cctp-transfers.ts) reads both networks and
+Circle on its own alarm until the money has arrived or provably never left. An
+arrival counts once its block is final. If the network drops a burn that it had
+confirmed, the transfer goes back a step and corrects its record.
 
 ## Stellar transaction evidence
 

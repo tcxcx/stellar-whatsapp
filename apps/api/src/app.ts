@@ -169,7 +169,6 @@ import {
   createTreasuryCapabilities,
   getTreasuryHealthPayload,
   mountTreasuryRoutes,
-  type TreasurySourceSubmitter,
   type TreasuryWorkerEnv,
 } from './treasury';
 import {
@@ -355,7 +354,6 @@ export interface CreateApiAppDeps {
   readonly sendWhatsAppReceiptImpl?: typeof sendWhatsAppTextReceipt;
   readonly sendWhatsAppImageImpl?: typeof sendWhatsAppImageMessage;
   readonly sendWhatsAppTemplateImpl?: typeof sendWhatsAppTemplateMessage;
-  readonly submitTreasurySourceImpl?: TreasurySourceSubmitter;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -1137,8 +1135,6 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       env,
       approvalPublicUrl,
       channel,
-      submitTreasurySourceImpl: deps?.submitTreasurySourceImpl,
-      fetchImpl: deps?.fetchImpl,
       now: nowFn,
     });
 
@@ -1731,16 +1727,12 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       }),
   });
 
-  const treasury = mountTreasuryRoutes(app, {
+  mountTreasuryRoutes(app, {
     resolveStore: (env) => resolveStore(env as ApiWorkerEnv | undefined),
     skipSharedRoutes: true,
     ...(deps?.approvalPublicUrl ? { approvalPublicUrl: deps.approvalPublicUrl } : {}),
     ...(deps?.hmacSecret ? { hmacSecret: deps.hmacSecret } : {}),
     ...(deps?.authSessionSecret ? { authSessionSecret: deps.authSessionSecret } : {}),
-    ...(deps?.submitTreasurySourceImpl
-      ? { submitTreasurySourceImpl: deps.submitTreasurySourceImpl }
-      : {}),
-    ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     now: nowFn,
   });
 
@@ -3398,13 +3390,11 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         await approvalRoutes.onConfirmedTransfer(event, env);
         await merchant.onTransfer(event, env);
         await ramp.onTransfer(event, env);
-        await treasury.onTransfer(event, env);
         await fxRoutes.onTransfer({ ...event, env });
       },
       async onRemoval(event: WalletTransferRemoval) {
         await approvalRoutes.onTransferRemoval(event, env);
         await ramp.onRemoval(event, env);
-        await treasury.onRemoval(event, env);
         await fxRoutes.onTransfer({ ...event, removed: true, env });
       },
     };

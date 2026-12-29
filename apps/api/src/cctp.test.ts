@@ -5,10 +5,13 @@ import { outsideWallet } from '../../../packages/wallet-evm/src/testing/cctp-wor
 import {
   cctpBurnCalls,
   type CctpBurnSource,
+  type CctpPermission,
   type CctpPurpose,
   cctpStatus,
   cctpTerms,
   quoteCctp,
+  quoteCctpNetworkCost,
+  readCctpBalances,
   readCctpMessage,
   startCctpTransfer,
 } from './cctp';
@@ -93,8 +96,10 @@ describe('Circle messages from real test network transfers', () => {
 describe('a transfer', () => {
   let lab: ReturnType<typeof openCctp>;
   let warn: ReturnType<typeof spyOn>;
+  let maySign: () => CctpPermission;
   beforeEach(() => {
-    lab = openCctp();
+    maySign = () => 'yes';
+    lab = openCctp({}, { treasury: { maySign: async () => maySign() } });
     warn = spyOn(console, 'warn').mockImplementation(() => undefined);
     lab.world.fund('stellar-testnet', treasury.stellar, 100_000_000n);
     lab.world.fund('arc-testnet', treasury.evm, 100_000_000n);
@@ -106,17 +111,22 @@ describe('a transfer', () => {
 
   async function begin(
     route: { from: TreasuryChainId; to: TreasuryChainId; sender: string; recipient: string },
-    options: { id?: string; purpose?: CctpPurpose; burn?: CctpBurnSource; amount?: string } = {}
+    options: {
+      purpose?: CctpPurpose;
+      burn?: CctpBurnSource;
+      maxNetworkCost?: string;
+    } = {}
   ) {
-    const amount = options.amount ?? '25000000';
+    const amount = '25000000';
     const { maxFee, finality } = await quoteCctp({ ...route, amount });
     const terms = await cctpTerms({
-      id: options.id ?? 'transfer_one',
+      id: 'transfer_one',
       purpose: options.purpose ?? 'treasury',
       ...route,
       amount,
       maxFee,
       finality,
+      ...(options.maxNetworkCost ? { maxNetworkCost: options.maxNetworkCost } : {}),
     });
     const burn = options.burn ?? { by: 'worker', before: Date.now() + 600_000 };
     await startCctpTransfer(lab.env, terms, burn);
@@ -358,21 +368,56 @@ describe('a transfer', () => {
   ] as const)(
     'is not signed on %s when the network costs more than was agreed',
     async (_, route) => {
-      const { maxFee, finality } = await quoteCctp({ ...route, amount: '25000000' });
-      const terms = await cctpTerms({
-        id: 'transfer_cost',
-        purpose: 'treasury',
-        ...route,
-        amount: '25000000',
-        maxFee,
-        finality,
-        maxNetworkCost: '1000',
-      });
-      await startCctpTransfer(lab.env, terms, { by: 'worker', before: Date.now() + 600_000 });
+      const terms = await begin(route, { maxNetworkCost: '1000' });
       expect((await lab.pass(terms.id, 60)).progress).toEqual({ at: 'failed', reason: 'fee_rose' });
       expect(lab.world.network(route.from).broadcasts).toHaveLength(0);
     }
   );
+
+  test.each([toArc, toStellar, { ...toStellar, from: 'base-sepolia' }] as const)(
+    'is sent from $from within the network cost that was quoted',
+    async (route) => {
+      lab.world.fund('base-sepolia', treasury.evm, 50_000_000n);
+      const maxNetworkCost = await quoteCctpNetworkCost(lab.env, route.from);
+      const terms = await begin(route, { maxNetworkCost });
+      expect((await lab.pass(terms.id, 60)).progress.at).toBe('done');
+    }
+  );
+
+  test('signs nothing until it may, and is asked again before each transaction', async () => {
+    const sent = () => lab.world.network('stellar-testnet').broadcasts.map(({ kind }) => kind);
+    maySign = () => 'not_yet';
+    const terms = await begin(toArc);
+    expect((await lab.pass(terms.id, 60)).progress.at).toBe('signing');
+    expect(sent()).toEqual([]);
+    maySign = () => {
+      maySign = () => 'no';
+      return 'yes';
+    };
+    const { progress } = await lab.pass(terms.id, 60);
+    expect(progress).toEqual({ at: 'failed', reason: 'refused' });
+    expect(sent()).toEqual(['approve']);
+  });
+
+  test('is not signed by an account that cannot pay the network', async () => {
+    lab.world.fund('base-sepolia', treasury.evm, 50_000_000n);
+    lab.world.network('base-sepolia').coins.set(treasury.evm, 1_000n);
+    const terms = await begin({ ...toStellar, from: 'base-sepolia' });
+    const { progress } = await lab.pass(terms.id, 60);
+    expect(progress).toEqual({ at: 'failed', reason: 'balance_too_low' });
+    expect(lab.world.network('base-sepolia').broadcasts).toHaveLength(0);
+  });
+
+  test('reads what an account holds, and never guesses when a network does not answer', async () => {
+    const stellar = () => readCctpBalances(lab.env, 'stellar-testnet', treasury.stellar);
+    expect(await stellar()).toMatchObject({ usdc: '100000000' });
+    expect(await readCctpBalances(lab.env, 'arc-testnet', treasury.evm)).toEqual({
+      usdc: '100000000',
+      coin: '100000000000000000000',
+    });
+    lab.world.network('stellar-testnet').offline = true;
+    await expect(stellar()).rejects.toThrow();
+  });
 
   test.each<[string, 'fee_rose' | 'balance_too_low' | 'too_late', () => void]>([
     [

@@ -125,7 +125,6 @@ export interface TreasuryChainSpec {
   readonly evmChainId?: number;
   readonly nativeGasAsset: string;
   readonly nativeGasDecimals: number;
-  readonly isL2AsymmetricFinality: boolean;
   readonly cctp?: TreasuryCctpChainConfig;
   readonly layerZero?: TreasuryLayerZeroChainConfig;
   readonly axelar?: TreasuryAxelarChainConfig;
@@ -159,7 +158,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     displayName: 'Stellar Mainnet',
     nativeGasAsset: 'XLM',
     nativeGasDecimals: 7,
-    isL2AsymmetricFinality: false,
     cctp: {
       domain: 27,
       irisApiBaseUrl: IRIS_MAINNET_URL,
@@ -198,7 +196,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     displayName: 'Stellar Testnet',
     nativeGasAsset: 'XLM',
     nativeGasDecimals: 7,
-    isL2AsymmetricFinality: false,
     cctp: {
       domain: 27,
       irisApiBaseUrl: IRIS_SANDBOX_URL,
@@ -233,7 +230,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 5042002,
     nativeGasAsset: 'USDC',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: false,
     cctp: {
       domain: 26,
       irisApiBaseUrl: IRIS_SANDBOX_URL,
@@ -256,7 +252,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 5042,
     nativeGasAsset: 'USDC',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: false,
     cctp: {
       domain: 26,
       irisApiBaseUrl: IRIS_MAINNET_URL,
@@ -279,7 +274,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 43113,
     nativeGasAsset: 'AVAX',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: false,
     cctp: {
       domain: 1,
       irisApiBaseUrl: IRIS_SANDBOX_URL,
@@ -308,7 +302,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 43114,
     nativeGasAsset: 'AVAX',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: false,
     cctp: {
       domain: 1,
       irisApiBaseUrl: IRIS_MAINNET_URL,
@@ -337,7 +330,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 11155111,
     nativeGasAsset: 'ETH',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: false,
     cctp: {
       domain: 0,
       irisApiBaseUrl: IRIS_SANDBOX_URL,
@@ -366,7 +358,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 1,
     nativeGasAsset: 'ETH',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: false,
     cctp: {
       domain: 0,
       irisApiBaseUrl: IRIS_MAINNET_URL,
@@ -396,7 +387,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 84532,
     nativeGasAsset: 'ETH',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: true,
     cctp: {
       domain: 6,
       irisApiBaseUrl: IRIS_SANDBOX_URL,
@@ -425,7 +415,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 8453,
     nativeGasAsset: 'ETH',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: true,
     cctp: {
       domain: 6,
       irisApiBaseUrl: IRIS_MAINNET_URL,
@@ -454,7 +443,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 421614,
     nativeGasAsset: 'ETH',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: true,
     cctp: {
       domain: 3,
       irisApiBaseUrl: IRIS_SANDBOX_URL,
@@ -483,7 +471,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 42161,
     nativeGasAsset: 'ETH',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: true,
     cctp: {
       domain: 3,
       irisApiBaseUrl: IRIS_MAINNET_URL,
@@ -512,7 +499,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     evmChainId: 137,
     nativeGasAsset: 'POL',
     nativeGasDecimals: 18,
-    isL2AsymmetricFinality: false,
     cctp: {
       domain: 7,
       irisApiBaseUrl: IRIS_MAINNET_URL,
@@ -980,7 +966,6 @@ export type TreasuryPolicyDenialCode =
   | 'DENY_BRIDGE_FEE_EXCEEDED'
   | 'DENY_SOURCE_ESTIMATE_UNAVAILABLE'
   | 'DENY_NATIVE_GAS_EXCEEDED'
-  | 'DENY_CCTP_FORWARDER_INVARIANT'
   | 'DENY_LZ_PATHWAY_PAUSED_OR_UNWIRED'
   | 'DENY_LZ_DEPRECATED_DVN_CONFIG'
   | 'DENY_LZ_DVN_QUORUM_INSUFFICIENT'
@@ -1048,31 +1033,12 @@ export type TreasuryRailSelectionResult =
       readonly rail: TreasuryBridgeRail;
       readonly mode: TreasuryTransferMode;
       readonly reason: string;
-      readonly warnings: readonly string[];
     }
   | {
       readonly ok: false;
       readonly code: TreasuryPolicyDenialCode;
       readonly reason: string;
     };
-
-function buildL2FinalityWarnings(
-  source: TreasuryChainSpec,
-  dest: TreasuryChainSpec
-): readonly string[] {
-  const warnings: string[] = [];
-  if (source.isL2AsymmetricFinality) {
-    warnings.push(
-      `${source.displayName} is an Ethereum L2 with asymmetric finality; settlement to ${dest.displayName} waits for L1 finality.`
-    );
-  }
-  if (dest.isL2AsymmetricFinality) {
-    warnings.push(
-      `${dest.displayName} is an Ethereum L2; return transfers from ${dest.displayName} will incur L1 finality delay.`
-    );
-  }
-  return warnings;
-}
 
 function validateRailSupportForPair(
   rail: TreasuryBridgeRail,
@@ -1120,11 +1086,11 @@ function validateRailSupportForPair(
           reason: `LayerZero V2 endpoint on ${deprecatedChain} (EID ${String(deprecatedEid)}) is deprecated and blocked.`,
         };
       }
-      if (source.layerZero?.status !== 'active' || dest.layerZero?.status !== 'active') {
+      if (asset !== 'USDT0' || !source.layerZero?.usdt0Deployed || !dest.layerZero?.usdt0Deployed) {
         return {
           ok: false,
           code: 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE',
-          reason: `LayerZero V2 is not active on both ${source.chainId} and ${dest.chainId}.`,
+          reason: `LayerZero carries USDT0 here, and it is not on both ${source.displayName} and ${dest.displayName}.`,
         };
       }
       return { ok: true };
@@ -1221,7 +1187,6 @@ export function selectTreasuryBridgeRail(
   const mode: TreasuryTransferMode =
     input.mode ?? (input.asset === 'ITS_TOKEN' ? 'its_transfer' : 'token_transfer');
   const preferredRail = input.preferredRail ?? 'auto';
-  const warnings = buildL2FinalityWarnings(source, dest);
 
   if (
     input.asset === 'USDT0' &&
@@ -1294,14 +1259,7 @@ export function selectTreasuryBridgeRail(
     rail: selectedRail,
     mode,
     reason: selectionReason,
-    warnings,
   };
-}
-
-export interface CctpPolicyCheck {
-  readonly mintRecipientMatchesForwarder: boolean;
-  readonly destinationCallerMatchesForwarder: boolean;
-  readonly hookDataValid: boolean;
 }
 
 export interface LayerZeroPolicyCheck {
@@ -1342,7 +1300,6 @@ export interface TreasuryPolicyEvaluationInput {
   readonly expiresAt: string;
   readonly quoteExpiresAt: string;
   readonly seenNonces?: ReadonlySet<string>;
-  readonly cctpCheck?: CctpPolicyCheck;
   readonly layerZeroCheck?: LayerZeroPolicyCheck;
   readonly axelarCheck?: AxelarPolicyCheck;
   readonly now?: Date;
@@ -1361,7 +1318,6 @@ export type TreasuryPolicyDecision =
       readonly selectedRail: TreasuryBridgeRail;
       readonly selectedMode: TreasuryTransferMode;
       readonly requiredAuth: 'passkey_webauthn';
-      readonly warnings: readonly string[];
     } & TreasuryPolicyBudgetSnapshot)
   | ({
       readonly allowed: false;
@@ -1649,22 +1605,6 @@ export function evaluateTreasuryPolicy(
     );
   }
 
-  if (selectedRail === 'cctp' && destSpec.family === 'stellar') {
-    const check = input.cctpCheck;
-    if (
-      !check ||
-      !check.mintRecipientMatchesForwarder ||
-      !check.destinationCallerMatchesForwarder ||
-      !check.hookDataValid
-    ) {
-      return deny(
-        'DENY_CCTP_FORWARDER_INVARIANT',
-        'CCTP V2 transfers to Stellar must bind mintRecipient and destinationCaller to CctpForwarder with valid hookData.',
-        selectedRail
-      );
-    }
-  }
-
   if (selectedRail === 'layerzero') {
     const check = input.layerZeroCheck;
     if (!check || !check.pathwayActive) {
@@ -1803,7 +1743,6 @@ export function evaluateTreasuryPolicy(
     selectedRail,
     selectedMode,
     requiredAuth: 'passkey_webauthn',
-    warnings: railSelection.warnings,
     ...budget,
   };
 }

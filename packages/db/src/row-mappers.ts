@@ -1045,6 +1045,13 @@ export function safeJsonParseTreasuryRails(raw: string): readonly TreasuryBridge
   return safeJsonParseStringArray(raw).filter(isTreasuryBridgeRail);
 }
 
+export const ENDED_TREASURY_STATUSES: readonly TreasuryTransferStatusDb[] = [
+  'completed',
+  'failed',
+  'cancelled',
+  'expired',
+];
+
 export function normalizeTreasuryNowIso(nowIso?: string): string {
   const parsed = nowIso ? Date.parse(nowIso) : Number.NaN;
   if (Number.isNaN(parsed)) {
