@@ -151,6 +151,28 @@ describe('a rebalance', () => {
     expect(await lab.spent()).toBe(5_000);
   });
 
+  test('counts against the limit even when the database loses the write that counts it', async () => {
+    await lab.setPolicy({ maxDailyVolumeUsdCents: 5_000 });
+    const first = await lab.stage({ amountUsdCents: 5_000 });
+    const second = await lab.stage({ amountUsdCents: 5_000 });
+    await lab.store.d1.exec(
+      "CREATE TRIGGER lost BEFORE UPDATE OF daily_spent_usd_cents ON treasury_policies BEGIN SELECT RAISE(ABORT, 'write lost'); END"
+    );
+    await lab.decide(first);
+    await lab.pass(first.transferId, 30);
+    expect(sent('stellar-testnet')).toHaveLength(0);
+
+    await lab.store.d1.exec('DROP TRIGGER lost');
+    await lab.pass(first.transferId, 60);
+    expect((await lab.record(first.transferId)).status).toBe('completed');
+    expect(await lab.spent()).toBe(5_000);
+
+    await lab.decide(second);
+    await lab.pass(second.transferId, 60);
+    expect((await lab.record(second.transferId)).errorCode).toBe('TREASURY_REFUSED');
+    expect(burns('stellar-testnet')).toHaveLength(1);
+  });
+
   test('is signed only for the terms and the workspace it was approved for', async () => {
     const staged = await lab.stage();
     const transfer = await readCctpTransfer(lab.env, staged.transferId);
