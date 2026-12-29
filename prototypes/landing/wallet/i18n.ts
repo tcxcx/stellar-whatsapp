@@ -427,6 +427,7 @@ const strings = {
     'Saldo indisponível',
     'الرصيد غير متاح',
   ],
+  notIncluded: ['Not included', 'No incluye', 'Não inclui', 'غير مشمول'],
   partial: [
     'No live exchange rate for',
     'Sin cotización para',

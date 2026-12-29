@@ -93,6 +93,10 @@ export function Home() {
     );
   };
   const open = () => go({ name: 'balances' });
+  const missing = [
+    ...balanceContext.unavailableAccounts.map((name) => t(name)),
+    ...balanceContext.unavailableSavings,
+  ];
   const primary = capabilities.sendCurrencies.length > 0;
   const secondary = capabilities.requestCurrencies.length ? 'request' : 'contacts';
   return (
@@ -229,6 +233,11 @@ export function Home() {
           </small>
         </button>
       </div>
+      {missing.length > 0 && (
+        <p role="status">
+          {t('notIncluded')}: {missing.join(', ')}
+        </p>
+      )}
       {insights.fxNormalization.status !== 'complete' && (
         <p>
           {t('partial')} <bdi>{insights.fxNormalization.unquotedCurrencies.join(', ')}</bdi>
@@ -251,6 +260,7 @@ export function Balances() {
     totalsByCurrency,
     accounts,
     savingsVaultsUsdCents: savings,
+    unavailableAccounts,
   } = view.insights.balanceContext;
   const native = total === null && totalsByCurrency.length > 0;
   return (
@@ -275,7 +285,7 @@ export function Balances() {
           ))}
         </Group>
       )}
-      {accounts.length ? (
+      {accounts.length || unavailableAccounts.length ? (
         <Group title={t('available')}>
           {accounts.map((row) => (
             <Row
@@ -291,6 +301,9 @@ export function Balances() {
                 </>
               }
             />
+          ))}
+          {unavailableAccounts.map((name) => (
+            <Row key={name} title={t(name)} side={t('unavailableStatus')} />
           ))}
         </Group>
       ) : (
