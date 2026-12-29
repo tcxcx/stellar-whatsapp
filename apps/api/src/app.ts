@@ -37,7 +37,7 @@ import { walletNetwork } from './wallet/context';
 import { respondToWallet } from './wallet/routes';
 import { WalletFailure } from './wallet/operations';
 import { MAX_RECEIPT_BYTES } from './wallet/receipt';
-import { walletOpened } from './wallet/split';
+import { paidFor, walletOpened } from './wallet/split';
 import { joinByMessage, tableGreeting, type TableChat } from './wallet/split-chat';
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
@@ -45,6 +45,7 @@ import { d1WhatsAppReplay, d1WhatsAppUsage } from './whatsapp-replay';
 import { requiresServiceAccess, serviceRequestPayload, signServiceRequest } from './service-auth';
 import {
   createMemoryHarnessStore,
+  type CustomerWalletRecord,
   type D1DatabaseLike,
   type HarnessStore,
   type PendingApprovalRecord,
@@ -1557,6 +1558,16 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       send: chatSender(env),
       changed: (id) => env[walletChanges]?.customer(id),
     };
+  }
+
+  function splitPayment(
+    store: HarnessStore,
+    env: ApiWorkerEnv | undefined,
+    wallet: CustomerWalletRecord,
+    { network, txHash }: Pick<ParsedExternalDeposit, 'network' | 'txHash'>
+  ) {
+    const chat = tableChat(store, env);
+    return async () => (chat ? paidFor({ ...chat, wallet }, network, txHash) : null);
   }
 
   const onboardingCache = new WeakMap<HarnessStore, ChannelOnboardingCore>();
@@ -3445,6 +3456,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           locale: wallet.locale ?? 'es',
           adapterConfig,
           walletPortfolioProvider,
+          paidFor: splitPayment(store, env, wallet, event),
           activityTemplate: env?.WHATSAPP_ACTIVITY_TEMPLATE,
           callbackSecret: env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
           sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,
@@ -3782,6 +3794,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       locale: locale ?? wallet.locale ?? undefined,
       adapterConfig: resolveAdapterConfig(c.env),
       walletPortfolioProvider: resolveWalletPortfolioProvider(store, c.env),
+      paidFor: splitPayment(store, c.env, wallet, credit),
       activityTemplate: c.env?.WHATSAPP_ACTIVITY_TEMPLATE,
       callbackSecret: c.env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(c.env),
       sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,

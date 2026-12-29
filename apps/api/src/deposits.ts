@@ -99,6 +99,8 @@ export interface ProcessInboundDepositNotificationInput {
   readonly locale?: DepositNotificationLocale;
   readonly adapterConfig: ChannelAdapterConfig;
   readonly walletPortfolioProvider?: WalletPortfolioProviderFn | null;
+  /** What to say when Pasillo knows what the money was for. Null for an ordinary deposit. */
+  readonly paidFor?: () => Promise<string | null>;
   readonly callbackSecret?: string;
   readonly activityTemplate?: string;
   readonly sendWhatsAppReceiptImpl?: typeof sendWhatsAppTextReceipt;
@@ -1260,8 +1262,9 @@ export async function processInboundDepositNotification(
   if (!channel)
     return { deposit: record, duplicate: !created, notified: false, reason: 'receipts_off' };
   const leaseMarker = `lease:${nowDate.getTime()}:${crypto.randomUUID()}`;
+  const paidFor = await input.paidFor?.();
   let newBalanceText: string | null = null;
-  if (channel.kind === 'chat' && input.walletPortfolioProvider) {
+  if (!paidFor && channel.kind === 'chat' && input.walletPortfolioProvider) {
     try {
       const portfolio = await input.walletPortfolioProvider({
         workspaceId: input.wallet.workspaceId,
@@ -1292,16 +1295,18 @@ export async function processInboundDepositNotification(
       return { ...unrelated, reason: 'removed_transfer' };
     }
   }
-  const body = formatInboundDepositWhatsAppMessage({
-    network: record.network,
-    asset: record.asset,
-    amountDisplayCents: record.amountDisplayCents,
-    currency: record.currency,
-    txHash: record.txHash,
-    senderAddress: record.senderAddress,
-    newBalanceText,
-    locale: input.locale ?? input.wallet.locale ?? 'es',
-  });
+  const body =
+    paidFor ??
+    formatInboundDepositWhatsAppMessage({
+      network: record.network,
+      asset: record.asset,
+      amountDisplayCents: record.amountDisplayCents,
+      currency: record.currency,
+      txHash: record.txHash,
+      senderAddress: record.senderAddress,
+      newBalanceText,
+      locale: input.locale ?? input.wallet.locale ?? 'es',
+    });
 
   const callbackData = await receiptCallback(
     input.callbackSecret,

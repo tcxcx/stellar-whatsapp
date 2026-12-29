@@ -6,7 +6,7 @@ import {
   type SupportedLanguageCode,
 } from '@stellar-whatsapp/i18n';
 import { labelOf, partsOf, type PreparedSplit } from '@stellar-whatsapp/intelligence';
-import type { GuestView, HostView } from '@stellar-whatsapp/nearby';
+import { progressOf, type GuestView, type HostView } from '@stellar-whatsapp/nearby';
 import { waBold, type OutboundChannelReply } from '@stellar-whatsapp/whatsapp';
 import { ceremonyCopy } from '../approval/ceremony';
 import { CRYPTO_JARGON_RE } from '../approval/pages';
@@ -30,6 +30,9 @@ const en = {
   sendAll: 'Done. Now send each person their part.',
   sendOne: "I can't write to {name} yet. Send their part from your own WhatsApp.",
   openChat: 'Open chat',
+  paid: '{guest} paid their part[ of {title}]: {amount}.',
+  back: '{back} of {total} is back.',
+  allPaid: 'Everyone has paid: {total}.',
 };
 const copy: Record<SupportedLanguageCode, typeof en> = {
   en,
@@ -50,6 +53,9 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
     sendAll: 'Listo. Ahora envía a cada persona su parte.',
     sendOne: 'Aún no puedo escribir a {name}. Envía su parte desde tu propio WhatsApp.',
     openChat: 'Abrir chat',
+    paid: '{guest} pagó su parte[ de {title}]: {amount}.',
+    back: 'Van {back} de {total}.',
+    allPaid: 'Ya pagaron todos: {total}.',
   },
   pt: {
     hello: 'Olá, {guest}.',
@@ -68,6 +74,9 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
     sendAll: 'Pronto. Agora envie a cada pessoa a parte dela.',
     sendOne: 'Ainda não posso escrever para {name}. Envie a parte pelo seu próprio WhatsApp.',
     openChat: 'Abrir conversa',
+    paid: '{guest} pagou a própria parte da conta[ de {title}]: {amount}.',
+    back: 'Até agora: {back} de {total}.',
+    allPaid: 'Todos já pagaram: {total}.',
   },
   ar: {
     hello: 'مرحبًا {guest}.',
@@ -86,6 +95,9 @@ const copy: Record<SupportedLanguageCode, typeof en> = {
     sendAll: 'تم. أرسل الآن إلى كل شخص حصته.',
     sendOne: 'لا يمكنني مراسلة {name} بعد. أرسل الحصة من واتساب لديك.',
     openChat: 'فتح المحادثة',
+    paid: 'وصلت حصة {guest}[ من فاتورة {title}]: {amount}.',
+    back: 'وصل {back} من أصل {total}.',
+    allPaid: 'دفع الجميع: {total}.',
   },
 };
 
@@ -238,6 +250,21 @@ export function askedWords(seats: readonly Asked[], locale: string | null | unde
   // The Arabic "and" touches the next word, and WhatsApp then shows the asterisk of a bold name.
   const names = language === 'ar' ? told.join('، ') : new Intl.ListFormat(language).format(told);
   return formatTemplate(sent, { names });
+}
+
+/** What the host reads when the part of one guest arrives. */
+export function paidWords(split: HostView, guest: Asked, locale: string | null | undefined) {
+  const language = resolveLanguageCode(locale, 'es');
+  const { paid, back, allPaid } = copy[language];
+  const { askedCents, backCents, settled } = progressOf(split);
+  const amount = (cents: number) => waBold(money(cents, split.currency, language));
+  return fill(paid + ' ' + (settled ? allPaid : back), {
+    guest: calledOut(guest),
+    title: spoken(split.title ?? ''),
+    amount: amount(guest.shareCents!),
+    back: amount(backCents),
+    total: amount(askedCents),
+  });
 }
 
 /** Lets the host write to someone Pasillo may not write to, with the words already there. */

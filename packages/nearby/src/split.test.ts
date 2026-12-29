@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { bill, MAX_SEATS, sharesOf, splitCommand } from './index';
+import { bill, MAX_SEATS, progressOf, sharesOf, splitCommand, type HostView } from './index';
 
 const line = (id: string, cents: number) => ({ id, name: id, quantity: 1, cents });
 const dinner = {
@@ -19,6 +19,24 @@ test('an item nobody picked stays open instead of being charged to someone', () 
   const result = sharesOf(dinner, 'items', { pasta: ['ana'], steak: ['leo'] }, ['ana', 'leo']);
   expect(result.openCents).toBe(1_785);
   expect(paid(result)).toBe(7_020);
+});
+
+test('cash and payments count as back, and whoever owes nothing is not waited for', () => {
+  type Seats = Parameters<typeof progressOf>[0]['seats'];
+  const progress = (...others: [HostView['seats'][number]['state'], number][]) => {
+    const seats = others.map(([state, shareCents]) => ({ via: 'link', state, shareCents }));
+    return progressOf({
+      seats: [{ via: 'host', state: 'seated', shareCents: 900 }, ...seats] as Seats,
+    });
+  };
+  const asked = { askedCents: 1_200, backCents: 700, settled: false };
+  expect(progress(['paid', 400], ['cash', 300], ['submitted', 500])).toEqual(asked);
+  expect(progress(['paid', 400], ['cash', 300], ['stopped', 500])).toEqual(asked);
+  expect(progress(['paid', 400], ['cash', 300], ['asked', 0])).toEqual({
+    askedCents: 700,
+    backCents: 700,
+    settled: true,
+  });
 });
 
 test('someone who left the table is not charged for their old picks', () => {

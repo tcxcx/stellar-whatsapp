@@ -28,6 +28,7 @@ import {
   invitation,
   inviteCode,
   nameOf,
+  paidWords,
   personalMessage,
   requestLink,
   shareCard,
@@ -131,7 +132,6 @@ async function loadTables(ctx: TableContext, ids: readonly string[]): Promise<Ta
       wanted
     ),
   ])) as [Results<SplitRow>, Results<SeatRow>];
-  await chooseLetGo(ctx, seats.results);
   const phone = addressedPhone(wallet.whatsappUserId);
   return ids.flatMap((id) => {
     const row = splits.results.find((split) => split.id === id);
@@ -146,8 +146,10 @@ async function loadTables(ctx: TableContext, ids: readonly string[]): Promise<Ta
 }
 
 /** The first phone to see a confirmed payment picks its moment, and every other is given that one. */
-async function chooseLetGo({ db, now }: TableContext, seats: SeatRow[]) {
-  const landed = seats.filter((seat) => seat.link_status === 'claimed' && seat.let_go_at === null);
+async function chooseLetGo({ db, now }: TableContext, tables: readonly Table[]) {
+  const landed = tables
+    .flatMap(({ seats }) => seats)
+    .filter((seat) => seat.link_status === 'claimed' && seat.let_go_at === null);
   if (!landed.length) return;
   const { results } = (await walletStatement(
     db,
@@ -796,6 +798,29 @@ export async function answerHost<Notice extends { receipt: { ok: boolean } }>(
   return notice;
 }
 
+/** What a transfer to this person was for, when it paid someone's part of their bill. */
+export async function paidFor(ctx: HostContext, network: string, txHash: string) {
+  // The network can report a payment while its request is still being settled. The approval already
+  // says which one it is.
+  const paid = (await walletStatement(
+    ctx.db,
+    `SELECT seat.id,seat.split_id FROM wallet_approval_sessions approval JOIN split_seats seat
+       ON seat.request_id=json_extract(approval.prepared_json,'$.actionMetadata.requestId')
+     WHERE json_extract(approval.execution_result_json,'$.network')=?
+       AND lower(json_extract(approval.execution_result_json,'$.txHash'))=?`,
+    network,
+    txHash.toLowerCase()
+  ).first()) as Pick<SeatRow, 'id' | 'split_id'> | null;
+  const [table] = paid ? await loadTables(ctx, [paid.split_id]) : [];
+  if (table?.mine.via !== 'host') return null;
+  const split = describe(ctx, table) as HostView;
+  const seats = split.seats.map((seat) =>
+    seat.seatId === paid!.id ? { ...seat, state: 'paid' as const } : seat
+  );
+  const guest = seats.find((seat) => seat.seatId === paid!.id)!;
+  return paidWords({ ...split, seats }, guest, ctx.wallet.locale);
+}
+
 async function cash(ctx: WalletContext, id: string, seatId: string) {
   const isGuest = (seat: SeatRow) => seat.id === seatId && seat.via !== 'host' && isSeated(seat);
   if (!(await findHosted(ctx, id)).seats.some(isGuest)) throw unavailable();
@@ -883,7 +908,9 @@ export async function changeSplit(ctx: WalletContext, command: SplitCommand) {
 }
 
 export async function readSplit(ctx: WalletContext, id: string) {
-  const split = describe(ctx, await findTable(ctx, id));
+  const table = await findTable(ctx, id);
+  await chooseLetGo(ctx, [table]);
+  const split = describe(ctx, table);
   return splitReply.parse({ ok: true, now: ctx.now.toISOString(), split });
 }
 
@@ -910,6 +937,7 @@ async function myTables(ctx: TableContext, limit: number) {
 
 export async function listSplits(ctx: WalletContext) {
   const tables = await myTables(ctx, listLimit);
+  await chooseLetGo(ctx, tables);
   return splitsReply.parse({
     ok: true,
     now: ctx.now.toISOString(),

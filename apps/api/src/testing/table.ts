@@ -8,7 +8,7 @@ import {
   type SplitView,
 } from '@stellar-whatsapp/nearby';
 import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
-import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
+import { ALLOWED_SAC_ASSETS, createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import { signWhatsAppPayload } from '@stellar-whatsapp/whatsapp';
 import { expect } from 'bun:test';
 import { createSqliteBackedD1Shim } from '../../../../packages/db/src/d1-test-shim';
@@ -73,11 +73,12 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     ...source,
     prepare(query) {
       const watch = (statement: ReturnType<typeof source.prepare>) => {
-        const { all, bind } = statement;
+        const { all, raw, bind } = statement;
         return Object.assign(statement, {
           query,
           bind: (...values: unknown[]) => watch(bind(...values) as typeof statement),
           all: async () => (await slipIn(query), all()),
+          raw: async () => (await slipIn(query), raw()),
         });
       };
       return watch(source.prepare(query));
@@ -94,8 +95,9 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
   const messages: { to: string; text: string }[] = [];
   let whatsAppTakes = (_message: string) => true;
   function arrives(text: string) {
-    if (!whatsAppTakes(text)) throw new Error('WhatsApp is not answering');
+    if (!whatsAppTakes(text)) return false;
     messages.push({ to: JSON.parse(text).to, text });
+    return true;
   }
   const woken: string[] = [];
   /** Answers for every service outside, by address. The network answers by itself. */
@@ -104,8 +106,9 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input));
       if (url.host === 'graph.facebook.com' && init?.method === 'POST') {
-        arrives(String(init.body));
-        return Response.json({ messages: [{ id: crypto.randomUUID() }] });
+        return arrives(String(init.body))
+          ? Response.json({ messages: [{ id: crypto.randomUUID() }] })
+          : Response.json({}, { status: 503 });
       }
       const answer = await outside?.(url, init);
       if (answer instanceof Response) return answer;
@@ -135,7 +138,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
       whatsappPhoneNumberId: 'fixture',
     },
     async sendWhatsAppReplyImpl(payload) {
-      arrives(JSON.stringify(payload));
+      if (!arrives(JSON.stringify(payload))) throw new Error('WhatsApp is not answering');
       return { ok: true, status: 200, responseBody: {} };
     },
     stellarAdapter: {
@@ -170,6 +173,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     ...deps,
   });
   const receiptSecret = crypto.randomUUID();
+  const eventSecret = crypto.randomUUID();
   const env: { -readonly [K in keyof ApiWorkerEnv]: ApiWorkerEnv[K] } = {
     DB: d1,
     PASILLO_WALLET_ORIGIN: origin,
@@ -177,6 +181,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     AUTH_SESSION_SECRET: crypto.randomUUID(),
     STELLAR_NETWORK: 'stellar-testnet',
     TRANSACTION_RECEIPT_SECRET: receiptSecret,
+    STELLAR_WEBHOOK_SECRET: eventSecret,
     WALLET_EVENTS: {
       idFromName: (name: string) => name,
       get: (id: unknown) => ({
@@ -454,6 +459,40 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     const signed = await signServiceRequest(request, receiptSecret, new Date(nowMs));
     expect((await app.request(signed, {}, env)).status).toBe(200);
   }
+  const lastTx = () => String(broadcasts).padStart(64, 'a');
+  /** Money reaching a wallet, as the network's event feed reports it. */
+  function moneyLands(to: Name, cents: number, { from = addresses.zoe, txHash = lastTx() } = {}) {
+    const { contractId, issuer } = ALLOWED_SAC_ASSETS['stellar-testnet'].USDC;
+    return app.request(
+      '/v1/webhooks/stellar-events',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-webhook-secret': eventSecret },
+        body: JSON.stringify([
+          {
+            network: 'stellar-testnet',
+            contract_id: contractId,
+            topics: JSON.stringify([
+              { symbol: 'transfer' },
+              { address: from },
+              { address: addresses[to] },
+              { string: 'USDC:' + issuer },
+            ]),
+            data: JSON.stringify({ i128: String(cents * 100_000) }),
+            transaction_successful: true,
+            in_successful_contract_call: true,
+            event_id: `6401-${txHash}-op-0-event-0`,
+            tx_hash: txHash,
+            ledger_sequence: 6_401,
+            ledger_hash: 'b'.repeat(64),
+            ledger_closed_at: new Date(nowMs).toISOString(),
+            _gs_op: 'i',
+          },
+        ]),
+      },
+      env
+    );
+  }
   const requests = (who: Name) =>
     sqlite
       .query(
@@ -493,6 +532,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
     approve,
     pay,
     ledgerSays,
+    moneyLands,
     requests,
     text,
     photo,
@@ -508,7 +548,7 @@ export async function tableFixture(deps: Partial<Parameters<typeof createApiApp>
       outside = answer;
     },
     broadcasts: () => broadcasts,
-    lastTx: () => String(broadcasts).padStart(64, 'a'),
+    lastTx,
     ledgerIs: (next: typeof outcome) => {
       outcome = next;
     },

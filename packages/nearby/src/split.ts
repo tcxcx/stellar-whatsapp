@@ -199,6 +199,15 @@ export type SplitView = z.infer<typeof splitView>;
 export type HostView = Extract<SplitView, { role: 'host' }>;
 export type GuestView = Extract<SplitView, { role: 'guest' }>;
 
+/** What was asked of the others, and how much of it has come back, in cash or through Pasillo. */
+export function progressOf({ seats }: Pick<HostView, 'seats'>) {
+  const asked = seats.filter(({ via, shareCents }) => via !== 'host' && shareCents);
+  const back = asked.filter(({ state }) => state === 'paid' || state === 'cash');
+  const sum = (some: typeof asked) =>
+    some.reduce((cents, { shareCents }) => cents + shareCents!, 0);
+  return { askedCents: sum(asked), backCents: sum(back), settled: back.length === asked.length };
+}
+
 export const splitReply = z.strictObject({ ok: z.literal(true), now, split: splitView });
 export const splitsReply = z.strictObject({ ok: z.literal(true), now, splits: z.array(splitView) });
 export const receiptReply = z.strictObject({ ok: z.literal(true), receipt });
