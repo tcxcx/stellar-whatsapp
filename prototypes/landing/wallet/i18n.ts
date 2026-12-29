@@ -176,6 +176,7 @@ const strings = {
     'Nenhum resultado até aqui. Toque em Anteriores para continuar.',
     'لا نتائج حتى الآن. اضغط على «الأقدم» لمتابعة البحث.',
   ],
+  toPay: ['Requests to pay', 'Solicitudes por pagar', 'Pedidos a pagar', 'طلبات بانتظار دفعك'],
   waitingForYou: ['Waiting for you', 'Te toca a ti', 'Aguardando você', 'بانتظارك'],
   everyonePaid: ['Everyone paid', 'Todos pagaron', 'Todos pagaram', 'دفع الجميع'],
   paidOf: ['{0} of {1} paid', 'Pagaron {0} de {1}', '{0} de {1} pagaram', 'دفع {0} من {1}'],

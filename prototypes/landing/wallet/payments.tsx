@@ -11,6 +11,7 @@ import {
   type LinkStatus,
 } from './api';
 import { actionable, rowId } from './dashboard';
+import { RequestsToPay } from './history';
 import {
   useLocale,
   useWallet,
@@ -556,31 +557,38 @@ export function IncomingPayment({ incoming }: { incoming: Incoming }) {
 export function Approvals() {
   const { view, go } = useWallet();
   const { lang, t, description } = useLocale();
-  const approvals = view.approvals;
-  return approvals.length ? (
-    <Group>
-      {approvals.map((item) => (
-        <Row
-          key={item.id}
-          open={() => go({ name: 'approval', id: item.id })}
-          title={<bdi>{item.label || description(item.kind, 'approvalHint')}</bdi>}
-          detail={
-            <>
-              {when(lang, item.createdAt)}
-              <br />
-              <Status value={item.status} />
-            </>
-          }
-          side={
-            item.amountCents > 0 ? (
-              <Money cents={item.amountCents} currency={item.currency} />
-            ) : null
-          }
-        />
-      ))}
-    </Group>
-  ) : (
-    <Blank>{t('noApprovals')}</Blank>
+  const { approvals, requests, links } = view;
+  if (!approvals.length && !requests.length) return <Blank>{t('noApprovals')}</Blank>;
+  /** Confirming a request or a link only creates it, so its own record says where it stands. */
+  const statusOf = ({ status, linkId }: (typeof approvals)[number]) =>
+    (status === 'confirmed' && links.find((link) => link.id === linkId)?.status) || status;
+  return (
+    <>
+      <RequestsToPay />
+      {approvals.length > 0 && (
+        <Group title={requests.length > 0 && t('approvals')}>
+          {approvals.map((item) => (
+            <Row
+              key={item.id}
+              open={() => go({ name: 'approval', id: item.id })}
+              title={<bdi>{item.label || description(item.kind, 'approvalHint')}</bdi>}
+              detail={
+                <>
+                  {when(lang, item.createdAt)}
+                  <br />
+                  <Status value={statusOf(item)} />
+                </>
+              }
+              side={
+                item.amountCents > 0 ? (
+                  <Money cents={item.amountCents} currency={item.currency} />
+                ) : null
+              }
+            />
+          ))}
+        </Group>
+      )}
+    </>
   );
 }
 

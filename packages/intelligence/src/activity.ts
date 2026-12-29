@@ -5,7 +5,12 @@ import type {
   ActivityPage,
   ActivityQuery,
 } from '@stellar-whatsapp/activity';
-import type { HarnessStore, WalletHistoryQuery, WalletHistoryRow } from '@stellar-whatsapp/db';
+import type {
+  HarnessStore,
+  WalletHistoryQuery,
+  WalletHistoryRow,
+  WalletHistorySource,
+} from '@stellar-whatsapp/db';
 import { z } from 'zod';
 import { activityLine, referenceFor } from './activity-lines';
 import { requestGroups, type RequestGroup, type RequestGroups } from './request-groups';
@@ -55,7 +60,7 @@ function reader({ store, wallet, now, groups = requestGroups, contacts = [] }: A
   const { customerId, workspaceId, whatsappUserId } = wallet;
   const phone = /^\+?([1-9]\d{6,14})$/.exec(whatsappUserId ?? '')?.[1] ?? null;
   const names = new Map(contacts.map((saved) => ['+' + saved.phone.replace('+', ''), saved.name]));
-  const read = (query: Pick<WalletHistoryQuery, 'limit' | 'ids' | 'after'>) =>
+  const read = (query: Pick<WalletHistoryQuery, 'limit' | 'ids' | 'after' | 'sources'>) =>
     store.listWalletHistory({ customerId, workspaceId, phone, ...query });
   const lineOf = (row: WalletHistoryRow, group?: RequestGroup): ActivityLine | null => {
     const found = activityLine(row, { customerId, now });
@@ -127,15 +132,16 @@ async function* scan<T>(
     filter: ActivityFilter;
     limit: number;
     after?: WalletHistoryQuery['after'];
+    sources?: readonly WalletHistorySource[];
   }
 ) {
-  const { filter, limit } = options;
+  const { filter, limit, sources } = options;
   const from = filter.from ? Date.parse(filter.from) : -Infinity;
   const until = filter.to ? { atMs: Date.parse(filter.to), id: '' } : undefined;
   let after = options.after && until && options.after.atMs >= until.atMs ? until : options.after;
   after ??= until;
   for (;;) {
-    const rows = await history.read({ after, limit });
+    const rows = await history.read({ after, limit, sources });
     const wanted = rows.filter((row) => row.atMs >= from);
     const shown = await show(wanted);
     yield wanted.map((row, index) => ({ row, item: shown[index]! }));
@@ -180,6 +186,22 @@ export async function walletActivity(
       if (++scanned === scanLimit) return page(last);
     }
   return page(undefined);
+}
+
+/** Requests sent to this customer's own number that they can still pay, newest first. */
+export async function requestsToPay(ctx: ActivityContext) {
+  const history = reader(ctx);
+  const open: ActivityLine[] = [];
+  let scanned = 0;
+  for await (const batch of scan(history, history.lines, {
+    filter: {},
+    sources: ['link'],
+    limit: batchSize,
+  })) {
+    open.push(...batch.flatMap(({ item }) => (item?.next?.kind === 'pay' ? [item] : [])));
+    if ((scanned += batch.length) >= scanLimit) break;
+  }
+  return open;
 }
 
 /** Every record the filter finds, in batches, for a file that can be longer than memory. */

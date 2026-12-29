@@ -71,7 +71,7 @@ export function Home() {
       ? t('unavailable')
       : money(lang, amount, target);
   const rate = current7d.savingsRateBps;
-  const pending = approvals.filter(actionable);
+  const pending = view.requests.length + approvals.filter(actionable).length;
   const test = accounts.some(({ network }) => /test|sandbox/i.test(network));
   const delta = (bps: number | null, unit: string) => {
     if (bps == null || privateMode) return t('week');
@@ -149,10 +149,10 @@ export function Home() {
           </bdi>
         </button>
         <div>
-          {pending.length ? (
+          {pending ? (
             <button type="button" className="w-await" onClick={() => go({ name: 'approvals' })}>
               <i />
-              {t('approvals')} · {pending.length}
+              {t('approvals')} · {pending}
             </button>
           ) : (
             <button type="button" onClick={() => tab('activity')}>

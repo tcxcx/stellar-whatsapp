@@ -6,7 +6,7 @@ import {
   type ActivityQuery,
 } from '@stellar-whatsapp/activity';
 import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
-import { walletActivity, walletRecords } from '@stellar-whatsapp/intelligence';
+import { requestsToPay, walletActivity, walletRecords } from '@stellar-whatsapp/intelligence';
 import { readPaymentContacts } from './contacts';
 import type { WalletContext } from './context';
 import { WalletFailure } from './operations';
@@ -30,6 +30,10 @@ export async function activity(ctx: WalletContext, query: ActivityQuery = {}) {
     }),
     nextCursor: page.nextCursor,
   };
+}
+
+export async function payableRequests(ctx: WalletContext) {
+  return (await requestsToPay(ctx)).map((line) => withPayPage(ctx.origin, line));
 }
 
 export async function activityFile(

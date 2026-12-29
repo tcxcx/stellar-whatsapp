@@ -32,7 +32,7 @@ passkey ceremonies have separate lifetimes.
 | `GET /v1/wallet/session`                                             | Current connection state                                    |
 | `POST /v1/wallet/session`                                            | Redeems the single-use WhatsApp login code                  |
 | `DELETE /v1/wallet/session`                                          | Ends the browser session                                    |
-| `GET /v1/wallet/overview`                                            | Owner snapshot and availability                             |
+| `GET /v1/wallet/overview`                                            | Owner snapshot, availability and requests to pay            |
 | `GET /v1/wallet/activity` and `GET /v1/wallet/activity.csv`          | Filtered history, one page or as a spreadsheet file         |
 | `GET /v1/wallet/charges` and `GET /v1/wallet/reports`                | Authorized checkout details, filters and merchant reports   |
 | `GET /v1/wallet/webhooks` and `POST /v1/wallet/webhooks`             | Owner-scoped callback settings                              |

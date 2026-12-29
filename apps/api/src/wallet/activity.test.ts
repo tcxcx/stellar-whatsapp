@@ -1,7 +1,9 @@
 import type { ActivityPage, ActivityQuery } from '@stellar-whatsapp/activity';
+import { hashSecretToken } from '@stellar-whatsapp/db';
 import { walletActivity, walletRecords, type RequestGroup } from '@stellar-whatsapp/intelligence';
 import { expect, test } from 'bun:test';
 import { origin, walletPeople } from '../testing/wallet-people';
+import type { WalletView } from './contract';
 
 type People = Awaited<ReturnType<typeof walletPeople>>;
 type Person = People['ana'];
@@ -12,6 +14,8 @@ async function page(person: Person, query = '') {
   return (await response.json()) as ActivityPage;
 }
 const history = async (person: Person, query?: string) => (await page(person, query)).activity;
+const requests = async (person: Person) =>
+  ((await (await person.get('overview')).json()) as WalletView).requests;
 
 test('the person asked for money reads the note before paying, on every page that asks them', async () => {
   using f = await walletPeople();
@@ -123,7 +127,7 @@ test('money sent between two phones says nearby to both people', async () => {
   ]);
 });
 
-test('a request stays one line for both people', async () => {
+test('a request stays one line for both people, and reaches the person asked without a link', async () => {
   using f = await walletPeople();
   const { ana, diego } = f;
   const asking = await ana.stage({
@@ -139,15 +143,24 @@ test('a request stays one line for both people', async () => {
   expect(await history(ana)).toMatchObject([
     { ...incoming, status: 'waiting', next: { kind: 'approval' } },
   ]);
+  expect(await requests(diego)).toEqual([]);
 
   await ana.approve(asking);
-  const [open] = await history(diego);
+  const [open] = await requests(diego);
   const { id } = open!.next!;
   const pay = { next: { kind: 'pay', id }, payUrl: origin + '/pay/' + id };
   expect(open).toMatchObject({ ...outgoing, status: 'waiting', ...pay });
+  expect(await history(diego)).toEqual([open!]);
+  expect(await requests(ana)).toEqual([]);
   expect(await history(ana)).toMatchObject([
     { ...incoming, status: 'waiting', party: '+15550100002', next: { kind: 'link', id } },
   ]);
+
+  // While it waits for the passkey, the payment is listed once, with the approvals.
+  const paying = await diego.stage({ action: 'pay_request', requestId: id });
+  expect(await requests(diego)).toEqual([]);
+  await diego.reject(paying);
+  expect(await requests(diego)).toEqual([open!]);
 
   f.advance(60_000);
   await diego.approve(await diego.stage({ action: 'pay_request', requestId: id }));
@@ -157,6 +170,39 @@ test('a request stays one line for both people', async () => {
     { ...outgoing, status: 'completed', reference: paid!.reference },
   ]);
   expect(await history(ana)).toHaveLength(1);
+  expect(await requests(diego)).toEqual([]);
+});
+
+test('a request appears in, and leaves, the open wallet of the person it names', async () => {
+  using f = await walletPeople();
+  const { ana, diego } = f;
+  const woken: string[] = [];
+  Object.assign(f.env, {
+    WALLET_EVENTS: {
+      idFromName: (name: string) => name,
+      get: (id: string) => ({
+        fetch: async () => {
+          woken.push(id);
+          return new Response(null, { status: 204 });
+        },
+      }),
+    },
+  });
+  const room = await hashSecretToken(
+    'customer:' + diego.wallet.customerId,
+    'pasillo:wallet-events:v1'
+  );
+  const request = { action: 'request', currency: 'USD', amountCents: 800 };
+  await ana.approve(await ana.stage(request));
+  expect(woken).not.toContain(room);
+
+  await ana.approve(await ana.stage({ ...request, recipientWaId: diego.wallet.whatsappUserId }));
+  expect(woken).toContain(room);
+  const [open] = await requests(diego);
+  woken.length = 0;
+  await ana.post('actions', { kind: 'cancel_request', id: open!.id.replace('link:', '') });
+  expect(woken).toContain(room);
+  expect(await requests(diego)).toEqual([]);
 });
 
 test('a request to a saved contact carries the name the customer gave them', async () => {
@@ -173,7 +219,7 @@ test('a request to a saved contact carries the name the customer gave them', asy
   expect(await (await ana.get('activity.csv?locale=en')).text()).toContain('"Request","Sofi"');
 });
 
-test('a request that nobody paid in time stays in the history', async () => {
+test('a request that nobody paid in time leaves the list to pay and stays in the history', async () => {
   using f = await walletPeople();
   const { ana, diego } = f;
   await ana.approve(
@@ -185,6 +231,7 @@ test('a request that nobody paid in time stays in the history', async () => {
     })
   );
   f.advance(73 * 3_600_000);
+  expect(await requests(diego)).toEqual([]);
   for (const person of [ana, diego]) {
     const [line] = await history(person);
     expect(line).toMatchObject({ kind: 'request', status: 'cancelled', state: 'expired' });

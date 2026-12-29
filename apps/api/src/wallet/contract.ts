@@ -1,4 +1,4 @@
-import type { ActivityEntry } from '@stellar-whatsapp/activity';
+import type { ActivityEntry, ActivityLine } from '@stellar-whatsapp/activity';
 import {
   type CashProvider,
   fxAlertFields,
@@ -229,6 +229,8 @@ export interface WalletView extends WalletChargePage {
   insightsSpec?: WalletInsightsUiSpec;
   activity: ActivityEntry[];
   nextCursor: string | null;
+  /** Requests sent to this customer that they can pay now. */
+  requests: ActivityLine[];
   approvals: {
     id: string;
     kind: string;

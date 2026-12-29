@@ -309,7 +309,9 @@ export function Activity({ screen }: { screen: Extract<Screen, { name: 'activity
   const { page, feedback, refreshing } = useWalletPage(api.page, query);
   const current = query ? page : view;
   const entries = current?.activity ?? [];
-  const waiting = view.approvals.filter((a) => actionable(a) || a.status === 'submitted').length;
+  const waiting =
+    view.requests.length +
+    view.approvals.filter((a) => actionable(a) || a.status === 'submitted').length;
   function change(next: HistoryFilter) {
     const used = Object.values(next).some(Boolean);
     go({ name: 'activity', filter: used ? next : undefined }, true);
@@ -341,6 +343,27 @@ export function Activity({ screen }: { screen: Extract<Screen, { name: 'activity
         change={(pages) => go({ name: 'activity', pages, filter }, true)}
       />
     </>
+  );
+}
+
+/** What other people have asked this customer for. */
+export function RequestsToPay() {
+  const { view, go } = useWallet();
+  const { t, lang } = useLocale();
+  if (!view.requests.length) return null;
+  return (
+    <Group title={t('toPay')}>
+      {view.requests.map((line) => (
+        <Row
+          key={line.id}
+          open={() => payRequest(go, line)}
+          title={<bdi>{line.party ?? lineTitle(lang, line)}</bdi>}
+          detail={<bdi>{line.group?.title ?? line.note ?? when(lang, line.at)}</bdi>}
+          leading={<Icon name="send" />}
+          side={<Money cents={Math.abs(line.amountCents ?? 0)} currency={line.currency} />}
+        />
+      ))}
+    </Group>
   );
 }
 
