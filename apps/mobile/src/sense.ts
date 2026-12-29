@@ -49,7 +49,16 @@ export function useSense(options: Sense) {
   });
   // People and tables are felt one kind at a time, so what was near before says nothing now.
   const hears = radio?.hear ?? null;
-  useEffect(() => () => void (signals.current = {}), [hears, options.seated]);
+  useEffect(() => () => void (signals.current = {}), [hears]);
+  // Whoever sits down has an arm of their own from that moment, so the lava stops reaching at once.
+  const { seated } = options;
+  useEffect(
+    () => () => {
+      signals.current = {};
+      closeness.value = 0;
+    },
+    [closeness, seated]
+  );
   const active = radio !== null || !!options.timed;
   useEffect(() => {
     if (!active) {

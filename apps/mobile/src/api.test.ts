@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createApi, isRefusal, parseOrigin } from './api';
+import { createApi, followClock, isRefusal, parseOrigin } from './api';
 
 const origin = 'https://wallet.example';
 const meetingId = 'nm_00000000-0000-4000-8000-000000000001';
@@ -74,4 +74,29 @@ test('a refusal is told apart from a lost or unfinished reply', async () => {
   expect(await outcome(409, { ok: false, code: 'ACTION_IN_PROGRESS' })).toBe(false);
   expect(await outcome(502, 'bad gateway')).toBe(false);
   expect(isRefusal(new TypeError('Network request failed'))).toBe(false);
+});
+
+test('two phones place the same instant together, whichever got a slow answer', () => {
+  const start = Date.parse('2026-12-29T12:00:00Z');
+  const at = (ms: number) => new Date(start + ms).toISOString();
+  const landing = at(9_000);
+  // The server reads its clock 20 ms after each question. This phone is a minute ahead of it.
+  const minute = 60_000;
+  const quick = (from: number) =>
+    [at(from + 20), start + minute + from, start + minute + from + 40] as const;
+  const slow = (from: number) =>
+    [at(from + 20), start + minute + from, start + minute + from + 5_000] as const;
+  const off = (place: (instant: string) => number) =>
+    Math.abs(place(landing) - (start + minute + 9_000));
+
+  const early = followClock();
+  early(...quick(0));
+  expect(off(early(...slow(1_000)))).toBeLessThan(25);
+
+  const late = followClock();
+  late(...slow(0));
+  expect(off(late(...quick(6_000)))).toBeLessThan(25);
+
+  const reset = [at(8_020), start + 8_000, start + 8_040] as const;
+  expect(Math.abs(late(...reset)(landing) - (start + 9_000))).toBeLessThan(25);
 });
