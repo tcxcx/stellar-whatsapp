@@ -106,6 +106,8 @@ export function exchangeWorld(
     sent: new Map<string, { ledger: number; movements: Movement[]; envelope: string }>(),
     /** The contract methods that were read, in order. */
     reads: [] as string[],
+    /** Every host that was asked for anything. */
+    hosts: new Set<string>(),
   };
 
   function estimate(pool: (typeof pools)[number], sold: Asset, units: bigint) {
@@ -239,6 +241,7 @@ export function exchangeWorld(
 
   const fetchImpl = Object.assign(
     async (url: RequestInfo | URL, init?: RequestInit) => {
+      world.hosts.add(new URL(url instanceof Request ? url.url : url).host);
       if (world.offline) return new Response('Unavailable', { status: 503 });
       const [, listed] = /\/transactions\/([a-f0-9]{64})$/.exec(String(url)) ?? [];
       if (listed) {

@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test';
 import { Address, nativeToScVal, scValToNative, xdr } from '@stellar/stellar-sdk';
-import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
+import {
+  bytesToBase64Url,
+  type CanonicalTransferIntent,
+  computeIntentHash,
+  type PreparedTransaction,
+} from '@stellar-whatsapp/wallet-core';
 import {
   ALLOWED_SAC_ASSETS,
   createOpenZeppelinChannelsRelayerProxy,
@@ -59,14 +64,14 @@ async function customer(world: ReturnType<typeof exchangeWorld>) {
     return { quote, step };
   }
 
-  async function approve(step: Awaited<ReturnType<typeof prepare>>['step']) {
+  async function approve(step: Awaited<ReturnType<typeof prepare>>['step'], sender = adapter) {
     const { clientDataBytes, authData, sig } = await signWebAuthnChallenge({
       privateKey: keyPair.privateKey,
       challengeBase64Url: step.authDigestBase64Url,
       rpId: passkey.rpId,
       origin: 'https://approve.pasillo.app',
     });
-    return adapter.submitSignedSorobanStep({
+    return sender.submitSignedSorobanStep({
       network,
       accountAddress: account.address,
       intentHash: step.intentHash,
@@ -288,4 +293,71 @@ test('an exchange may cost more network fee than a transfer, up to its own limit
       allowedSmartAccountAddress: owner,
     })
   ).toThrow('exceeds');
+});
+
+test('an exchange is ready only after a full answer from the network, and needs a relay to leave', async () => {
+  const world = exchangeWorld();
+  const { owner, prepare, approve } = await customer(world);
+  const { step } = await prepare('USDC');
+  const intent: CanonicalTransferIntent = {
+    intentId: 'wint_exchange_1',
+    customerId: 'ana',
+    lane: 'customer_self_custody',
+    actionKind: 'currency_exchange',
+    family: 'stellar',
+    network,
+    walletAddress: owner,
+    asset: 'USDC',
+    assetDecimals: 7,
+    recipientAddress: router,
+    amountMinor: '200000000',
+    feeMinor: '0',
+    displayCurrency: 'USD',
+    displayAmountCents: 2_000,
+    displayFeeCents: 0,
+    nonce: 'exchange_1',
+    beneficiaryId: 'self_exchange_eur',
+    expiresAt: '2026-12-25T20:00:00.000Z',
+    createdAt: '2026-12-24T20:00:00.000Z',
+  };
+  const intentHash = await computeIntentHash(intent);
+  const prepared: PreparedTransaction = {
+    intent,
+    intentHash,
+    unsignedPayload: JSON.stringify({
+      scheme: 'soroban-action-bundle',
+      steps: [{ ...step, intentHash }],
+    }),
+    payloadEncoding: 'soroban-auth-xdr',
+    sponsorMode: 'oz-channels',
+  };
+  const unrelayed = createStellarWalletAdapter({ fetchImpl: world.fetchImpl });
+  expect(await unrelayed.simulateTransaction({ prepared })).toMatchObject({
+    ok: true,
+    coverage: 'transaction',
+    estimatedFeeStroopsOrWei: world.resourceFee,
+    expectedBalanceDeltaMinor: '-200000000',
+  });
+
+  const results = [{ xdr: 'AAAAAQ==' }];
+  for (const answer of [
+    {},
+    { latestLedger: 5 },
+    { latestLedger: 6, minResourceFee: '1000', results: [] },
+    { latestLedger: 5, minResourceFee: '1000', results: [{ xdr: 'not xdr' }] },
+    { latestLedger: 5, minResourceFee: '-1', results },
+    { latestLedger: 5, minResourceFee: '12', results, restorePreamble: {} },
+    { error: 'unavailable' },
+    { latestLedger: step.expirationLedger + 1, minResourceFee: '245', results },
+  ]) {
+    const { simulateTransaction } = createStellarWalletAdapter({
+      fetchImpl: async () => Response.json({ jsonrpc: '2.0', id: 1, result: answer }),
+    });
+    expect((await simulateTransaction({ prepared })).ok).toBeFalse();
+  }
+  const altered = { ...prepared, unsignedPayload: '{}' };
+  expect((await unrelayed.simulateTransaction({ prepared: altered })).ok).toBeFalse();
+
+  await expect(approve(step, unrelayed)).rejects.toThrow('STELLAR_RELAYER_NOT_CONFIGURED');
+  expect(world.sent.size).toBe(0);
 });

@@ -3763,6 +3763,21 @@ test('a customer changes dollars to euros and back with a passkey, and sees both
   expect(limits.spentLast24hCents).toBe(0);
 });
 
+test('an exchange crosses no network, so there is no delivery to underpay and the money is held once', async () => {
+  using f = await exchangeCustomer();
+  const { owner, world } = f;
+  const out = await f.exchange('USD', 'EUR', 2000);
+  expect((await out.authorize()).status).toBe(200);
+  const [txHash] = world.sent.keys();
+  // Both sides are in one transaction, which the network runs in full or not at all.
+  expect(world.pushed(txHash!, owner.stellarAddress)).toMatchObject([
+    { asset: 'USDC', senderAddress: owner.stellarAddress, amountMinor: '200000000' },
+    { asset: 'EURC', recipientAddress: owner.stellarAddress, amountMinor: '169826606' },
+  ]);
+  expect(world.sent.size).toBe(1);
+  expect([...world.hosts]).toEqual(['soroban-testnet.stellar.org']);
+});
+
 test('an exchange the network confirms later finishes once, with one message, and is never sent again', async () => {
   for (const order of ['money out first', 'money in first'] as const) {
     using f = await exchangeCustomer();

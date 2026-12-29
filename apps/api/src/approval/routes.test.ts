@@ -8,7 +8,7 @@ import { accountRuleNonce } from './account-rule';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
 import { createApiApp } from '../app';
-import { cctpSender } from '../cctp';
+import { cctpTerms, startCctpTransfer } from '../cctp';
 import { signServiceRequest } from '../service-auth';
 import { stageWithdrawalInstruction } from '../testing/anchor-instruction';
 import {
@@ -5108,7 +5108,8 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       await enrollmentBody(app, enrollment.sessionId, { token: enrollment.token, passkey })
     );
     expect(opened.status).toBe(200);
-    expect(await store.getCustomerWallet('new_customer')).toMatchObject({
+    const newCustomer = await store.getCustomerWallet('new_customer');
+    expect(newCustomer).toMatchObject({
       stellarDeployed: true,
       arcAddress: '',
       arcDeployed: false,
@@ -5227,9 +5228,34 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       executionResult: null,
     });
     expect(asked.filter((url) => url.startsWith(env.ARC_SUBMITTER_URL))).toEqual([]);
-    expect(
-      cctpSender({ ...env, ARC_RPC_URL: 'https://arc.example.org' }, 'exchange', 'arc-testnet')
-    ).toBeNull();
+
+    // The transport that crosses networks refuses too, before it has sent or saved anything.
+    const transfers = { idFromName: () => 'id', get: () => ({ fetch: globalThis.fetch }) };
+    for (const [from, to] of [
+      ['stellar-testnet', 'arc-testnet'],
+      ['arc-testnet', 'stellar-testnet'],
+    ] as const) {
+      const address = {
+        'stellar-testnet': newCustomer!.stellarAddress,
+        'arc-testnet': walletAddress,
+      };
+      const terms = await cctpTerms({
+        id: 'exchange:' + from,
+        purpose: 'exchange',
+        from,
+        to,
+        sender: address[from],
+        recipient: address[to],
+        amount: '20000000',
+        maxFee: '130000',
+        finality: 2000,
+      });
+      const refused = await startCctpTransfer({ ...env, CCTP_TRANSFERS: transfers }, terms, {
+        by: 'worker',
+        before: Date.now() + 60_000,
+      }).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ missingEnvVars: expect.arrayContaining(['CCTP_SIGNER']) });
+    }
   });
 
   test('forwards /v1/kyc/start to RAMP with fail-closed 503 PROVIDER_NOT_CONFIGURED', async () => {
