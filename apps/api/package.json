@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@simplewebauthn/server": "^14.2.1",
+    "@stellar-whatsapp/activity": "workspace:*",
     "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/harness": "workspace:*",
     "@stellar-whatsapp/i18n": "workspace:*",

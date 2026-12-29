@@ -4750,6 +4750,7 @@ export function mountApprovalRoutes<
         kind: 'claimable_link',
         claimCodeHash,
         recipientHint: addressedPhone(hint) ?? hint ?? null,
+        note: readNonEmptyString(actionMetadata?.['note']),
         assetCode: prepared.intent.asset,
         amountCents,
         currency: prepared.intent.displayCurrency,
@@ -4876,10 +4877,8 @@ export function mountApprovalRoutes<
           senderCustomerId: record.customerId,
           kind: 'payment_request',
           claimCodeHash,
-          recipientHint:
-            readNonEmptyString(actionMetadata?.['recipientHint']) ??
-            readNonEmptyString(actionMetadata?.['payerName']) ??
-            record.recipientDisplayName,
+          recipientHint: readNonEmptyString(actionMetadata?.['recipientHint']),
+          note: readNonEmptyString(actionMetadata?.['note']),
           assetCode: prepared.intent.asset,
           amountCents: prepared.intent.displayAmountCents,
           currency: prepared.intent.displayCurrency,

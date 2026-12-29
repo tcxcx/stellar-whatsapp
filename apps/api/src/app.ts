@@ -2640,6 +2640,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       '/v1/wallet/webhooks',
       '/v1/wallet/charges',
       '/v1/wallet/activity',
+      '/v1/wallet/activity.csv',
       '/v1/wallet/cash',
       '/v1/wallet/preview',
       '/v1/wallet/avatars/:id',

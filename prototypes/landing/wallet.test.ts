@@ -4,6 +4,7 @@ import {
   cashPrefill,
   cashFocus,
   chargePrefill,
+  historyFile,
   parseIncoming,
   parseMinor,
   toWalletUrl,
@@ -455,17 +456,22 @@ test('cash links select one withdrawal without revealing a reference or acceptin
     await expect(api.cashPage(query)).rejects.toThrow('UNEXPECTED_RESPONSE');
 });
 
-test('activity detail and direction filters reject mixed pages, malformed receipts and wrong owners', async () => {
+test('history pages keep the chosen filters and refuse mixed pages, malformed receipts and other records', async () => {
   const row = {
-    id: 'cf_123',
-    category: 'peer_transfer' as const,
-    direction: 'outflow',
-    kind: 'spending_outflow',
-    amountCents: 480,
-    label: null,
+    id: 'approval:wint_1244abcd',
+    at: '2026-12-20T21:41:00.000Z',
+    kind: 'sent',
+    status: 'completed',
+    state: 'confirmed',
+    flow: 'out',
+    amountCents: -480,
     currency: 'USD',
-    occurredAtMs: 12345,
-    reversed: false,
+    title: null,
+    party: 'Lou',
+    note: 'Dinner',
+    nearby: false,
+    reference: 'PAS-1244ABCD',
+    receiptUrl: '/v1/wallet/receipts/PAS-1244ABCD.png',
   };
   const paths: string[] = [];
   let patch: Record<string, unknown> = {};
@@ -474,21 +480,54 @@ test('activity detail and direction filters reject mixed pages, malformed receip
     return Response.json({ ok: true, activity: [row], nextCursor: null, ...patch });
   });
   const id = { id: row.id };
-  expect((await api.page(id)).activity).toEqual([row]);
-  const query = { direction: 'outflow', cursor: 'abc-xyz' } as const;
-  await api.page(query);
+  expect((await api.page(id)).activity as unknown[]).toEqual([row]);
+  await api.page({ flow: 'out', search: 'José & co', cursor: 'abc-xyz' });
   expect(paths).toEqual([
-    '/v1/wallet/activity?id=cf_123',
-    '/v1/wallet/activity?direction=outflow&cursor=abc-xyz',
+    '/v1/wallet/activity?id=approval%3Awint_1244abcd',
+    '/v1/wallet/activity?flow=out&search=Jos%C3%A9+%26+co&cursor=abc-xyz',
   ]);
-  await expect(api.page({ direction: 'inflow' })).rejects.toThrow('UNEXPECTED_RESPONSE');
+  await expect(api.page({ flow: 'in' })).rejects.toThrow('UNEXPECTED_RESPONSE');
   for (patch of [
     { activity: [] },
     { activity: [row, row] },
     { activity: [{ ...row, id: 'other' }] },
     { activity: [{ ...row, amountCents: '42' }] },
+    { activity: [{ ...row, status: 'settled' }] },
+    { activity: [{ ...row, people: [{ ...row, at: 'yesterday' }] }] },
     { nextCursor: 'unexpected' },
-    { activity: [{ ...row, reversed: true, receiptUrl: '/v1/wallet/receipts/ref.png' }] },
+    { activity: [{ ...row, receiptUrl: 'https://example.org/receipt.png' }] },
   ])
     await expect(api.page(id)).rejects.toThrow('UNEXPECTED_RESPONSE');
+  patch = { activity: [{ ...row, id: 'link:cpl_newest', people: [{ ...row }] }] };
+  expect((await api.page(id)).activity).toHaveLength(1);
+});
+
+test('a range of days covers both days in full where the customer is, on the screen and in the file', async () => {
+  const { timeZone: before } = new Intl.DateTimeFormat().resolvedOptions();
+  process.env.TZ = 'America/Guayaquil';
+  try {
+    const paths: string[] = [];
+    const api = walletApi('es', async (url) => {
+      paths.push(url);
+      return Response.json({ ok: true, activity: [], nextCursor: null });
+    });
+    const filter = { firstDay: '2026-12-20', lastDay: '2026-12-20', currency: 'USD' };
+    await api.page(filter);
+    expect(Object.fromEntries(new URL(paths[0]!, 'https://wallet.example').searchParams)).toEqual({
+      currency: 'USD',
+      from: '2026-12-20T05:00:00.000Z',
+      to: '2026-12-21T05:00:00.000Z',
+    });
+    const file = new URL(historyFile('es', filter), 'https://wallet.example');
+    expect(file.pathname).toBe('/v1/wallet/activity.csv');
+    expect(Object.fromEntries(file.searchParams)).toEqual({
+      currency: 'USD',
+      from: '2026-12-20T05:00:00.000Z',
+      to: '2026-12-21T05:00:00.000Z',
+      locale: 'es',
+      timeZone: 'America/Guayaquil',
+    });
+  } finally {
+    process.env.TZ = before;
+  }
 });

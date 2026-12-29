@@ -25,4 +25,6 @@ export * from './treasury-ui';
 export * from './turn-runner';
 export * from './wallet-insights';
 export * from './wallet-history';
+export { requestsToPay, walletActivity, walletRecords, type ActivityContext } from './activity';
+export { receiptState, type WalletReceiptStatus } from './activity-lines';
 export * from './wallet-profile';

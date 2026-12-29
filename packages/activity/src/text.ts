@@ -1,0 +1,252 @@
+import type { ActivityLine } from './index';
+
+const en = {
+  kinds: {
+    sent: 'Sent',
+    received: 'Received',
+    request: 'Request',
+    split: 'Split',
+    link: 'Payment link',
+    payment: 'Payment',
+    sale: 'Sale',
+    refund: 'Refund',
+    exchange: 'Exchange',
+    cash_in: 'Cash added',
+    cash_out: 'Cash pickup',
+    deposit: 'Deposit',
+    savings: 'Savings',
+    move: 'Own transfer',
+  } satisfies Record<ActivityLine['kind'], string>,
+  nearby: 'Nearby',
+  statuses: {
+    waiting: 'Waiting',
+    completed: 'Completed',
+    cancelled: 'Cancelled',
+    failed: 'Failed',
+    returned: 'Returned',
+  } satisfies Record<ActivityLine['status'], string>,
+  /** A share of a bill that changed hands without Pasillo. */
+  cash: 'Paid in cash',
+  flows: { in: 'In', out: 'Out', self: 'Between your balances' } satisfies Record<
+    ActivityLine['flow'],
+    string
+  >,
+  columns: {
+    date: 'Date',
+    type: 'Type',
+    description: 'Description',
+    party: 'With',
+    direction: 'Direction',
+    amount: 'Amount',
+    settled: 'Settled',
+    currency: 'Currency',
+    status: 'Status',
+    reference: 'Reference',
+    split: 'Split',
+    note: 'Note',
+  },
+  exchange: '{0} to {1}',
+  toSavings: 'Moved to savings',
+  fromSavings: 'Taken out of savings',
+  got: 'You got {0}.',
+  gave: 'You gave {0}.',
+  forAbout: 'For about {0}.',
+  forAmount: 'For {0}.',
+  fee: 'Fee {0}.',
+};
+export type ActivityText = typeof en;
+
+export const activityText: Readonly<Record<'en' | 'es' | 'pt' | 'ar', ActivityText>> = {
+  en,
+  es: {
+    kinds: {
+      sent: 'Enviado',
+      received: 'Recibido',
+      request: 'Solicitud',
+      split: 'Cuenta dividida',
+      link: 'Enlace de pago',
+      payment: 'Pago',
+      sale: 'Venta',
+      refund: 'Reembolso',
+      exchange: 'Cambio',
+      cash_in: 'Efectivo agregado',
+      cash_out: 'Retiro en efectivo',
+      deposit: 'Depósito',
+      savings: 'Ahorros',
+      move: 'Transferencia propia',
+    },
+    nearby: 'Cerca',
+    statuses: {
+      waiting: 'Pendiente',
+      completed: 'Completado',
+      cancelled: 'Cancelado',
+      failed: 'Falló',
+      returned: 'Devuelto',
+    },
+    cash: 'Pagado en efectivo',
+    flows: { in: 'Entrada', out: 'Salida', self: 'Entre tus saldos' },
+    columns: {
+      date: 'Fecha',
+      type: 'Tipo',
+      description: 'Descripción',
+      party: 'Con',
+      direction: 'Sentido',
+      amount: 'Monto',
+      settled: 'Liquidado',
+      currency: 'Moneda',
+      status: 'Estado',
+      reference: 'Referencia',
+      split: 'Cuenta dividida',
+      note: 'Nota',
+    },
+    exchange: '{0} a {1}',
+    toSavings: 'Pasaste a ahorros',
+    fromSavings: 'Sacaste de ahorros',
+    got: 'Recibiste {0}.',
+    gave: 'Entregaste {0}.',
+    forAbout: 'Por unos {0}.',
+    forAmount: 'Por {0}.',
+    fee: 'Comisión {0}.',
+  },
+  pt: {
+    kinds: {
+      sent: 'Enviado',
+      received: 'Recebido',
+      request: 'Pedido',
+      split: 'Conta dividida',
+      link: 'Link de pagamento',
+      payment: 'Pagamento',
+      sale: 'Venda',
+      refund: 'Reembolso',
+      exchange: 'Câmbio',
+      cash_in: 'Dinheiro adicionado',
+      cash_out: 'Saque em dinheiro',
+      deposit: 'Depósito',
+      savings: 'Poupança',
+      move: 'Transferência própria',
+    },
+    nearby: 'Por perto',
+    statuses: {
+      waiting: 'Pendente',
+      completed: 'Concluído',
+      cancelled: 'Cancelado',
+      failed: 'Falhou',
+      returned: 'Devolvido',
+    },
+    cash: 'Pago em dinheiro',
+    flows: { in: 'Entrada', out: 'Saída', self: 'Entre seus saldos' },
+    columns: {
+      date: 'Data',
+      type: 'Tipo',
+      description: 'Descrição',
+      party: 'Com',
+      direction: 'Sentido',
+      amount: 'Valor',
+      settled: 'Liquidado',
+      currency: 'Moeda',
+      status: 'Situação',
+      reference: 'Referência',
+      split: 'Conta dividida',
+      note: 'Nota',
+    },
+    exchange: '{0} para {1}',
+    toSavings: 'Guardado na poupança',
+    fromSavings: 'Retirado da poupança',
+    got: 'Você recebeu {0}.',
+    gave: 'Você entregou {0}.',
+    forAbout: 'Por cerca de {0}.',
+    forAmount: 'Por {0}.',
+    fee: 'Taxa {0}.',
+  },
+  ar: {
+    kinds: {
+      sent: 'مُرسل',
+      received: 'مُستلم',
+      request: 'طلب دفع',
+      split: 'فاتورة مقسّمة',
+      link: 'رابط دفع',
+      payment: 'دفعة',
+      sale: 'عملية بيع',
+      refund: 'استرداد',
+      exchange: 'صرف',
+      cash_in: 'إيداع نقدي',
+      cash_out: 'استلام نقدي',
+      deposit: 'إيداع',
+      savings: 'المدخرات',
+      move: 'تحويل بين أرصدتك',
+    },
+    nearby: 'بالقرب',
+    statuses: {
+      waiting: 'قيد الانتظار',
+      completed: 'مكتمل',
+      cancelled: 'ملغى',
+      failed: 'فشل',
+      returned: 'مُعاد',
+    },
+    cash: 'دُفع نقدًا',
+    flows: { in: 'وارد', out: 'صادر', self: 'بين أرصدتك' },
+    columns: {
+      date: 'التاريخ',
+      type: 'النوع',
+      description: 'الوصف',
+      party: 'مع',
+      direction: 'الاتجاه',
+      amount: 'المبلغ',
+      settled: 'المبلغ المنفَّذ',
+      currency: 'العملة',
+      status: 'الحالة',
+      reference: 'المرجع',
+      split: 'فاتورة مقسّمة',
+      note: 'ملاحظة',
+    },
+    exchange: '{0} إلى {1}',
+    toSavings: 'نقلت إلى المدخرات',
+    fromSavings: 'سحبت من المدخرات',
+    got: 'استلمت {0}.',
+    gave: 'دفعت {0}.',
+    forAbout: 'مقابل حوالي {0}.',
+    forAmount: 'مقابل {0}.',
+    fee: 'الرسوم {0}.',
+  },
+};
+export type ActivityLanguage = keyof typeof activityText;
+
+export function fill(template: string, ...values: string[]) {
+  return template.replace(/\{(\d)\}/g, (_, index) => values[Number(index)] ?? '');
+}
+
+/** Spanish and Portuguese write currencies and days in lower case, except where a line starts. */
+export const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+function currencyName(lang: ActivityLanguage, currency: string) {
+  try {
+    const parts = new Intl.NumberFormat(lang, {
+      style: 'currency',
+      currency,
+      currencyDisplay: 'name',
+    }).formatToParts(2);
+    return parts.find((part) => part.type === 'currency')?.value ?? currency;
+  } catch {
+    return currency;
+  }
+}
+
+export const statusText = (lang: ActivityLanguage, { state, status }: ActivityLine) =>
+  state === 'cash' ? activityText[lang].cash : activityText[lang].statuses[status];
+
+export function lineTitle(lang: ActivityLanguage, line: ActivityLine) {
+  if (line.title) return line.title;
+  const text = activityText[lang];
+  if (line.kind === 'exchange' && line.received)
+    return capital(
+      fill(
+        text.exchange,
+        currencyName(lang, line.currency),
+        currencyName(lang, line.received.currency)
+      )
+    );
+  if (line.kind === 'savings')
+    return (line.amountCents ?? 0) > 0 ? text.fromSavings : text.toSavings;
+  if (line.kind === 'cash_in' || line.kind === 'cash_out') return text.kinds[line.kind];
+  return line.party ?? text.kinds[line.kind];
+}

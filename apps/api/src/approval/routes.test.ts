@@ -1525,22 +1525,17 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
         expect((await request())?.status).toBe('claimed');
         expect((await receipt())?.status).toBe('paid');
         const now = new Date();
-        const payer = await walletActivity({
-          store,
-          wallet: { customerId: 'cust_ana', workspaceId: DEMO_WORKSPACE_ID },
-          now,
-        });
-        const requester = await walletActivity({
-          store,
-          wallet: { customerId: 'requester', workspaceId: 'requester_space' },
-          now,
-        });
-        expect(
-          payer?.activity.find((a) => a.direction === 'outflow' && !a.reversed)?.referenceCode
-        ).toBe((await receipt())!.referenceCode);
-        expect(requester?.activity).toMatchObject([
-          { direction: 'inflow', reversed: false, referenceCode: undefined },
+        const history = async (customerId: string, workspaceId: string) =>
+          (await walletActivity({ store, wallet: { customerId, workspaceId }, now }))?.activity;
+        const reference = (await receipt())!.referenceCode;
+        const paid = { kind: 'request', status: 'completed', reference };
+        expect(await history('cust_ana', DEMO_WORKSPACE_ID)).toMatchObject([
+          { ...paid, flow: 'out', receiptUrl: '/v1/wallet/receipts/' + reference + '.png' },
         ]);
+        const [received, ...others] = (await history('requester', 'requester_space'))!;
+        expect(received).toMatchObject({ ...paid, flow: 'in' });
+        expect(received!.receiptUrl).toBeUndefined();
+        expect(others).toEqual([]);
         const hmacSecret = crypto.randomUUID();
         const api = createApiApp({ store, hmacSecret, liveRpc: false, now: () => now });
         const push = async (...rows: object[]) => {
@@ -3128,6 +3123,25 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       });
       expect(broadcasts).toBe(2);
       expect(mints).toBe(1);
+      const history = async () =>
+        (
+          await walletActivity({
+            store,
+            wallet: { customerId: 'cust_cctp_eur', workspaceId: DEMO_WORKSPACE_ID },
+            now: new Date(),
+          })
+        )?.activity;
+      const exchange = {
+        kind: 'exchange',
+        flow: 'self',
+        amountCents: -20_000,
+        currency: 'USD',
+        received: { amountCents: 18_400, currency: 'EUR' },
+        rate: '0.92',
+        feeCents: 30,
+      };
+      const estimate = await history();
+      expect(estimate).toMatchObject([{ ...exchange, status: 'waiting' }]);
       expect((await store.getPendingApproval(pendingApproval.id))?.status).toBe('pending');
       expect(sentReceipts).toHaveLength(0);
       expect(
@@ -3174,6 +3188,9 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
         status: 'approved',
         fxConversion: { actualReceivedAmount: '184.00', toAsset: 'EURC', txHash: tradeHash },
       });
+      expect(await history()).toEqual([
+        { ...estimate![0]!, status: 'completed', state: 'confirmed', receiptDelivery: 'accepted' },
+      ]);
       const persistedWallet = await store.getCustomerWallet('cust_cctp_eur');
       expect(persistedWallet?.passkeyCounter).toBe(signCount);
       expect(persistedWallet?.holdings).toHaveLength(0);
@@ -3194,6 +3211,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       expect(
         (await store.getWalletApprovalSession(staged.intentId))?.executionResult?.['status']
       ).toBe('reversed');
+      expect(await history()).toMatchObject([{ ...exchange, status: 'failed', state: 'reversed' }]);
       const events = (await store.listAuditEvents(DEMO_WORKSPACE_ID)).filter(
         (event) => event.targetId === staged.intentId && event.category === 'wallet_approval'
       );
