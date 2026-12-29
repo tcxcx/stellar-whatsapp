@@ -111,19 +111,33 @@ function Session({
 
   useEffect(() => {
     if (!expires) return;
-    const timeout = setTimeout(expire, Math.max(0, Date.parse(expires) - Date.now()));
+    let current = true;
+    // A form or another tab may have kept the session open since this screen last heard.
+    async function check() {
+      const end = await api.sessionEnd().catch(() => null);
+      if (!current) return;
+      if (!end || end <= expires!) return expire();
+      set((previous) =>
+        previous.kind === 'connected'
+          ? { ...previous, view: { ...previous.view, expiresAt: end } }
+          : previous
+      );
+    }
+    const timeout = setTimeout(check, Math.max(0, Date.parse(expires) - Date.now()));
     function visibility() {
-      if (!document.hidden && Date.now() >= Date.parse(expires!)) expire();
-      dialog.toggleAttribute('data-hidden', document.hidden);
+      const due = Date.now() >= Date.parse(expires!);
+      if (!document.hidden && due) void check();
+      dialog.toggleAttribute('data-hidden', document.hidden || due);
     }
     visibility();
     document.addEventListener('visibilitychange', visibility);
     return () => {
+      current = false;
       clearTimeout(timeout);
       dialog.removeAttribute('data-hidden');
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [dialog, expire, expires]);
+  }, [api, dialog, expire, expires]);
 
   useLayoutEffect(() => {
     dialog.dataset.state = state;

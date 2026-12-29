@@ -413,6 +413,11 @@ export function walletApi(
       if (!code) retire(store);
       attempts.clear();
     },
+    /** When this session ends. Asking does not keep it open. */
+    async sessionEnd() {
+      const { data } = await request<{ expiresAt: string }>('/v1/wallet/session');
+      return data.expiresAt;
+    },
     async overview() {
       const params = new URLSearchParams({
         tzOffsetMinutes: String(-new Date().getTimezoneOffset()),

@@ -37,7 +37,7 @@ procedure in the deployment's secret manager.
 | --- | --- |
 | Network | Pair `stellar-testnet`, `5042002` and `sandbox` or `stellar-mainnet`, `5042` and `production`. Set the corresponding RPC, Horizon, relay and Iris endpoints. Confirm explicit `WALLET_LIMITS` in USD cents. |
 | Passkeys | Set the exact HTTPS origin in `PASILLO_WALLET_ORIGIN`, `APPROVAL_PUBLIC_URL` and `APPROVAL_ORIGIN`. Use its hostname as `APPROVAL_RP_ID`. Confirm existing credentials will work before changing origins. |
-| Identity | Configure `AUTH_SESSION_SECRET`, `APPROVAL_CONTINUATION_SECRET` and the service HMAC. Desk and API must share the correct `HARNESS_HMAC_SECRET`. Point Desk at the same API and `/mcp`. |
+| Identity | Configure `AUTH_SESSION_SECRET`, `APPROVAL_CONTINUATION_SECRET` and the service HMAC. Desk and API must share the correct `HARNESS_HMAC_SECRET`. Point Desk at the same API and `/mcp`. Agree on `sessionLimits` in the [session code](../../apps/api/src/wallet-session.ts), which sets how long a browser and the phone app stay signed in. |
 | Messaging | Verify `PASILLO_WHATSAPP_NUMBER` is the approved public number ending in 5499. The phone number ID is a separate Meta identifier. Supply the access token, app secret and verify token. Verify webhook GET and signed POST. |
 | AI and memory | Match the selected model to its provider key. Verify the memory binding, API key, signing key and memory encryption key. Check a real authorized conversation and scoped memory access. |
 | Data and assets | Bind `DB`, `ASSETS`, `IMAGES`, `REQUEST_LIMITS`, `WALLET_EVENTS`, `PAYMENT_CHECKS`, `CLAIM_RETURNS`, `MERCHANT_CALLBACKS` and `MERCHANT_REPORTS`. Keep the Durable Object migration tags. Use a separate store per environment. |

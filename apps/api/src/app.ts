@@ -2701,7 +2701,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     return subscribeToChanges(
       c.env.WALLET_EVENTS,
       `customer:${auth.wallet.customerId}`,
-      Date.parse(auth.expiresAt)
+      Date.parse(auth.endsAt)
     );
   });
 

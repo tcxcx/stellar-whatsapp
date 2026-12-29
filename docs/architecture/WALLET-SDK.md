@@ -29,7 +29,7 @@ passkey ceremonies have separate lifetimes.
 
 | Method and path                                                      | Result                                                      |
 | -------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `GET /v1/wallet/session`                                             | Current connection state                                    |
+| `GET /v1/wallet/session`                                             | Connection state and when it ends, without extending it     |
 | `POST /v1/wallet/session`                                            | Redeems the single-use WhatsApp login code                  |
 | `DELETE /v1/wallet/session`                                          | Ends the browser session                                    |
 | `GET /v1/wallet/overview` and `GET /v1/wallet/activity`              | Owner snapshot, availability and recorded activity          |

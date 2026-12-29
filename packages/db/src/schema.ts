@@ -1263,7 +1263,9 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     binding_hash TEXT NOT NULL,
     credential_hash TEXT UNIQUE NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('code', 'session', 'revoked')),
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL,
+    ends_at INTEGER,
+    idle_seconds INTEGER NOT NULL DEFAULT 0
   );`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_browser_sessions_expires ON wallet_browser_sessions (expires_at);`,
   `CREATE TABLE IF NOT EXISTS wallet_approval_sessions (
@@ -1846,4 +1848,6 @@ export const SCHEMA_MIGRATION_ALTER_STATEMENTS: readonly string[] = [
   `ALTER TABLE customer_wallets ADD COLUMN locale TEXT;`,
   `ALTER TABLE customer_wallets ADD COLUMN onchain_policy_json TEXT NOT NULL DEFAULT '{}';`,
   `ALTER TABLE wallet_approval_sessions ADD COLUMN locale TEXT;`,
+  `ALTER TABLE wallet_browser_sessions ADD COLUMN ends_at INTEGER;`,
+  `ALTER TABLE wallet_browser_sessions ADD COLUMN idle_seconds INTEGER NOT NULL DEFAULT 0;`,
 ];

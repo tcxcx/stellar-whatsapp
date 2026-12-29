@@ -1,5 +1,6 @@
 import { hashSecretToken } from '@stellar-whatsapp/db';
 import { sealValue } from '../../../api/src/approval/finality';
+import { sessionLimits } from '../../../api/src/wallet-session';
 import { expect, test } from 'bun:test';
 import { verifyMcpBearerToken, signHmacPayload } from '@stellar-whatsapp/harness';
 import * as session from '../app/api/desk-session/route';
@@ -13,7 +14,8 @@ test('Next exchanges one WhatsApp code, issues a scoped Worker token and immedia
   const loggedIn = await f.login();
   expect(loggedIn.status).toBe(200);
   const setCookie = loggedIn.headers.get('set-cookie')!;
-  for (const attribute of ['HttpOnly', 'Secure', 'Path=/', 'SameSite=Strict'])
+  const { longest } = sessionLimits.browser;
+  for (const attribute of ['HttpOnly', 'Secure', 'Path=/', 'SameSite=Strict', 'Max-Age=' + longest])
     expect(setCookie).toContain(attribute);
   const cookie = setCookie.split(';')[0]!;
   expect((await f.login()).status).toBe(401);
