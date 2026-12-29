@@ -9,5 +9,8 @@ export const newKey = () => randomUUID();
 export async function openApproval(approvalUrl: string) {
   const url = new URL(approvalUrl);
   url.searchParams.set('return', 'app');
-  await WebBrowser.openAuthSessionAsync(url.toString(), RETURN_URL).catch(() => {});
+  // The page needs no cookies. Sharing them would make iOS ask for permission before every payment.
+  await WebBrowser.openAuthSessionAsync(url.toString(), RETURN_URL, {
+    preferEphemeralSession: true,
+  }).catch(() => {});
 }

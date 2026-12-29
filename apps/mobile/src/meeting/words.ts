@@ -45,6 +45,12 @@ function stopped(state: Extract<State, { at: 'stopped' }>): readonly [string, st
   }
 }
 
+/** While the money crosses. The payment is confirmed, and the words for that wait for the lava. */
+export const crossingWords = {
+  sender: ['There it goes', ''],
+  receiver: ['Here it comes', ''],
+} as const satisfies Record<string, readonly [string, string]>;
+
 /** The title and the line under it. Each describes only what the server has confirmed. */
 export function wordsFor(state: State): readonly [string, string] {
   switch (state.at) {

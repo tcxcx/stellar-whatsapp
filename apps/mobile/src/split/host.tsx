@@ -301,10 +301,10 @@ function TablePage(props: {
       title={table ? `Table ${table.number}` : 'The table is closed'}
       line={
         table
-          ? 'Hold their phone to yours. They choose this number.'
+          ? (radioWords ?? 'Hold their phone to yours. They choose this number.')
           : 'Nobody else can join. You can still split it.'
       }
-      warning={refusal(failed) ?? (table ? radioWords : null)}
+      warning={refusal(failed)}
     >
       {table ? (
         <Row>

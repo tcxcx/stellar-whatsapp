@@ -8,6 +8,7 @@ import { newKey } from '../approval';
 import { money } from '../dots';
 import { Drop } from '../lava/drop';
 import { useMagnet } from '../lava/magnet';
+import { crossingWords } from '../meeting/words';
 import { Button, color, font, Panel, Row } from '../ui';
 import type { Event, State } from './machine';
 import type { SplitFlow } from './use-split';
@@ -32,7 +33,9 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
   useEffect(() => {
     if (!paid) setArrived(false);
   }, [paid]);
-  const [title, line] = guestWords(state);
+  const crossing = paid && seat.letGoAt !== null && !arrived;
+  const hold = state.at === 'guest' ? guestHold(state) : 0;
+  const [title, line] = crossing ? crossingWords.sender : guestWords(state);
   return (
     <View style={styles.screen}>
       <Drop
@@ -43,7 +46,7 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
             : null
         }
         closeness={closeness}
-        hold={state.at === 'guest' ? guestHold(state) : 0}
+        hold={hold}
         landing={false}
         magnet={magnet}
         letGoAt={seat?.letGoAt ?? null}
@@ -52,7 +55,7 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
       <Image
         source={require('../../assets/brand.png')}
         accessibilityLabel="Pasillo"
-        style={[styles.brand, { top: insets.top + 8, opacity: paid && !arrived ? 0 : 1 }]}
+        style={[styles.brand, { top: insets.top + 8, opacity: hold > 0 && !arrived ? 0 : 1 }]}
         resizeMode="contain"
       />
       <Panel
@@ -61,7 +64,7 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
         warning={tooClose ? 'Move the magnet a little farther away.' : null}
       >
         {split && seat?.state === 'asked' ? <Had split={split} /> : null}
-        <Actions state={state} send={send} />
+        <Actions state={state} crossing={crossing} send={send} />
       </Panel>
     </View>
   );
@@ -69,9 +72,10 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
 
 const SHOWN = 4;
 /** What this person had. An equal split has nothing to list. */
-function Had({ split: { items, currency } }: { readonly split: GuestSplit }) {
+function Had({ split: { items, seat, currency } }: { readonly split: GuestSplit }) {
   if (!items.length) return null;
   const more = items.length - SHOWN;
+  const rest = (seat?.shareCents ?? 0) - items.reduce((sum, { cents }) => sum + cents, 0);
   return (
     <View style={styles.had}>
       {items.slice(0, more === 1 ? SHOWN + 1 : SHOWN).map(({ name, cents }, i) => (
@@ -83,11 +87,24 @@ function Had({ split: { items, currency } }: { readonly split: GuestSplit }) {
         </View>
       ))}
       {more > 1 ? <Text style={styles.name}>{`and ${more} more`}</Text> : null}
+      {rest ? (
+        <View style={styles.item}>
+          <Text style={styles.name}>Tax and extras</Text>
+          <Text style={styles.price}>
+            {(rest < 0 ? '-' : '') + money(Math.abs(rest), currency)}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }
 
-function Actions({ state, send }: { readonly state: State; readonly send: (e: Event) => void }) {
+function Actions(props: {
+  readonly state: State;
+  readonly crossing: boolean;
+  readonly send: (event: Event) => void;
+}) {
+  const { state, send } = props;
   const close = <Button kind="quiet" label="Close" onPress={() => send({ type: 'cancel' })} />;
   if (state.at === 'stopped') return <Button label="Done" onPress={() => send({ type: 'done' })} />;
   if (state.at !== 'guest') return close;
@@ -133,7 +150,7 @@ function Actions({ state, send }: { readonly state: State; readonly send: (e: Ev
         <Button kind="quiet" label="Not now" onPress={() => send({ type: 'cancel' })} />
       </>
     );
-  if (seat?.state === 'paid')
+  if (seat?.state === 'paid' && !props.crossing)
     return (
       <>
         <Button

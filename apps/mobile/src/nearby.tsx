@@ -22,7 +22,7 @@ import { homeOf, scaleOf } from './lava/scene';
 import { RADIUS } from './lava/shape';
 import { type Event, holdFor, roleOf, type State } from './meeting/machine';
 import { useMeeting } from './meeting/use-meeting';
-import { wordsFor } from './meeting/words';
+import { crossingWords, wordsFor } from './meeting/words';
 import { NumberPill } from './pill';
 import { Button, color, Copy, CURRENCIES, font, Keypad, Panel, Row, Tabs } from './ui';
 
@@ -79,13 +79,13 @@ export function Nearby(props: NearbyProps) {
   useEffect(() => {
     if (!paid) setArrived(false);
   }, [paid]);
+  const crossing = paid && !arrived;
   // The lava and the number use the space around the logo from the moment two phones are linked.
-  const logo = hold === 0 && !(paid && !arrived);
+  const logo = hold === 0 && !crossing;
   const letGoAt = 'letGoAt' in state ? state.letGoAt : null;
   const number = !paid && 'number' in state ? state.number : null;
 
-  const landing = state.at === 'received' && !arrived;
-  const [title, line] = landing ? ['Here it comes', ''] : wordsFor(state);
+  const [title, line] = crossing ? crossingWords[role ?? 'sender'] : wordsFor(state);
   const below = height - homeOf(0, height).y - RADIUS * scaleOf(height);
   const amount = role === 'sender' || paid ? ('amount' in state ? state.amount : null) : null;
 
@@ -135,6 +135,7 @@ export function Nearby(props: NearbyProps) {
         {state.at === 'home' ? props.children : null}
         <Actions
           state={state}
+          crossing={crossing}
           send={send}
           overview={overview}
           onSplit={props.onSplit}
@@ -147,6 +148,7 @@ export function Nearby(props: NearbyProps) {
 
 function Actions(props: {
   readonly state: State;
+  readonly crossing: boolean;
   readonly send: (event: Event) => void;
   readonly overview: Overview;
   readonly onSplit: () => void;
@@ -272,7 +274,11 @@ function Actions(props: {
       );
     case 'sent':
     case 'received':
-      return <Button label="Done" onPress={() => send({ type: 'done' })} />;
+      return props.crossing ? (
+        <Button kind="quiet" label="Close" onPress={() => send({ type: 'done' })} />
+      ) : (
+        <Button label="Done" onPress={() => send({ type: 'done' })} />
+      );
     case 'stopped':
       return <Button label="Start again" onPress={() => send({ type: 'done' })} />;
     default:

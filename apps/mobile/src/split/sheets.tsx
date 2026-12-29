@@ -75,7 +75,7 @@ function AddByPhone(props: {
   readonly onClose: () => void;
 }) {
   const [name, setName] = useState('');
-  const [typed, setTyped] = useState('+');
+  const [typed, setTyped] = useState('');
   const phone = phoneFrom(typed);
   return (
     <Sheet
