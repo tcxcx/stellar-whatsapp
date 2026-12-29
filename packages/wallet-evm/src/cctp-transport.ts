@@ -62,7 +62,7 @@ function connect(network: EvmCctpNetwork) {
     transport: http(network.rpcUrl, {
       retryCount: 0,
       timeout: 10_000,
-      fetchOptions: { redirect: 'error' },
+      fetchOptions: { redirect: 'manual' },
       fetchFn: (input, init) => globalThis.fetch(input, init),
     }),
   });
