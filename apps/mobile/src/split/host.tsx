@@ -159,6 +159,20 @@ export function Host({ flow }: { readonly flow: SplitFlow }) {
   );
 }
 
+/** Says nothing about a short wait, because words that only flash are worse than none. */
+function Waiting({ title }: { readonly title: string }) {
+  const [isLong, setLong] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLong(true), 700);
+    return () => clearTimeout(timer);
+  }, []);
+  return isLong ? (
+    <Animated.View entering={FadeIn.duration(200)} style={StyleSheet.absoluteFill}>
+      <Panel title={title} />
+    </Animated.View>
+  ) : null;
+}
+
 function Page(props: {
   readonly state: State;
   readonly page: string;
@@ -240,7 +254,7 @@ function Page(props: {
           {cancel}
         </Panel>
       ) : (
-        <Panel title={state.at === 'opening' ? 'Opening your table' : 'Opening your bill'} />
+        <Waiting title={state.at === 'opening' ? 'Opening your table' : 'Opening your bill'} />
       );
     case 'hosting':
       if (page === 'square')
