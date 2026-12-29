@@ -137,3 +137,25 @@ test('an exchange names currencies and amounts and never what carries them', () 
   expect(show('home', closed)).not.toContain('Convert');
   expect(show('swap', closed)).toContain('This option is currently unavailable for your wallet.');
 });
+
+test('the receive screen says which money arrives before it shows the address', () => {
+  const address = 'C' + 'A'.repeat(55);
+  const real = walletView({}, { accounts: [{ network: 'stellar-mainnet', address }] });
+  for (const lang of ['en', 'es', 'pt', 'ar'] as const) {
+    const text = show('receive', real, lang);
+    for (const choice of ['USDC', 'EURC', 'Stellar', 'Memo']) expect(text).toContain(choice);
+    expect(text).not.toContain(address);
+    expect(text).not.toMatch(/stellar-|\barc\b|testnet|mainnet/i);
+  }
+  const text = show('receive', real);
+  expect(text).toContain('USDC for dollars, EURC for euros');
+  expect(text).toContain(
+    'Anything else does not reach your balance, and Pasillo cannot get it back.'
+  );
+  expect(text).toContain('I will choose Stellar');
+  expect(text).not.toContain('test account');
+  expect(show('receive', walletView())).toContain(
+    'This is a test account. Never send real money to it, because it would be lost.'
+  );
+  expect(show('receive', walletView({}, { accounts: [] }))).not.toContain('USDC');
+});

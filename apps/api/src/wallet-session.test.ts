@@ -1130,6 +1130,7 @@ test('a customer still sees and can spend the main account while the other one i
   };
   expect(await get('session')).toMatchObject({ connected: true, balances: [dollars] });
   expect(await get('overview')).toMatchObject({
+    accounts: [{ network: 'stellar-testnet', address: linked.stellarAddress }],
     balances: [dollars],
     insights: {
       balanceContext: {

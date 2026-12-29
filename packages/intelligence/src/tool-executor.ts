@@ -46,7 +46,6 @@ import {
   type ApprovalStatus,
   type BeneficiaryDeliveryRail,
   type BeneficiaryRecord,
-  deployedArcAddress,
   type CustomerWalletRecord,
   effectiveTreasuryDailySpentUsdCents,
   effectiveTreasuryWeeklySpentUsdCents,
@@ -240,7 +239,6 @@ export interface LiveCustomerWalletBalances {
   readonly wallet: CustomerWalletRecord | null;
   readonly stellarNetwork: StellarNetwork;
   readonly stellarExplorerUrl?: string;
-  readonly arcExplorerUrl?: string;
   readonly usdcContractAddress?: string;
   readonly totalUsdCents: number;
   readonly totalEurCents: number;
@@ -2477,17 +2475,14 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       };
     }
     const value = await readWalletBalanceContext(live, ctx.capabilities?.fetchLiveFxRate);
-    const arcAddress = deployedArcAddress(live.wallet);
     return {
       available: true,
       wallet: {
         customerId: live.wallet.customerId,
         stellarAddress: live.wallet.stellarAddress,
-        ...(arcAddress ? { arcAddress, arcDeployed: true } : {}),
         deployed: live.wallet.stellarDeployed,
         network: live.stellarNetwork,
         ...(live.stellarExplorerUrl ? { explorerUrl: live.stellarExplorerUrl } : {}),
-        ...(arcAddress && live.arcExplorerUrl ? { arcExplorerUrl: live.arcExplorerUrl } : {}),
       },
       balances: live.currencies.map((entry) => ({
         currency: entry.currency,

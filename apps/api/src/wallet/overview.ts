@@ -17,7 +17,6 @@ import {
 import { readVerification } from './verification';
 import { fiat } from './contract';
 import {
-  deployedArcAddress,
   refundRetryAt,
   merchantReceiptDelivery,
   type MerchantChargeRecord,
@@ -373,12 +372,7 @@ export async function walletOverview(
       nowIso: now.toISOString(),
     }),
     capabilities: available,
-    accounts: [
-      { network, address: wallet.stellarAddress },
-      ...(deployedArcAddress(wallet)
-        ? [{ network: wallet.arcNetwork, address: wallet.arcAddress }]
-        : []),
-    ],
+    accounts: [{ network, address: wallet.stellarAddress }],
     balances:
       live.walletLinked && !unavailableAccounts(live).includes('primary')
         ? live.balances.map(({ currency, assetCode, network: source, availableCents }) => ({

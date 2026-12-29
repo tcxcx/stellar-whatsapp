@@ -21,8 +21,8 @@ export const MESSAGES_EN: AppMessages = {
       sectionTransfers: 'Transfers & FX',
       rowBalanceTitle: 'Check balance',
       rowBalanceDesc: 'View live USD, EUR, and multicurrency balances',
-      rowWalletTitle: 'Deposit addresses',
-      rowWalletDesc: 'Copy the deposit addresses for your wallet',
+      rowWalletTitle: 'Deposit address',
+      rowWalletDesc: 'See how to receive money from another app',
       rowSendTitle: 'Send money',
       rowSendDesc: 'Prepare a transfer to a recipient',
       rowFxTitle: 'Convert currency',
@@ -96,6 +96,12 @@ export const MESSAGES_EN: AppMessages = {
       footerCta: 'You can check your balance or send it right here in chat.',
       footerViewOnly:
         'This money is yours. Pasillo cannot send or exchange it yet, so it is not part of your balance.',
+    },
+    receive: {
+      guide:
+        '*To receive money from another app or an exchange*, choose exactly this in that app:\n\n• Money: *USDC* for dollars or *EURC* for euros\n• Network: *Stellar*\n• Memo: leave it empty\n\nAnything else does not reach your balance, and Pasillo cannot get it back. If that app says the address is not valid, it cannot pay this account and nothing leaves it.',
+      testAccount: 'This is a test account. Never send real money to it, because it would be lost.',
+      addressNext: 'Your address is in the next message, ready to copy.',
     },
     approvalCards: {
       confirmFxHeader: 'Confirm conversion',
@@ -200,7 +206,6 @@ export const MESSAGES_EN: AppMessages = {
     stepPromptNext:
       'Step {step} of {total} confirmed. Tap again to confirm step {next} of {total} with Face ID.',
     statusSigningFaceId: 'Confirming with Face ID...',
-    statusExecutingFx: 'Executing conversion (may take 15 to 30 seconds)...',
     statusExecutingTx: 'Submitting confirmed operation...',
     statusCancelled: 'Operation cancelled. No funds were moved.',
     receiptTitle: 'Transfer confirmed',

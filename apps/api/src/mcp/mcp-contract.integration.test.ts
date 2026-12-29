@@ -1659,7 +1659,7 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
     expect(walletRead.body.result?.['isError']).toBe(false);
     expect(JSON.parse(getFirstContentText(walletRead.body))).toMatchObject({
       available: true,
-      wallet: { stellarAddress: stellarClassicG, arcAddress: arcAddr },
+      wallet: { stellarAddress: stellarClassicG },
       balances: [
         { currency: 'USD', availableCents: 7_350 },
         { currency: 'EUR', availableCents: 0 },
@@ -1668,6 +1668,7 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
       unquotedCurrencies: [],
       totalDisplayUsdCents: 7_350,
     });
+    expect(getFirstContentText(walletRead.body)).not.toContain(arcAddr);
 
     const screenRes = await rpc(app, '/mcp?read_only=true&toolsets=wallet', 'tools/call', {
       name: 'execute_read',

@@ -80,6 +80,11 @@ export interface AppMessages {
       readonly footerCta: string;
       readonly footerViewOnly: string;
     };
+    readonly receive: {
+      readonly guide: string;
+      readonly testAccount: string;
+      readonly addressNext: string;
+    };
     readonly approvalCards: {
       readonly confirmFxHeader: string;
       readonly confirmTransferHeader: string;
@@ -168,7 +173,6 @@ export interface AppMessages {
     readonly btnConfirmStep: string;
     readonly stepPromptNext: string;
     readonly statusSigningFaceId: string;
-    readonly statusExecutingFx: string;
     readonly statusExecutingTx: string;
     readonly statusCancelled: string;
     readonly receiptTitle: string;

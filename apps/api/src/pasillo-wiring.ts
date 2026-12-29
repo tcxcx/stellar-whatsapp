@@ -1241,7 +1241,6 @@ export function createPasilloWalletPortfolioProvider(
         arcAddress: wallet.arcAddress,
         arcNetwork: wallet.arcNetwork,
         arcDeployed: wallet.arcDeployed,
-        arcExplorerUrl: live.arcExplorerUrl ?? '',
         usdcContractAddress: live.usdcContractAddress ?? '',
       },
     };

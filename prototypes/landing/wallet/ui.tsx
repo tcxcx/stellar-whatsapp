@@ -670,7 +670,15 @@ export function Form({
   );
 }
 
-export function Copy({ value, label }: { value: string; label: string }) {
+export function Copy({
+  value,
+  label,
+  autoFocus,
+}: {
+  value: string;
+  label: string;
+  autoFocus?: boolean;
+}) {
   const { t } = useLocale();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -682,6 +690,7 @@ export function Copy({ value, label }: { value: string; label: string }) {
     <button
       className="w-secondary"
       type="button"
+      autoFocus={autoFocus}
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(value);

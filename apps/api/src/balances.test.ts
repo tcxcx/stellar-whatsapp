@@ -391,7 +391,6 @@ test('an old undeployed Arc placeholder cannot receive funds or prevent a live S
   });
   expect(requests).not.toContain('eth_call');
   expect(result.totalUsdCents).toBe(410);
-  expect(result.arcExplorerUrl).toBeUndefined();
   expect(JSON.stringify(result)).not.toContain(arcAddress);
   expect(await input.store.getCustomerWalletByAddress(arcAddress, 'arc-mainnet')).toBeNull();
   expect((await input.store.getCustomerWallet(input.actorId))?.arcAddress).toBe(arcAddress);

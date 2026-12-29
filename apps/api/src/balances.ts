@@ -181,11 +181,6 @@ export async function resolveLiveCustomerBalances(
   const stellarExplorerUrl = hasStellar
     ? `${stellarExplorerBase}${wallet.stellarAddress}`
     : undefined;
-  const arcExplorerBase =
-    arcNetwork === 'arc-mainnet'
-      ? 'https://arcscan.app/address/'
-      : 'https://testnet.arcscan.app/address/';
-  const arcExplorerUrl = hasArc ? `${arcExplorerBase}${wallet.arcAddress}` : undefined;
   const usdcContractAddress =
     stellarNetwork === 'stellar-mainnet'
       ? STELLAR_PINNED_CONTRACTS.mainnet.usdcSac
@@ -309,7 +304,6 @@ export async function resolveLiveCustomerBalances(
     wallet: hasArc ? wallet : { ...wallet, arcAddress: '', arcDeployed: false },
     stellarNetwork,
     ...(stellarExplorerUrl ? { stellarExplorerUrl } : {}),
-    ...(arcExplorerUrl ? { arcExplorerUrl } : {}),
     usdcContractAddress,
     primaryCurrency: primary?.currency ?? 'USD',
     totalAvailableCents: primary?.availableCents ?? 0,

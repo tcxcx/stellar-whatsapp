@@ -21,8 +21,8 @@ export const MESSAGES_AR: AppMessages = {
       sectionTransfers: 'التحويلات والصرف',
       rowBalanceTitle: 'الاطلاع على الرصيد',
       rowBalanceDesc: 'عرض أرصدة USD وEUR والعملات المتعددة مباشرة',
-      rowWalletTitle: 'عناوين الإيداع',
-      rowWalletDesc: 'انسخ عناوين الإيداع لمحفظتك',
+      rowWalletTitle: 'عنوان الإيداع',
+      rowWalletDesc: 'اعرف كيف تستلم المال من تطبيق آخر',
       rowSendTitle: 'إرسال الأموال',
       rowSendDesc: 'جهّز حوالة إلى مستلم',
       rowFxTitle: 'تحويل العملات',
@@ -95,6 +95,12 @@ export const MESSAGES_AR: AppMessages = {
       footerCta: 'يمكنك مراجعة رصيدك أو إرسال المبلغ مباشرة في هذه المحادثة.',
       footerViewOnly:
         'هذا المال ملكك. لا يستطيع Pasillo إرساله أو صرفه بعد، لذلك لا يُحتسب ضمن رصيدك.',
+    },
+    receive: {
+      guide:
+        '*لاستلام المال من تطبيق آخر أو من منصة تداول*، اختر ما يلي بالضبط في ذلك التطبيق:\n\n• المال: *USDC* للدولار أو *EURC* لليورو\n• الشبكة: *Stellar*\n• المذكرة (Memo): اتركها فارغة\n\nأي شيء آخر لا يصل إلى رصيدك، ولا يستطيع Pasillo استرداده. إذا أفاد ذلك التطبيق بأن العنوان غير صالح، فلا يمكنه الدفع إلى هذا الحساب ولن يخرج المال منه.',
+      testAccount: 'هذا حساب تجريبي. لا ترسل إليه مالًا حقيقيًا أبدًا، لأنه سيضيع.',
+      addressNext: 'عنوانك في الرسالة التالية، جاهز للنسخ.',
     },
     approvalCards: {
       confirmFxHeader: 'تأكيد تحويل العملة',
@@ -195,7 +201,6 @@ export const MESSAGES_AR: AppMessages = {
     stepPromptNext:
       'تم تأكيد الخطوة {step} من {total}. انقر مجددًا لتأكيد الخطوة {next} من {total} عبر Face ID.',
     statusSigningFaceId: 'جارٍ التأكيد عبر Face ID...',
-    statusExecutingFx: 'جارٍ تنفيذ تحويل العملة (قد يستغرق 15 إلى 30 ثانية)...',
     statusExecutingTx: 'جارٍ إرسال العملية المؤكدة...',
     statusCancelled: 'تم إلغاء العملية. لم يتم تحريك أي أموال.',
     receiptTitle: 'تم تأكيد التحويل',

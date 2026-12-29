@@ -86,7 +86,6 @@ export interface WalletAccountSummary {
   readonly arcAddress: string;
   readonly arcNetwork: string;
   readonly arcDeployed: boolean;
-  readonly arcExplorerUrl: string;
   readonly usdcContractAddress: string;
 }
 
@@ -285,30 +284,25 @@ function sanitizeUserFacingChannelText(text: string, lang: SupportedLanguageCode
     .trim();
 }
 
-function copyableDepositAddresses(message: string, value: unknown): string[] {
+/** What to choose in the other app, then the address alone so that it can be copied. */
+function depositAddressMessages(
+  message: string,
+  value: unknown,
+  lang: SupportedLanguageCode
+): string[] {
   if (!WALLET_ADDRESS_INTENT_RE.test(message) || !value || typeof value !== 'object') return [];
   const wallet = (value as Record<string, unknown>)['wallet'];
   if (!wallet || typeof wallet !== 'object') return [];
-  const { stellarAddress, arcAddress, deployed, arcDeployed } = wallet as Record<string, unknown>;
-  const both = /\b(?:ambas|ambos|both|todas|todos|all)\b|كلاهما|العنوانين/iu.test(message);
-  const arc = both || /\b(?:arc|evm|0x)\b|آرك/iu.test(message);
-  const stellar = both || !arc || /\bstellar\b|ستيلر|ستيلار/iu.test(message);
-  const out: string[] = [];
+  const { stellarAddress, deployed, network } = wallet as Record<string, unknown>;
   if (
-    stellar &&
-    deployed === true &&
-    typeof stellarAddress === 'string' &&
-    /^[CG][A-Z2-7]{55}$/.test(stellarAddress)
+    deployed !== true ||
+    typeof stellarAddress !== 'string' ||
+    !/^[CG][A-Z2-7]{55}$/.test(stellarAddress)
   )
-    out.push(stellarAddress);
-  if (
-    arc &&
-    arcDeployed === true &&
-    typeof arcAddress === 'string' &&
-    /^0x(?!0{40}$)[a-fA-F0-9]{40}$/.test(arcAddress)
-  )
-    out.push(arcAddress);
-  return out;
+    return [];
+  const { guide, testAccount, addressNext } = getMessages(lang).whatsapp.receive;
+  const test = network === 'stellar-mainnet' ? [] : [testAccount];
+  return [[guide, ...test, addressNext].join('\n\n'), stellarAddress];
 }
 
 function isPendingApprovalRecord(candidate: unknown): candidate is PendingApprovalRecord {
@@ -460,9 +454,6 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
             ...(portfolio.wallet?.stellarExplorerUrl
               ? { stellarExplorerUrl: portfolio.wallet.stellarExplorerUrl }
               : {}),
-            ...(portfolio.wallet?.arcExplorerUrl
-              ? { arcExplorerUrl: portfolio.wallet.arcExplorerUrl }
-              : {}),
             ...(portfolio.wallet?.usdcContractAddress
               ? { usdcContractAddress: portfolio.wallet.usdcContractAddress }
               : {}),
@@ -535,7 +526,11 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
               trackStagedApproval(rec['approval']);
             }
             if (canonicalName === 'whatsapp.get_wallet')
-              depositAddresses = copyableDepositAddresses(input.message, delegated);
+              depositAddresses = depositAddressMessages(
+                input.message,
+                delegated,
+                getActiveLanguage()
+              );
           }
           return modelToolResult(canonicalName, delegated, links);
         }
@@ -569,7 +564,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
         args
       );
       if (canonicalName === 'whatsapp.get_wallet')
-        depositAddresses = copyableDepositAddresses(input.message, result);
+        depositAddresses = depositAddressMessages(input.message, result, getActiveLanguage());
       return modelToolResult(canonicalName, result, links);
     },
 

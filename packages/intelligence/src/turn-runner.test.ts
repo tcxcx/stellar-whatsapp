@@ -114,8 +114,6 @@ async function samplePortfolioProvider(): Promise<WalletPortfolioSummary> {
       arcAddress: '0x1111111111111111111111111111111111111111',
       arcNetwork: 'arc-testnet',
       arcDeployed: true,
-      arcExplorerUrl:
-        'https://testnet.arcscan.app/address/0x1111111111111111111111111111111111111111',
       usdcContractAddress: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
     },
   };
@@ -256,12 +254,12 @@ describe('turn-runner & Code Mode tool branding', () => {
     );
   });
 
-  test('only deployed Arc deposit addresses can reach Code Mode or WhatsApp. Arc requests never substitute Stellar', async () => {
+  test('a deposit address comes with what to choose in the other app, and only one is ever offered', async () => {
     const store = createMemoryHarnessStore();
     const { workspace, user } = await store.seedDemoWorkspace();
     const sample = await samplePortfolioProvider();
     const wallet = sample.wallet!;
-    for (const active of [false, true]) {
+    const ask = async (message: string, stellarNetwork = 'stellar-testnet') => {
       const { model } = createScriptedTestModel([
         {
           toolCall: {
@@ -272,7 +270,7 @@ describe('turn-runner & Code Mode tool branding', () => {
         { text: 'Wallet details.' },
       ]);
       const turn = await runAgentTurn({
-        message: 'What is my Arc deposit address?',
+        message,
         store,
         workspaceId: workspace.id,
         actorId: user.id,
@@ -280,14 +278,43 @@ describe('turn-runner & Code Mode tool branding', () => {
         modelConfig: { customModel: model },
         walletPortfolioProvider: async () => ({
           ...sample,
-          wallet: { ...wallet, arcDeployed: active },
+          wallet: { ...wallet, stellarNetwork, arcDeployed: true },
         }),
       });
-      const result = JSON.stringify(turn.toolCalls[0]?.output);
-      expect(result.includes(wallet.arcAddress)).toBe(active);
-      expect(result.includes(wallet.arcExplorerUrl)).toBe(active);
-      expect(turn.followUpTexts ?? []).toEqual(active ? [wallet.arcAddress] : []);
+      expect(JSON.stringify(turn.toolCalls[0]?.output)).not.toContain(wallet.arcAddress);
+      return turn.followUpTexts ?? [];
+    };
+    for (const [message, money, warning] of [
+      [
+        'What is my Arc deposit address?',
+        '*USDC* for dollars or *EURC* for euros',
+        'Pasillo cannot get it back',
+      ],
+      [
+        '¿Cuál es mi dirección para depositar?',
+        '*USDC* para dólares o *EURC* para euros',
+        'Pasillo no puede recuperarla',
+      ],
+      [
+        'Qual é o meu endereço de depósito?',
+        '*USDC* para dólares ou *EURC* para euros',
+        'o Pasillo não consegue recuperá-la',
+      ],
+      [
+        'ما هو عنوان الإيداع الخاص بي؟',
+        '*USDC* للدولار أو *EURC* لليورو',
+        'لا يستطيع Pasillo استرداده',
+      ],
+    ] as const) {
+      const [guide, ...address] = await ask(message);
+      expect(guide).toContain(money);
+      expect(guide).toContain('*Stellar*');
+      expect(guide).toContain(warning);
+      expect(address).toEqual([wallet.stellarAddress]);
     }
+    const question = 'What is my deposit address?';
+    expect((await ask(question))[0]).toContain('This is a test account.');
+    expect((await ask(question, 'stellar-mainnet'))[0]).not.toContain('test account');
   });
 
   test('a EUR balance lookup never appends deposit addresses', async () => {
@@ -511,9 +538,8 @@ describe('turn-runner & Code Mode tool branding', () => {
       modelConfig: { customModel: walletModel.model },
       walletPortfolioProvider: samplePortfolioProvider,
     });
-    expect(walletTurn.followUpTexts).toEqual([
+    expect(walletTurn.followUpTexts?.slice(1)).toEqual([
       'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
-      '0x1111111111111111111111111111111111111111',
     ]);
 
     const bypassModel = createScriptedTestModel([{ text: 'Should never be called.' }]);

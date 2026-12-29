@@ -21,8 +21,8 @@ export const MESSAGES_PT: AppMessages = {
       sectionTransfers: 'Envios e câmbio',
       rowBalanceTitle: 'Ver saldo',
       rowBalanceDesc: 'Veja seus saldos em USD, EUR e outras moedas ao vivo',
-      rowWalletTitle: 'Endereços de depósito',
-      rowWalletDesc: 'Copie os endereços de depósito da sua carteira',
+      rowWalletTitle: 'Endereço de depósito',
+      rowWalletDesc: 'Veja como receber dinheiro de outro app',
       rowSendTitle: 'Enviar dinheiro',
       rowSendDesc: 'Prepare um envio para um destinatário',
       rowFxTitle: 'Converter moeda',
@@ -96,6 +96,13 @@ export const MESSAGES_PT: AppMessages = {
       footerCta: 'Você já pode consultar seu saldo ou enviar esse valor aqui no chat.',
       footerViewOnly:
         'Este dinheiro é seu. O Pasillo ainda não consegue enviá-lo nem trocá-lo, por isso ele não entra no seu saldo.',
+    },
+    receive: {
+      guide:
+        '*Para receber dinheiro de outro app ou de uma corretora*, escolha exatamente isto nesse app:\n\n• Dinheiro: *USDC* para dólares ou *EURC* para euros\n• Rede: *Stellar*\n• Memo: deixe em branco\n\nQualquer outra coisa não chega ao seu saldo, e o Pasillo não consegue recuperá-la. Se esse app disser que o endereço não é válido, ele não consegue pagar esta conta e o dinheiro não sai de lá.',
+      testAccount:
+        'Esta é uma conta de teste. Nunca envie dinheiro real para ela, porque ele seria perdido.',
+      addressNext: 'Seu endereço está na próxima mensagem, pronto para copiar.',
     },
     approvalCards: {
       confirmFxHeader: 'Confirmar conversão',
@@ -204,7 +211,6 @@ export const MESSAGES_PT: AppMessages = {
     stepPromptNext:
       'Etapa {step} de {total} confirmada. Toque novamente para confirmar a etapa {next} de {total} com Face ID.',
     statusSigningFaceId: 'Confirmando com Face ID...',
-    statusExecutingFx: 'Executando conversão (pode levar de 15 a 30 segundos)...',
     statusExecutingTx: 'Enviando operação confirmada...',
     statusCancelled: 'Operação cancelada. Nenhum valor foi movimentado.',
     receiptTitle: 'Transferência confirmada',

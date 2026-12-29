@@ -32,7 +32,7 @@ import {
 type Account = WalletView['insights']['balanceContext']['accounts'][number];
 export const rowId = (row: Account) => row.account + ':' + row.currency;
 export const isMain = (row: Account) => row.account === 'primary';
-const keyFor = (network: string) => (network.startsWith('stellar-') ? 'primary' : 'secondary');
+const isTest = ({ network }: WalletView['accounts'][number]) => /test|sandbox/i.test(network);
 export const actionable = (vote: WalletView['approvals'][number]) =>
   vote.status === 'pending' && Date.parse(vote.expiresAt) > Date.now();
 
@@ -78,7 +78,7 @@ export function Home() {
       : money(lang, amount, target);
   const rate = current7d.savingsRateBps;
   const pending = approvals.filter(actionable);
-  const test = accounts.some(({ network }) => /test|sandbox/i.test(network));
+  const test = accounts.some(isTest);
   const delta = (bps: number | null, unit: string) => {
     if (bps == null || privateMode) return t('week');
     return (
@@ -325,7 +325,7 @@ export function Balances() {
             <Row key={rowId(row)} {...describe(row)} />
           ))}
           {othersUnread && <Row title={t('unavailable')} />}
-          <p>{t('viewOnly')}</p>
+          <p className="w-inset">{t('viewOnly')}</p>
         </Group>
       )}
       {savings !== 0 && (
@@ -347,6 +347,8 @@ export function Receive() {
   const { t } = useLocale();
   const { view, go, tab } = useWallet();
   const { requestCurrencies, rampProviders, merchantCurrencies } = view.capabilities;
+  const [confirmed, confirm] = useState(false);
+  const account = view.accounts[0];
   return (
     <>
       <Group>
@@ -368,17 +370,25 @@ export function Receive() {
           <Row open={() => tab('cash')} title={t('cashIn')} leading={<Icon name="moneygram" />} />
         )}
       </Group>
-      {!!view.accounts.length && (
+      {account && (
         <Group title={t('addresses')}>
-          {view.accounts.map((row) => (
-            <div className="w-address" key={row.network}>
-              <h4>
-                {t(keyFor(row.network))} · <bdi>{row.network}</bdi>
-              </h4>
-              <bdi dir="ltr">{row.address}</bdi>
-              <Copy value={row.address} label={t('copyAddress')} />
-            </div>
-          ))}
+          <p className="w-inset">{t('receiveHow')}</p>
+          <Row title={t('receiveTokens')} detail={t('receiveMoney')} />
+          <Row title="Stellar" detail={t('receiveNetwork')} />
+          <Row title={t('receiveMemo')} detail="Memo" />
+          <p className="w-inset w-caution">{t('receiveOnly')}</p>
+          {isTest(account) && <p className="w-inset w-caution">{t('receiveTest')}</p>}
+          <div className="w-address">
+            {confirmed ? (
+              <>
+                <bdi dir="ltr">{account.address}</bdi>
+                <Copy value={account.address} label={t('copyAddress')} autoFocus />
+              </>
+            ) : (
+              <Action onClick={() => confirm(true)}>{t('receiveConfirm')}</Action>
+            )}
+          </div>
+          {confirmed && <p className="w-inset">{t('addressRefused')}</p>}
         </Group>
       )}
       <Chat />

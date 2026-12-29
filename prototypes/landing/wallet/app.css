@@ -782,7 +782,7 @@
     500 14px/1.5 ui-monospace,
     monospace;
 }
-.w-group .w-address .w-secondary {
+.w-group .w-address :is(.w-submit, .w-secondary) {
   margin: 0;
   width: 100%;
 }

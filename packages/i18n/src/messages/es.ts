@@ -21,8 +21,8 @@ export const MESSAGES_ES: AppMessages = {
       sectionTransfers: 'Envíos y divisas',
       rowBalanceTitle: 'Ver saldo',
       rowBalanceDesc: 'Consulta tus saldos en USD, EUR y más divisas',
-      rowWalletTitle: 'Direcciones / Depositar',
-      rowWalletDesc: 'Copia las direcciones de depósito de tu billetera',
+      rowWalletTitle: 'Dirección de depósito',
+      rowWalletDesc: 'Mira cómo recibir dinero desde otra app',
       rowSendTitle: 'Enviar dinero',
       rowSendDesc: 'Prepara un envío para un destinatario',
       rowFxTitle: 'Cambiar divisa',
@@ -96,6 +96,12 @@ export const MESSAGES_ES: AppMessages = {
       footerCta: 'Ya puedes consultarlo o enviarlo desde este chat.',
       footerViewOnly:
         'Este dinero es tuyo. Pasillo todavía no puede enviarlo ni cambiarlo, así que no forma parte de tu saldo.',
+    },
+    receive: {
+      guide:
+        '*Para recibir dinero desde otra app o un exchange*, elige exactamente esto en esa app:\n\n• Dinero: *USDC* para dólares o *EURC* para euros\n• Red: *Stellar*\n• Memo: déjalo vacío\n\nCualquier otra cosa no llega a tu saldo y Pasillo no puede recuperarla. Si esa app dice que la dirección no es válida, no puede pagar a esta cuenta y el dinero no sale de allí.',
+      testAccount: 'Esta es una cuenta de prueba. Nunca le envíes dinero real, porque se perdería.',
+      addressNext: 'Tu dirección está en el siguiente mensaje, lista para copiar.',
     },
     approvalCards: {
       confirmFxHeader: 'Confirmar cambio',
@@ -201,7 +207,6 @@ export const MESSAGES_ES: AppMessages = {
     stepPromptNext:
       'Paso {step} de {total} confirmado. Toca de nuevo para confirmar el paso {next} de {total} con Face ID.',
     statusSigningFaceId: 'Confirmando con Face ID...',
-    statusExecutingFx: 'Ejecutando cambio en Stellar y Arc (puede tardar 15-30 segundos)...',
     statusExecutingTx: 'Ejecutando operación confirmada...',
     statusCancelled: 'Operación cancelada. No se movieron fondos.',
     receiptTitle: 'Liquidación confirmada',
