@@ -1,0 +1,73 @@
+.pasillo-mark {
+  display: block;
+  height: auto;
+  overflow: visible;
+}
+
+.pasillo-mark .pasillo-far,
+.pasillo-mark .pasillo-nectar {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(button, a):is(:hover, :focus-visible) .pasillo-mark {
+    --pasillo-wingbeat: 195ms;
+    --pasillo-sip: 2.15s;
+  }
+
+  :root:not([data-reduced-motion]) .pasillo-wing {
+    transform-origin: 172px 66px;
+    animation: pasillo-wingbeat var(--pasillo-wingbeat, 310ms) ease-in-out infinite;
+  }
+
+  :root:not([data-reduced-motion]) .pasillo-far {
+    opacity: 0.78;
+    animation-delay: -38ms;
+  }
+
+  :root:not([data-reduced-motion]) .pasillo-bird {
+    transform-origin: 164px 72px;
+    animation: pasillo-sip var(--pasillo-sip, 4.2s) ease-in-out infinite;
+  }
+
+  :root:not([data-reduced-motion]) .pasillo-nectar {
+    transform-origin: 301px 45px;
+    opacity: 1;
+    animation: pasillo-nectar var(--pasillo-sip, 4.2s) ease-in-out infinite;
+  }
+}
+
+@keyframes pasillo-wingbeat {
+  50% {
+    transform: rotate(-31deg) skewX(-11deg) scaleY(0.47);
+  }
+}
+
+@keyframes pasillo-sip {
+  16% {
+    transform: translate(-7px, -12px) rotate(-3deg);
+  }
+  34%,
+  43% {
+    transform: translate(17px, 4px) rotate(6deg);
+  }
+  59% {
+    transform: translate(-5px, -10px) rotate(-5deg);
+  }
+  78% {
+    transform: translate(-10px, 5px) rotate(1deg);
+  }
+}
+
+@keyframes pasillo-nectar {
+  33%,
+  78% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  43%,
+  60% {
+    transform: scale(0.08);
+    opacity: 0;
+  }
+}
