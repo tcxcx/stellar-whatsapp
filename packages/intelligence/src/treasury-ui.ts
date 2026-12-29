@@ -208,6 +208,10 @@ export function formatTreasuryRailLabel(rail: TreasuryBridgeRail): string {
   }
 }
 
+export function formatTreasuryAssetLabel(asset: string): string {
+  return asset === 'ITS_TOKEN' ? 'Axelar’s version of the dollar' : asset;
+}
+
 export function formatTreasuryChainLabel(chainId: string): string {
   const spec = TREASURY_CHAIN_REGISTRY[chainId as TreasuryChainId];
   return spec ? spec.displayName : chainId;
@@ -286,10 +290,10 @@ function resolveTransferId(transfer: TreasuryTransferSummaryView): string {
 
 function resolveTransferAmountDisplay(transfer: TreasuryTransferSummaryView): string {
   if (typeof transfer.amountUsdCents === 'number' && Number.isFinite(transfer.amountUsdCents)) {
-    return `${formatUsdCents(transfer.amountUsdCents)} (${transfer.asset})`;
+    return `${formatUsdCents(transfer.amountUsdCents)} (${formatTreasuryAssetLabel(transfer.asset)})`;
   }
   const minor = transfer.amountMinor ?? transfer.amountSourceMinor ?? '0';
-  return `${minor} ${transfer.asset}`;
+  return `${minor} ${formatTreasuryAssetLabel(transfer.asset)}`;
 }
 
 export function buildTreasuryStatusUiSpec(input: BuildTreasuryStatusUiSpecInput): TreasuryUiSpec {
@@ -357,7 +361,7 @@ export function buildTreasuryStatusUiSpec(input: BuildTreasuryStatusUiSpecInput)
         {
           label: 'Single-Move Cap',
           value: formatUsdCents(policy.maxSingleTransferUsdCents),
-          delta: policy.allowedAssets.join(', ') || 'No assets',
+          delta: policy.allowedAssets.map(formatTreasuryAssetLabel).join(', ') || 'No assets',
           tone: 'neutral',
         },
         {
@@ -433,10 +437,11 @@ export function buildTreasuryQuoteUiSpec(input: BuildTreasuryQuoteUiSpecInput): 
     });
   }
 
+  const asset = formatTreasuryAssetLabel(input.asset);
   const amountDisplay =
     typeof input.amountUsdCents === 'number' && Number.isFinite(input.amountUsdCents)
       ? formatUsdCents(input.amountUsdCents)
-      : `${input.amountMinor ?? '0'} ${input.asset}`;
+      : `${input.amountMinor ?? '0'} ${asset}`;
   const feeDisplay =
     typeof input.bridgeFeeUsdCents === 'number' && Number.isFinite(input.bridgeFeeUsdCents)
       ? formatUsdCents(input.bridgeFeeUsdCents)
@@ -460,7 +465,7 @@ export function buildTreasuryQuoteUiSpec(input: BuildTreasuryQuoteUiSpecInput): 
       {
         label: 'Amount',
         value: amountDisplay,
-        delta: input.mode ? `${input.asset} · ${input.mode}` : input.asset,
+        delta: input.mode ? `${asset} · ${input.mode}` : asset,
         tone: 'neutral',
       },
       {
@@ -579,7 +584,7 @@ export function buildTreasuryApprovalUiSpec(
           id: 'staged',
           label: 'Transfer ready for review',
           status: 'completed',
-          detail: `${amountDisplay} ${input.asset ?? ''}`.trim(),
+          detail: `${amountDisplay} ${formatTreasuryAssetLabel(input.asset ?? '')}`.trim(),
         },
         {
           id: 'passkey',

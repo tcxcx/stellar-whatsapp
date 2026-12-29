@@ -145,7 +145,11 @@ is missing, a rebalance answers HTTP 503 before anyone is asked to approve it.
 Prepare the accounts and the policy:
 
 1. Give the Stellar account a USDC trustline, USDC and a few lumens for network
-   costs. Give the Arc account USDC, which also pays the network there.
+   costs. Give the Arc account USDC, which also pays the network there. When
+   Circle gives up on a delivery, the treasury delivers the money itself. So a
+   rebalance is offered only while the receiving account can pay for that. It
+   must hold 0.10 USDC on Arc, 0.01 AVAX on Avalanche, 0.002 ETH on Ethereum, or
+   0.0002 ETH on Base or Arbitrum.
 2. Save a spending policy with `PUT /v1/treasury/policy` and approve it with the
    owner's passkey. A new policy allows no network and no amount, so name the
    networks, the two accounts and the limits.
@@ -161,6 +165,14 @@ USDC, waits for Circle's attestation and reads the arrival from the network.
 `GET /v1/treasury/transfers/:id` shows where it stands. A late transfer shows
 that it is being checked and is never sent a second time. A transfer that
 provably never left gives its budget back.
+
+[Axelar](../../apps/api/src/axelar.ts) needs no further setting. It carries
+dollars one way, from Stellar to Ethereum's test network, and what arrives is
+Axelar's own version of the dollar instead of Circle's. Pasillo does not bring
+it back, because that trip must be paid for in Ethereum's own coin. A policy
+refuses it until the owner allows the rail `axelar`, the network
+`ethereum-sepolia` and the asset `ITS_TOKEN`. Axelar's token service on Stellar
+does not serve Arc.
 
 LayerZero is not available on the test networks. It carries USDT0, and no test
 version of USDT0 exists.

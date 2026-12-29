@@ -24,7 +24,6 @@ import {
   type TreasuryPolicyDenialCode,
   type TreasuryPolicyEvaluationInput,
   type TreasuryPolicyUsageState,
-  validateAxelarChainId,
   validateBytes32Hex,
   type WalletPolicyConfig,
 } from './index';
@@ -102,11 +101,22 @@ const VALID_LZ_CHECK: LayerZeroPolicyCheck = {
 };
 
 const VALID_AXELAR_CHECK: AxelarPolicyCheck = {
-  axelarChainNamesValid: true,
-  payGasBeforeCallEnforced: true,
-  withinFlowLimit: true,
   itsTokenId: ITS_TOKEN_ID_APPROVED,
 };
+
+const OVER_AXELAR = {
+  sourceChain: 'stellar-testnet',
+  destinationChain: 'ethereum-sepolia',
+  destinationAddress: EVM_TREASURY_ADDR,
+} as const;
+
+function makeAxelarPolicy(overrides: Partial<TreasuryPolicyConfig> = {}): TreasuryPolicyConfig {
+  return makeBasePolicy({
+    environment: 'testnet',
+    allowedChains: ['stellar-testnet', 'ethereum-sepolia'],
+    ...overrides,
+  });
+}
 
 function makeBaseEvalInput(
   overrides: Partial<TreasuryPolicyEvaluationInput> = {}
@@ -164,9 +174,8 @@ describe('treasury-policy binary codecs and validators', () => {
           spec.layerZero?.usdt0Sac,
           spec.layerZero?.usdt0SacManager,
           spec.layerZero?.usdt0Issuer,
-          spec.axelar?.gateway,
-          spec.axelar?.gasService,
           spec.axelar?.its,
+          spec.axelar?.usdc.contract,
         ].filter((v): v is string => v !== undefined);
 
         expect(stellarContracts.length).toBeGreaterThanOrEqual(10);
@@ -180,6 +189,17 @@ describe('treasury-policy binary codecs and validators', () => {
     expect(TREASURY_CHAIN_REGISTRY['arc-testnet'].layerZero?.eid).toBe(40434);
     expect(TREASURY_CHAIN_REGISTRY['arc-mainnet'].layerZero?.status).toBe('active');
     expect(TREASURY_CHAIN_REGISTRY['arc-mainnet'].layerZero?.eid).toBe(30417);
+  });
+
+  test('has Axelar only where it carries dollars, under the names Axelar itself uses', () => {
+    const named = TREASURY_CHAIN_IDS.flatMap((id) => {
+      const name = TREASURY_CHAIN_REGISTRY[id].axelar?.axelarId;
+      return name ? [[id, name]] : [];
+    });
+    expect(named).toEqual([
+      ['stellar-testnet', 'stellar-2026-q1-2'],
+      ['ethereum-sepolia', 'ethereum-sepolia'],
+    ]);
   });
 
   test('round-trips CctpForwarder hookData for G..., C..., and M... strkeys and rejects corruption', () => {
@@ -251,17 +271,7 @@ describe('treasury-policy binary codecs and validators', () => {
     );
   });
 
-  test('validates Axelar chain identifiers, decimal scaling, address normalization, and UTC ISO weeks', () => {
-    expect(validateAxelarChainId('stellar', 'mainnet')).toBe('stellar');
-    expect(validateAxelarChainId('stellar-2026-q1-2', 'testnet')).toBe('stellar-2026-q1-2');
-    expect(validateAxelarChainId('ethereum', 'mainnet')).toBe('ethereum');
-    expect(validateAxelarChainId('base-sepolia', 'testnet')).toBe('base-sepolia');
-
-    expect(() => validateAxelarChainId('5042', 'mainnet')).toThrow('numeric chain ID');
-    expect(() => validateAxelarChainId('1', 'mainnet')).toThrow('numeric chain ID');
-    expect(() => validateAxelarChainId('stellar', 'testnet')).toThrow('Unregistered');
-    expect(() => validateAxelarChainId('stellar-2026-q1-2', 'mainnet')).toThrow('Unregistered');
-
+  test('validates decimal scaling, address normalization, and UTC ISO weeks', () => {
     expect(normalizeTreasuryAddress(EVM_TREASURY_ADDR, 'evm')).toBe(
       EVM_TREASURY_ADDR.toLowerCase()
     );
@@ -355,13 +365,21 @@ describe('selectTreasuryBridgeRail decision matrix', () => {
     ).toMatchObject({ ok: true, rail: 'cctp' });
 
     expect(
+      selectTreasuryBridgeRail({ ...OVER_AXELAR, asset: 'USDC', preferredRail: 'axelar' })
+    ).toMatchObject({ ok: true, rail: 'axelar', mode: 'token_transfer' });
+
+    expect(
       selectTreasuryBridgeRail({
-        sourceChain: 'ethereum-mainnet',
-        destinationChain: 'stellar-mainnet',
+        ...OVER_AXELAR,
+        destinationChain: 'base-sepolia',
         asset: 'USDC',
         preferredRail: 'axelar',
       })
-    ).toMatchObject({ ok: true, rail: 'axelar', mode: 'token_transfer' });
+    ).toMatchObject({
+      ok: false,
+      code: 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE',
+      reason: 'Axelar carries no dollars between Stellar and Base Sepolia.',
+    });
 
     expect(
       selectTreasuryBridgeRail({
@@ -388,32 +406,22 @@ describe('selectTreasuryBridgeRail decision matrix', () => {
       })
     ).toMatchObject({ ok: false, code: 'DENY_LZ_USDT0_TESTNET_UNDEPLOYED' });
 
-    expect(
-      selectTreasuryBridgeRail({
-        sourceChain: 'stellar-mainnet',
-        destinationChain: 'ethereum-mainnet',
-        asset: 'ITS_TOKEN',
-      })
-    ).toMatchObject({ ok: true, rail: 'axelar', mode: 'its_transfer' });
+    expect(selectTreasuryBridgeRail({ ...OVER_AXELAR, asset: 'ITS_TOKEN' })).toMatchObject({
+      ok: true,
+      rail: 'axelar',
+      mode: 'its_transfer',
+    });
 
-    expect(
-      selectTreasuryBridgeRail({
-        sourceChain: 'stellar-mainnet',
-        destinationChain: 'ethereum-mainnet',
-        asset: 'XLM',
-        mode: 'gmp_contract_call',
-      })
-    ).toMatchObject({ ok: true, rail: 'axelar', mode: 'gmp_contract_call' });
+    const contractCall = { ...OVER_AXELAR, asset: 'XLM', mode: 'gmp_contract_call' } as const;
+    expect(selectTreasuryBridgeRail(contractCall)).toMatchObject({
+      ok: true,
+      rail: 'axelar',
+      mode: 'gmp_contract_call',
+    });
 
-    expect(
-      selectTreasuryBridgeRail({
-        sourceChain: 'stellar-mainnet',
-        destinationChain: 'ethereum-mainnet',
-        asset: 'XLM',
-        mode: 'gmp_contract_call',
-        preferredRail: 'layerzero',
-      })
-    ).toMatchObject({ ok: false, code: 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE' });
+    expect(selectTreasuryBridgeRail({ ...contractCall, preferredRail: 'layerzero' })).toMatchObject(
+      { ok: false, code: 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE' }
+    );
 
     expect(
       selectTreasuryBridgeRail({
@@ -486,8 +494,8 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
 
     const itsDecision = evaluateTreasuryPolicy(
       makeBaseEvalInput({
-        sourceChain: 'stellar-mainnet',
-        destinationChain: 'ethereum-mainnet',
+        ...OVER_AXELAR,
+        policy: makeAxelarPolicy(),
         asset: 'ITS_TOKEN',
         mode: 'its_transfer',
         destinationAddress: EVM_TREASURY_ADDR.toLowerCase(),
@@ -501,21 +509,18 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
       requiredAuth: 'passkey_webauthn',
     });
 
-    const gmpPolicy = makeBasePolicy({
+    const gmpPolicy = makeAxelarPolicy({
       allowedAxelarGmpSources: [{ sourceChain: 'ethereum', sourceAddress: EVM_TREASURY_ADDR }],
     });
     const gmpDecision = evaluateTreasuryPolicy(
       makeBaseEvalInput({
         policy: gmpPolicy,
-        sourceChain: 'ethereum-mainnet',
-        destinationChain: 'stellar-mainnet',
+        sourceChain: 'ethereum-sepolia',
+        destinationChain: 'stellar-testnet',
         asset: 'XLM',
         mode: 'gmp_contract_call',
         amountUsdCents: 0,
         axelarCheck: {
-          axelarChainNamesValid: true,
-          payGasBeforeCallEnforced: true,
-          withinFlowLimit: true,
           gmpSourceChain: 'ethereum',
           gmpSourceAddress: EVM_TREASURY_ADDR.toLowerCase(),
         },
@@ -758,50 +763,21 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
           'DENY_LZ_RATE_LIMIT_EXCEEDED',
         ],
         [
-          'Axelar invalid chain names',
+          'Axelar carrying USDC without saying what arrives',
           makeBaseEvalInput({
-            sourceChain: 'stellar-mainnet',
-            destinationChain: 'ethereum-mainnet',
-            asset: 'ITS_TOKEN',
-            mode: 'its_transfer',
-            destinationAddress: EVM_TREASURY_ADDR,
-            axelarCheck: { ...VALID_AXELAR_CHECK, axelarChainNamesValid: false },
+            ...OVER_AXELAR,
+            policy: makeAxelarPolicy(),
+            preferredRail: 'axelar',
           }),
-          'DENY_AXELAR_CHAIN_NAME_INVALID',
-        ],
-        [
-          'Axelar pay_gas ordering violated',
-          makeBaseEvalInput({
-            sourceChain: 'stellar-mainnet',
-            destinationChain: 'ethereum-mainnet',
-            asset: 'ITS_TOKEN',
-            mode: 'its_transfer',
-            destinationAddress: EVM_TREASURY_ADDR,
-            axelarCheck: { ...VALID_AXELAR_CHECK, payGasBeforeCallEnforced: false },
-          }),
-          'DENY_AXELAR_GAS_ORDERING_INVARIANT',
-        ],
-        [
-          'Axelar flow limit exceeded',
-          makeBaseEvalInput({
-            sourceChain: 'stellar-mainnet',
-            destinationChain: 'ethereum-mainnet',
-            asset: 'ITS_TOKEN',
-            mode: 'its_transfer',
-            destinationAddress: EVM_TREASURY_ADDR,
-            axelarCheck: { ...VALID_AXELAR_CHECK, withinFlowLimit: false },
-          }),
-          'DENY_AXELAR_FLOW_LIMIT_EXCEEDED',
+          'DENY_AXELAR_ITS_TOKEN_UNAPPROVED',
         ],
         [
           'Axelar ITS token unapproved on empty allowlist',
           makeBaseEvalInput({
-            policy: makeBasePolicy({ allowedAxelarItsTokenIds: [] }),
-            sourceChain: 'stellar-mainnet',
-            destinationChain: 'ethereum-mainnet',
+            ...OVER_AXELAR,
+            policy: makeAxelarPolicy({ allowedAxelarItsTokenIds: [] }),
             asset: 'ITS_TOKEN',
             mode: 'its_transfer',
-            destinationAddress: EVM_TREASURY_ADDR,
             axelarCheck: VALID_AXELAR_CHECK,
           }),
           'DENY_AXELAR_ITS_TOKEN_UNAPPROVED',
@@ -809,11 +785,10 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
         [
           'Axelar ITS token mismatch',
           makeBaseEvalInput({
-            sourceChain: 'stellar-mainnet',
-            destinationChain: 'ethereum-mainnet',
+            ...OVER_AXELAR,
+            policy: makeAxelarPolicy(),
             asset: 'ITS_TOKEN',
             mode: 'its_transfer',
-            destinationAddress: EVM_TREASURY_ADDR,
             axelarCheck: { ...VALID_AXELAR_CHECK, itsTokenId: ITS_TOKEN_ID_OTHER },
           }),
           'DENY_AXELAR_ITS_TOKEN_UNAPPROVED',
@@ -821,19 +796,16 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
         [
           'Axelar GMP source unapproved',
           makeBaseEvalInput({
-            policy: makeBasePolicy({
+            policy: makeAxelarPolicy({
               allowedAxelarGmpSources: [
                 { sourceChain: 'ethereum', sourceAddress: EVM_TREASURY_ADDR },
               ],
             }),
-            sourceChain: 'ethereum-mainnet',
-            destinationChain: 'stellar-mainnet',
+            sourceChain: 'ethereum-sepolia',
+            destinationChain: 'stellar-testnet',
             asset: 'XLM',
             mode: 'gmp_contract_call',
             axelarCheck: {
-              axelarChainNamesValid: true,
-              payGasBeforeCallEnforced: true,
-              withinFlowLimit: true,
               gmpSourceChain: 'ethereum',
               gmpSourceAddress: EVM_OTHER_ADDR,
             },
@@ -1004,12 +976,13 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
       const weeklySpent = Math.max(dailySpent, Math.floor(rand() * (maxWeekly + 200_000)));
       const amount = 1 + Math.floor(rand() * (maxSingle + 200_000));
 
-      const policy = makeBasePolicy({
+      const limits = {
         maxSingleTransferUsdCents: maxSingle,
         maxDailyVolumeUsdCents: maxDaily,
         maxWeeklyVolumeUsdCents: maxWeekly,
         cooldownSeconds: 0,
-      });
+      };
+      const policy = makeBasePolicy(limits);
 
       const railChoice = i % 3;
       const evmChain = evmMains[Math.floor(rand() * evmMains.length)]!;
@@ -1057,17 +1030,14 @@ describe('evaluateTreasuryPolicy fail-closed rules and ratchet semantics', () =>
         };
         railInvariantHolds = lzOk;
       } else {
-        const axelarChain = evmChain === 'arc-mainnet' ? 'ethereum-mainnet' : evmChain;
         input = {
           ...base,
-          sourceChain: 'stellar-mainnet',
-          destinationChain: axelarChain,
+          ...OVER_AXELAR,
+          policy: { ...makeAxelarPolicy(), ...limits },
           asset: 'ITS_TOKEN',
           mode: 'its_transfer',
-          destinationAddress: EVM_TREASURY_ADDR,
           axelarCheck: {
-            ...VALID_AXELAR_CHECK,
-            withinFlowLimit: axelarOk,
+            itsTokenId: axelarOk ? ITS_TOKEN_ID_APPROVED : ITS_TOKEN_ID_OTHER,
           },
         };
         railInvariantHolds = axelarOk;

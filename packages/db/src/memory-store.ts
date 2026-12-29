@@ -22,7 +22,7 @@ import {
   constantTimeEqual,
   ENDED_TREASURY_STATUSES,
   isMerchantChargeStatus,
-  isTreasuryCooldownSatisfied,
+  treasuryBudgetRefusal,
   matchesCashflowLeg,
   mergeCashflowLeg,
   normalizeCashflowLocation,
@@ -3548,8 +3548,8 @@ export function createMemoryHarnessStore(): HarnessStore {
     },
 
     async consumeTreasuryPolicyBudget(input) {
-      const { submission } = input;
-      if (!Number.isSafeInteger(input.amountUsdCents) || input.amountUsdCents <= 0) {
+      const { amountUsdCents, submission } = input;
+      if (!Number.isSafeInteger(amountUsdCents) || amountUsdCents <= 0) {
         return { ok: false, reason: 'limit_or_cooldown_exceeded' };
       }
       const transfer = treasuryTransfers.get(input.transferId);
@@ -3557,32 +3557,18 @@ export function createMemoryHarnessStore(): HarnessStore {
         return { ok: false, reason: 'transfer_not_found' };
       }
       const policy = treasuryPolicies.get(input.workspaceId);
-      if (transfer.budgetConsumed) {
-        if (!policy) {
-          return { ok: false, reason: 'policy_not_found' };
-        }
+      if (policy && transfer.budgetConsumed) {
         return {
           ok: true,
           alreadyConsumedForTransfer: true,
           policy: cloneTreasuryPolicy(policy),
         };
       }
-      if (transfer.status !== 'approved' || transfer.amountUsdCents !== input.amountUsdCents) {
-        return { ok: false, reason: 'transfer_not_approved' };
-      }
-      if (!policy) {
-        return { ok: false, reason: 'policy_not_found' };
-      }
-      if (
-        !policy.enabled ||
-        policy.killSwitchEngaged ||
-        (submission &&
-          (policy.policyVersion !== submission.policyVersion ||
-            policy.customerId !== submission.customerId))
-      ) {
-        return { ok: false, reason: 'policy_disabled_or_killed' };
-      }
       const nowIso = normalizeTreasuryNowIso(input.nowIso);
+      const refusal = treasuryBudgetRefusal(transfer, policy ?? null, input, nowIso);
+      if (refusal || !policy) {
+        return { ok: false, reason: refusal ?? 'policy_not_found' };
+      }
       if (
         submission &&
         (isTreasurySourceLinked(transfer.sourceAddress) ||
@@ -3596,24 +3582,11 @@ export function createMemoryHarnessStore(): HarnessStore {
       }
       const todayUtcIso = toUtcDayIso(nowIso);
       const weekUtcIso = toUtcIsoWeek(nowIso);
-      const nextDailySpent =
-        effectiveTreasuryDailySpentUsdCents(policy, nowIso) + input.amountUsdCents;
-      const nextWeeklySpent =
-        effectiveTreasuryWeeklySpentUsdCents(policy, nowIso) + input.amountUsdCents;
-      if (
-        input.amountUsdCents > policy.maxSingleTransferUsdCents ||
-        nextDailySpent > policy.maxDailyVolumeUsdCents ||
-        nextWeeklySpent > policy.maxWeeklyVolumeUsdCents ||
-        !isTreasuryCooldownSatisfied(policy, nowIso)
-      ) {
-        return { ok: false, reason: 'limit_or_cooldown_exceeded' };
-      }
-
       const updatedPolicy: TreasuryPolicyStoreRecord = {
         ...policy,
-        dailySpentUsdCents: nextDailySpent,
+        dailySpentUsdCents: effectiveTreasuryDailySpentUsdCents(policy, nowIso) + amountUsdCents,
         spentDayUtcIso: todayUtcIso,
-        weeklySpentUsdCents: nextWeeklySpent,
+        weeklySpentUsdCents: effectiveTreasuryWeeklySpentUsdCents(policy, nowIso) + amountUsdCents,
         spentWeekUtcIso: weekUtcIso,
         lastExecutedAt: nowIso,
         updatedAt: nowIso,

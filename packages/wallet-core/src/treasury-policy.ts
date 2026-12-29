@@ -109,12 +109,20 @@ export interface TreasuryLayerZeroChainConfig {
   readonly usdt0Deployed: boolean;
 }
 
+/** Only for a network where Axelar's token service carries a dollar. */
 export interface TreasuryAxelarChainConfig {
+  /**
+   * Axelar's own name for the network, which a transfer is addressed to.
+   * https://github.com/axelarnetwork/axelar-contract-deployments/tree/main/axelar-chains-config/info
+   */
   readonly axelarId: string;
-  readonly status: 'active' | 'deprecated';
-  readonly gateway?: string;
-  readonly gasService: string;
   readonly its: string;
+  /** Away from Stellar this is Axelar's own version of the dollar. */
+  readonly usdc: {
+    readonly tokenId: string;
+    readonly contract: string;
+    readonly decimals: number;
+  };
 }
 
 export interface TreasuryChainSpec {
@@ -146,9 +154,8 @@ const EVM_CCTP_V2_TESTNET = {
 const EVM_LZ_ENDPOINT_MAINNET = '0x1a44076050125825900e736c501f859c50fE728c';
 const EVM_LZ_ENDPOINT_TESTNET = '0x6EDCE65403992e310A62460808c4b910D972f10f';
 
-const EVM_AXELAR_ITS_CANONICAL = '0xB5FB4BE02232B1bBA4dC8f81dc24C26980dE9e3C';
-const EVM_AXELAR_GAS_SERVICE_MAINNET = '0x2d5d7d31F671F86C782533cc367F14109a082712';
-const EVM_AXELAR_GAS_SERVICE_TESTNET = '0xbE406F0189A0B4cf3A05C286473D23791Dd44Cc6';
+/** What canonical_interchain_token_id answers for Circle's USDC on Stellar's test network. */
+const AXELAR_USDC_TESTNET = '0x6fa24fa7ef4c8df79b33d677daca86b3934fc9a8a2fb58cdef14f9840ad91481';
 
 export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryChainSpec>> = {
   'stellar-mainnet': {
@@ -181,13 +188,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
       usdt0Issuer: 'GATISXX6BZ6NC7IKQBY37CJD4SOZL3CYZJWXEDG6JVIY4WBS6KXJHN6Q',
       usdt0Deployed: true,
     },
-    axelar: {
-      axelarId: 'stellar',
-      status: 'active',
-      gateway: 'CD6VSKXB4HY2DWU7EP2PUIYTBJBJ36LDJXEZN4NSXFYF5YP37DDFX6NF',
-      gasService: 'CDZNIEA5FLJY2L4BWFW3P6WPFYWQNZTNP6ED2K5UHD5PNYTIMNFZDD3W',
-      its: 'CBDBMIOFHGWUFRYH3D3STI2DHBOWGDDBCRKQEUB4RGQEBVG74SEED6C6',
-    },
   },
   'stellar-testnet': {
     chainId: 'stellar-testnet',
@@ -216,10 +216,12 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     },
     axelar: {
       axelarId: 'stellar-2026-q1-2',
-      status: 'active',
-      gateway: 'CB2JYOOZPHO43R57TC5PXV22QICKIDC5NKRF62BZG2J6JYFUIQPIAYY3',
-      gasService: 'CCLZOCGHHC6F6JCZHEUP53LDQHRBPPCNRYXOVFZFS3O63OGRC47CKCGV',
       its: 'CC7LAC4S7KAPIM26WKWFSOXWLNLSG7EXTC2EVY2H2UPKSTX3Z2A7M5YP',
+      usdc: {
+        tokenId: AXELAR_USDC_TESTNET,
+        contract: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+        decimals: 7,
+      },
     },
   },
   'arc-testnet': {
@@ -287,12 +289,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
       endpointV2: EVM_LZ_ENDPOINT_TESTNET,
       usdt0Deployed: false,
     },
-    axelar: {
-      axelarId: 'avalanche-fuji',
-      status: 'active',
-      gasService: EVM_AXELAR_GAS_SERVICE_TESTNET,
-      its: EVM_AXELAR_ITS_CANONICAL,
-    },
   },
   'avalanche-mainnet': {
     chainId: 'avalanche-mainnet',
@@ -314,12 +310,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
       status: 'active',
       endpointV2: EVM_LZ_ENDPOINT_MAINNET,
       usdt0Deployed: false,
-    },
-    axelar: {
-      axelarId: 'avalanche',
-      status: 'active',
-      gasService: EVM_AXELAR_GAS_SERVICE_MAINNET,
-      its: EVM_AXELAR_ITS_CANONICAL,
     },
   },
   'ethereum-sepolia': {
@@ -345,9 +335,12 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
     },
     axelar: {
       axelarId: 'ethereum-sepolia',
-      status: 'active',
-      gasService: EVM_AXELAR_GAS_SERVICE_TESTNET,
-      its: EVM_AXELAR_ITS_CANONICAL,
+      its: '0xB5FB4BE02232B1bBA4dC8f81dc24C26980dE9e3C',
+      usdc: {
+        tokenId: AXELAR_USDC_TESTNET,
+        contract: '0xFd5a146686d16060ef9c595B37C30b248402304c',
+        decimals: 7,
+      },
     },
   },
   'ethereum-mainnet': {
@@ -372,12 +365,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
       usdt0Oft: '0x6C96dE32CEa08842dcc4058c14d3aaAD7Fa41dee',
       usdt0Deployed: true,
     },
-    axelar: {
-      axelarId: 'ethereum',
-      status: 'active',
-      gasService: EVM_AXELAR_GAS_SERVICE_MAINNET,
-      its: EVM_AXELAR_ITS_CANONICAL,
-    },
   },
   'base-sepolia': {
     chainId: 'base-sepolia',
@@ -399,12 +386,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
       status: 'active',
       endpointV2: EVM_LZ_ENDPOINT_TESTNET,
       usdt0Deployed: false,
-    },
-    axelar: {
-      axelarId: 'base-sepolia',
-      status: 'active',
-      gasService: EVM_AXELAR_GAS_SERVICE_TESTNET,
-      its: EVM_AXELAR_ITS_CANONICAL,
     },
   },
   'base-mainnet': {
@@ -428,12 +409,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
       endpointV2: EVM_LZ_ENDPOINT_MAINNET,
       usdt0Deployed: false,
     },
-    axelar: {
-      axelarId: 'base',
-      status: 'active',
-      gasService: EVM_AXELAR_GAS_SERVICE_MAINNET,
-      its: EVM_AXELAR_ITS_CANONICAL,
-    },
   },
   'arbitrum-sepolia': {
     chainId: 'arbitrum-sepolia',
@@ -455,12 +430,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
       status: 'active',
       endpointV2: EVM_LZ_ENDPOINT_TESTNET,
       usdt0Deployed: false,
-    },
-    axelar: {
-      axelarId: 'arbitrum-sepolia',
-      status: 'active',
-      gasService: EVM_AXELAR_GAS_SERVICE_TESTNET,
-      its: EVM_AXELAR_ITS_CANONICAL,
     },
   },
   'arbitrum-mainnet': {
@@ -484,12 +453,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
       endpointV2: EVM_LZ_ENDPOINT_MAINNET,
       usdt0Deployed: true,
     },
-    axelar: {
-      axelarId: 'arbitrum',
-      status: 'active',
-      gasService: EVM_AXELAR_GAS_SERVICE_MAINNET,
-      its: EVM_AXELAR_ITS_CANONICAL,
-    },
   },
   'polygon-mainnet': {
     chainId: 'polygon-mainnet',
@@ -512,12 +475,6 @@ export const TREASURY_CHAIN_REGISTRY: Readonly<Record<TreasuryChainId, TreasuryC
       endpointV2: EVM_LZ_ENDPOINT_MAINNET,
       usdt0Deployed: true,
     },
-    axelar: {
-      axelarId: 'polygon',
-      status: 'active',
-      gasService: EVM_AXELAR_GAS_SERVICE_MAINNET,
-      its: EVM_AXELAR_ITS_CANONICAL,
-    },
   },
 };
 
@@ -525,22 +482,10 @@ export function getTreasuryChainSpec(chainId: TreasuryChainId): TreasuryChainSpe
   return TREASURY_CHAIN_REGISTRY[chainId];
 }
 
-export function resolveTreasuryChainByAxelarId(
-  axelarId: string,
-  environment: TreasuryEnvironment
-): TreasuryChainSpec | null {
-  const trimmed = axelarId.trim();
-  for (const chainId of TREASURY_CHAIN_IDS) {
-    const spec = TREASURY_CHAIN_REGISTRY[chainId];
-    if (
-      spec.environment === environment &&
-      spec.axelar?.status === 'active' &&
-      spec.axelar.axelarId === trimmed
-    ) {
-      return spec;
-    }
-  }
-  return null;
+/** A network's name as an owner reads it. */
+export function treasuryPlace(network: string): string {
+  const { displayName } = TREASURY_CHAIN_REGISTRY[network as TreasuryChainId] ?? {};
+  return displayName?.replace(/ (Testnet|Mainnet)$/, '') ?? network;
 }
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -832,25 +777,6 @@ export function encodeLayerZeroPeerBytes32(
   return validateBytes32Hex(`0x${'00'.repeat(12)}${lower.slice(2)}`, 'LayerZero EVM recipient');
 }
 
-export function validateAxelarChainId(axelarId: string, environment: TreasuryEnvironment): string {
-  const trimmed = axelarId.trim();
-  if (trimmed.length === 0) {
-    throw new Error('Axelar chain identifier cannot be empty.');
-  }
-  if (UNSIGNED_INT_RE.test(trimmed)) {
-    throw new Error(
-      `Axelar requires a registered string chain name (for example "stellar" or "ethereum"), never numeric chain ID "${trimmed}".`
-    );
-  }
-  const spec = resolveTreasuryChainByAxelarId(trimmed, environment);
-  if (!spec?.axelar) {
-    throw new Error(
-      `Unregistered Axelar chain identifier "${trimmed}" for ${environment} environment.`
-    );
-  }
-  return spec.axelar.axelarId;
-}
-
 export function normalizeTreasuryAddress(address: string, family: TreasuryChainFamily): string {
   const trimmed = address.trim();
   return family === 'stellar' ? trimmed.toUpperCase() : trimmed.toLowerCase();
@@ -972,9 +898,6 @@ export type TreasuryPolicyDenialCode =
   | 'DENY_LZ_DISCOVERY_FLOOR_INVALID'
   | 'DENY_LZ_RECIPIENT_PRECHECK_FAILED'
   | 'DENY_LZ_RATE_LIMIT_EXCEEDED'
-  | 'DENY_AXELAR_CHAIN_NAME_INVALID'
-  | 'DENY_AXELAR_GAS_ORDERING_INVARIANT'
-  | 'DENY_AXELAR_FLOW_LIMIT_EXCEEDED'
   | 'DENY_AXELAR_ITS_TOKEN_UNAPPROVED'
   | 'DENY_AXELAR_GMP_SOURCE_UNAPPROVED';
 
@@ -1103,11 +1026,11 @@ function validateRailSupportForPair(
           reason: 'USDT0 is a LayerZero V2 OFT asset and cannot route over Axelar.',
         };
       }
-      if (source.axelar?.status !== 'active' || dest.axelar?.status !== 'active') {
+      if (!source.axelar || !dest.axelar) {
         return {
           ok: false,
           code: 'DENY_RAIL_UNSUPPORTED_FOR_ROUTE',
-          reason: `Axelar is not active on both ${source.chainId} and ${dest.chainId}.`,
+          reason: `Axelar carries no dollars between ${treasuryPlace(source.chainId)} and ${treasuryPlace(dest.chainId)}.`,
         };
       }
       return { ok: true };
@@ -1221,7 +1144,7 @@ export function selectTreasuryBridgeRail(
   } else if (input.asset === 'USDC') {
     selectedRail = 'cctp';
     selectionReason = `Selected native burn-and-mint CCTP V2 for USDC on ${source.chainId} -> ${dest.chainId}.`;
-  } else if (source.axelar?.status === 'active' && dest.axelar?.status === 'active') {
+  } else if (source.axelar && dest.axelar) {
     selectedRail = 'axelar';
     selectionReason = `Selected Axelar ITS for ${input.asset} on ${source.chainId} -> ${dest.chainId}.`;
   } else if (source.layerZero?.status === 'deprecated' || dest.layerZero?.status === 'deprecated') {
@@ -1273,9 +1196,6 @@ export interface LayerZeroPolicyCheck {
 }
 
 export interface AxelarPolicyCheck {
-  readonly axelarChainNamesValid: boolean;
-  readonly payGasBeforeCallEnforced: boolean;
-  readonly withinFlowLimit: boolean;
   readonly itsTokenId?: string;
   readonly gmpSourceChain?: string;
   readonly gmpSourceAddress?: string;
@@ -1665,38 +1585,14 @@ export function evaluateTreasuryPolicy(
   }
 
   if (selectedRail === 'axelar') {
-    const check = input.axelarCheck;
-    if (!check || !check.axelarChainNamesValid) {
-      return deny(
-        'DENY_AXELAR_CHAIN_NAME_INVALID',
-        'Axelar source and destination chain names failed registered chain identifier verification.',
-        selectedRail
-      );
-    }
-    if (!check.payGasBeforeCallEnforced) {
-      return deny(
-        'DENY_AXELAR_GAS_ORDERING_INVARIANT',
-        'Axelar transfers must enforce pay_gas strictly before call_contract or ITS invocation.',
-        selectedRail
-      );
-    }
-    if (!check.withinFlowLimit) {
-      return deny(
-        'DENY_AXELAR_FLOW_LIMIT_EXCEEDED',
-        'Transfer exceeds Axelar ITS flow limit on source or destination chain.',
-        selectedRail
-      );
-    }
-    if (
-      selectedMode === 'its_transfer' ||
-      input.asset === 'ITS_TOKEN' ||
-      check.itsTokenId !== undefined
-    ) {
-      const allowedTokenIds = new Set(
-        policy.allowedAxelarItsTokenIds.map((id) => id.trim().toLowerCase()).filter(Boolean)
-      );
+    const check = input.axelarCheck ?? {};
+    // Axelar delivers a token of its own, so a transfer has to say which one, whatever was sent.
+    if (selectedMode !== 'gmp_contract_call' || check.itsTokenId !== undefined) {
       const tokenId = check.itsTokenId?.trim().toLowerCase();
-      if (allowedTokenIds.size === 0 || !tokenId || !allowedTokenIds.has(tokenId)) {
+      if (
+        !tokenId ||
+        !policy.allowedAxelarItsTokenIds.some((id) => id.trim().toLowerCase() === tokenId)
+      ) {
         return deny(
           'DENY_AXELAR_ITS_TOKEN_UNAPPROVED',
           'Axelar ITS tokenId is missing or not in policy.allowedAxelarItsTokenIds.',

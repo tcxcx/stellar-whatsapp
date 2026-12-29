@@ -14,3 +14,10 @@ export * from './exchange';
 export { readStellarTransfer } from './stellar-rpc';
 export * from './claim-payout';
 export * from './cctp-transport';
+export * from './axelar-transport';
+export {
+  readStellarBalances,
+  readStellarTransaction,
+  sendStellarTransaction,
+  stellarAddress,
+} from './contract-call';

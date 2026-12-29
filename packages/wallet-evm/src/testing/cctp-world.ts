@@ -44,12 +44,17 @@ const NODES: Readonly<Record<string, TreasuryChainId>> = {
   'https://sepolia-rollup.arbitrum.io/rpc': 'arbitrum-sepolia',
 };
 const IRIS = 'https://iris-api-sandbox.circle.com';
+const AXELAR = 'https://testnet.api.axelarscan.io';
 const FORWARD = '636374702d666f7277617264';
 const CCTP = parseAbi([
   'function depositForBurnWithHook(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold, bytes hookData)',
   'function usedNonces(bytes32 nonce) view returns (uint256)',
   'function receiveMessage(bytes message, bytes attestation) returns (bool)',
   'event DepositForBurn(address indexed burnToken, uint256 amount, address indexed depositor, bytes32 mintRecipient, uint32 destinationDomain, bytes32 destinationTokenMessenger, bytes32 destinationCaller, uint256 maxFee, uint32 indexed minFinalityThreshold, bytes hookData)',
+]);
+
+const TOKEN_SERVICE = parseAbi([
+  'event InterchainTransferReceived(bytes32 indexed commandId, bytes32 indexed tokenId, string sourceChain, bytes sourceAddress, address indexed destinationAddress, uint256 amount, bytes32 dataHash)',
 ]);
 
 /** What Circle answered for a burn on its test network that paid 0.005 when delivery cost 0.044. */
@@ -81,12 +86,20 @@ export interface SimulatedNetwork {
   usedNonces: Set<string>;
   outcomes: Map<string, 'success' | 'failed'>;
   readonly waiting: Map<string, () => void>;
-  logs: { hash: string; block: number; data: Hex; topics: readonly unknown[] }[];
+  logs: { hash: string; block: number; data: Hex; topics: readonly unknown[]; address?: string }[];
+  /** Axelar's version of the dollar, with the 7 decimals it has there. */
+  axelarDollars: Map<string, bigint>;
   /** What this Worker or a wallet put on the wire, in order. */
   readonly broadcasts: { readonly hash: string; readonly kind: string }[];
   height: number;
+  /** What Stellar charges for a contract call, in stroops. */
+  resourceFee: bigint;
+  /** What an EVM network charges for a unit of gas, before the tip. */
+  baseFee: bigint;
   /** `requests` never arrive. `answers` arrive and are applied, but the reply is lost. */
   lose: 'requests' | 'answers' | null;
+  /** Stellar's answer to a transaction it does not take, for instance one with a used sequence number. */
+  refuses: boolean;
   /** Keeps accepted transactions out of the ledger. */
   hold: boolean;
   /** While false, new blocks are not final yet and `world.takeBack` can still drop them. */
@@ -98,8 +111,25 @@ export interface SimulatedNetwork {
 
 type LedgerState = Pick<
   SimulatedNetwork,
-  'balances' | 'allowances' | 'sequences' | 'usedNonces' | 'outcomes' | 'logs'
+  | 'balances'
+  | 'allowances'
+  | 'sequences'
+  | 'usedNonces'
+  | 'outcomes'
+  | 'logs'
+  | 'axelarDollars'
+  | 'height'
 >;
+
+/** Dollars locked in Axelar's token service on Stellar. */
+interface AxelarShipment {
+  readonly hash: string;
+  readonly to: SimulatedNetwork;
+  readonly sender: string;
+  readonly recipient: Hex;
+  readonly amount: bigint;
+  delivery?: Hex;
+}
 
 interface Attested {
   readonly burn: Burn;
@@ -134,15 +164,20 @@ export function simulateCctp() {
       outcomes: new Map(),
       waiting: new Map(),
       logs: [],
+      axelarDollars: new Map(),
       broadcasts: [],
       height: 10_000,
+      resourceFee: 258_808n,
+      baseFee: 20_000_000_000n,
       lose: null,
+      refuses: false,
       hold: false,
       settles: true,
       final: null,
       offline: false,
     });
   const messages = new Map<string, Attested>();
+  const shipments: AxelarShipment[] = [];
   const controls = {
     /** Circle's answer stays `pending_confirmations` while this is false. */
     attests: true,
@@ -150,6 +185,16 @@ export function simulateCctp() {
     forwards: true,
     /** Circle's price for doing so, in USDC with 6 decimals. */
     forwardFee: { low: 16_825, med: 17_200, high: 18_138 },
+    /** The networks Axelar's token service on Stellar sends to, by the names it gives them. */
+    axelarTrusts: new Set(['Avalanche', 'ethereum-sepolia', 'base-sepolia', 'arbitrum-sepolia']),
+    /** Axelar's price for a delivery, in stroops. */
+    axelarPrice: 821_616,
+    /** Axelar issues the money on the other side while this is true. */
+    axelarDelivers: true,
+    /** Axelar's hub carries every transfer in one transaction while this is true. */
+    axelarBatches: false,
+    /** Has Axelar deliver something other than what was sent. */
+    axelarTamper: null as null | { amount?: bigint; sender?: string; recipient?: Hex },
     /** Replaces the message Circle would attest. */
     tamper: null as null | ((message: Hex) => Hex),
     requests: [] as string[],
@@ -172,10 +217,12 @@ export function simulateCctp() {
   };
 
   /** Remembers the last final state before a block that can still be dropped changes it. */
-  function changing(at: SimulatedNetwork) {
+  function nextBlock(at: SimulatedNetwork) {
     if (at.settles) at.final = null;
     else
       at.final ??= {
+        height: at.height,
+        axelarDollars: new Map(at.axelarDollars),
         balances: new Map(at.balances),
         allowances: new Map(at.allowances),
         sequences: new Map(at.sequences),
@@ -183,6 +230,7 @@ export function simulateCctp() {
         outcomes: new Map(at.outcomes),
         logs: [...at.logs],
       };
+    at.height += 1;
   }
 
   function attest(from: SimulatedNetwork, hash: string, burn: Burn) {
@@ -233,7 +281,6 @@ export function simulateCctp() {
   }
 
   function mint(entry: Attested, recipient: string, hash: string) {
-    changing(entry.to);
     entry.to.usedNonces.add(entry.nonce);
     entry.mintTxHash = hash;
     add(entry.to, recipient, entry.received);
@@ -243,8 +290,7 @@ export function simulateCctp() {
   function include(at: SimulatedNetwork, hash: string, apply: () => void) {
     const run = () => {
       at.waiting.delete(hash);
-      at.height += 1;
-      changing(at);
+      nextBlock(at);
       try {
         apply();
         at.outcomes.set(hash, 'success');
@@ -281,6 +327,8 @@ export function simulateCctp() {
           : null;
     at.broadcasts.push({ hash, kind: call?.functionName ?? 'empty' });
     if (at.lose === 'requests') throw new Error('request lost');
+    if (coin(at, sender) < (tx.gas ?? 0n) * (tx.maxFeePerGas ?? 0n))
+      throw new Error('insufficient funds for gas * price + value');
     const nonce = tx.nonce ?? 0;
     if (nonce !== (at.sequences.get(sender) ?? 0)) throw new Error('nonce too low');
     include(at, hash, () => {
@@ -330,6 +378,21 @@ export function simulateCctp() {
     return hash;
   }
 
+  const logOf = (
+    at: SimulatedNetwork,
+    { hash, block, data, topics, address }: SimulatedNetwork['logs'][number]
+  ) => ({
+    address: address ?? getTreasuryChainSpec(at.id).cctp?.tokenMessenger,
+    blockHash: pad('0x1'),
+    blockNumber: toHex(block),
+    data,
+    logIndex: '0x0',
+    removed: false,
+    topics,
+    transactionHash: hash,
+    transactionIndex: '0x0',
+  });
+
   async function evmCall(at: SimulatedNetwork, method: string, params: any[]): Promise<unknown> {
     const spec = getTreasuryChainSpec(at.id);
     switch (method) {
@@ -349,7 +412,11 @@ export function simulateCctp() {
       case 'eth_maxPriorityFeePerGas':
         return toHex(1_000_000_000);
       case 'eth_getBlockByNumber':
-        return { number: toHex(at.height), baseFeePerGas: toHex(20_000_000_000), transactions: [] };
+        return {
+          number: toHex(((params[0] === 'finalized' && !at.settles && at.final) || at).height),
+          baseFeePerGas: toHex(at.baseFee),
+          transactions: [],
+        };
       case 'eth_getBalance':
         return toHex(coin(at, params[0]));
       case 'eth_getTransactionCount':
@@ -359,11 +426,12 @@ export function simulateCctp() {
       case 'eth_getTransactionReceipt': {
         const outcome = at.outcomes.get(params[0]);
         if (!outcome) return null;
+        const logs = at.logs.filter(({ hash }) => hash === params[0]);
         return {
           transactionHash: params[0],
           status: outcome === 'success' ? '0x1' : '0x0',
-          blockNumber: toHex(at.height),
-          logs: [],
+          blockNumber: toHex(logs[0]?.block ?? at.height),
+          logs: logs.map((log) => logOf(at, log)),
         };
       }
       case 'eth_getLogs': {
@@ -379,17 +447,7 @@ export function simulateCctp() {
                 (topic, index) => topic === null || topic === topics[index]
               )
           )
-          .map(({ hash, block, data, topics }) => ({
-            address: spec.cctp?.tokenMessenger,
-            blockHash: pad('0x1'),
-            blockNumber: toHex(block),
-            data,
-            logIndex: '0x0',
-            removed: false,
-            topics,
-            transactionHash: hash,
-            transactionIndex: '0x0',
-          }));
+          .map((log) => logOf(at, log));
       }
       case 'eth_call': {
         const { to, data } = params[0];
@@ -400,6 +458,8 @@ export function simulateCctp() {
         }
         const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data });
         const owner = String(args?.[0]).toLowerCase();
+        if (to === spec.axelar?.usdc.contract)
+          return `0x${word(at.axelarDollars.get(owner) ?? 0n)}`;
         const book = functionName === 'allowance' ? at.allowances : at.balances;
         return `0x${word(book.get(owner) ?? 0n)}`;
       }
@@ -477,13 +537,17 @@ export function simulateCctp() {
           result = xdr.ScVal.scvBool(
             at.usedNonces.has(`0x${Buffer.from(first as Uint8Array).toString('hex')}`)
           );
+        if (call.method === 'is_trusted_chain')
+          result = xdr.ScVal.scvBool(controls.axelarTrusts.has(first));
+        if (call.method === 'interchain_transfer' && !controls.axelarTrusts.has(call.args[2]))
+          return { latestLedger: at.height, error: 'HostError: Error(Contract, #7)' };
         if (call.method === 'mint_and_forward' && at.usedNonces.has(messageOf(first).nonce))
           return { latestLedger: at.height, error: 'HostError: Error(Contract, #6908)' };
         return {
           latestLedger: at.height,
-          minResourceFee: '258808',
+          minResourceFee: String(at.resourceFee),
           transactionData: new SorobanDataBuilder()
-            .setResourceFee('258808')
+            .setResourceFee(at.resourceFee)
             .build()
             .toXdr('base64'),
           results: [{ xdr: result.toXdr('base64'), auth: [] }],
@@ -495,6 +559,7 @@ export function simulateCctp() {
         const hash = Buffer.from(tx.hash()).toString('hex');
         at.broadcasts.push({ hash, kind: name });
         if (at.lose === 'requests') throw new Error('request lost');
+        if (at.refuses) return { status: 'ERROR', hash, latestLedger: at.height };
         const deadline = Number(tx.timeBounds?.maxTime);
         include(at, hash, () => {
           if (Math.floor(Date.now() / 1000) > deadline) return at.outcomes.delete(hash);
@@ -512,6 +577,21 @@ export function simulateCctp() {
               hookData: hex(args[8]),
               sender: addressWord(args[0]),
             });
+          }
+          if (name === 'interchain_transfer') {
+            const [sender, tokenId, chain, recipient, amount, , gas] = args;
+            const source = getTreasuryChainSpec(at.id).axelar?.usdc;
+            const to = [...networks.values()].find(
+              ({ id }) => getTreasuryChainSpec(id).axelar?.axelarId === chain
+            );
+            const hex = (bytes: Uint8Array) => `0x${Buffer.from(bytes).toString('hex')}` as Hex;
+            if (!to || !controls.axelarTrusts.has(chain) || hex(tokenId) !== source?.tokenId)
+              throw new Error('unknown route');
+            if ((at.balances.get(sender.toLowerCase()) ?? 0n) * 10n < amount)
+              throw new Error('balance');
+            at.coins.set(sender.toLowerCase(), coin(at, sender) - gas.amount);
+            add(at, sender, BigInt(amount) / -10n);
+            shipments.push({ hash, to, sender, recipient: hex(recipient), amount });
           }
           if (name === 'mint_and_forward') {
             const entry = messageOf(args[0]);
@@ -544,7 +624,7 @@ export function simulateCctp() {
   function deliver() {
     for (const entry of messages.values()) {
       if (entry.mintTxHash) continue;
-      entry.to.height += 1;
+      nextBlock(entry.to);
       mint(entry, `0x${entry.burn.mintRecipient.slice(26)}`, keccak256(entry.nonce));
     }
   }
@@ -553,9 +633,71 @@ export function simulateCctp() {
   function forward() {
     for (const entry of messages.values()) {
       if (!controls.forwards || entry.mintTxHash || entry.delivery !== 'accepted') continue;
-      entry.to.height += 1;
+      nextBlock(entry.to);
       mint(entry, `0x${entry.burn.mintRecipient.slice(26)}`, keccak256(entry.nonce));
     }
+  }
+
+  /** Axelar issues its own version of the dollar for what was locked on Stellar. */
+  function issue(shipment: AxelarShipment) {
+    const { to, recipient, amount, sender, hash } = { ...shipment, ...controls.axelarTamper };
+    const { usdc, its } = getTreasuryChainSpec(to.id).axelar ?? {};
+    if (!usdc || !its) throw new Error('unknown token');
+    nextBlock(to);
+    const delivery = keccak256(`0x${hash}`);
+    shipment.delivery = delivery;
+    to.outcomes.set(delivery, 'success');
+    to.axelarDollars.set(recipient, (to.axelarDollars.get(recipient) ?? 0n) + amount);
+    to.logs.push({
+      hash: delivery,
+      block: to.height,
+      address: its,
+      topics: encodeEventTopics({
+        abi: TOKEN_SERVICE,
+        eventName: 'InterchainTransferReceived',
+        args: {
+          commandId: keccak256(delivery),
+          tokenId: usdc.tokenId as Hex,
+          destinationAddress: recipient,
+        },
+      }),
+      data: encodeAbiParameters(
+        ['string', 'bytes', 'uint256', 'bytes32'].map((type) => ({ type })),
+        ['stellar-2026-q1-2', toHex(sender), amount, pad('0x0')]
+      ),
+    });
+  }
+
+  /** The fields of Axelar's record that a transfer is followed with, as it gave them for a real one. */
+  function axelar(url: URL, body: { readonly txHash?: string }): Response {
+    if (url.pathname === '/gmp/estimateITSFee') return Response.json(controls.axelarPrice);
+    if (url.pathname !== '/gmp/searchGMP') throw new Error(`Unexpected request to ${url.href}`);
+    const stellar = 'stellar-2026-q1-2';
+    const data = shipments.flatMap((shipment) => {
+      const { hash, to } = shipment;
+      const hub = keccak256(controls.axelarBatches ? '0x00' : `0x${hash}00`).slice(2);
+      const first = {
+        call: { chain: stellar, transactionHash: hash, event: 'ContractCall' },
+        executed: { chain: 'axelar', transactionHash: hub },
+        status: 'executed',
+      };
+      if (body.txHash === hash) return [first];
+      if (body.txHash !== `0x${hub}`) return [];
+      if (controls.axelarDelivers && !shipment.delivery) issue(shipment);
+      const chain = getTreasuryChainSpec(to.id).axelar?.axelarId;
+      const second = {
+        call: {
+          chain: 'axelar',
+          transactionHash: hub.toUpperCase(),
+          parentMessageID: `0x${hash}-4`,
+          event: 'ContractCall',
+        },
+        ...(shipment.delivery ? { executed: { chain, transactionHash: shipment.delivery } } : {}),
+        status: shipment.delivery ? 'executed' : 'approved',
+      };
+      return [second, first];
+    });
+    return Response.json({ data, total: data.length, time_spent: 5 });
   }
 
   function circle(url: URL): Response {
@@ -618,6 +760,7 @@ export function simulateCctp() {
     const url = new URL(input instanceof Request ? input.url : String(input));
     controls.requests.push(`${init?.method ?? 'GET'} ${url.href}`);
     if (url.origin === IRIS) return circle(url);
+    if (url.origin === AXELAR) return axelar(url, JSON.parse(String(init?.body)));
     const at = networks.get(NODES[url.href.replace(/\/$/, '')] as TreasuryChainId);
     if (!at) throw new Error(`Unexpected request to ${url.href}`);
     if (at.offline) throw new Error('network unreachable');
@@ -664,11 +807,14 @@ export function simulateCctp() {
     takeBack(id: TreasuryChainId) {
       const at = network(id);
       if (!at.final) throw new Error(`Everything on ${id} is final`);
-      Object.assign(at, at.final, { final: null });
+      Object.assign(at, at.final, { final: null, height: at.height });
       for (const [hash, entry] of messages) {
         if (entry.from === at && !at.outcomes.has(hash)) messages.delete(hash);
         if (entry.to === at && !at.usedNonces.has(entry.nonce)) entry.mintTxHash = undefined;
       }
+      for (const shipment of shipments)
+        if (shipment.to === at && !at.outcomes.has(shipment.delivery ?? ''))
+          shipment.delivery = undefined;
     },
     /** Lets held transactions into the ledger. */
     mine: (id: TreasuryChainId) => {

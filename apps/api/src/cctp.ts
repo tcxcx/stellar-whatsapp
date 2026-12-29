@@ -92,8 +92,8 @@ export interface CctpEnv extends StellarRelayerEnv {
   readonly TREASURY_EVM_PRIVATE_KEY?: string;
 }
 
-/** What is moving. Fixed at the start, and Circle's message is checked against all of it. */
-export interface CctpTerms {
+/** What is moving, whichever bridge carries it. Fixed at the start. */
+export interface TransferTerms {
   readonly id: string;
   readonly purpose: CctpPurpose;
   readonly from: TreasuryChainId;
@@ -101,11 +101,17 @@ export interface CctpTerms {
   readonly sender: string;
   readonly recipient: string;
   readonly amount: string;
-  readonly maxFee: string;
-  readonly finality: 1000 | 2000;
-  readonly hookData: Hex;
   /** The most the source network may charge this Worker for each transaction, in its own coin. */
   readonly maxNetworkCost?: string;
+}
+
+/** Circle's message is checked against all of it. */
+export interface CctpTerms extends TransferTerms {
+  readonly maxFee: string;
+  /** The most this Worker pays on an EVM network to deliver the money itself, in its own coin. */
+  readonly maxDeliveryCost?: string;
+  readonly finality: 1000 | 2000;
+  readonly hookData: Hex;
 }
 
 export type CctpBurnSource =
@@ -158,8 +164,8 @@ export type CctpProgress =
         | 'refused';
     };
 
-export interface CctpTransfer {
-  readonly terms: CctpTerms;
+export interface CctpTransfer<Terms extends TransferTerms = CctpTerms> {
+  readonly terms: Terms;
   readonly progress: CctpProgress;
   /** When `progress.at` last changed, in milliseconds. */
   readonly since: number;
@@ -167,7 +173,7 @@ export interface CctpTransfer {
 
 /** Whether this Worker may sign now. Asked before each transaction, so it has to be safe to repeat. */
 export type CctpPermission = 'yes' | 'not_yet' | 'no';
-type AskPermission = (transfer: CctpTransfer) => Promise<CctpPermission>;
+export type AskPermission = (transfer: CctpTransfer<TransferTerms>) => Promise<CctpPermission>;
 
 const MINUTE = 60_000;
 const WATCH_WALLET_FOR = 7 * 24 * 60 * MINUTE;
@@ -197,37 +203,60 @@ const ZERO = `0x${'0'.repeat(64)}` as Hex;
  * for. Fast transfers exist only where standard finality takes minutes. `settles` is how long a
  * block there can still be dropped, for the networks where that is minutes and not seconds.
  * https://developers.circle.com/cctp/concepts/finality-and-block-confirmations.md
+ *
+ * `maxDelivery` caps what this Worker pays to deliver the money when Circle does not, in the
+ * network's own coin with 18 decimals. A delivery on Arc cost 0.004 USDC.
  */
 const EVM_NODES: Partial<
   Record<
     TreasuryChainId,
-    { rpcUrl: string; logRange: number; finality: 1000 | 2000; settles?: number }
+    {
+      rpcUrl: string;
+      logRange: number;
+      finality: 1000 | 2000;
+      settles?: number;
+      maxDelivery: bigint;
+    }
   >
 > = {
-  'arc-testnet': { rpcUrl: 'https://rpc.testnet.arc.io', logRange: 1000, finality: 2000 },
-  'arc-mainnet': { rpcUrl: 'https://rpc.mainnet.arc.io', logRange: 1000, finality: 2000 },
+  'arc-testnet': {
+    rpcUrl: 'https://rpc.testnet.arc.io',
+    logRange: 1000,
+    finality: 2000,
+    maxDelivery: 10n ** 17n,
+  },
+  'arc-mainnet': {
+    rpcUrl: 'https://rpc.mainnet.arc.io',
+    logRange: 1000,
+    finality: 2000,
+    maxDelivery: 10n ** 17n,
+  },
   'avalanche-fuji': {
     rpcUrl: 'https://api.avax-test.network/ext/bc/C/rpc',
     logRange: 100,
     finality: 2000,
+    maxDelivery: 10n ** 16n,
   },
   'ethereum-sepolia': {
     rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
     logRange: 1000,
     finality: 1000,
     settles: 20 * MINUTE,
+    maxDelivery: 2n * 10n ** 15n,
   },
   'base-sepolia': {
     rpcUrl: 'https://sepolia.base.org',
     logRange: 200,
     finality: 1000,
     settles: 22 * MINUTE,
+    maxDelivery: 2n * 10n ** 14n,
   },
   'arbitrum-sepolia': {
     rpcUrl: 'https://sepolia-rollup.arbitrum.io/rpc',
     logRange: 1000,
     finality: 1000,
     settles: 22 * MINUTE,
+    maxDelivery: 2n * 10n ** 14n,
   },
 };
 
@@ -248,7 +277,7 @@ export function isCctpRoute(from: TreasuryChainId, to: TreasuryChainId): boolean
   }
 }
 
-function evmNetwork(env: CctpEnv | undefined, network: TreasuryChainId): EvmCctpNetwork {
+export function evmNetwork(env: CctpEnv | undefined, network: TreasuryChainId): EvmCctpNetwork {
   const { cctp, evmChainId, nativeGasAsset } = cctpSpec(network);
   const node = EVM_NODES[network];
   if (!node || !evmChainId) throw new Error('CCTP_NETWORK_UNAVAILABLE');
@@ -264,7 +293,7 @@ function evmNetwork(env: CctpEnv | undefined, network: TreasuryChainId): EvmCctp
   };
 }
 
-function stellarNetwork(env: CctpEnv | undefined, network: TreasuryChainId) {
+export function stellarNetwork(env: CctpEnv | undefined, network: TreasuryChainId) {
   return { network: network as StellarNetwork, rpcUrl: env?.STELLAR_SOROBAN_RPC_URL };
 }
 
@@ -288,12 +317,19 @@ function burnOf(terms: CctpTerms): CctpBurn {
   };
 }
 
+/** What an account must hold on the destination, so that a transfer Circle gives up on still arrives. */
+export function cctpDeliveryCost(to: TreasuryChainId): bigint {
+  return EVM_NODES[to]?.maxDelivery ?? 0n;
+}
+
 /** The two calls a person's own EVM wallet sends, in order. */
 export function cctpBurnCalls(terms: CctpTerms) {
   return evmBurnCalls(evmNetwork(undefined, terms.from), burnOf(terms));
 }
 
-export async function cctpTerms(input: Omit<CctpTerms, 'hookData'>): Promise<CctpTerms> {
+export async function cctpTerms(
+  input: Omit<CctpTerms, 'hookData' | 'maxDeliveryCost'>
+): Promise<CctpTerms> {
   if (!isCctpRoute(input.from, input.to)) throw new Error('CCTP_NETWORK_UNAVAILABLE');
   if (!/^[A-Za-z0-9_:-]{8,160}$/.test(input.id)) throw new Error('CCTP_ID_INVALID');
   if (
@@ -313,6 +349,7 @@ export async function cctpTerms(input: Omit<CctpTerms, 'hookData'>): Promise<Cct
     ...input,
     sender: normalizeTreasuryAddress(input.sender, cctpSpec(input.from).family),
     recipient,
+    ...(to.family === 'evm' ? { maxDeliveryCost: String(cctpDeliveryCost(input.to)) } : {}),
     hookData: to.cctp.cctpForwarder
       ? `${buildCctpForwarderHookData(recipient)}${tag}`
       : FORWARD_HOOK,
@@ -463,7 +500,7 @@ export function missingCctpSettings(
 /** The first saved state. Fails here, before any money moves, when the source cannot be read. */
 export async function openCctpTransfer(
   env: CctpEnv,
-  terms: CctpTerms,
+  terms: TransferTerms,
   burn: CctpBurnSource
 ): Promise<CctpProgress> {
   const missing = missingCctpSettings(env, terms, burn.by);
@@ -481,7 +518,7 @@ export async function openCctpTransfer(
   return { at: 'signing', before: burn.before };
 }
 
-interface Step {
+export interface Step {
   readonly progress: CctpProgress;
   /** Runs only after `progress` is saved, so a crash can lose a broadcast but never repeat one. */
   readonly broadcast?: () => Promise<void>;
@@ -491,12 +528,14 @@ const failed = (reason: Extract<CctpProgress, { at: 'failed' }>['reason']): Step
   progress: { at: 'failed', reason },
 });
 
-async function signBurn(
+/** Signs only once the owner allows it, for no more than was agreed, and never after `before`. */
+export async function signWhenAllowed(
   env: CctpEnv,
-  transfer: CctpTransfer,
+  transfer: CctpTransfer<TransferTerms>,
   progress: Extract<CctpProgress, { at: 'signing' }>,
   now: number,
-  maySign: AskPermission
+  maySign: AskPermission,
+  sign: (key: string) => Promise<Step | 'allowance_raised' | 'balance_too_low' | 'cost_too_high'>
 ): Promise<Step | null> {
   const { terms } = transfer;
   if (now > progress.before) return failed(progress.priceRose ? 'fee_rose' : 'too_late');
@@ -504,36 +543,45 @@ async function signBurn(
   if (allowed !== 'yes') return allowed === 'no' ? failed('refused') : null;
   const { key, address } = signerOf(env, terms.purpose, terms.from);
   if (!key || address !== terms.sender) throw new Error('CCTP_SENDER_MISMATCH');
-  const waitForPrice: Step = { progress: { ...progress, priceRose: true } };
-  // Circle does not deliver an underpaid transfer, so it stays here until the price is right again.
+  const signed = await sign(key);
+  // Nobody delivers an underpaid transfer, so it stays here until the price is right again.
+  if (signed === 'cost_too_high') return { progress: { ...progress, priceRose: true } };
+  if (signed === 'balance_too_low') return failed(signed);
+  return signed === 'allowance_raised' ? null : signed;
+}
+
+async function signBurn(env: CctpEnv, terms: CctpTerms, key: string) {
   const { minimumFee } = await quoteCctp(terms);
-  if (BigInt(minimumFee) > BigInt(terms.maxFee)) return waitForPrice;
+  if (BigInt(minimumFee) > BigInt(terms.maxFee)) return 'cost_too_high';
   const maxCost = terms.maxNetworkCost === undefined ? undefined : BigInt(terms.maxNetworkCost);
   if (cctpSpec(terms.from).family === 'stellar') {
     const network = stellarNetwork(env, terms.from);
     const signed = await signStellarBurn(network, key, burnOf(terms), maxCost);
-    if (signed === 'balance_too_low') return failed(signed);
-    if (signed === 'cost_too_high') return waitForPrice;
-    if (signed === 'allowance_raised') return null;
-    return {
-      progress: { at: 'burning', burnTxHash: signed.txHash, expiresAt: signed.expiresAt },
-      broadcast: () => sendStellarTransaction(network, signed.raw),
-    };
+    return typeof signed === 'string' ? signed : sendOnStellar(network, signed);
   }
   const network = evmNetwork(env, terms.from);
   const signed = await signEvmBurn(network, key, burnOf(terms), maxCost);
-  if (signed === 'balance_too_low') return failed(signed);
-  if (signed === 'cost_too_high') return waitForPrice;
-  if (signed === 'allowance_raised') return null;
+  if (typeof signed === 'string') return signed;
   return {
     progress: { at: 'burning', burnTxHash: signed.txHash, nonce: signed.nonce },
     broadcast: () => sendEvmTransaction(network, signed.raw),
+  } satisfies Step;
+}
+
+export function sendOnStellar(
+  network: ReturnType<typeof stellarNetwork>,
+  { txHash, expiresAt, raw }: { txHash: string; expiresAt: number; raw: string }
+): Step {
+  return {
+    progress: { at: 'burning', burnTxHash: txHash, expiresAt },
+    broadcast: () => sendStellarTransaction(network, raw),
   };
 }
 
-async function settleBurn(
+/** Finds out whether the source network took the transaction, or proves that it never will. */
+export async function settleBurn(
   env: CctpEnv,
-  { terms, since }: CctpTransfer,
+  { terms, since }: CctpTransfer<TransferTerms>,
   progress: Extract<CctpProgress, { at: 'burning' }>,
   now: number
 ): Promise<Step | null> {
@@ -561,9 +609,10 @@ async function settleBurn(
     if (now - lostAt < LOSS_MUST_HOLD_FOR) return null;
     return failed(outcome === 'reverted' ? 'reverted' : 'never_sent');
   }
-  const { key } = signerOf(env, terms.purpose, terms.from);
-  if (nonce === undefined || !key || now - since < CANCEL_UNSEEN_AFTER) return null;
   const { lostAt: _, ...unseen } = progress;
+  const { key } = signerOf(env, terms.purpose, terms.from);
+  if (nonce === undefined || !key || now - since < CANCEL_UNSEEN_AFTER)
+    return lostAt === undefined ? null : { progress: unseen };
   return { progress: unseen, broadcast: () => cancelEvmTransaction(network, key, nonce) };
 }
 
@@ -626,8 +675,11 @@ async function mint(
     const late = now - since > lateAfter(terms, progress);
     if (!key || !(late || (await askCircle())?.deliveryFailed)) return null;
     const network = evmNetwork(env, terms.to);
-    const { raw } = await signEvmMint(network, key, progress.message, progress.attestation);
-    return { progress: trying, broadcast: () => sendEvmTransaction(network, raw) };
+    const { message, attestation } = progress;
+    const maxCost = BigInt(terms.maxDeliveryCost ?? 0);
+    const signed = await signEvmMint(network, key, message, attestation, maxCost);
+    if (signed === 'cost_too_high') throw new Error('CCTP_DELIVERY_COSTS_TOO_MUCH');
+    return { progress: trying, broadcast: () => sendEvmTransaction(network, signed.raw) };
   }
   return {
     progress: trying,
@@ -654,7 +706,7 @@ function hexBytes(hex: Hex) {
   return Uint8Array.from(hex.slice(2).match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
 }
 
-async function step(
+export async function cctpStep(
   env: CctpEnv,
   transfer: CctpTransfer,
   now: number,
@@ -676,7 +728,9 @@ async function step(
       return { progress: { at: 'waiting', fromBlock: nextBlock } };
     }
     case 'signing':
-      return signBurn(env, transfer, progress, now, maySign);
+      return signWhenAllowed(env, transfer, progress, now, maySign, (key) =>
+        signBurn(env, terms, key)
+      );
     case 'burning':
       return settleBurn(env, transfer, progress, now);
     case 'burned': {
@@ -705,13 +759,16 @@ async function step(
   }
 }
 
-/** Takes a transfer as far as it can go right now. Safe to run again at any point. */
-export async function advanceCctpTransfer(
-  env: CctpEnv,
-  transfer: CctpTransfer,
-  save: (transfer: CctpTransfer) => void,
-  maySign: AskPermission
-): Promise<CctpTransfer> {
+/**
+ * Takes a transfer as far as it can go right now. Safe to run again at any point. A send that fails is
+ * only reported, because the network may have taken it all the same.
+ */
+export async function advanceTransfer<Terms extends TransferTerms>(
+  transfer: CctpTransfer<Terms>,
+  save: (transfer: CctpTransfer<Terms>) => void,
+  step: (transfer: CctpTransfer<Terms>, now: number) => Promise<Step | null>,
+  report: (error: unknown) => void
+): Promise<CctpTransfer<Terms>> {
   let current = transfer;
   const keep = (progress: CctpProgress) => {
     const moved = progress.at !== current.progress.at;
@@ -720,19 +777,19 @@ export async function advanceCctpTransfer(
     return moved;
   };
   for (;;) {
-    const next = await step(env, current, Date.now(), maySign);
+    const next = await step(current, Date.now());
     if (!next) return current;
     const moved = keep(next.progress);
-    await next.broadcast?.();
+    await next.broadcast?.().catch(report);
     if (!moved) return current;
   }
 }
 
-export function hasCctpEnded({ progress }: CctpTransfer): boolean {
+export function hasCctpEnded({ progress }: Pick<CctpTransfer, 'progress'>): boolean {
   return progress.at === 'done' || progress.at === 'failed';
 }
 
-function lateAfter(terms: CctpTerms, { at }: { readonly at: keyof typeof LATE_AFTER }): number {
+function lateAfter(terms: TransferTerms, { at }: { readonly at: keyof typeof LATE_AFTER }): number {
   return LATE_AFTER[at] + (at === 'minting' ? (EVM_NODES[terms.to]?.settles ?? 0) : 0);
 }
 
@@ -742,7 +799,7 @@ export function cctpSeconds(to: TreasuryChainId): number {
 }
 
 export function cctpStatus(
-  { terms, progress, since }: CctpTransfer,
+  { terms, progress, since }: CctpTransfer<TransferTerms>,
   now = Date.now()
 ): 'waiting' | 'moving' | 'checking' | 'done' | 'failed' {
   if (progress.at === 'done' || progress.at === 'failed' || progress.at === 'waiting')
@@ -756,26 +813,26 @@ function transferObject(env: CctpEnv | undefined, id: string) {
   return namespace.get(namespace.idFromName(id));
 }
 
-export async function startCctpTransfer(
+export async function startCctpTransfer<Terms extends TransferTerms>(
   env: CctpEnv | undefined,
-  terms: CctpTerms,
+  terms: Terms,
   burn: CctpBurnSource
-): Promise<CctpTransfer> {
+): Promise<CctpTransfer<Terms>> {
   const missing = missingCctpSettings(env, terms, burn.by);
   if (missing.length) throw new ProviderNotConfiguredError('CCTP', missing);
   const response = await transferObject(env, terms.id).fetch(
     new Request('https://cctp.internal/', { method: 'POST', body: JSON.stringify({ terms, burn }) })
   );
   if (!response.ok) throw new Error((await response.text()) || 'CCTP_START_FAILED');
-  return (await response.json()) as CctpTransfer;
+  return (await response.json()) as CctpTransfer<Terms>;
 }
 
 export async function readCctpTransfer(
   env: CctpEnv | undefined,
   id: string
-): Promise<CctpTransfer | null> {
+): Promise<CctpTransfer<TransferTerms> | null> {
   const response = await transferObject(env, id).fetch(new Request('https://cctp.internal/'));
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('CCTP_READ_FAILED');
-  return (await response.json()) as CctpTransfer;
+  return (await response.json()) as CctpTransfer<TransferTerms>;
 }

@@ -12,7 +12,10 @@ import { privateKeyToAccount } from 'viem/accounts';
 
 type Hex = `0x${string}`;
 
-/** https://developers.circle.com/cctp/references/contract-interfaces.md */
+/**
+ * https://developers.circle.com/cctp/references/contract-interfaces.md
+ * https://github.com/circlefin/evm-cctp-contracts/tree/master/src/v2
+ */
 const TOKEN_MESSENGER_V2 = parseAbi([
   'function depositForBurnWithHook(uint256 amount, uint32 destinationDomain, bytes32 mintRecipient, address burnToken, bytes32 destinationCaller, uint256 maxFee, uint32 minFinalityThreshold, bytes hookData)',
 ]);
@@ -60,7 +63,7 @@ export interface SignedEvmTransaction {
   readonly cost: bigint;
 }
 
-function connect(network: EvmCctpNetwork) {
+export function connectEvm(network: Pick<EvmCctpNetwork, 'rpcUrl'>) {
   return createPublicClient({
     transport: http(network.rpcUrl, {
       retryCount: 0,
@@ -116,7 +119,7 @@ async function sign(
   nonce?: number
 ): Promise<SignedEvmTransaction> {
   const account = privateKeyToAccount(privateKey as Hex);
-  const client = connect(network);
+  const client = connectEvm(network);
   if ((await client.getChainId()) !== network.chainId) throw new Error('EVM_CHAIN_MISMATCH');
   const [next, gas, fees] = await Promise.all([
     nonce ?? client.getTransactionCount({ address: account.address, blockTag: 'latest' }),
@@ -139,16 +142,14 @@ async function sign(
   return { txHash: keccak256(raw), raw, nonce: next, cost: limit * maxFeePerGas };
 }
 
-/** Sends once. The answer is ignored, because only the network can say what became of it. */
+/** Sends once. It can throw although the network took it, so only the network can say what became of it. */
 export async function sendEvmTransaction(network: EvmCctpNetwork, raw: Hex): Promise<void> {
-  await connect(network)
-    .sendRawTransaction({ serializedTransaction: raw })
-    .catch(() => undefined);
+  await connectEvm(network).sendRawTransaction({ serializedTransaction: raw });
 }
 
 /** A burn and its allowance use about 180,000 gas together. This leaves room for the price to move. */
 export async function quoteEvmBurnCost(network: EvmCctpNetwork): Promise<bigint> {
-  const { maxFeePerGas } = await connect(network).estimateFeesPerGas();
+  const { maxFeePerGas } = await connectEvm(network).estimateFeesPerGas();
   return 250_000n * maxFeePerGas * 3n;
 }
 
@@ -157,7 +158,7 @@ export async function readEvmBalances(
   network: EvmCctpNetwork,
   owner: Hex
 ): Promise<{ readonly usdc: bigint; readonly coin: bigint }> {
-  const client = connect(network);
+  const client = connectEvm(network);
   const [usdc, coin] = await Promise.all([
     client.readContract({
       address: network.usdc,
@@ -180,7 +181,7 @@ export async function signEvmBurn(
   const owner = evmAddress(privateKey);
   const [held, allowance] = await Promise.all([
     readEvmBalances(network, owner),
-    connect(network).readContract({
+    connectEvm(network).readContract({
       address: network.usdc,
       abi: erc20Abi,
       functionName: 'allowance',
@@ -205,13 +206,14 @@ export async function signEvmBurn(
  * so this throws instead of paying twice.
  * https://developers.circle.com/cctp/howtos/retry-failed-mint.md
  */
-export function signEvmMint(
+export async function signEvmMint(
   network: EvmCctpNetwork,
   privateKey: string,
   message: Hex,
-  attestation: Hex
-): Promise<SignedEvmTransaction> {
-  return sign(network, privateKey, {
+  attestation: Hex,
+  maxCost: bigint
+): Promise<SignedEvmTransaction | 'cost_too_high'> {
+  const signed = await sign(network, privateKey, {
     to: network.messageTransmitter,
     data: encodeFunctionData({
       abi: MESSAGE_TRANSMITTER_V2,
@@ -219,6 +221,7 @@ export function signEvmMint(
       args: [message, attestation],
     }),
   });
+  return signed.cost > maxCost ? 'cost_too_high' : signed;
 }
 
 /** `replaced` means another transaction used this nonce, so this one can never be mined. */
@@ -226,7 +229,7 @@ export async function readEvmTransaction(
   network: EvmCctpNetwork,
   sent: { readonly txHash: Hex; readonly sender: Hex; readonly nonce?: number }
 ): Promise<'confirmed' | 'reverted' | 'replaced' | 'pending'> {
-  const client = connect(network);
+  const client = connectEvm(network);
   try {
     const { status } = await client.getTransactionReceipt({ hash: sent.txHash });
     return status === 'success' ? 'confirmed' : 'reverted';
@@ -249,7 +252,7 @@ export async function cancelEvmTransaction(
 }
 
 export async function readEvmBlock(network: EvmCctpNetwork): Promise<number> {
-  const client = connect(network);
+  const client = connectEvm(network);
   if ((await client.getChainId()) !== network.chainId) throw new Error('EVM_CHAIN_MISMATCH');
   return Number(await client.getBlockNumber({ cacheTime: 0 }));
 }
@@ -261,7 +264,7 @@ export async function findEvmBurn(
   network: EvmCctpNetwork,
   wanted: { readonly depositor: Hex; readonly hookData: Hex; readonly fromBlock: number }
 ): Promise<{ readonly txHash: Hex | null; readonly nextBlock: number }> {
-  const client = connect(network);
+  const client = connectEvm(network);
   const latest = Number(await client.getBlockNumber({ cacheTime: 0 }));
   let from = wanted.fromBlock;
   for (let search = 0; search < SEARCHES_PER_CALL && from <= latest; search += 1) {
@@ -289,7 +292,7 @@ export async function findEvmBurn(
  * last final block, because a newer one can still be dropped together with the mint inside it.
  */
 export async function isEvmMessageUsed(network: EvmCctpNetwork, nonce: Hex): Promise<boolean> {
-  const used = await connect(network).readContract({
+  const used = await connectEvm(network).readContract({
     address: network.messageTransmitter,
     abi: MESSAGE_TRANSMITTER_V2,
     functionName: 'usedNonces',

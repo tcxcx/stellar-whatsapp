@@ -151,6 +151,28 @@ describe('a rebalance', () => {
     expect(await lab.spent()).toBe(5_000);
   });
 
+  test('counts against the limit even when the database loses the write that counts it', async () => {
+    await lab.setPolicy({ maxDailyVolumeUsdCents: 5_000 });
+    const first = await lab.stage({ amountUsdCents: 5_000 });
+    const second = await lab.stage({ amountUsdCents: 5_000 });
+    await lab.store.d1.exec(
+      "CREATE TRIGGER lost BEFORE UPDATE OF daily_spent_usd_cents ON treasury_policies BEGIN SELECT RAISE(ABORT, 'write lost'); END"
+    );
+    await lab.decide(first);
+    await lab.pass(first.transferId, 30);
+    expect(sent('stellar-testnet')).toHaveLength(0);
+
+    await lab.store.d1.exec('DROP TRIGGER lost');
+    await lab.pass(first.transferId, 60);
+    expect((await lab.record(first.transferId)).status).toBe('completed');
+    expect(await lab.spent()).toBe(5_000);
+
+    await lab.decide(second);
+    await lab.pass(second.transferId, 60);
+    expect((await lab.record(second.transferId)).errorCode).toBe('TREASURY_REFUSED');
+    expect(burns('stellar-testnet')).toHaveLength(1);
+  });
+
   test('is signed only for the terms and the workspace it was approved for', async () => {
     const staged = await lab.stage();
     const transfer = await readCctpTransfer(lab.env, staged.transferId);
@@ -158,7 +180,7 @@ describe('a rebalance', () => {
     lab.world.network('stellar-testnet').offline = true;
     await lab.decide(staged);
     const { terms } = transfer;
-    const other = (change: Partial<typeof terms>) =>
+    const other = (change: object) =>
       mayTreasurySign(lab.env, { ...transfer, terms: { ...terms, ...change } });
     expect(await other({ recipient: ownerWallet.evm })).toBe('no');
     expect(await other({ amount: '50000000' })).toBe('no');
@@ -314,6 +336,8 @@ describe('a rebalance', () => {
       '$14.981862',
       '$0.018138',
       '0.10 lumens',
+      'If Circle cannot deliver it, at most',
+      '$0.10',
       `Account ending in ${lab.accounts.evm.slice(-6)}`,
       'Test money',
     ])
@@ -406,9 +430,29 @@ describe('a rebalance', () => {
       await refusedWith(409, { code: 'TREASURY_NOT_READY' });
     });
 
-    test('when the balance cannot be read', async () => {
-      lab.world.network('stellar-testnet').offline = true;
-      await refusedWith(409, { code: 'TREASURY_NOT_READY' });
+    test('when its account on the other side could not pay for the delivery', async () => {
+      lab.world.fund('arc-testnet', lab.accounts.evm, -79_900_001n);
+      await refusedWith(409, {
+        code: 'TREASURY_NOT_READY',
+        error:
+          'The treasury account on Arc needs $0.10 USD to deliver the money itself if Circle does not.',
+      });
+    });
+
+    test('when all it may cost is more than the policy allows', async () => {
+      await lab.setPolicy({ maxBridgeFeeUsdCents: 11 });
+      await refusedWith(403, { code: 'DENY_BRIDGE_FEE_EXCEEDED' });
+      await lab.setPolicy({ maxBridgeFeeUsdCents: 12 });
+      expect((await lab.ask()).status).toBe(201);
+    });
+
+    test.each([
+      ['stellar-testnet', 'Stellar'],
+      ['arc-testnet', 'Arc'],
+    ] as const)('when its account on %s cannot be read', async (network, place) => {
+      lab.world.network(network).offline = true;
+      const error = `The treasury account on ${place} cannot be read right now.`;
+      await refusedWith(409, { code: 'TREASURY_NOT_READY', error });
     });
 
     test('when the receiving account cannot hold the money', async () => {

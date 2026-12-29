@@ -18,8 +18,10 @@ import {
   computeIntentHash,
   TREASURY_CHAIN_REGISTRY,
   type TreasuryChainId,
+  treasuryPlace,
 } from '@stellar-whatsapp/wallet-core';
 import { z } from 'zod';
+import { ceremonyCopy } from './approval/ceremony';
 import { canonicalIntent } from './approval/intent';
 import { assertFiatCustomerCopy, formatCents } from './approval/pages';
 import {
@@ -28,10 +30,10 @@ import {
   type CctpPermission,
   type CctpProgress,
   cctpSender,
-  type CctpTerms,
   type CctpTransfer,
   missingCctpSettings,
   readCctpTransfer,
+  type TransferTerms,
 } from './cctp';
 import { WalletChanges, type WalletEventRooms } from './wallet-events';
 import { linkedWhatsAppRecipient, receiptChannel, sendActivityReceipt } from './whatsapp-template';
@@ -71,7 +73,7 @@ export function treasuryAccount(
 export function missingTreasurySettings(
   env: TreasuryRunEnv | undefined,
   workspaceId: string,
-  route: Pick<CctpTerms, 'from' | 'to'>
+  route: Pick<TransferTerms, 'from' | 'to'>
 ): readonly string[] {
   const { environment, family } = TREASURY_CHAIN_REGISTRY[route.to];
   return [
@@ -285,7 +287,7 @@ async function withStore<T>(env: TreasuryRunEnv, work: (store: HarnessStore) => 
  */
 export function mayTreasurySign(
   env: TreasuryRunEnv,
-  { terms }: CctpTransfer
+  { terms }: CctpTransfer<TransferTerms>
 ): Promise<CctpPermission> {
   return withStore(env, async (store) => {
     const nowIso = new Date().toISOString();
@@ -304,7 +306,8 @@ export function mayTreasurySign(
     if (
       !termsHash ||
       transfer.status !== 'approved' ||
-      canonicalizeJsonValue(transfer.preparedPayload['cctp']) !== canonicalizeJsonValue(terms) ||
+      canonicalizeJsonValue(transfer.preparedPayload[transfer.rail]) !==
+        canonicalizeJsonValue(terms) ||
       treasuryAccount(env, transfer.workspaceId, terms.from) !== terms.sender ||
       !policy ||
       policy.policyVersion !== transfer.quote['policyVersion']
@@ -330,14 +333,14 @@ export function mayTreasurySign(
 /** Writes down what the networks say, forwards and backwards. Safe to run again for the same step. */
 export async function onTreasuryChange(
   env: TreasuryRunEnv,
-  { terms, progress }: CctpTransfer
+  { terms, progress }: CctpTransfer<TransferTerms>
 ): Promise<void> {
   if (progress.at === 'signing' || progress.at === 'waiting') return;
   await withStore(env, async (store) => {
     const before = await store.getTreasuryTransfer(terms.id);
     // A rebalance that was never offered for approval has no record to end.
     if (!before) return;
-    const after = await recordProgress(store, before, terms, progress);
+    const after = await recordProgress(store, before, progress);
     if (!after) return;
     await store.recordAuditEvent({
       idempotencyKey: `treasury:${after.transferId}:${after.history.length}`,
@@ -363,7 +366,6 @@ export async function onTreasuryChange(
 async function recordProgress(
   store: HarnessStore,
   before: TreasuryTransferStoreRecord,
-  terms: CctpTerms,
   progress: Exclude<CctpProgress, { at: 'signing' | 'waiting' }>
 ): Promise<TreasuryTransferStoreRecord | null> {
   const nowIso = new Date().toISOString();
@@ -383,7 +385,7 @@ async function recordProgress(
         ? 'source_submitted'
         : 'attesting_or_verifying';
   if (before.status === status) return null;
-  const scale = 10n ** BigInt((TREASURY_CHAIN_REGISTRY[terms.to].cctp?.usdcDecimals ?? 6) - 6);
+  const decimals = arrivalDecimals(before.rail, before.destinationChain as TreasuryChainId);
   const after = await store.transitionTreasuryTransfer({
     expected: before,
     next: {
@@ -393,7 +395,10 @@ async function recordProgress(
       ...(progress.at === 'done'
         ? {
             destinationTxHash: progress.mintTxHash,
-            actualDestinationMinor: (BigInt(progress.received) * scale).toString(),
+            actualDestinationMinor: (
+              BigInt(progress.received) *
+              10n ** BigInt(decimals - 6)
+            ).toString(),
             completedAt: nowIso,
           }
         : {}),
@@ -405,10 +410,10 @@ async function recordProgress(
   return after;
 }
 
-/** A network's name as an owner reads it. */
-export function treasuryPlace(network: string): string {
-  const { displayName } = TREASURY_CHAIN_REGISTRY[network as TreasuryChainId] ?? {};
-  return displayName?.replace(/ (Testnet|Mainnet)$/, '') ?? network;
+/** What arrives over Axelar is a dollar of its own, which keeps the decimals it had on Stellar. */
+export function arrivalDecimals(rail: string, to: TreasuryChainId): number {
+  const { axelar, cctp } = TREASURY_CHAIN_REGISTRY[to];
+  return (rail === 'axelar' ? axelar?.usdc.decimals : cctp?.usdcDecimals) ?? 6;
 }
 
 type Outcome = Extract<CctpProgress, { at: 'done' | 'failed' }>;
@@ -493,8 +498,10 @@ async function tellOwner(
   if (!whatsappAccessToken || !whatsappPhoneNumberId || !channel) return;
   const cents =
     outcome.at === 'done' ? Number(BigInt(outcome.received) / 10_000n) : transfer.amountUsdCents;
+  const amount = isolateLtr(formatCents(cents, 'USD'), channel.locale);
+  const { axelarDollar } = ceremonyCopy(channel.locale);
   const body = outcomeCopy(channel.locale, outcome, {
-    amount: isolateLtr(formatCents(cents, 'USD'), channel.locale),
+    amount: transfer.rail === 'axelar' ? `${amount} (${axelarDollar})` : amount,
     from: isolateLtr(treasuryPlace(transfer.sourceChain), channel.locale),
     to: isolateLtr(treasuryPlace(transfer.destinationChain), channel.locale),
   });

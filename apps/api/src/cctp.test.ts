@@ -15,6 +15,7 @@ import {
   readCctpMessage,
   startCctpTransfer,
 } from './cctp';
+import type { CctpOwner } from './cctp-transfers';
 import { openCctp, treasuryKeys } from './testing/cctp';
 
 const customer = 'CAUPRCMCHEIDB5ZNPBL2H3PCPF3KIJBC6SN2WL4DLNF2D56FXPGZ3WZY';
@@ -209,14 +210,18 @@ describe('a transfer', () => {
     }
   );
 
-  test('a burn Stellar never saw ends failed once its deadline has passed', async () => {
-    lab.world
-      .network('stellar-testnet')
-      .allowances.set(treasury.stellar.toLowerCase(), 25_000_000n);
+  test.each([
+    ['never saw', { lose: 'requests' }, 'request lost'],
+    ['refused', { refuses: true }, 'STELLAR_SEND_ERROR'],
+  ] as const)('a burn Stellar %s ends failed once its deadline has passed', async (...given) => {
+    const [, trouble, logged] = given;
+    const stellar = lab.world.network('stellar-testnet');
+    stellar.allowances.set(treasury.stellar.toLowerCase(), 25_000_000n);
     const terms = await begin(toArc);
-    lab.world.network('stellar-testnet').lose = 'requests';
+    Object.assign(stellar, trouble);
     const early = await lab.pass(terms.id, 100);
     expect(early.progress.at).toBe('burning');
+    expect(JSON.stringify(warn.mock.calls)).toContain(logged);
     const { progress } = await lab.pass(terms.id, 60);
     expect(progress).toEqual({ at: 'failed', reason: 'never_sent' });
     expect(burns('stellar-testnet')).toHaveLength(1);
@@ -248,6 +253,87 @@ describe('a transfer', () => {
     lab.world.mine('arc-testnet');
     expect((await lab.pass(terms.id, 600)).progress.at).toBe('done');
     expect(burns('arc-testnet')).toHaveLength(1);
+  });
+
+  describe('whose burn one node loses sight of', () => {
+    async function mined() {
+      const arc = lab.world.network('arc-testnet');
+      arc.allowances.set(treasury.evm, 25_000_000n);
+      const terms = await begin(toStellar);
+      arc.hold = true;
+      expect((await lab.pass(terms.id, 6)).progress.at).toBe('burning');
+      arc.hold = false;
+      const nonce = arc.sequences.get(treasury.evm) ?? 0;
+      lab.world.mine('arc-testnet');
+      const hash = burns('arc-testnet')[0]?.hash ?? '';
+      const looks = {
+        done: () => arc.outcomes.set(hash, 'success'),
+        undone: () => arc.outcomes.set(hash, 'failed'),
+        replaced: () => {
+          arc.outcomes.delete(hash);
+          arc.sequences.set(treasury.evm, nonce + 1);
+        },
+        unseen: () => {
+          arc.outcomes.delete(hash);
+          arc.sequences.set(treasury.evm, nonce);
+        },
+      };
+      const see = async (as: keyof typeof looks, seconds: number) => {
+        looks[as]();
+        return (await lab.pass(terms.id, seconds)).progress.at;
+      };
+      return see;
+    }
+
+    test.each(['undone', 'replaced'] as const)(
+      'is followed to the end when it looks %s for a minute',
+      async (lost) => {
+        const see = await mined();
+        expect(await see(lost, 90)).toBe('burning');
+        expect(await see('done', 600)).toBe('done');
+        expect(lab.world.balance('stellar-testnet', customer)).toBe(25_000_000n);
+      }
+    );
+
+    test('counts the two minutes from the last time it looked fine', async () => {
+      const see = await mined();
+      expect(await see('replaced', 50)).toBe('burning');
+      expect(await see('unseen', 75)).toBe('burning');
+      expect(await see('replaced', 30)).toBe('burning');
+      expect(await see('done', 600)).toBe('done');
+    });
+
+    test('ends failed when it stays lost', async () => {
+      const see = await mined();
+      expect(await see('undone', 180)).toBe('failed');
+    });
+  });
+
+  test('tells its owner about a step again until that worked, and then no more', async () => {
+    lab.restore();
+    const told: string[] = [];
+    const failures = new Map([
+      ['burned', 1],
+      ['done', 2],
+    ]);
+    const owner: CctpOwner = {
+      onChange: async (_, { progress: { at } }) => {
+        told.push(at);
+        const left = failures.get(at) ?? 0;
+        failures.set(at, left - 1);
+        if (left > 0) throw new Error('the database is away');
+      },
+    };
+    lab = openCctp({}, { treasury: owner });
+    lab.world.fund('stellar-testnet', treasury.stellar, 100_000_000n);
+    lab.world.attests = false;
+    const terms = await begin(toArc);
+    await lab.pass(terms.id, 60);
+    expect(told.filter((at) => at === 'burned')).toHaveLength(2);
+    lab.world.attests = true;
+    await lab.pass(terms.id, 600);
+    expect(told.filter((at) => at === 'done')).toHaveLength(3);
+    expect(lab.booked(terms.id)).toBeNull();
   });
 
   test('a crash between saving and sending never leads to a second burn', async () => {
@@ -316,6 +402,29 @@ describe('a transfer', () => {
         expect(lab.world.balance('arc-testnet', arcRecipient)).toBe(25_000_000n);
       }
     );
+
+    test('waits while the account there is empty, says so in the logs, and then arrives', async () => {
+      lab.world.fund('arc-testnet', treasury.evm, -100_000_000n);
+      const terms = await refused();
+      const waiting = await lab.pass(terms.id, 3600);
+      expect([waiting.progress.at, cctpStatus(waiting)]).toEqual(['minting', 'checking']);
+      expect(JSON.stringify(warn.mock.calls)).toContain('insufficient funds for gas');
+      lab.world.fund('arc-testnet', treasury.evm, 100_000n);
+      expect((await lab.pass(terms.id, 3600)).progress.at).toBe('done');
+      expect(lab.world.balance('arc-testnet', arcRecipient)).toBe(25_000_000n);
+    });
+
+    test('waits while the network charges more for it than was agreed', async () => {
+      const arc = lab.world.network('arc-testnet');
+      const terms = await refused();
+      arc.baseFee *= 50n;
+      expect((await lab.pass(terms.id, 3600)).progress.at).toBe('minting');
+      expect(deliveries()).toHaveLength(0);
+      expect(JSON.stringify(warn.mock.calls)).toContain('CCTP_DELIVERY_COSTS_TOO_MUCH');
+      arc.baseFee /= 50n;
+      expect((await lab.pass(terms.id, 3600)).progress.at).toBe('done');
+      expect(deliveries()).toHaveLength(1);
+    });
 
     test('stays open, and arrives as soon as somebody else delivers it', async () => {
       lab.restore();
@@ -518,6 +627,22 @@ describe('a transfer', () => {
     const { progress } = await lab.pass(terms.id, 1200);
     expect(progress).toEqual({ at: 'failed', reason });
     expect(burns('stellar-testnet')).toHaveLength(0);
+  });
+
+  test('says in the logs what a node answered, and never its address, which can hold a key', async () => {
+    lab.restore();
+    const treasuryOwner = { maySign: async () => maySign() };
+    const node = { ARC_RPC_URL: 'https://rpc.testnet.arc.io/v2/a-secret-key' };
+    lab = openCctp(node, { treasury: treasuryOwner });
+    const fromWallet = { ...toStellar, sender: outsideWallet.address };
+    const start = begin(fromWallet, { purpose: 'deposit', burn: { by: 'wallet' } });
+    const refusal = await start.then(String, (error: Error) => error.message);
+    const terms = await begin(toStellar);
+    await lab.pass(terms.id, 60);
+    for (const said of [refusal, JSON.stringify(warn.mock.calls)]) {
+      expect(said).toContain('Unexpected request to');
+      expect(said).not.toContain('a-secret-key');
+    }
   });
 
   test('gives up on a wallet that never pays, after a week', async () => {
