@@ -263,7 +263,8 @@ export function lineTitle(lang: ActivityLanguage, line: ActivityLine) {
     );
   if (line.kind === 'savings')
     return (line.amountCents ?? 0) > 0 ? text.fromSavings : text.toSavings;
-  if (line.kind === 'cash_in' || line.kind === 'cash_out') return text.kinds[line.kind];
+  if (line.kind === 'cash_in' || line.kind === 'cash_out' || line.kind === 'split')
+    return text.kinds[line.kind];
   return line.party ?? text.kinds[line.kind];
 }
 
@@ -280,18 +281,20 @@ export function lineCaption(lang: ActivityLanguage, entry: ActivityEntry) {
   const text = activityText[lang];
   const { kind, party, note, nearby, group, people, status } = entry;
   const type = text.kinds[kind];
+  const saysType = lineTitle(lang, entry) === type;
+  const paidTo = group && party && completed(entry) && fill(text.toPerson, party);
   const paid = people?.filter(isSettled).length ?? 0;
   const words = people
     ? [
-        type,
+        !saysType && type,
         paid === people.length
           ? text.everyonePaid
           : fill(text.paidOf, String(paid), String(people.length)),
       ]
     : [
-        lineTitle(lang, entry) === type ? (party ?? note) : type,
+        saysType ? !paidTo && (party ?? note) : type,
         nearby && text.nearby,
-        group && party && completed(entry) && fill(text.toPerson, party),
+        paidTo,
         waitsForMe(entry) && text.waitingForYou,
       ];
   const isTold = people

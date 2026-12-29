@@ -147,15 +147,6 @@ export const canRequest = (state: Hosting) =>
   state.doing === null &&
   sharesFor(state).openCents === 0;
 
-/** What was asked of other people, and how much of it has come back. */
-export function progressOf({ seats }: HostSplit) {
-  const others = seats.filter(({ via, shareCents }) => via !== 'host' && shareCents);
-  const sum = (some: typeof others) =>
-    some.reduce((cents, { shareCents }) => cents + shareCents!, 0);
-  const back = others.filter(({ state }) => state === 'paid' || state === 'cash');
-  return { askedCents: sum(others), backCents: sum(back), settled: back.length === others.length };
-}
-
 type HostSeat = HostSplit['seats'][number];
 /**
  * The split as a person sees it at a moment. Words never run ahead of the lava, so a share that is

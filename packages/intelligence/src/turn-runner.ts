@@ -26,6 +26,7 @@ import {
   normalizeSupportedLanguage,
   type SupportedLanguageCode,
 } from '@stellar-whatsapp/i18n';
+import type { Receipt } from '@stellar-whatsapp/nearby';
 import type { StellarNetwork } from '@stellar-whatsapp/wallet-stellar';
 import { generateText, stepCountIs, type ToolSet } from 'ai';
 import { buildSystemPromptParts } from './prompts/system';
@@ -107,6 +108,8 @@ export interface RunAgentTurnInput {
   readonly message: string;
   /** What the customer attached but someone else wrote, such as a contact card. It is only read. */
   readonly attachedText?: string;
+  /** The bill in the photo that came with the message, read without the model that answers it. */
+  readonly scannedBill?: Receipt;
   readonly store: HarnessStore;
   readonly workspaceId: string;
   readonly actorId: string;

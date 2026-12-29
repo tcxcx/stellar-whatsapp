@@ -4095,7 +4095,9 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
     },
 
     async listSplitsOfRequests(requestIds) {
-      const rows = await db.all<Record<keyof SplitRequests, string>>(sql`
+      const rows = await db.all<
+        Omit<Record<keyof SplitRequests, string>, 'title'> & Pick<SplitRequests, 'title'>
+      >(sql`
         SELECT s.id AS splitId, json_extract(s.bill_json, '$.title') AS title,
           json_group_array(seat.request_id) AS requestIds,
           json_group_array(seat.request_id) FILTER (WHERE seat.paid_in_cash = 1) AS cashRequestIds

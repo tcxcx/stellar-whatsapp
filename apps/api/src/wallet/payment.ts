@@ -5,6 +5,7 @@ import {
   type CustomerWalletRecord,
   type PendingApprovalRecord,
 } from '@stellar-whatsapp/db';
+import { partsOf, preparedSplit } from '@stellar-whatsapp/intelligence';
 import { addressedPhone } from '../approval/claims';
 
 function value(input: unknown) {
@@ -162,6 +163,26 @@ export async function resolveWalletPayment(input: {
         mode: 'pay',
         ...(request.link.note ? { note: request.link.note } : {}),
       },
+    } as const;
+  }
+  if (actionType === 'wallet.split_bill') {
+    const split = preparedSplit.parse(payload['split']);
+    if (partsOf(split).askedCents !== amountCents || split.bill.currency !== currency)
+      throw new Error('INVALID_AMOUNT');
+    return {
+      ...base,
+      sessionKind: 'payment_request',
+      actionKind: 'claimable_payment_link',
+      recipientAddress: wallet.stellarAddress,
+      beneficiaryId: await hashSecretToken(
+        JSON.stringify([approval.id, split]),
+        'pasillo:split-beneficiary:v1'
+      ),
+      label: split.guests
+        .map(({ name }) => name)
+        .join(', ')
+        .slice(0, 120),
+      actionMetadata: { mode: 'create', split },
     } as const;
   }
   const note = value(payload['note'])?.slice(0, 140);

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { Bill } from '@stellar-whatsapp/nearby';
+import { type Bill, progressOf } from '@stellar-whatsapp/nearby';
 import type { GuestSplit, HostSplit } from '../api';
 import {
   canRequest,
@@ -9,7 +9,6 @@ import {
   type Hosting,
   isWaiting,
   landed,
-  progressOf,
   radioFor,
   sharesFor,
   START,

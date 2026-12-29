@@ -208,6 +208,16 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
       'Este link serve para solicitar um pagamento. Nenhum valor sairá da sua carteira.',
       'ينشئ هذا الإجراء رابط طلب دفعة. لن يُخصم أي مبلغ من محفظتك.'
     ),
+    splitTitle: local('Split the bill', 'Dividir la cuenta', 'Dividir a conta', 'تقسيم الفاتورة'),
+    splitDone: local('Bill split', 'Cuenta dividida', 'Conta dividida', 'تم تقسيم الفاتورة'),
+    splitBill: local('The bill', 'La cuenta', 'A conta', 'الفاتورة'),
+    splitYours: local('Your part', 'Tu parte', 'Sua parte', 'حصتك'),
+    splitHint: local(
+      'Each person approves their own part. No money leaves your wallet.',
+      'Cada persona aprueba su parte. No saldrá dinero de tu billetera.',
+      'Cada pessoa aprova a própria parte. Nenhum valor sairá da sua carteira.',
+      'يوافق كل شخص على حصته. لن يُخصم أي مبلغ من محفظتك.'
+    ),
     linkHint: local(
       'You authorize this link and a return to your wallet after {days} days if unclaimed. Share it only with the recipient.',
       'Autorizas el envío y la devolución a tu billetera si nadie cobra el enlace en {days} días. Compártelo solo con el destinatario.',

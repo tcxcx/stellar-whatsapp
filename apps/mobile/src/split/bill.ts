@@ -32,7 +32,7 @@ export function judge(receipt: Receipt | null, home: Home): Reading {
     return { kind: 'foreign', currency };
   const read: Bill = {
     ...lines,
-    title: title ?? 'Shared bill',
+    title,
     currency: currency ?? home.currency,
   };
   const currencyIsKnown = currency !== null || home.usesDollars;
@@ -43,7 +43,7 @@ export function judge(receipt: Receipt | null, home: Home): Reading {
 
 /** A bill nobody photographed. It has one line, so it can be shared equally or taken by one person. */
 export const typedBill = (title: string, cents: number, currency: Currency): Bill => ({
-  title: title.trim() || 'Shared bill',
+  title: title.trim() || null,
   currency,
   items: [{ id: 'all', name: title.trim() || 'Everything', quantity: 1, cents }],
   taxCents: 0,

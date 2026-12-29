@@ -170,6 +170,8 @@ describe('@stellar-whatsapp/i18n', () => {
     expect(detectMessageLocale('Cambia 5 dólares a euros')).toBe('es');
     expect(detectMessageLocale('Dime mi saldo en audio')).toBe('es');
     expect(detectMessageLocale('send $50 to mom')).toBe('en');
+    for (const mine of ['es', 'pt', 'en'] as const)
+      expect(detectMessageLocale('Divide 100 euros', mine)).toBe(mine);
     expect(detectMessageLocale('12345', 'en')).toBe('en');
     expect(formatLocaleMoney(20000, 'USD', 'ar-SA')).toMatch(/200/);
     expect(t('Hello {name}', { name: 'Ana' })).toBe('Hello Ana');

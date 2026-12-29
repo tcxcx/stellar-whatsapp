@@ -753,6 +753,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         : defaultCallerLocale;
     const { unread } = getMessages(inboundLocale, 'es').whatsapp.bot;
 
+    let scannedBill: RunAgentTurnInput['scannedBill'];
     const visionAttachment = message.attachments.find((att) => att.kind !== 'audio');
     const hasVisionProvider = Boolean(
       deps.extractInboundVisionImpl ||
@@ -771,8 +772,10 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
             visionConfig: effectiveVisionConfig,
           })
         : undefined;
-      if (vision?.ok) inboundText = formatVisionExtractionContext(vision.extraction, inboundText);
-      else if (inboundText.trim()) inboundText += '\n\n[The attached file could not be read]';
+      if (vision?.ok) {
+        scannedBill = vision.extraction.receipt;
+        inboundText = formatVisionExtractionContext(vision.extraction, inboundText);
+      } else if (inboundText.trim()) inboundText += '\n\n[The attached file could not be read]';
       else if (vision?.reason === 'too_large')
         return answerWithoutTurn(unread.tooLarge, inboundLocale);
       else if (vision?.reason === 'unsupported_mime_type')
@@ -1096,6 +1099,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       ...(walletDraft ? { walletDraft } : {}),
       message: effectiveMessageText,
       ...(attachedText ? { attachedText } : {}),
+      ...(scannedBill ? { scannedBill } : {}),
       locale: inboundLocale,
       store: deps.store,
       workspaceId: caller.workspaceId,

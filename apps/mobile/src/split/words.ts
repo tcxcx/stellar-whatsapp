@@ -1,3 +1,4 @@
+import type { Bill } from '@stellar-whatsapp/nearby';
 import type { GuestSplit } from '../api';
 import { money } from '../dots';
 import type { RadioProblem } from '../radio';
@@ -78,6 +79,8 @@ const stopped: Record<StopReason, readonly [string, string]> = {
   gone: ['This table is closed', 'Ask them to open it again.'],
   failed: ['We could not join', 'Check your connection and try again.'],
 };
+/** What a list calls a bill that nobody named. */
+export const titleOf = ({ title }: Pick<Bill, 'title'>) => title ?? 'Shared bill';
 const owed = ({ seat, currency }: GuestSplit) => money(seat?.shareCents ?? 0, currency);
 /** The title and the line under it, on the phone of someone who was asked for a share. */
 export function guestWords(state: State): readonly [string, string] {
@@ -97,7 +100,10 @@ export function guestWords(state: State): readonly [string, string] {
         ? ['Not ready yet', 'We could not open the review. Nothing was sent. Try again.']
         : payment.kind === 'approving'
           ? ['Waiting for your approval', `${owed(split)} goes to ${host.name} once you approve.`]
-          : [`Your share is ${owed(split)}`, `${title}. ${host.name} paid the bill.`];
+          : [
+              `Your share is ${owed(split)}`,
+              `${title ? title + '. ' : ''}${host.name} paid the bill.`,
+            ];
     case 'submitted':
       return ['On its way', `${owed(split)} is on its way to ${host.name}.`];
     case 'paid':
@@ -109,7 +115,10 @@ export function guestWords(state: State): readonly [string, string] {
     default:
       return split.state === 'closed'
         ? ['Nothing to pay', `${host.name} closed the table.`]
-        : [`You're at ${host.name}'s table`, `Your share of ${title} comes here.`];
+        : [
+            `You're at ${host.name}'s table`,
+            `Your share${title ? ' of ' + title : ''} comes here.`,
+          ];
   }
 }
 /** How strongly the lava reaches for the other phone. The money leaves from a drop that is linked. */

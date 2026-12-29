@@ -8,9 +8,11 @@ import {
   getLocaleBundle,
   normalizeSupportedLanguage,
   parseAcceptLanguageHeader,
+  isolateLtr,
   type SupportedLanguageCode,
   t,
 } from '@stellar-whatsapp/i18n';
+import { labelOf, partsOf, splitIn } from '@stellar-whatsapp/intelligence';
 import {
   getTreasuryChainSpec,
   type PreparedTransaction,
@@ -828,14 +830,30 @@ function buildApprovalRowsHtml(input: {
         detailRow(msgs.rowDestination, recipientHint ?? words.anyone, phoneHint) +
         `<p>${words.linkHint.replace('{days}', String(claimDays(num('holdDays'))))}</p>`
       );
-    case 'payment_request':
+    case 'payment_request': {
       if (meta('mode') === 'pay')
         return hero(msgs.rowYouSend) + detailRow(msgs.rowDestination, recipient);
+      const split = splitIn(actionMetadata);
+      if (split) {
+        const { hostCents, guests } = partsOf(split);
+        const row = (name: string, cents: number) =>
+          detailRow(sanitizeCustomerWarningText(name), formatCents(cents, currency), true);
+        return (
+          hero(words.requestAmount) +
+          row(split.bill.title ?? words.splitBill, split.bill.totalCents) +
+          guests
+            .map((guest) => row(isolateLtr(labelOf(guest), bundle.language), guest.cents))
+            .join('') +
+          row(words.splitYours, hostCents) +
+          `<p>${words.splitHint}</p>`
+        );
+      }
       return (
         hero(words.requestAmount) +
         detailRow(words.payer, meta('payerName') ?? recipientHint ?? words.anyone, phoneHint) +
         `<p>${words.requestHint}</p>`
       );
+    }
     case 'policy_update':
       if (session.treasuryPolicy) return treasuryPolicyRows(session.treasuryPolicy, bundle);
       return daily('dailyLimitCents') + limit('singleTxLimitCents');
@@ -958,6 +976,7 @@ function resolveSessionHeading(
         }[bundle.language];
       break;
     case 'payment_request':
+      if (session.actionMetadata?.['split']) return words.splitTitle;
       return session.actionMetadata?.['mode'] === 'pay' ? words.paymentTitle : words.requestTitle;
     case 'yield_withdraw':
       return words.withdrawalTitle;
@@ -995,13 +1014,15 @@ export function renderApprovalPageHtml(
   const heading = resolveSessionHeading(session, kind, bundle);
   const transfer = kind === 'transfer' && !session.actionMetadata?.['merchantRefundChargeId'];
   const requested = kind === 'payment_request' && session.actionMetadata?.['mode'] !== 'pay';
-  const confirmedTitle = requested
-    ? words.ready
-    : kind === 'claimable_link'
-      ? words.readyLink
-      : transfer
-        ? msgs.receiptTitle
-        : words.confirmed;
+  const confirmedTitle = session.actionMetadata?.['split']
+    ? words.splitDone
+    : requested
+      ? words.ready
+      : kind === 'claimable_link'
+        ? words.readyLink
+        : transfer
+          ? msgs.receiptTitle
+          : words.confirmed;
   const stageSend = transfer
     ? words.send
     : kind === 'cctp_convert'

@@ -42,6 +42,9 @@ passkey ceremonies have separate lifetimes.
 | `POST /v1/wallet/actions`                                            | A validated wallet command with an `Idempotency-Key` header |
 | `POST /v1/wallet/nearby`                                             | Opens, joins, confirms or leaves a meeting of two phones    |
 | `GET /v1/wallet/nearby/:id`                                          | Meeting state, readable only by the two people in it        |
+| `POST /v1/wallet/receipts`                                           | Reads the photo of a bill without keeping it                |
+| `GET /v1/wallet/splits` and `POST /v1/wallet/splits`                 | The bills someone shares with others, or a change to one    |
+| `GET /v1/wallet/splits/:id`                                          | One shared bill, readable only by the people at its table   |
 | `GET /v1/wallet/events`                                              | An authenticated WebSocket upgrade for owner changes        |
 
 The [activity schema](../../packages/activity/src/index.ts) defines the history
@@ -59,6 +62,11 @@ and the sender still signs it with a passkey. The
 draft returns a review step. The separate
 [signing ceremony](../security/SIGNING-ARCHITECTURE.md) binds the approved
 operation to the credential.
+
+The [split schema](../../packages/nearby/src/split.ts) defines the commands and
+replies for sharing a bill. People can join its table for 30 minutes, or until
+the host asks them to pay. Each guest then has an ordinary payment request, and
+their part counts as paid only when that request does.
 
 ## MCP Code Mode
 

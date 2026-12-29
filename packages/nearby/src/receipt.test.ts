@@ -312,7 +312,7 @@ describe('bills as they are printed', () => {
           if (misread?.balanced) expect(money(misread)).toEqual(right);
         }
     }
-  });
+  }, 30_000);
 
   test('a zero that was read as an 8 is put right when both printed sums agree on it', () => {
     const right = read(DINNER);

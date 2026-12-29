@@ -1,60 +1,9 @@
 import { receiptReply } from '@stellar-whatsapp/nearby';
-import { signWhatsAppPayload } from '@stellar-whatsapp/whatsapp';
 import { expect, spyOn, test } from 'bun:test';
+import { bytes, dinnerPhoto as bill, google, JPEG, openai, reader, row } from '../testing/photo';
 import { origin, phones, refused, tableFixture, type Name } from '../testing/table';
 
 type Fixture = Awaited<ReturnType<typeof tableFixture>>;
-const google = 'generativelanguage.googleapis.com';
-const openai = 'api.openai.com';
-const bytes = (start: string, size = 64) => {
-  const file = new Uint8Array(size);
-  for (let i = 0; i < start.length; i += 1) file[i] = start.charCodeAt(i);
-  return file;
-};
-const JPEG = bytes('\xff\xd8\xff\xe0 a photo of a bill');
-
-const row = (kind: string, text: string) => ({ kind, text });
-const bill = {
-  kind: 'receipt',
-  rows: [
-    row('title', 'MANGO & MINT'),
-    row('other', '48 Garden Row, Austin'),
-    row('item', 'Grilled salmon 21.00'),
-    row('item', 'Truffle pasta 18.50'),
-    row('item', 'Mango salad 12.00'),
-    row('item', 'Mint lemonade x3 13.50'),
-    row('subtotal', 'Subtotal 65.00'),
-    row('tax', 'Tax 8% 5.20'),
-    row('total', 'TOTAL 70.20'),
-    row('payment', 'Card **** 3068 70.20'),
-  ],
-};
-
-/** Stands in for the providers and remembers which one was asked. */
-function reader(f: Fixture, answers: { [host: string]: unknown }) {
-  const asked: string[] = [];
-  const sent: string[] = [];
-  f.env.GOOGLE_GENERATIVE_AI_API_KEY = google in answers ? 'fixture' : undefined;
-  f.env.OPENAI_API_KEY = openai in answers ? 'fixture' : undefined;
-  f.outside((url, init) => {
-    if (url.host === 'graph.facebook.com')
-      return Response.json({ url: 'https://lookaside.fbsbx.com/photo', mime_type: 'image/jpeg' });
-    if (url.host === 'lookaside.fbsbx.com')
-      return new Response(JPEG, { headers: { 'content-type': 'image/jpeg' } });
-    const answer = answers[url.host];
-    if (answer === undefined) return;
-    asked.push(url.host);
-    sent.push(String(init?.body));
-    if (typeof answer === 'number') return new Response('', { status: answer });
-    const text = typeof answer === 'string' ? answer : JSON.stringify(answer);
-    return Response.json(
-      url.host === google
-        ? { candidates: [{ content: { parts: [{ text }] } }] }
-        : { choices: [{ message: { content: text } }] }
-    );
-  });
-  return { asked, sent };
-}
 const scan = (f: Fixture, who: Name | null, photo: BodyInit, headers: object = {}) =>
   f.app.request(
     origin + '/v1/wallet/receipts',
@@ -214,46 +163,14 @@ test('photos sent on WhatsApp count against the same limit', async () => {
     },
   });
   const { asked } = reader(f, { [google]: bill });
-  async function send(caption: string) {
-    const raw = JSON.stringify({
-      entry: [
-        {
-          changes: [
-            {
-              value: {
-                messages: [
-                  {
-                    id: crypto.randomUUID(),
-                    type: 'image',
-                    image: { id: 'photo', mime_type: 'image/jpeg', caption },
-                    timestamp: String(Math.floor(f.now().getTime() / 1000)),
-                    from: phones.ana,
-                  },
-                ],
-              },
-            },
-          ],
-        },
-      ],
-    });
-    const headers = {
-      'content-type': 'application/json',
-      'x-hub-signature-256': await signWhatsAppPayload(raw, 'fixture'),
-    };
-    await f.app.request(
-      '/v1/channels/whatsapp/webhook',
-      { method: 'POST', body: raw, headers },
-      f.env
-    );
-  }
-  await send('what is this?');
+  await f.photo('ana', 'what is this?');
   expect(asked).toEqual([google]);
   expect(turns.at(-1)).toContain('Mango & Mint');
   expect(turns.at(-1)).toContain('70.20');
   expect(turns.at(-1)).not.toContain('salmon');
 
   for (let i = 0; i < 29; i += 1) expect((await scan(f, 'ana', JPEG)).status).toBe(200);
-  await send('and this?');
+  await f.photo('ana', 'and this?');
   expect(asked).toHaveLength(30);
   expect(turns).toHaveLength(1);
 });

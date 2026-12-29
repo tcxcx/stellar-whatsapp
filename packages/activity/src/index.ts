@@ -60,7 +60,7 @@ export const activityLine = z.object({
   nearby: z.boolean(),
   /** What a customer quotes to support. Both people see the same one once it is paid. */
   reference: z.string(),
-  group: z.object({ kind: z.literal('split'), id, title: z.string() }).optional(),
+  group: z.object({ kind: z.literal('split'), id, title: z.string().nullable() }).optional(),
   /** The screen where the customer can act on this record. */
   next: z.object({ kind: z.enum(['approval', 'pay', 'link', 'charge', 'cash']), id }).optional(),
   payUrl: z.url().optional(),

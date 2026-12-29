@@ -48,12 +48,12 @@ export function Sheets(props: {
 }
 
 function Invite(props: {
-  readonly title: string;
+  readonly title: string | null;
   readonly url: string;
   readonly onPhone: () => void;
   readonly onClose: () => void;
 }) {
-  const text = `Join me for ${props.title}. Open this in WhatsApp to sit at my table: ${props.url}`;
+  const text = `${props.title ? `Join me for ${props.title}. ` : ''}Open this in WhatsApp to sit at my table: ${props.url}`;
   return (
     <Sheet
       title="Invite someone"

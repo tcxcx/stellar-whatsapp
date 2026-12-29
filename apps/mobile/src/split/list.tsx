@@ -1,3 +1,4 @@
+import { progressOf } from '@stellar-whatsapp/nearby';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated';
@@ -6,11 +7,11 @@ import type { HostSplit } from '../api';
 import { money } from '../dots';
 import { Bar, Button, color, Copy, font, Row, Tabs } from '../ui';
 import { type Currency, extrasOf } from './bill';
-import { canRequest, type Event, type Hosting, landed, progressOf, sharesFor } from './machine';
+import { canRequest, type Event, type Hosting, landed, sharesFor } from './machine';
 import { type HostSeat, initialsOf } from './people';
 import type { Open } from './sheets';
 import { type Board, type Box, MARGIN } from './stage';
-import { refusal, seatLine } from './words';
+import { refusal, seatLine, titleOf } from './words';
 
 const MODES = { items: 'By item', equal: 'Equally' } as const;
 /** Everyone's face fits beside a dish up to here. A bigger table picks from a sheet. */
@@ -48,7 +49,7 @@ export function ListPage(props: {
   const problem = refusal(failed);
   return (
     <View style={[styles.page, { paddingTop: insets.top }]}>
-      <Bar title={bill.title} onClose={() => send({ type: 'cancel' })} />
+      <Bar title={titleOf(bill)} onClose={() => send({ type: 'cancel' })} />
       <Animated.ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}

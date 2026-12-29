@@ -1,3 +1,4 @@
+import { progressOf } from '@stellar-whatsapp/nearby';
 import { useEffect, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Api, Split } from '../api';
@@ -7,8 +8,9 @@ import { color, font } from '../ui';
 import { useWatch } from '../watch';
 import { GuestScreen } from './guest';
 import { Host } from './host';
-import { type Event, isWaiting, progressOf } from './machine';
+import { type Event, isWaiting } from './machine';
 import type { SplitFlow } from './use-split';
+import { titleOf } from './words';
 
 export { useSplit } from './use-split';
 
@@ -80,19 +82,20 @@ export function OpenSplits(props: {
     });
 }
 function cardWords(split: Split): readonly [string, string] {
+  const title = titleOf(split);
   if (split.role === 'host') {
     if (split.state === 'gathering')
-      return [split.title, `${money(split.totalCents, split.currency)} to split`];
+      return [title, `${money(split.totalCents, split.currency)} to split`];
     const { backCents, askedCents } = progressOf(split);
     return [
-      split.title,
+      title,
       `${money(backCents, split.currency)} of ${money(askedCents, split.currency)} is back`,
     ];
   }
   const share = split.seat?.shareCents;
   return share
-    ? [split.title, `Your share is ${money(share, split.currency)}`]
-    : [split.title, `You're at ${split.host.name}'s table`];
+    ? [title, `Your share is ${money(share, split.currency)}`]
+    : [title, `You're at ${split.host.name}'s table`];
 }
 
 const styles = StyleSheet.create({

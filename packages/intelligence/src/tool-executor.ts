@@ -83,6 +83,7 @@ import {
   resolveLanguageCode,
   type SupportedLanguageCode,
 } from '@stellar-whatsapp/i18n';
+import { MAX_SEATS, type Bill, type Receipt } from '@stellar-whatsapp/nearby';
 import {
   isPolicyLooseningChange,
   selectTreasuryBridgeRail,
@@ -124,6 +125,7 @@ import {
   validateEcuadorCedulaOrRuc,
   validateMexicanClabe,
 } from './ramp-core';
+import { partsOf, type PreparedSplit } from './split-bill';
 import {
   createStellarRavenKnowledgeProvider,
   type StellarRavenKnowledgeProvider,
@@ -518,6 +520,8 @@ export interface ToolExecutorContext {
   readonly approvalPublicUrl?: string;
   readonly publicAppUrl?: string;
   readonly fetchImpl?: typeof fetch;
+  /** The bill in the photo that came with this message. */
+  readonly scannedBill?: Receipt;
   readonly capabilities?: ToolExecutorCapabilities;
   readonly onApprovalStaged?: (approval: PendingApprovalRecord) => void;
   readonly onToolCall?: (toolName: string) => void;
@@ -1568,6 +1572,17 @@ const requestInput = z
   })
   .refine((data) => data.action === 'link' || data.delegationId === undefined);
 
+const splitInput = z.strictObject({
+  action: z.literal('split'),
+  people: z
+    .array(walletLabel)
+    .max(MAX_SEATS - 1)
+    .default([]),
+  amountCents: fiatAmount.amountCents.max(10_000_000).optional(),
+  currency: fiatAmount.currency,
+  memo: walletNote,
+});
+
 function parseWalletArgs<T>(schema: z.ZodType<T>, args: Record<string, unknown>) {
   const result = schema.safeParse(args);
   if (!result.success)
@@ -1849,6 +1864,135 @@ async function stageWalletAction(
     now: ctx.now?.(),
   });
   return presentApproval(ctx, approval, sessionKind);
+}
+
+/**
+ * Many countries print "$" for their own money. A bill that does not name its currency is taken as
+ * dollars only for a number from the United States, El Salvador, Panama or Ecuador, as on the phone.
+ */
+const PAYS_IN_DOLLARS = /^(?:1|503|507|593)/;
+
+/** A model never gives a photographed bill its total. It can only repeat what the photo says. */
+function billToSplit(
+  ctx: ToolExecutorContext,
+  { amountCents, currency, memo }: z.infer<typeof splitInput>,
+  ownPhone: string
+): Bill {
+  const title = memo?.slice(0, 80).trim() || null;
+  const spoken = amountCents && {
+    title,
+    currency: currency ?? null,
+    items: [{ id: 'all', name: title ?? 'Total', quantity: 1, cents: amountCents }],
+    taxCents: 0,
+    tipCents: 0,
+    feesCents: 0,
+    discountCents: 0,
+    totalCents: amountCents,
+    balanced: true,
+  };
+  const read = ctx.scannedBill ?? spoken;
+  if (!read) throw new ToolExecutionError('Ask for the total of the bill.', 400, 'AMOUNT_REQUIRED');
+  const { balanced, ...lines } = read;
+  const total = (lines.totalCents / 100).toFixed(2) + (lines.currency ? ' ' + lines.currency : '');
+  if (!balanced)
+    throw new ToolExecutionError(
+      `The photo was misread, because its lines do not add up to ${total}. Ask what the total is.`,
+      422,
+      'BILL_UNCLEAR'
+    );
+  if (
+    (amountCents && amountCents !== lines.totalCents) ||
+    (currency && lines.currency && currency !== lines.currency)
+  )
+    throw new ToolExecutionError(
+      `The bill in the photo says ${total}. Ask which total to split.`,
+      409,
+      'AMOUNT_MISMATCH'
+    );
+  const named = lines.currency ?? currency ?? (PAYS_IN_DOLLARS.test(ownPhone) ? 'USD' : null);
+  if (!named)
+    throw new ToolExecutionError(
+      'Ask whether the bill is in US dollars or euros.',
+      400,
+      'CURRENCY_REQUIRED'
+    );
+  if (named !== 'USD' && named !== 'EUR')
+    throw new ToolExecutionError(
+      'Only bills in US dollars or euros can be split.',
+      400,
+      'UNSUPPORTED_CURRENCY'
+    );
+  return { ...lines, title: lines.title ?? title, currency: named };
+}
+
+/** Everyone has to be one saved person or a number. Nobody is asked for money because of a guess. */
+async function guestsToAsk(ctx: ToolExecutorContext, asked: readonly string[], ownPhone: string) {
+  const contacts = await paymentContacts(ctx);
+  const unknown: string[] = [];
+  const guests = asked.flatMap((who) => {
+    const number = normalizePaymentPhone(who);
+    const saved = contacts.flatMap(({ id, name, phone: written }) => {
+      const phone = normalizePaymentPhone(written);
+      const isMeant = id === who || (number ? phone === number : nameFits(who, name));
+      return phone && isMeant ? [{ name: name.slice(0, 80).trim(), phone }] : [];
+    });
+    if (saved.length > 1) throw whichPerson(saved);
+    if (saved.length) return saved;
+    if (number) return [{ name: '•• ' + number.slice(-2), phone: number }];
+    unknown.push(who);
+    return [];
+  });
+  if (unknown.length)
+    throw new ToolExecutionError(
+      `Nobody is saved as ${unknown.join(' or ')}. Ask for the WhatsApp number with country code.`,
+      400,
+      'RECIPIENT_REQUIRED'
+    );
+  const phones = new Set(guests.map(({ phone }) => phone));
+  if (phones.has(ownPhone))
+    throw new ToolExecutionError(
+      'The owner already has a part. Name only the other people.',
+      400,
+      'SELF_PAYMENT'
+    );
+  if (phones.size < guests.length)
+    throw new ToolExecutionError(
+      'One person was named twice. Ask who shares the bill.',
+      400,
+      'RECIPIENT_AMBIGUOUS'
+    );
+  return guests;
+}
+
+async function prepareSplit(ctx: ToolExecutorContext, details: z.infer<typeof splitInput>) {
+  const wallet = await paymentOwner(ctx, false);
+  const phone = normalizePaymentPhone(wallet.whatsappUserId ?? undefined);
+  if (!phone)
+    throw new ToolExecutionError('Connect your wallet to continue.', 403, 'WALLET_NOT_LINKED');
+  if (!details.people.length)
+    throw new ToolExecutionError('Ask who else shares the bill.', 400, 'RECIPIENT_REQUIRED');
+  const bill = billToSplit(ctx, details, phone);
+  const guests = await guestsToAsk(ctx, details.people, phone);
+  const split: PreparedSplit = {
+    id: 'sp_' + crypto.randomUUID(),
+    hostSeatId: 'st_' + crypto.randomUUID(),
+    bill,
+    guests: guests.map((guest) => ({ seatId: 'st_' + crypto.randomUUID(), ...guest })),
+  };
+  const parts = partsOf(split);
+  if (parts.guests.some(({ cents }) => cents === 0))
+    throw new ToolExecutionError(
+      'The total is too small for this many people.',
+      422,
+      'INVALID_AMOUNT'
+    );
+  return stageWalletAction(ctx, 'payment_request', {
+    actionType: 'wallet.split_bill',
+    summary: `Split ${formatMoneyAmount(bill.totalCents, bill.currency)} · ${guests.map(({ name }) => name).join(', ')}`,
+    amountCents: parts.askedCents,
+    currency: bill.currency,
+    payload: { split },
+  });
 }
 
 async function savingsVaults(
@@ -3163,6 +3307,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     }
     if (args['action'] === 'pay_charge' || args['action'] === 'pay_request')
       return prepareCheckout(ctx, parseWalletArgs(checkoutInput, args));
+    if (args['action'] === 'split') return prepareSplit(ctx, parseWalletArgs(splitInput, args));
     if (args['action'] === 'request' || args['action'] === 'link') {
       const data = parseWalletArgs(requestInput, args);
       const request = data.action === 'request';

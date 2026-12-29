@@ -39,7 +39,7 @@ export function CheckPage(props: {
         `They add up to ${money(sum, bill.currency)}. The bill says ${money(bill.totalCents, bill.currency)}.`,
       ]
     : currencyIsKnown
-      ? ['Does this look right?', bill.title]
+      ? ['Does this look right?', bill.title ?? 'Compare it with the paper.']
       : ['Which currency is it?', 'The bill does not say.'];
   const extras = (Object.keys(EXTRAS) as Extra[]).filter(
     (key) => key === 'taxCents' || key === 'tipCents' || bill[key] > 0
