@@ -1208,8 +1208,10 @@ export function createMemoryHarnessStore(): HarnessStore {
         [...walletApprovalSessions.values()].filter((row) =>
           open(row.executionResult?.['status'], OPEN_APPROVAL_STATUSES, row.consumedAt)
         ).length +
-        [...claimablePaymentLinks.values()].filter((row) =>
-          open(row.status, OPEN_CLAIM_STATUSES, row.updatedAt)
+        [...claimablePaymentLinks.values()].filter(
+          (row) =>
+            open(row.status, OPEN_CLAIM_STATUSES, row.updatedAt) ||
+            open(row.status, ['funded'], row.expiresAt)
         ).length
       );
     },

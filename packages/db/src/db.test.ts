@@ -99,7 +99,7 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
   const stores = await createStoreMatrix();
 
   for (const { label, create } of stores) {
-    test(`${label}: only payments that were approved and have no result yet count as open`, async () => {
+    test(`${label}: only payments without a result and links that never came back count as open`, async () => {
       const store = await create();
       try {
         const early = '2026-12-24T21:00:00.000Z';
@@ -131,7 +131,12 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
         await approve('broadcast_uncertain');
         await approve('unverified');
         await approve('submitted', late);
-        const link = (id: string, status: 'funded' | 'redeeming', updatedAt: string) =>
+        const link = (
+          id: string,
+          status: 'funded' | 'redeeming' | 'returned',
+          updatedAt: string,
+          expiresAt = late
+        ) =>
           store.saveClaimablePaymentLink({
             id,
             senderCustomerId: 'ana',
@@ -141,13 +146,16 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
             currency: 'USD',
             assetCode: 'USDC',
             status,
-            expiresAt: late,
+            expiresAt,
             updatedAt,
           });
         await link('waiting', 'funded', early);
+        await link('came-back', 'returned', early, early);
         await link('paying-out', 'redeeming', early);
         await link('just-now', 'redeeming', late);
         expect(await store.countOpenPayments(late)).toBe(4);
+        await link('never-came-back', 'funded', early, early);
+        expect(await store.countOpenPayments(late)).toBe(5);
       } finally {
         store.close?.();
       }
@@ -6446,7 +6454,7 @@ function referralPayment(customerId: string, settlementId: string) {
   };
 }
 
-test('counting open payments reads two small indexes, because anyone can open the health page', async () => {
+test('counting open payments reads only small indexes, because anyone can open the health page', async () => {
   const { d1, sqlite, close } = createSqliteBackedD1Shim();
   try {
     await ensureD1Schema(d1);
@@ -6459,7 +6467,7 @@ test('counting open payments reads two small indexes, because anyone can open th
       },
     });
     await store.countOpenPayments('2026-12-24T21:00:00.000Z');
-    const plan = sqlite.query('EXPLAIN QUERY PLAN ' + queries.at(-1)).all('', '') as {
+    const plan = sqlite.query('EXPLAIN QUERY PLAN ' + queries.at(-1)).all('', '', '') as {
       detail: string;
     }[];
     const reads = plan
@@ -6468,6 +6476,7 @@ test('counting open payments reads two small indexes, because anyone can open th
     expect(reads).toEqual([
       expect.stringContaining('USING INDEX idx_approval_open'),
       expect.stringContaining('USING INDEX idx_claim_open'),
+      expect.stringContaining('USING COVERING INDEX idx_claim_due'),
     ]);
   } finally {
     close();

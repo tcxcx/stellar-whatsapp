@@ -7,9 +7,10 @@ import {
   resolveStellarClaimEscrowAddress,
   type StellarClaimEscrowEnv,
 } from '@stellar-whatsapp/wallet-stellar';
+import { reportFailure } from '../failures';
 import { WalletChanges, type WalletEventRooms } from '../wallet-events';
 import { returnExpiredClaim } from './claims';
-import type { PaymentCheckBindings } from './payment-checks';
+import { nextWait, type PaymentCheckBindings } from './payment-checks';
 
 export interface ClaimReturnBindings extends StellarClaimEscrowEnv, PaymentCheckBindings {
   readonly DB?: D1DatabaseLike;
@@ -119,7 +120,8 @@ export class ClaimReturns {
         linkId: id,
         now: () => new Date(Date.now()),
       });
-      if (response.status >= 500) throw new Error('CLAIM_RETURN_UNAVAILABLE');
+      if (response.status >= 500)
+        throw new Error(((await response.json()) as { code: string }).code);
       if (response.ok || response.status === 422) {
         const count = attempts + 1;
         storage.kv.put('attempts', String(count));
@@ -129,6 +131,12 @@ export class ClaimReturns {
           if (response.status === 422) await storage.setAlarm(retryAt);
         }
       }
+    } catch (error) {
+      // Cloudflare drops an alarm that fails seven times in a row, and an outage can last longer.
+      reportFailure('claim_return_failed', { id }, error);
+      const since = Number(storage.kv.get('failingSince') ?? Date.now());
+      storage.kv.put('failingSince', String(since));
+      await storage.setAlarm(Date.now() + nextWait(Date.now() - since));
     } finally {
       await changes?.publish();
     }

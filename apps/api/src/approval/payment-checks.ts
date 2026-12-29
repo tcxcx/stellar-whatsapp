@@ -116,6 +116,9 @@ interface WatcherState {
 
 const FIRST_CHECK_MS = 3_000;
 const LONGEST_WAIT_MS = 6 * 60 * 60_000;
+/** The longer something has been open, the less often it is worth asking about. */
+export const nextWait = (age: number) =>
+  Math.min(Math.max(age / 2, FIRST_CHECK_MS), LONGEST_WAIT_MS);
 /** Stellar nodes keep transactions for seven days, so a later question has no answer. */
 const GIVE_UP_AFTER_MS = 7 * 24 * 60 * 60_000;
 
@@ -179,7 +182,6 @@ export abstract class PaymentWatcher<Env> {
     if (since === null || storage.kv.get('watch')?.armedAt !== watch.armedAt) return;
     const age = Date.now() - since;
     if (age > GIVE_UP_AFTER_MS) return;
-    const wait = Math.min(Math.max(age / 2, FIRST_CHECK_MS), LONGEST_WAIT_MS);
-    await storage.setAlarm(Date.now() + wait);
+    await storage.setAlarm(Date.now() + nextWait(age));
   }
 }

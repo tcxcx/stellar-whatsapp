@@ -96,6 +96,7 @@ import {
   pendingApprovals,
   referrals,
   remittanceSettlements,
+  FUNDED_CLAIM_SQL,
   OPEN_APPROVAL_SQL,
   OPEN_CLAIM_SQL,
   SCHEMA_DDL_STATEMENTS,
@@ -1267,7 +1268,9 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         (SELECT COUNT(*) FROM wallet_approval_sessions
           WHERE consumed_at < ${before} AND ${sql.raw(OPEN_APPROVAL_SQL)})
         + (SELECT COUNT(*) FROM claimable_payment_links
-          WHERE updated_at < ${before} AND ${sql.raw(OPEN_CLAIM_SQL)}) AS total`);
+          WHERE updated_at < ${before} AND ${sql.raw(OPEN_CLAIM_SQL)})
+        + (SELECT COUNT(*) FROM claimable_payment_links
+          WHERE expires_at < ${before} AND ${sql.raw(FUNDED_CLAIM_SQL)}) AS total`);
       return row!.total;
     },
     async hasConsumedWalletNonce(customerId, nonce) {

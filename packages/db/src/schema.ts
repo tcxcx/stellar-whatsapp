@@ -1062,6 +1062,8 @@ const oneOf = (values: readonly string[]) => `IN (${values.map((v) => `'${v}'`).
 /** SQLite uses a partial index only for a query that repeats its condition word for word. */
 export const OPEN_APPROVAL_SQL = `json_extract(execution_result_json, '$.status') ${oneOf(OPEN_APPROVAL_STATUSES)}`;
 export const OPEN_CLAIM_SQL = `status ${oneOf(OPEN_CLAIM_STATUSES)}`;
+/** A link that holds money. Once it expires, the money belongs back with the sender. */
+export const FUNDED_CLAIM_SQL = `status = 'funded'`;
 
 export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS workspaces (
@@ -1377,6 +1379,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_approval_transaction ON wallet_approval_sessions (json_extract(execution_result_json, '$.network'), lower(json_extract(execution_result_json, '$.txHash')));`,
   `CREATE INDEX IF NOT EXISTS idx_approval_open ON wallet_approval_sessions (consumed_at) WHERE ${OPEN_APPROVAL_SQL};`,
   `CREATE INDEX IF NOT EXISTS idx_claim_open ON claimable_payment_links (updated_at) WHERE ${OPEN_CLAIM_SQL};`,
+  `CREATE INDEX IF NOT EXISTS idx_claim_due ON claimable_payment_links (expires_at) WHERE ${FUNDED_CLAIM_SQL};`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_claim_funding ON claimable_payment_links (lower(tx_hash));`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_claim_payout ON claimable_payment_links (lower(claim_tx_hash));`,
   `CREATE TABLE IF NOT EXISTS wallet_guardians (

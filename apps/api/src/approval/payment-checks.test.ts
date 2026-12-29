@@ -5,11 +5,13 @@ import {
   STELLAR_SIGNATURE_LEDGERS,
 } from '@stellar-whatsapp/wallet-stellar';
 import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from 'bun:test';
+import { createSqliteBackedD1Shim } from '../../../../packages/db/src/d1-test-shim';
 import { signServiceRequest } from '../service-auth';
 import { testPasskey } from '../testing/passkey';
 import { address, hashOf, minutes, network, origin, pasillo, request } from '../testing/payment';
 import { stellarNode } from '../testing/stellar-node';
 import { bundledWorker } from '../testing/worker';
+import { ClaimReturns, scheduleClaimReturn } from './claim-expiry';
 import { redeemClaim } from './claims';
 import { enrollmentBody } from './registration-fixture';
 
@@ -223,27 +225,81 @@ test('production refuses an approval that nothing would follow, and keeps it usa
   expect(accepted.status, await accepted.clone().text()).toBe(202);
 });
 
+/** Ana sent 8 dollars as a link that nobody has opened. It is valid for an hour. */
+function gift(f: Awaited<ReturnType<typeof pasillo>>) {
+  const usdc = new Asset('USDC', STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer);
+  expect(usdc.contractId(Networks.TESTNET)).toBe(STELLAR_PINNED_CONTRACTS.testnet.usdcSac);
+  const funding = f.node.transfer(address(1), f.escrow.publicKey(), 80_000_000n);
+  return f.store.saveClaimablePaymentLink({
+    id: 'gift',
+    senderCustomerId: 'ana',
+    workspaceId: 'ws_ana',
+    kind: 'claimable_link',
+    claimCodeHash: 'hash',
+    amountCents: 800,
+    currency: 'USD',
+    assetCode: 'USDC',
+    onchainEscrowId: f.escrow.publicKey(),
+    status: 'funded',
+    txHash: f.node.include(funding),
+    expiresAt: new Date(Date.now() + 60 * minutes).toISOString(),
+  });
+}
+
+test('an unopened link comes back once, even when the network was down for a day', async () => {
+  const { d1: DB, close } = createSqliteBackedD1Shim();
+  await ensureD1Schema(DB);
+  const f = await pasillo({ store: createD1HarnessStore(DB) });
+  const web = spyOn(globalThis, 'fetch').mockImplementation(f.node.fetchImpl as typeof fetch);
+  try {
+    const link = await gift(f);
+    const kv = new Map<string, string>();
+    let alarm = 0;
+    const timer = new ClaimReturns(
+      {
+        storage: {
+          kv: { get: (key) => kv.get(key), put: (key, value) => void kv.set(key, value) },
+          setAlarm: async (at) => void (alarm = at),
+        },
+      },
+      { ...f.env, DB }
+    );
+    const CLAIM_RETURNS = { idFromName: (name: string) => name, get: () => timer };
+    await scheduleClaimReturn({ CLAIM_RETURNS }, link);
+    const ring = async () => {
+      expect(alarm).toBeGreaterThan(0);
+      setSystemTime(new Date(alarm));
+      alarm = 0;
+      await timer.alarm();
+    };
+    const state = async () => {
+      const health = await f.app.request('/health', {}, f.env);
+      const { stuckPayments } = (await health.json()) as { stuckPayments: number };
+      return [(await f.store.getClaimablePaymentLink('gift'))?.status, stuckPayments];
+    };
+    expect(await state()).toEqual(['funded', 0]);
+
+    f.node.offline = true;
+    const deadline = Date.parse(link.expiresAt);
+    while (Date.now() < deadline + 24 * 60 * minutes) await ring();
+    expect(await state()).toEqual(['funded', 1]);
+    f.node.offline = false;
+    await ring();
+    f.node.include(f.lastSent());
+    while (f.watcher.next() !== null) await f.watcher.fire();
+    expect(await state()).toEqual(['returned', 0]);
+    expect(f.node.sent).toHaveLength(1);
+  } finally {
+    web.mockRestore();
+    close();
+  }
+});
+
 test.each(['confirmed', 'impossible'])(
   'a claim payout ends as %s without an event',
   async (end) => {
     const f = await pasillo();
-    const usdc = new Asset('USDC', STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer);
-    expect(usdc.contractId(Networks.TESTNET)).toBe(STELLAR_PINNED_CONTRACTS.testnet.usdcSac);
-    const funding = f.node.transfer(address(1), f.escrow.publicKey(), 80_000_000n);
-    const link = await f.store.saveClaimablePaymentLink({
-      id: 'gift',
-      senderCustomerId: 'ana',
-      workspaceId: 'ws_ana',
-      kind: 'claimable_link',
-      claimCodeHash: 'hash',
-      amountCents: 800,
-      currency: 'USD',
-      assetCode: 'USDC',
-      onchainEscrowId: f.escrow.publicKey(),
-      status: 'funded',
-      txHash: f.node.include(funding),
-      expiresAt: new Date(Date.now() + 60 * minutes).toISOString(),
-    });
+    const link = await gift(f);
     const claimant = (await f.store.getCustomerWallet('beto'))!;
     const payout = await redeemClaim({
       store: f.store,
