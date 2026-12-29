@@ -620,9 +620,12 @@
 .w-faces .w-avatar + .w-avatar {
   margin-inline-start: -13px;
 }
-.w-page .w-filters > :is(.w-report-dates, .w-submit) {
+.w-page .w-filters > :is(.w-report-dates, .w-submit, .w-secondary) {
   width: 100%;
   margin-top: 8px;
+}
+.w-page .w-filters > p {
+  margin: 8px 4px 3px;
 }
 .w-page .w-filters input[type='date'] {
   font-size: 16px;

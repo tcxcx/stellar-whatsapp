@@ -46,6 +46,11 @@ const en = {
   exchange: '{0} to {1}',
   toSavings: 'Moved to savings',
   fromSavings: 'Taken out of savings',
+  got: 'You got {0}.',
+  gave: 'You gave {0}.',
+  forAbout: 'For about {0}.',
+  forAmount: 'For {0}.',
+  fee: 'Fee {0}.',
 };
 export type ActivityText = typeof en;
 
@@ -94,6 +99,11 @@ export const activityText: Readonly<Record<'en' | 'es' | 'pt' | 'ar', ActivityTe
     exchange: '{0} a {1}',
     toSavings: 'Pasaste a ahorros',
     fromSavings: 'Sacaste de ahorros',
+    got: 'Recibiste {0}.',
+    gave: 'Entregaste {0}.',
+    forAbout: 'Por unos {0}.',
+    forAmount: 'Por {0}.',
+    fee: 'Comisión {0}.',
   },
   pt: {
     kinds: {
@@ -138,6 +148,11 @@ export const activityText: Readonly<Record<'en' | 'es' | 'pt' | 'ar', ActivityTe
     exchange: '{0} para {1}',
     toSavings: 'Guardado na poupança',
     fromSavings: 'Retirado da poupança',
+    got: 'Você recebeu {0}.',
+    gave: 'Você entregou {0}.',
+    forAbout: 'Por cerca de {0}.',
+    forAmount: 'Por {0}.',
+    fee: 'Taxa {0}.',
   },
   ar: {
     kinds: {
@@ -182,6 +197,11 @@ export const activityText: Readonly<Record<'en' | 'es' | 'pt' | 'ar', ActivityTe
     exchange: '{0} إلى {1}',
     toSavings: 'نقلت إلى المدخرات',
     fromSavings: 'سحبت من المدخرات',
+    got: 'استلمت {0}.',
+    gave: 'دفعت {0}.',
+    forAbout: 'مقابل حوالي {0}.',
+    forAmount: 'مقابل {0}.',
+    fee: 'الرسوم {0}.',
   },
 };
 export type ActivityLanguage = keyof typeof activityText;

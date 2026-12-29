@@ -138,7 +138,12 @@ const strings = {
   ],
   all: ['All', 'Todo', 'Tudo', 'الكل'],
   splits: ['Splits', 'Divididas', 'Divididas', 'المقسّمة'],
-  filters: ['Search or filter', 'Buscar o filtrar', 'Buscar ou filtrar', 'بحث أو تصفية'],
+  filters: [
+    'Search, filter or export',
+    'Buscar, filtrar o exportar',
+    'Buscar, filtrar ou exportar',
+    'بحث أو تصفية أو تصدير',
+  ],
   historySearch: [
     'Name, note or reference',
     'Nombre, nota o referencia',
@@ -147,6 +152,18 @@ const strings = {
   ],
   showResults: ['Show results', 'Ver resultados', 'Ver resultados', 'عرض النتائج'],
   clearFilters: ['Clear filters', 'Borrar filtros', 'Limpar filtros', 'مسح التصفية'],
+  exportHistory: [
+    'Export spreadsheet (CSV)',
+    'Exportar hoja de cálculo (CSV)',
+    'Exportar planilha (CSV)',
+    'تصدير جدول بيانات (CSV)',
+  ],
+  exportHint: [
+    'The file has every record these filters find, including anything that failed or was cancelled.',
+    'El archivo incluye todo lo que encuentran estos filtros, también lo que falló o se canceló.',
+    'O arquivo traz tudo o que estes filtros encontram, inclusive o que falhou ou foi cancelado.',
+    'يضم الملف كل ما تعثر عليه عوامل التصفية هذه، بما في ذلك ما فشل أو أُلغي.',
+  ],
   noMatches: [
     'Nothing matches these filters.',
     'Nada coincide con estos filtros.',

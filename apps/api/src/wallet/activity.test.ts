@@ -1,5 +1,5 @@
 import type { ActivityPage, ActivityQuery } from '@stellar-whatsapp/activity';
-import { walletActivity, type RequestGroup } from '@stellar-whatsapp/intelligence';
+import { walletActivity, walletRecords, type RequestGroup } from '@stellar-whatsapp/intelligence';
 import { expect, test } from 'bun:test';
 import { origin, walletPeople } from '../testing/wallet-people';
 
@@ -170,6 +170,7 @@ test('a request to a saved contact carries the name the customer gave them', asy
     await ana.stage({ action: 'request', recipientWaId: phone, currency: 'USD', amountCents: 800 })
   );
   expect(await history(ana, 'search=sofi')).toMatchObject([{ kind: 'request', party: 'Sofi' }]);
+  expect(await (await ana.get('activity.csv?locale=en')).text()).toContain('"Request","Sofi"');
 });
 
 test('a request that nobody paid in time stays in the history', async () => {
@@ -424,6 +425,49 @@ test('a search through a very long history stops in time and can go on from ther
   expect(next).toMatchObject({ activity: [{ note: 'Cena en el Café Luna' }], nextCursor: null });
 });
 
+test('the export holds every record the filters show, and only the signed-in customer’s', async () => {
+  using f = await walletPeople();
+  const { ana, diego } = f;
+  await longHistory(f, 1100);
+  await ana.stage({
+    recipientWaId: diego.wallet.whatsappUserId,
+    currency: 'USD',
+    amountCents: 900,
+    memo: '=HYPERLINK("http://a.example")',
+  });
+  const rows = async (person: Person, query = '') => {
+    const response = await person.get('activity.csv?locale=en&' + query);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text.endsWith('\r\n')).toBe(true);
+    return text.trimEnd().split('\r\n');
+  };
+
+  const response = await ana.get('activity.csv');
+  expect(response.headers.get('content-type')).toBe('text/csv; charset=utf-8');
+  expect(response.headers.get('content-disposition')).toBe(
+    'attachment; filename="Pasillo-history.csv"'
+  );
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect([...new Uint8Array(await response.arrayBuffer()).slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+
+  const everything = await rows(ana);
+  expect(everything).toHaveLength(1 + 1103);
+  expect(everything[1]).toContain(`"'=HYPERLINK(""http://a.example"")"`);
+  expect(await rows(ana, 'status=cancelled&timeZone=America/Guayaquil')).toEqual([
+    'Date,Type,Description,With,Direction,Amount,Settled,Currency,Status,Reference,Split,Note',
+    expect.stringMatching(
+      /^"2026-12-20 16:41","Sent","Diego","Diego","Out",-23\.00,0\.00,USD,"Cancelled","PAS-[0-9A-F]{8}","","Cena en el Café Luna"$/
+    ),
+  ]);
+  const [, ...others] = await rows(diego);
+  expect(others).toEqual([expect.stringContaining('"Request","Ana","Ana","Out",-42.00,0.00,EUR')]);
+
+  for (const bad of ['customerId=' + ana.wallet.customerId, 'timeZone=Mars', 'cursor=a', 'id=a'])
+    expect((await diego.get('activity.csv?' + bad)).status).toBe(400);
+  expect((await f.app.request(origin + '/v1/wallet/activity.csv', {}, f.env)).status).toBe(401);
+});
+
 test('a bill split is one line with everyone’s share, and a guest sees only their own', async () => {
   using f = await walletPeople();
   const { ana, diego } = f;
@@ -479,4 +523,10 @@ test('a bill split is one line with everyone’s share, and a guest sees only th
   const own = await read(diego, { kind: 'split' });
   expect(own).toMatchObject([{ ...line, party: 'Ana', amountCents: -1500, status: 'completed' }]);
   expect(own[0]!.people).toBeUndefined();
+
+  const records = (await Array.fromAsync(walletRecords(context(ana), { kind: 'split' }))).flat();
+  expect(records.map((record) => [record.party, record.amountCents, record.group?.id])).toEqual([
+    ['Diego', 1500, 'SPL-1'],
+    ['+15550100003', 2000, 'SPL-1'],
+  ]);
 });

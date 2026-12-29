@@ -26,6 +26,7 @@ export interface ActivityContext {
 
 const pageSize = 25;
 const batchSize = 100;
+const exportBatchSize = 500;
 /** A narrow search stops after this many records and hands back a cursor to go on from. */
 const scanLimit = 1000;
 const cursorShape = z.strictObject({ id: cursorId, atMs: z.number().int().nonnegative() });
@@ -179,4 +180,11 @@ export async function walletActivity(
       if (++scanned === scanLimit) return page(last);
     }
   return page(undefined);
+}
+
+/** Every record the filter finds, in batches, for a file that can be longer than memory. */
+export async function* walletRecords(ctx: ActivityContext, filter: ActivityFilter) {
+  const history = reader(ctx);
+  for await (const batch of scan(history, history.lines, { filter, limit: exportBatchSize }))
+    yield batch.flatMap(({ item }) => (item && matches(filter, item) ? [item] : []));
 }

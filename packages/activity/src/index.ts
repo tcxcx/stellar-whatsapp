@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+export * from './csv';
 export * from './text';
 
 export const activityKinds = [
@@ -96,3 +97,17 @@ export const activityQuery = z.union([
   activityFilter.extend({ cursor: z.string().min(1).max(1024).optional() }),
 ]);
 export type ActivityQuery = z.infer<typeof activityQuery>;
+
+function isTimeZone(timeZone: string) {
+  try {
+    return Boolean(new Intl.DateTimeFormat('en', { timeZone }));
+  } catch {
+    return false;
+  }
+}
+
+export const activityExport = activityFilter.extend({
+  locale: z.enum(['en', 'es', 'pt', 'ar']).optional(),
+  timeZone: z.string().max(64).refine(isTimeZone).default('UTC'),
+});
+export type ActivityExport = z.infer<typeof activityExport>;

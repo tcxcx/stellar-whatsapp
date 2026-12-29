@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { ActivityEntry, ActivityLine } from '../../../packages/activity/src';
 import { activityText, capital, fill, lineTitle } from '../../../packages/activity/src/text';
 import { isolateLtr } from '../../../packages/i18n/src/locales';
-import { toWalletUrl, type HistoryFilter } from './api';
+import { historyFile, toWalletUrl, type HistoryFilter } from './api';
 import { actionable, LinkActions } from './dashboard';
 import { field } from './payments';
 import {
@@ -275,6 +275,18 @@ function Filters({
           </label>
         </fieldset>
         <Action type="submit">{t('showResults')}</Action>
+        <a
+          className="w-secondary"
+          href={historyFile(lang, filter)}
+          download
+          onClick={(event) => {
+            const form = event.currentTarget.closest('form')!;
+            event.currentTarget.href = historyFile(lang, readFilter(form, tab));
+          }}
+        >
+          {t('exportHistory')}
+        </a>
+        <p>{t('exportHint')}</p>
       </details>
       {chosen.length > 0 && (
         <Action subtle onClick={() => change({})}>

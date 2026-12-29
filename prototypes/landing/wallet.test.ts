@@ -4,6 +4,7 @@ import {
   cashPrefill,
   cashFocus,
   chargePrefill,
+  historyFile,
   parseIncoming,
   parseMinor,
   toWalletUrl,
@@ -501,7 +502,7 @@ test('history pages keep the chosen filters and refuse mixed pages, malformed re
   expect((await api.page(id)).activity).toHaveLength(1);
 });
 
-test('a range of days covers both days in full where the customer is', async () => {
+test('a range of days covers both days in full where the customer is, on the screen and in the file', async () => {
   const { timeZone: before } = new Intl.DateTimeFormat().resolvedOptions();
   process.env.TZ = 'America/Guayaquil';
   try {
@@ -516,6 +517,15 @@ test('a range of days covers both days in full where the customer is', async () 
       currency: 'USD',
       from: '2026-12-20T05:00:00.000Z',
       to: '2026-12-21T05:00:00.000Z',
+    });
+    const file = new URL(historyFile('es', filter), 'https://wallet.example');
+    expect(file.pathname).toBe('/v1/wallet/activity.csv');
+    expect(Object.fromEntries(file.searchParams)).toEqual({
+      currency: 'USD',
+      from: '2026-12-20T05:00:00.000Z',
+      to: '2026-12-21T05:00:00.000Z',
+      locale: 'es',
+      timeZone: 'America/Guayaquil',
     });
   } finally {
     process.env.TZ = before;

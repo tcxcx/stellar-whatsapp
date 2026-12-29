@@ -1,5 +1,12 @@
-import type { ActivityEntry, ActivityLine, ActivityQuery } from '@stellar-whatsapp/activity';
-import { walletActivity } from '@stellar-whatsapp/intelligence';
+import {
+  csvFile,
+  type ActivityEntry,
+  type ActivityExport,
+  type ActivityLine,
+  type ActivityQuery,
+} from '@stellar-whatsapp/activity';
+import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
+import { walletActivity, walletRecords } from '@stellar-whatsapp/intelligence';
 import { readPaymentContacts } from './contacts';
 import type { WalletContext } from './context';
 import { WalletFailure } from './operations';
@@ -23,4 +30,29 @@ export async function activity(ctx: WalletContext, query: ActivityQuery = {}) {
     }),
     nextCursor: page.nextCursor,
   };
+}
+
+export async function activityFile(
+  ctx: WalletContext,
+  { locale, timeZone, ...filter }: ActivityExport
+) {
+  const csv = csvFile({ lang: resolveLanguageCode(locale ?? ctx.wallet.locale), timeZone });
+  const records = walletRecords({ ...ctx, contacts: await readPaymentContacts(ctx) }, filter);
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(csv.head));
+    },
+    async pull(controller) {
+      for (;;) {
+        const { done, value } = await records.next();
+        if (done) return controller.close();
+        if (!value.length) continue;
+        return controller.enqueue(encoder.encode(value.map(csv.rows).join('')));
+      }
+    },
+    async cancel() {
+      await records.return();
+    },
+  });
 }

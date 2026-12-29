@@ -250,6 +250,12 @@ function historyParams({ firstDay, lastDay, ...query }: HistoryFilter & Record<s
   return params;
 }
 
+/** The file holds everything the filter finds, however many pages that is on the screen. */
+export function historyFile(lang: Lang, filter: HistoryFilter = {}) {
+  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  return '/v1/wallet/activity.csv?' + historyParams({ ...filter, locale: lang, timeZone });
+}
+
 function isLine(row: ActivityLine) {
   const { kinds, statuses, flows } = activityText.en;
   return (
