@@ -2111,7 +2111,8 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
         paymentContacts: async () => contacts,
         recentTransferAmounts: async () => [{ amountCents: 10_000, currency: 'USD' }],
         swapPairs: async () => [
-          { fromCurrency: 'USD', toCurrency: 'EUR', issuer: 'AllUnity', toAsset: 'EURAU' },
+          { fromCurrency: 'USD', toCurrency: 'EUR' },
+          { fromCurrency: 'EUR', toCurrency: 'USD' },
         ],
         store,
         ...(flowIds ? { flowIds } : {}),
@@ -2159,6 +2160,11 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     expect(flowFxReply.rendered.interactive?.type).toBe('flow');
     if (flowFxReply.rendered.interactive?.type === 'flow') {
       expect(flowFxReply.rendered.interactive.action.parameters.flow_id).toBe('flow_fx_888');
+      expect(
+        flowFxReply.rendered.interactive.action.parameters.flow_action_payload?.data?.[
+          'destinations'
+        ]
+      ).toEqual([{ id: 'EUR', title: 'EUR' }]);
     }
 
     const botNoFlows = makeBot();

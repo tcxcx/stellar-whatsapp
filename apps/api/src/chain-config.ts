@@ -6,7 +6,7 @@ import {
 import type { CustomerWalletRecord } from '@stellar-whatsapp/db';
 import { HTTPException } from 'hono/http-exception';
 
-type ChainConfig = StellarRelayerEnv & {
+export type ChainConfig = StellarRelayerEnv & {
   readonly STELLAR_NETWORK?: string;
   readonly ENVIRONMENT?: string;
 };

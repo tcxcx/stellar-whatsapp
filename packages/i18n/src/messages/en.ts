@@ -48,7 +48,7 @@ export const MESSAGES_EN: AppMessages = {
     },
     flowFx: {
       header: 'Convert currency',
-      body: 'Choose a currency and issuer to get a quote for your dollars.',
+      body: 'Get a quote to change your dollars to euros. To change euros back to dollars, tell me the amount here in chat.',
       footer: 'Pasillo · Review your quote before signing.',
       ctaLabel: 'Convert',
     },
@@ -113,7 +113,8 @@ export const MESSAGES_EN: AppMessages = {
     bot: {
       sendGuide:
         'Send the amount, currency and WhatsApp number with the country code. You’ll review the recipient and approve with your passkey.',
-      fxGuide: 'Tell me the amount and currency you want. Example: "Convert $20 to euros."',
+      fxGuide:
+        'Tell me the amount and currency you want. Example: "Convert $20 to euros" or "Convert 20 euros to dollars."',
       audioUnheard:
         'I could not understand your voice note. Please send it again or type your request.',
       audioTooLarge: 'Your voice note exceeds the 4 MB limit. Please send a shorter clip or text.',
@@ -204,7 +205,6 @@ export const MESSAGES_EN: AppMessages = {
     receiptConfirmedFx: 'Conversion confirmed: {summary}',
     receiptConfirmedTransfer: 'Transfer confirmed: {summary}',
     receiptConfirmedAction: 'Operation confirmed: {summary}',
-    receiptUpdatedBalanceLabel: '*Updated balance:*',
     receiptRefLabel: 'Reference',
     errorNotFoundTitle: 'Link not found',
     errorNotFoundBody: 'This approval link does not exist or has already been removed.',

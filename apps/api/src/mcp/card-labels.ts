@@ -68,7 +68,6 @@ const words = {
   alerts: ['Rate alerts', 'Alertas de cambio', 'Alertas de câmbio', 'تنبيهات أسعار الصرف'],
   rate: ['Rate', 'Tipo de cambio', 'Taxa', 'السعر'],
   swaps: ['Available swaps', 'Cambios disponibles', 'Conversões disponíveis', 'التحويلات المتاحة'],
-  issuer: ['Issuer', 'Emisor', 'Emissor', 'المُصدر'],
   asset: ['Asset', 'Activo', 'Ativo', 'الأصل'],
   amount: ['Amount', 'Monto', 'Valor', 'المبلغ'],
   expires: ['Expires', 'Vence', 'Vence', 'ينتهي'],

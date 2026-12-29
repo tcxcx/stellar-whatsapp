@@ -483,9 +483,7 @@ export function createMemoryHarnessStore(): HarnessStore {
         (row.prepared['intent'] as { nonce?: string } | undefined)?.nonce === nonce
     );
   const countsTowardSpend = (row: WalletApprovalSessionRecord) =>
-    ['transfer', 'claimable_link', 'cctp_convert', 'yield_deposit', 'anchor_cashout'].includes(
-      row.sessionKind
-    ) ||
+    ['transfer', 'claimable_link', 'yield_deposit', 'anchor_cashout'].includes(row.sessionKind) ||
     (row.sessionKind === 'payment_request' &&
       (row.prepared['actionMetadata'] as { mode?: string } | undefined)?.mode === 'pay');
   function spentSince(customerId: string, since: string) {

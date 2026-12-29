@@ -7,6 +7,7 @@ import { expect, test } from 'bun:test';
 import { executeCanonicalTool, type ToolExecutorContext } from '@stellar-whatsapp/intelligence';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { createStellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
+import { exchangeWorld } from '../../../packages/wallet-stellar/src/testing/exchange-world';
 import { createPasilloChannelHooks } from './pasillo-wiring';
 import { savingsRpc } from './testing/savings-rpc';
 import { signServiceRequest } from './service-auth';
@@ -263,31 +264,13 @@ test('a verified WhatsApp phone and a direct address both stage the selected rec
   expect(await store.listPendingApprovals(owner.workspaceId, 'pending')).toHaveLength(2);
 });
 test('incoming payment requests, merchant codes and variable charges derive identity and price from the original record', async () => {
-  let rate: number | null = 1.1;
+  const world = exchangeWorld({
+    holdings: { [owner.stellarAddress]: { EURC: 1_000_000_000n } },
+  });
   const { store, run } = await setup({
-    fxService: {
-      fetch: async (req) => {
-        if (!rate) return new Response(null, { status: 503 });
-        const payload = (await new Request(req).json()) as {
-          fromAmount: string;
-          fromAsset: string;
-          toAsset: string;
-        };
-        return Response.json({
-          ok: true,
-          providerId: 'stellar-native-dex',
-          stellarNativePath: {
-            ok: true,
-            network: 'stellar-testnet',
-            sourceAsset: payload.fromAsset,
-            destinationAsset: payload.toAsset,
-            sourceAmount: payload.fromAmount,
-            destinationAmount: String(Number(payload.fromAmount) * rate),
-            effectiveRate: String(rate),
-          },
-        });
-      },
-    },
+    liveRpc: true,
+    fetchImpl: world.fetchImpl,
+    stellarAdapter: createStellarWalletAdapter({ fetchImpl: world.fetchImpl }),
   });
   const peer = {
     ...owner,
@@ -360,7 +343,7 @@ test('incoming payment requests, merchant codes and variable charges derive iden
   expect(
     (await run(tool, { action: 'pay_charge', chargeId: open.id, amountCents: 1900 })).status
   ).toBe(403);
-  rate = null;
+  world.pools.length = 0;
   const missing = await run(tool, { action: 'pay_charge', chargeId: open.id, amountCents: 600 });
   expect(missing.status).toBe(503);
   expect(await missing.json()).toMatchObject({ error: { code: 'LIMIT_PRICING_UNAVAILABLE' } });
@@ -382,9 +365,7 @@ test('FX staging requires a supported pair and owner authorization. Alerts liste
   const tool = 'whatsapp.stage_fx_convert';
   const request = { fromCurrency: 'USD', toCurrency: 'EUR', amountCents: 4500 };
   expect((await run(tool, request)).status).toBe(503);
-  expect((await run(tool, { ...request, fromCurrency: 'EUR', toCurrency: 'USD' })).status).toBe(
-    400
-  );
+  expect((await run(tool, { ...request, toCurrency: 'USD' })).status).toBe(400);
   expect(await store.listPendingApprovals(owner.workspaceId, 'pending')).toHaveLength(0);
   const ctx: ToolExecutorContext = {
     store,
@@ -395,9 +376,7 @@ test('FX staging requires a supported pair and owner authorization. Alerts liste
     readOnly: false,
     capabilities: {
       resolveFxAlerts: async () => ({ pairs: [pair], manageUrl: domain + '/wallet/?view=alerts' }),
-      swapPairs: async () => [
-        { fromCurrency: 'USD', toCurrency: 'EUR', toAsset: 'EURAU', issuer: 'AllUnity' },
-      ],
+      swapPairs: async () => [pair],
       createApprovalElicitation: async () => {
         throw new Error('Provider offline');
       },
@@ -436,7 +415,7 @@ test('FX staging requires a supported pair and owner authorization. Alerts liste
     await store.listFxRateAlerts({ customerId: owner.customerId, status: 'active' })
   ).toHaveLength(0);
   await expect(
-    executeCanonicalTool(ctx, tool, { ...request, toAsset: 'EURC' })
+    executeCanonicalTool(ctx, tool, { ...request, toCurrency: 'MXN' })
   ).rejects.toMatchObject({ code: 'PROVIDER_NOT_CONFIGURED' });
   await expect(executeCanonicalTool(ctx, tool, request)).rejects.toThrow();
   expect(await store.listPendingApprovals(owner.workspaceId, 'pending')).toHaveLength(0);

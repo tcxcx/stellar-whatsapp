@@ -1,10 +1,10 @@
-import { createEvmWalletAdapter } from '@stellar-whatsapp/wallet-evm';
 import { merchantSignaturePayload } from './merchant/routes';
 import { loginFixture } from '../../../packages/wallet-stellar/src/testing/anchor-login';
 import {
   generatePasskeyFixture,
   signWebAuthnChallenge,
 } from '../../../packages/wallet-stellar/src/testing/passkeys';
+import { exchangeWorld } from '../../../packages/wallet-stellar/src/testing/exchange-world';
 import { enableReceipts } from './testing/receipts';
 import { walletIdentity } from './wallet/identity';
 import { testMcpToken } from './testing/mcp-client';
@@ -17,12 +17,14 @@ import {
 } from '@stellar-whatsapp/harness';
 import { permissionHash } from '@stellar-whatsapp/intelligence';
 import { Keypair } from '@stellar/stellar-sdk';
-import { signDiditWebhookV2 } from './didit';
+import { createDiditKycClient, signDiditWebhookV2, type ScreenTransactionInput } from './didit';
 import { expect, test } from 'bun:test';
 import { createD1HarnessStore, ensureD1Schema, hashSecretToken } from '@stellar-whatsapp/db';
 import { savingsRpc } from './testing/savings-rpc';
 import {
+  createOpenZeppelinChannelsRelayerProxy,
   createStellarWalletAdapter,
+  STELLAR_EXCHANGE_ROUTERS,
   STELLAR_YIELD_VAULTS,
   STELLAR_PINNED_CONTRACTS,
 } from '@stellar-whatsapp/wallet-stellar';
@@ -1072,40 +1074,20 @@ test('MoneyGram pickup reference is revealed on demand after confirmed Stellar f
   });
 });
 
-test('a slow currency catalog is isolated from cash, activity and unrelated operations', async () => {
-  const feed = 'https://provider.example.org/pairs';
-  let reads = 0;
-  const fetchImpl = Object.assign(
-    async (input: RequestInfo | URL, init?: RequestInit) => {
-      const ref = input instanceof Request ? input.url : String(input);
-      if (ref === STELLAR_PINNED_CONTRACTS.testnet.sorobanRpcUrl)
-        return savingsRpc({ liquid: 11_000_000n })(input, init);
-      if (ref.startsWith(feed)) reads++;
-      return new Response(null, { status: 503 });
-    },
-    { preconnect: fetch.preconnect }
-  );
+test('exchange prices are read only for the overview and never by cash, activity or unrelated operations', async () => {
+  const world = exchangeWorld({ pools: [] });
   using f = await setup({
-    fetchImpl,
+    fetchImpl: world.fetchImpl,
     liveRpc: true,
     hmacSecret: crypto.randomUUID(),
-    stellarAdapter: createStellarWalletAdapter({ fetchImpl }),
+    stellarAdapter: createStellarWalletAdapter({ fetchImpl: world.fetchImpl }),
   });
-  const linked = { ...wallet, arcDeployed: true, arcAddress: '0x' + '8'.repeat(40) };
-  await f.store.upsertCustomerWallet(linked);
-  await f.store.ensurePersonalWorkspace(linked);
+  await f.store.ensurePersonalWorkspace(wallet);
   const env = Object.assign(f.env, {
     AUTH_SESSION_SECRET: crypto.randomUUID(),
     STELLAR_NETWORK: 'stellar-testnet',
-    STABLEFX_CHAIN_ID: '5042002',
-    STABLEFX_HMAC_SECRET: crypto.randomUUID(),
-    ARC_FX_PAIRS_URL: feed,
-    ARC_SPONSOR_PRIVATE_KEY: '0x' + '45'.repeat(32),
-    ARC_DEX_API_URL: 'https://provider.example.org',
-    ARC_SUBMITTER_URL: 'https://submit.example.org',
-    ARC_SUBMITTER_TOKEN: 'example',
-    STELLAR_ALLOW_CCTP_CONTRACTS: 'true',
   });
+  const reads = () => world.reads.filter((method) => method === 'get_pools').length;
   await f.webhook([{ id: 'read.catalog' }]);
   const cookie = (await f.redeem(f.sent[0]!.text!.body.match(/[A-F0-9]{16}/)![0]!)).headers
     .get('set-cookie')!
@@ -1113,10 +1095,10 @@ test('a slow currency catalog is isolated from cash, activity and unrelated oper
   const get = (name: string) =>
     f.app.request(origin + '/v1/wallet/' + name, { headers: { cookie } }, env);
   expect((await get('overview')).status).toBe(200);
-  expect(reads).toBe(1);
+  expect(reads()).toBe(1);
   expect((await get('activity')).status).toBe(200);
   expect((await get('cash-terms')).status).toBe(503);
-  expect(reads).toBe(1);
+  expect(reads()).toBe(1);
 });
 
 test('a customer still sees and can spend the main account while the other one is offline', async () => {
@@ -3305,72 +3287,15 @@ test('activity filters apply before paging and a receipt follows one owner row a
 });
 
 async function transferChat(euroCents?: number) {
-  const rpc = Object.assign(
-    async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body));
-      if (body.method !== 'simulateTransaction')
-        throw new Error('Only transfer preparation is allowed');
-      return Response.json({
-        jsonrpc: '2.0',
-        id: body.id,
-        result: {
-          latestLedger: 5_999_900,
-          minResourceFee: '130000',
-          results: [{ xdr: 'AAAAAQ==' }],
-        },
-      });
-    },
-    { preconnect: () => {} }
-  );
-  const adapter = createStellarWalletAdapter({
-    fetchImpl: rpc,
-    defaultSignatureExpirationLedger: 6000000,
+  const world = exchangeWorld({
+    holdings: { [wallet.stellarAddress]: { EURC: BigInt(euroCents ?? 0) * 100_000n } },
   });
   const f = await setup({
     approvalPublicUrl: origin,
     approvalRpId: 'wallet.example',
-    fetchImpl: rpc,
-    ...(euroCents === undefined
-      ? { stellarAdapter: adapter }
-      : {
-          liveRpc: true,
-          fxService: {
-            fetch: async (req) => {
-              const p = (await new Request(req).json()) as {
-                fromAmount: string;
-                fromAsset: string;
-                toAsset: string;
-              };
-              return Response.json({
-                ok: true,
-                providerId: 'stellar-native-dex',
-                stellarNativePath: {
-                  ok: true,
-                  network: 'stellar-testnet',
-                  sourceAsset: p.fromAsset,
-                  destinationAsset: p.toAsset,
-                  sourceAmount: p.fromAmount,
-                  destinationAmount: (Number(p.fromAmount) * 1.1).toFixed(7),
-                  effectiveRate: '1.1',
-                },
-              });
-            },
-          },
-          stellarAdapter: {
-            ...adapter,
-            async getBalances() {
-              return [
-                {
-                  asset: 'EURC',
-                  decimals: 7,
-                  rawAmount: String(euroCents * 100000),
-                  displayCurrency: 'EUR',
-                  displayAmountCents: euroCents,
-                },
-              ];
-            },
-          },
-        }),
+    fetchImpl: world.fetchImpl,
+    liveRpc: euroCents !== undefined,
+    stellarAdapter: createStellarWalletAdapter({ fetchImpl: world.fetchImpl }),
   });
   const recipient = {
     ...wallet,
@@ -3381,7 +3306,7 @@ async function transferChat(euroCents?: number) {
     stellarAddress: Keypair.random().publicKey(),
   };
   await f.store.upsertCustomerWallet(recipient);
-  return Object.assign(f, { recipient });
+  return Object.assign(f, { recipient, world });
 }
 
 async function expectTransferReview(
@@ -3590,6 +3515,7 @@ test('a new contact accepts an explicit amount and currency without defaulting t
 });
 test('a euro transfer without a verified limit price explains why the request did not advance', async () => {
   using f = await transferChat();
+  f.world.pools.length = 0;
   const id = crypto.randomUUID();
   f.sqlite
     .query(
@@ -3646,71 +3572,321 @@ test('an amount from a stale button requires a new choice and expires before a d
   expect(f.turns).toEqual(['EUR 12,15']);
 });
 
-test('the WhatsApp FX picker carries each enabled issuer into a single fresh quote and passkey approval', async () => {
-  const linked = { ...wallet, arcDeployed: true, arcAddress: '0x' + '8'.repeat(40) };
-  let quotes = 0;
-  const fetchImpl = Object.assign(
-    async (input: RequestInfo | URL, init?: RequestInit) => {
-      const req = new Request(input, init);
-      if (req.url === new URL(STELLAR_PINNED_CONTRACTS.testnet.sorobanRpcUrl).href)
-        return savingsRpc({ liquid: 11_000_000n })(input, init);
-      if (req.url.includes('rpc.testnet.arc'))
-        return Response.json({
-          jsonrpc: '2.0',
-          id: 1,
-          result:
-            ((await req.json()) as { method: string }).method === 'eth_chainId'
-              ? '0x4cef52'
-              : '0x6001',
-        });
-      if (req.url === 'https://provider.example.org/quote') {
-        const details = await req.json();
-        quotes++;
-        expect(details).toMatchObject({ fromAmount: '1.00', fromAsset: 'USDC', toAsset: 'EURAU' });
-        return Response.json({
-          quoteId: 'wa-quote',
-          toAmount: '0.918300',
-          minAmountOut: '0.904000',
-          rate: '0.9183',
-          feeAmount: '0.01',
-          expiresAt: '2026-12-20T00:01:00.000Z',
-        });
-      }
-      throw new Error('No broadcast expected');
-    },
-    { preconnect: fetch.preconnect }
-  );
-  using f = await setup(
+async function exchangeCustomer(deps: CreateApiAppDeps = {}) {
+  const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
+  const toB64 = (value: Uint8Array) => Buffer.from(value).toString('base64url');
+  const credentialId = toB64(crypto.getRandomValues(new Uint8Array(32)));
+  const owner = {
+    ...wallet,
+    passkeyPublicKeySpki: spkiBase64Url,
+    passkeyCredentialId: credentialId,
+  };
+  const { stellarAddress, customerId } = owner;
+  const today = new Date('2026-12-20T00:00:00Z');
+  const world = exchangeWorld({ holdings: { [stellarAddress]: { USDC: 500_000_000n } } });
+  const receipts: string[] = [];
+  const f = await setup(
     {
+      async sendWhatsAppReceiptImpl({ body }) {
+        receipts.push(body);
+        return { ok: true, status: 200, messageId: 'wamid.' + receipts.length, responseBody: {} };
+      },
       approvalPublicUrl: origin,
-      approvalRpId: 'wallet.example',
-      fetchImpl,
+      approvalRpId: wallet.passkeyRpId,
       liveRpc: true,
+      fetchImpl: world.fetchImpl,
       hmacSecret: crypto.randomUUID(),
-      evmAdapter: createEvmWalletAdapter({
-        resolveAccount: async () => linked.arcAddress as `0x${string}`,
-        fetchImpl,
-      }),
       stellarAdapter: createStellarWalletAdapter({
-        fetchImpl,
-        defaultSignatureExpirationLedger: 6_000_000,
+        now: () => today,
+        fetchImpl: world.fetchImpl,
+        relayerProxy: createOpenZeppelinChannelsRelayerProxy({ channelsClient: world.channels }),
       }),
+      ...deps,
     },
-    linked
+    owner
   );
-  await f.store.ensurePersonalWorkspace(linked);
+  const pushSecret = crypto.randomUUID();
   Object.assign(f.env, {
     WHATSAPP_FLOW_FX_ID: 'flow_fx',
+    STELLAR_NETWORK: wallet.stellarNetwork,
     AUTH_SESSION_SECRET: crypto.randomUUID(),
-    STELLAR_NETWORK: 'stellar-testnet',
-    STABLEFX_CHAIN_ID: '5042002',
-    STABLEFX_HMAC_SECRET: crypto.randomUUID(),
-    ARC_SPONSOR_PRIVATE_KEY: '0x' + '45'.repeat(32),
-    ARC_DEX_API_URL: 'https://provider.example.org',
-    ARC_SUBMITTER_URL: 'https://submit.example.org',
-    ARC_SUBMITTER_TOKEN: 'example',
-    STELLAR_ALLOW_CCTP_CONTRACTS: 'true',
+    APPROVAL_CONTINUATION_SECRET: crypto.randomUUID(),
+    APPROVAL_ORIGIN: origin,
+    APPROVAL_RP_ID: wallet.passkeyRpId,
+    STELLAR_WEBHOOK_SECRET: pushSecret,
   });
+  /** A transfer the network reports. */
+  const push = async (event: object) => {
+    const response = await f.app.request(
+      origin + '/v1/webhooks/stellar-events',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-webhook-secret': pushSecret },
+        body: JSON.stringify(event),
+      },
+      f.env
+    );
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  await f.store.ensurePersonalWorkspace(owner);
+  await enableReceipts(f.store, customerId, today);
+  await f.webhook([{ id: 'exchange.login' }]);
+  const login = await f.redeem(f.sent[0]!.text!.body.match(/[A-F0-9]{16}/)![0]!);
+  const cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+  const read = async () =>
+    (await (
+      await f.app.request(origin + '/v1/wallet/overview', { headers: { cookie } }, f.env)
+    ).json()) as WalletView;
+  const act = async (action: object) => {
+    const response = await f.app.request(
+      origin + '/v1/wallet/actions',
+      {
+        method: 'POST',
+        headers: {
+          cookie,
+          origin,
+          'content-type': 'application/json',
+          'idempotency-key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(action),
+      },
+      f.env
+    );
+    return { status: response.status, body: await response.json() };
+  };
+  let signCount = 0;
+  const review = async (approvalUrl: string) => {
+    const url = new URL(approvalUrl);
+    const intentId = url.pathname.split('/').at(-1)!;
+    const token = url.searchParams.get('token')!;
+    const base = origin + '/v1/approvals/' + intentId;
+    const page = await (await f.app.request(approvalUrl, {}, f.env)).text();
+    const prepared = await f.app.request(
+      base + '/prepare?token=' + encodeURIComponent(token),
+      {},
+      f.env
+    );
+    const prompt = await prepared.json();
+    const authorize = async () => {
+      const { sig, clientDataBytes, authData } = await signWebAuthnChallenge({
+        privateKey: keyPair.privateKey,
+        rpId: prompt.rpId,
+        origin,
+        signCount: ++signCount,
+        challengeBase64Url: prompt.webAuthnChallenge,
+        asDer: true,
+      });
+      const response = await f.app.request(
+        base + '/authorize',
+        {
+          method: 'POST',
+          headers: { origin, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            token,
+            customerId,
+            decision: 'approved',
+            passkeyProof: {
+              credentialId,
+              signatureBase64Url: toB64(sig),
+              clientDataJSONBase64Url: toB64(clientDataBytes),
+              authenticatorDataBase64Url: toB64(authData),
+            },
+          }),
+        },
+        f.env
+      );
+      return { status: response.status, body: await response.json() };
+    };
+    return { intentId, page, prepared, prompt, authorize };
+  };
+  const exchange = async (fromCurrency: string, toCurrency: string, amountCents: number) => {
+    const { quote } = (await act({ kind: 'quote', fromCurrency, toCurrency, amountCents })).body;
+    const swap = await act({ kind: 'swap', quoteId: quote.quoteId });
+    return { quote, ...(await review(swap.body.approvalUrl)) };
+  };
+  return Object.assign(f, { world, owner, receipts, push, read, act, review, exchange });
+}
+
+test('a customer changes dollars to euros and back with a passkey, and sees both amounts each time', async () => {
+  using f = await exchangeCustomer();
+  const { owner, world, receipts } = f;
+  const held = () => world.holdings.get(owner.stellarAddress)!;
+  expect((await f.read()).capabilities.swapPairs).toEqual([
+    { fromCurrency: 'USD', toCurrency: 'EUR' },
+    { fromCurrency: 'EUR', toCurrency: 'USD' },
+  ]);
+
+  const out = await f.exchange('USD', 'EUR', 2000);
+  expect(out.quote).toMatchObject({ amountCents: 2000, receiveCents: 1698 });
+  for (const shown of ['$20.00 USD', '€16.98 EUR', '€16.89 EUR', '$0.03 USD'])
+    expect(out.page).toContain(shown);
+  expect(out.page).not.toMatch(/USDC|EURC|Circle|Stellar|Arc\b/);
+  expect(out.page).not.toContain('risk-warning-box"');
+  expect(out.prompt).toMatchObject({
+    sessionKind: 'cctp_convert',
+    customerView: { sendAmountCents: 2000, currency: 'USD' },
+  });
+  expect(world.sent.size).toBe(0);
+  const approved = await out.authorize();
+  expect(approved.status).toBe(200);
+  expect(approved.body).toMatchObject({
+    status: 'approved',
+    received: { amountCents: 1698, currency: 'EUR' },
+  });
+  expect(held().USDC).toBe(300_000_000n);
+  expect(held().EURC).toBe(169_826_606n);
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]).toMatch(/\*\$20\.00 USD\* → \*€16\.98 EUR\*/);
+  const after = await f.read();
+  expect(after.balances).toMatchObject([
+    { currency: 'USD', availableCents: 3000 },
+    { currency: 'EUR', availableCents: 1698 },
+  ]);
+
+  const back = await f.exchange('EUR', 'USD', 1698);
+  expect(back.prompt).toMatchObject({ customerView: { sendAmountCents: 1698, currency: 'EUR' } });
+  expect(back.page).toContain('€16.98 EUR');
+  const returned = await back.authorize();
+  expect(returned.body).toMatchObject({
+    status: 'approved',
+    received: { amountCents: back.quote.receiveCents, currency: 'USD' },
+  });
+  expect(world.sent.size).toBe(2);
+  expect(held().USDC).toBeGreaterThan(490_000_000n);
+  expect(receipts).toHaveLength(2);
+  expect(receipts[1]).toContain('*€16.98 EUR* → ');
+  expect((await back.authorize()).status).toBe(409);
+  expect(world.sent.size).toBe(2);
+  const { insights, limits } = await f.read();
+  expect(insights.current7d).toMatchObject({ grossSpendingUsdCents: 0, incomeUsdCents: 0 });
+  expect(limits.spentLast24hCents).toBe(0);
+});
+
+test('an exchange the network confirms later finishes once, with one message, and is never sent again', async () => {
+  for (const order of ['money out first', 'money in first'] as const) {
+    using f = await exchangeCustomer();
+    const { owner, world, receipts } = f;
+    world.confirms = false;
+    const out = await f.exchange('USD', 'EUR', 2000);
+    const waiting = await out.authorize();
+    expect(waiting.status).toBe(202);
+    expect(waiting.body).toMatchObject({ status: 'submitted' });
+    expect(world.sent.size).toBe(1);
+    expect(receipts).toEqual([]);
+    expect((await out.authorize()).status).not.toBe(200);
+    expect(world.sent.size).toBe(1);
+
+    const [txHash] = world.sent.keys();
+    const events = world.pushed(txHash!, owner.stellarAddress);
+    expect(events).toHaveLength(2);
+    if (order === 'money in first') events.reverse();
+    for (const event of [...events, ...events])
+      expect(await f.push(event)).toMatchObject({ notified: 0 });
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatch(/\*\$20\.00 USD\* → \*€16\.98 EUR\*/);
+    expect(await f.store.getWalletApprovalSession(out.intentId)).toMatchObject({
+      executionResult: { status: 'approved', fxConversion: { currency: 'EUR' } },
+    });
+    const { insights } = await f.read();
+    expect(insights.current7d).toMatchObject({ grossSpendingUsdCents: 0, incomeUsdCents: 0 });
+    expect(world.sent.size).toBe(1);
+  }
+});
+
+test('an exchange whose answer was lost is finished by the network and is never sent twice', async () => {
+  using f = await exchangeCustomer();
+  const { owner, world, receipts } = f;
+  Object.assign(world, { confirms: false, losesAnswers: true });
+  const out = await f.exchange('USD', 'EUR', 2000);
+  expect(await out.authorize()).toMatchObject({
+    status: 503,
+    body: { code: 'UNVERIFIED_SUBMISSION' },
+  });
+  expect(receipts).toEqual([]);
+  expect((await out.authorize()).status).not.toBe(200);
+  expect(world.sent.size).toBe(1);
+
+  const [txHash] = world.sent.keys();
+  for (const event of world.pushed(txHash!, owner.stellarAddress))
+    expect(await f.push(event)).toMatchObject({ notified: 0 });
+  expect(await f.store.getWalletApprovalSession(out.intentId)).toMatchObject({
+    executionResult: { status: 'approved', txHash },
+  });
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]).toMatch(/\*\$20\.00 USD\* → \*€16\.98 EUR\*/);
+  expect(world.sent.size).toBe(1);
+});
+
+test('an exchange moves nothing when the price passes the minimum the customer approved', async () => {
+  using f = await exchangeCustomer();
+  const { owner, world, receipts } = f;
+  const out = await f.exchange('USD', 'EUR', 2000);
+  world.pools[0]!.reserves.EURC = (world.pools[0]!.reserves.EURC * 99n) / 100n;
+  expect(await out.authorize()).toMatchObject({ status: 422, body: { code: 'SIMULATION_FAILED' } });
+  expect(world.sent.size).toBe(0);
+  expect(world.holdings.get(owner.stellarAddress)).toEqual({ USDC: 500_000_000n, EURC: 0n });
+  expect(receipts).toEqual([]);
+
+  const again = await f.exchange('USD', 'EUR', 2000);
+  expect(again.quote.receiveCents).toBeLessThan(out.quote.receiveCents);
+  expect((await again.authorize()).status).toBe(200);
+  expect(world.sent.size).toBe(1);
+});
+
+test('an exchange is screened under the name on the account, and a declined one moves nothing', async () => {
+  const screened: ScreenTransactionInput[] = [];
+  let status: 'APPROVED' | 'DECLINED' = 'DECLINED';
+  using f = await exchangeCustomer({
+    diditClient: {
+      ...createDiditKycClient({}),
+      async screenTransaction(input) {
+        screened.push(input);
+        const { transactionId } = input;
+        return {
+          transactionId,
+          status,
+          score: 3,
+          ruleRuns: [],
+          screenedAt: '2026-12-20T00:00:00Z',
+        };
+      },
+    },
+  });
+  const refused = await (await f.exchange('USD', 'EUR', 2000)).authorize();
+  expect(refused).toMatchObject({ status: 403, body: { code: 'DIDIT_TRANSACTION_DECLINED' } });
+  expect(f.world.sent.size).toBe(0);
+  expect(screened).toMatchObject([
+    { category: 'finance', subjectFullName: f.owner.displayName, amount: 20, currency: 'USD' },
+  ]);
+  status = 'APPROVED';
+  expect((await (await f.exchange('USD', 'EUR', 2000)).authorize()).status).toBe(200);
+  expect(f.world.sent.size).toBe(1);
+});
+
+test('euros paid out by an exchange are not announced as money someone sent', async () => {
+  using f = await exchangeCustomer();
+  const event = {
+    network: 'stellar-testnet',
+    asset: 'EURC',
+    senderAddress: STELLAR_EXCHANGE_ROUTERS['stellar-testnet'],
+    recipientAddress: f.owner.stellarAddress,
+    amountMinor: '169826603',
+    txHash: 'e1'.repeat(32),
+    logIndex: 3,
+    ledger: 6_000_001,
+  };
+  expect(await f.push(event)).toMatchObject({ notified: 0 });
+  expect(f.receipts).toEqual([]);
+  const { insights } = await f.read();
+  expect(insights.current7d).toMatchObject({ incomeUsdCents: 0 });
+  const gift = { senderAddress: Keypair.random().publicKey(), txHash: 'e2'.repeat(32) };
+  expect(await f.push({ ...event, ...gift })).toMatchObject({ notified: 1 });
+  expect(f.receipts).toHaveLength(1);
+});
+
+test('the WhatsApp form turns dollars into one exchange to approve and says why when it cannot', async () => {
+  using f = await exchangeCustomer();
   const launch = async (id: string) => {
     const n = f.sent.length;
     await f.webhook([
@@ -3725,11 +3901,8 @@ test('the WhatsApp FX picker carries each enabled issuer into a single fresh quo
   const flow = await launch('fx.open');
   if (flow?.type !== 'flow') throw new Error('Expected FX picker');
   const params = flow.action.parameters;
-  expect(params.flow_action_payload.data?.destinations).toContainEqual({
-    id: 'EUR:EURAU',
-    title: 'EUR · AllUnity',
-  });
-  const send = (id: string, iso: string) =>
+  expect(params.flow_action_payload.data?.destinations).toEqual([{ id: 'EUR', title: 'EUR' }]);
+  const send = (id: string, to_currency: string, amount = '1.00') =>
     f.webhook([
       {
         id,
@@ -3739,28 +3912,37 @@ test('the WhatsApp FX picker carries each enabled issuer into a single fresh quo
             name: 'flow',
             response_json: JSON.stringify({
               flow_token: params.flow_token,
-              amount: '1.00',
+              amount,
               from_currency: 'USD',
-              to_currency: iso,
+              to_currency,
             }),
           },
         },
       },
     ]);
-  await send('fx.invalid', 'CHF:EURAU');
-  expect(quotes).toBe(0);
-  await send('fx.complete', 'EUR:EURAU');
-  expect(quotes).toBe(1);
+  const pending = () => f.store.listPendingApprovals(wallet.workspaceId, 'pending');
+  await send('fx.invalid', 'CHF');
+  expect(await pending()).toEqual([]);
+  await send('fx.complete', 'EUR');
   expect(f.turns).toEqual([]);
-  const [pending] = await f.store.listPendingApprovals(wallet.workspaceId, 'pending');
-  expect(pending).toMatchObject({
+  const [approval, ...others] = await pending();
+  expect(others).toEqual([]);
+  expect(approval).toMatchObject({
     amountCents: 100,
     actionType: 'multicurrency_fx_convert',
-    payload: { fromCurrency: 'USD', toCurrency: 'EUR', toAsset: 'EURAU' },
+    payload: { fromCurrency: 'USD', toCurrency: 'EUR' },
   });
-  const review = await f.store.getWalletApprovalForRequest(wallet.customerId, pending!.id);
+  const review = await f.store.getWalletApprovalForRequest(wallet.customerId, approval!.id);
   expect(review).toMatchObject({ consumedAt: null, sessionKind: 'cctp_convert' });
   expect(JSON.stringify(f.sent)).toContain('/approve/' + review!.intentId);
-  Object.assign(f.env, { ARC_SPONSOR_PRIVATE_KEY: undefined });
+
+  Object.assign(f.world.pools[0]!.reserves, { USDC: 5_000_000_000n, EURC: 4_250_000_000n });
+  await send('fx.costly', 'EUR', '40.00');
+  expect(f.sent.at(-1)!.text!.body).toContain('Cambiar este monto cuesta demasiado');
+  await send('fx.short', 'EUR', '60.00');
+  expect(f.sent.at(-1)!.text!.body).toContain('No tienes suficiente saldo');
+  expect(await pending()).toHaveLength(1);
+
+  f.world.pools.length = 0;
   expect(await launch('fx.disabled')).toBeUndefined();
 });

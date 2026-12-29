@@ -174,7 +174,6 @@ export interface AppMessages {
     readonly receiptConfirmedFx: string;
     readonly receiptConfirmedTransfer: string;
     readonly receiptConfirmedAction: string;
-    readonly receiptUpdatedBalanceLabel: string;
     readonly receiptRefLabel: string;
     readonly errorNotFoundTitle: string;
     readonly errorNotFoundBody: string;

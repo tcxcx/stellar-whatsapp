@@ -2352,12 +2352,7 @@ describe('Formal Invariants Proof & Counterexample Regression Suite (INV-01..INV
     });
 
     const stepKinds = [
-      { kind: 'usdc_approve', sessionKind: 'transfer', actionKind: 'fiat_remittance_payout' },
-      {
-        kind: 'cctp_deposit_for_burn',
-        sessionKind: 'transfer',
-        actionKind: 'fiat_remittance_payout',
-      },
+      { kind: 'currency_exchange', sessionKind: 'cctp_convert', actionKind: 'currency_exchange' },
       {
         kind: 'add_spending_limit_rule',
         sessionKind: 'policy_update',

@@ -1,4 +1,14 @@
-import { Address, hash, nativeToScVal, scValToNative, StrKey, xdr } from '@stellar/stellar-sdk';
+import {
+  Account,
+  Address,
+  nativeToScVal,
+  Networks,
+  Operation,
+  scValToNative,
+  StrKey,
+  TransactionBuilder,
+  xdr,
+} from '@stellar/stellar-sdk';
 import { ALLOWED_SAC_ASSETS, STELLAR_EXCHANGE_ROUTERS } from '../constants';
 import type { ChannelsClientLike } from '../relayer-proxy';
 import { bytesToHex } from '../submission';
@@ -12,6 +22,7 @@ interface Movement {
   readonly amount: bigint;
 }
 
+const sponsor = StrKey.encodeEd25519PublicKey(new Uint8Array(32).fill(7));
 const router = STELLAR_EXCHANGE_ROUTERS['stellar-testnet'];
 const tokens = ALLOWED_SAC_ASSETS['stellar-testnet'];
 const assets = [tokens.USDC, tokens.EURC].sort((a, b) =>
@@ -84,11 +95,17 @@ export function exchangeWorld(
     pools,
     holdings,
     offline: false,
+    /** While false the relay only says that it sent a call, and no receipt can be read. */
+    confirms: true,
+    /** While true the relay sends a call and its answer never arrives. */
+    losesAnswers: false,
     ledger: 6_000_000,
     resourceFee: '900000',
     /** Runs after the customer signed and before the network executes. */
     beforeExecution: () => {},
-    sent: new Map<string, { ledger: number; movements: Movement[] }>(),
+    sent: new Map<string, { ledger: number; movements: Movement[]; envelope: string }>(),
+    /** The contract methods that were read, in order. */
+    reads: [] as string[],
   };
 
   function estimate(pool: (typeof pools)[number], sold: Asset, units: bigint) {
@@ -97,6 +114,32 @@ export function exchangeWorld(
     if (!pool.reserves.USDC || !pool.reserves.EURC) throw new Refused('Error(Contract, #2121)');
     const net = (units * (10_000n - pool.feeBps)) / 10_000n;
     return (pool.reserves[bought] * net) / (pool.reserves[sold] + net);
+  }
+
+  /** What the account contract checks before it lets a call and its nested transfers run. */
+  function assertSigned(
+    call: xdr.InvokeContractArgs,
+    auth: readonly xdr.SorobanAuthorizationEntry[],
+    owner: string,
+    nested: readonly Movement[]
+  ) {
+    const entry = auth[0];
+    if (auth.length !== 1 || entry?.credentials.type !== 'sorobanCredentialsAddress')
+      throw new Refused('Error(Auth, InvalidAction)');
+    const { address: signer, signature } = entry.credentials.address;
+    const { rootInvocation: root } = entry;
+    if (
+      Address.fromScAddress(signer).toString() !== owner ||
+      invoked(root).toXdr('base64') !== call.toXdr('base64') ||
+      root.subInvocations.map((inner) => invoked(inner).toXdr('base64')).join() !==
+        nested.map(transferCall).join()
+    )
+      throw new Refused('Error(Auth, InvalidAction)');
+    // The account contract wants one rule for each authorized call, nested ones included.
+    const signed = signature.type === 'scvMap' ? (signature.map ?? []) : [];
+    const rules = signed.find(({ key }) => scValToNative(key) === 'context_rule_ids');
+    if (vector(rules?.val).length !== 1 + nested.length)
+      throw new Refused('Error(Contract, #3014)');
   }
 
   function swap(call: xdr.InvokeContractArgs, auth: readonly xdr.SorobanAuthorizationEntry[]) {
@@ -116,41 +159,41 @@ export function exchangeWorld(
       throw new Refused('Error(Contract, #2002)');
     const units = amount(soldArg);
     const paid = { token: sold.contractId, from: user, to: router, amount: units };
-
-    const entry = auth[0];
-    if (auth.length !== 1 || entry?.credentials.type !== 'sorobanCredentialsAddress')
-      throw new Refused('Error(Auth, InvalidAction)');
-    const { address: signer, signature } = entry.credentials.address;
-    const { rootInvocation: root } = entry;
-    if (
-      Address.fromScAddress(signer).toString() !== user ||
-      invoked(root).toXdr('base64') !== call.toXdr('base64') ||
-      root.subInvocations.map((nested) => invoked(nested).toXdr('base64')).join() !==
-        transferCall(paid)
-    )
-      throw new Refused('Error(Auth, InvalidAction)');
-    // The account contract wants one rule for each authorized call, nested ones included.
-    const signed = signature.type === 'scvMap' ? (signature.map ?? []) : [];
-    const rules = signed.find(({ key }) => scValToNative(key) === 'context_rule_ids');
-    if (vector(rules?.val).length !== 1 + root.subInvocations.length)
-      throw new Refused('Error(Contract, #3014)');
+    assertSigned(call, auth, user, [paid]);
 
     const held = holdings.get(user);
     if (!held || held[sold.asset as Asset] < units) throw new Refused('Error(Contract, #2019)');
     const received = estimate(pool, sold.asset as Asset, units);
     if (received < amount(minimumArg)) throw new Refused('Error(Contract, #2006)');
-    const movements: Movement[] = [
-      paid,
-      { ...paid, from: router, to: pool.address },
-      { token: bought.contractId, from: pool.address, to: router, amount: received },
-      { token: bought.contractId, from: router, to: user, amount: received },
-    ];
-    return { pool, held, sold: sold.asset as Asset, bought: bought.asset as Asset, movements };
+    return {
+      movements: [
+        paid,
+        { ...paid, from: router, to: pool.address },
+        { token: bought.contractId, from: pool.address, to: router, amount: received },
+        { token: bought.contractId, from: router, to: user, amount: received },
+      ],
+      settle() {
+        pool.reserves[sold.asset as Asset] += units;
+        pool.reserves[bought.asset as Asset] -= received;
+      },
+    };
+  }
+
+  function pay(call: xdr.InvokeContractArgs, auth: readonly xdr.SorobanAuthorizationEntry[]) {
+    const [from, to, units] = call.args;
+    const token = Address.fromScAddress(call.contractAddress).toString();
+    const paid = { token, from: address(from), to: address(to), amount: amount(units) };
+    assertSigned(call, auth, paid.from, []);
+    const { asset } = assets.find(({ contractId }) => contractId === token)!;
+    if ((holdings.get(paid.from)?.[asset as Asset] ?? 0n) < paid.amount)
+      throw new Refused('Error(Contract, #10)');
+    return { movements: [paid], settle() {} };
   }
 
   function read(call: xdr.InvokeContractArgs): xdr.ScVal {
     const contract = Address.fromScAddress(call.contractAddress).toString();
     const method = call.functionName.toString();
+    world.reads.push(method);
     const pool = pools.find((candidate) => candidate.address === contract);
     if (contract === router && method === 'get_pools') {
       const asked = vector(call.args[0]).map(address).join();
@@ -177,6 +220,7 @@ export function exchangeWorld(
       const held = holdings.get(address(call.args[0]))?.[token.asset as Asset] ?? 0n;
       return nativeToScVal(held, { type: 'i128' });
     }
+    if (token && method === 'transfer') return xdr.ScVal.scvVoid();
     throw new Refused('Error(Contract, #1)');
   }
 
@@ -186,8 +230,7 @@ export function exchangeWorld(
     const operation = envelope.v1.tx.operations[0]!.body;
     if (operation.type !== 'invokeHostFunction') throw new Error('Missing invocation.');
     const { hostFunction, auth } = operation.invokeHostFunctionOp;
-    if (hostFunction.type !== 'hostFunctionTypeInvokeContract')
-      throw new Error('Missing contract.');
+    if (hostFunction.type !== 'hostFunctionTypeInvokeContract') return xdr.ScVal.scvVoid();
     const call = hostFunction.invokeContract;
     const exchange = call.functionName.toString() === 'swap_chained';
     if (exchange && enforce) swap(call, auth);
@@ -195,13 +238,21 @@ export function exchangeWorld(
   }
 
   const fetchImpl = Object.assign(
-    async (_url: RequestInfo | URL, init?: RequestInit) => {
+    async (url: RequestInfo | URL, init?: RequestInit) => {
       if (world.offline) return new Response('Unavailable', { status: 503 });
+      const [, listed] = /\/transactions\/([a-f0-9]{64})$/.exec(String(url)) ?? [];
+      if (listed) {
+        const found = world.sent.get(listed);
+        if (!found) return new Response('Not found', { status: 404 });
+        const { ledger, envelope: envelope_xdr } = found;
+        return Response.json({ hash: listed, ledger, envelope_xdr, successful: true });
+      }
       const { id, method, params } = JSON.parse(String(init?.body));
       const reply = (result: object) => Response.json({ jsonrpc: '2.0', id, result });
       if (method === 'getLatestLedger') return reply({ sequence: world.ledger });
+      if (method === 'getLedgerEntries') return reply({ entries: [] });
       if (method === 'getTransaction') {
-        const found = world.sent.get(params.hash);
+        const found = world.confirms && world.sent.get(params.hash);
         if (!found) return reply({ status: 'NOT_FOUND', txHash: params.hash });
         const ext = xdr.ExtensionPoint.v0();
         const events = found.movements.map(transferEvent);
@@ -241,30 +292,62 @@ export function exchangeWorld(
   const channels: ChannelsClientLike = {
     async submitSorobanTransaction({ func, auth }) {
       world.beforeExecution();
-      const txHash = bytesToHex(hash(JSON.stringify([func, auth])));
-      if (world.sent.has(txHash)) throw new Error('Error(Auth, ExistingValue)');
       const hostFunction = xdr.HostFunction.fromXdr(func, 'base64');
-      if (hostFunction.type !== 'hostFunctionTypeInvokeContract') throw new Refused('Auth');
-      const { pool, held, sold, bought, movements } = swap(
-        hostFunction.invokeContract,
-        auth.map((entry) => xdr.SorobanAuthorizationEntry.fromXdr(entry, 'base64'))
-      );
-      const paid = movements[0]!.amount;
-      const received = movements[3]!.amount;
-      held[sold] -= paid;
-      held[bought] += received;
-      pool.reserves[sold] += paid;
-      pool.reserves[bought] -= received;
+      const entries = auth.map((entry) => xdr.SorobanAuthorizationEntry.fromXdr(entry, 'base64'));
+      const transaction = new TransactionBuilder(new Account(sponsor, '0'), {
+        networkPassphrase: Networks.TESTNET,
+        fee: '100',
+      })
+        .addOperation(Operation.invokeHostFunction({ func: hostFunction, auth: entries }))
+        .setTimeout(0)
+        .build();
+      const txHash = bytesToHex(transaction.hash());
+      if (world.sent.has(txHash)) throw new Error('Error(Auth, ExistingValue)');
+      let movements: Movement[] = [];
+      if (hostFunction.type === 'hostFunctionTypeInvokeContract') {
+        const call = hostFunction.invokeContract;
+        const run = call.functionName.toString() === 'swap_chained' ? swap : pay;
+        const outcome = run(call, entries);
+        outcome.settle();
+        movements = outcome.movements;
+      }
+      for (const { token, from, to, amount: units } of movements) {
+        const { asset } = assets.find(({ contractId }) => contractId === token)!;
+        const payer = holdings.get(from);
+        const payee = holdings.get(to);
+        if (payer) payer[asset as Asset] -= units;
+        if (payee) payee[asset as Asset] += units;
+      }
       world.ledger += 1;
-      world.sent.set(txHash, { ledger: world.ledger, movements });
+      world.sent.set(txHash, { ledger: world.ledger, movements, envelope: transaction.toXDR() });
+      if (world.losesAnswers) throw new DOMException('Lost answer', 'TimeoutError');
       return {
         hash: txHash,
         latestLedger: world.ledger,
-        status: 'CONFIRMED',
+        status: world.confirms ? 'CONFIRMED' : 'pending',
         transactionId: 'exchange',
       };
     },
   };
 
-  return Object.assign(world, { fetchImpl, channels });
+  /** The transfers of an account in one transaction, as the network's own events describe them. */
+  function pushed(txHash: string, account: string) {
+    const { ledger, movements } = world.sent.get(txHash)!;
+    return movements.flatMap(({ token, from, to, amount: units }, logIndex) =>
+      from === account || to === account
+        ? {
+            network: 'stellar-testnet',
+            asset: assets.find(({ contractId }) => contractId === token)!.asset,
+            senderAddress: from,
+            recipientAddress: to,
+            amountMinor: units.toString(),
+            txHash,
+            logIndex,
+            ledger,
+          }
+        : []
+    );
+  }
+
+  return Object.assign(world, { fetchImpl, channels, pushed });
 }

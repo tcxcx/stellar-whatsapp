@@ -48,7 +48,7 @@ export const MESSAGES_AR: AppMessages = {
     },
     flowFx: {
       header: 'تحويل العملات',
-      body: 'اختر العملة والمُصدر للاطلاع على سعر تحويل الدولار.',
+      body: 'اطّلع على سعر تحويل دولاراتك إلى يورو. لتحويل اليورو إلى دولار، اكتب لي المبلغ في هذه المحادثة.',
       footer: 'Pasillo · راجع سعر الصرف قبل التوقيع.',
       ctaLabel: 'تحويل العملة',
     },
@@ -112,7 +112,8 @@ export const MESSAGES_AR: AppMessages = {
     bot: {
       sendGuide:
         'اكتب المبلغ والعملة ورقم WhatsApp مع رمز البلد. راجع المستلم ووافق بمفتاح المرور.',
-      fxGuide: 'أخبرني بالمبلغ والعملة المطلوبة. مثال: "حوّل 20 دولارًا إلى يورو."',
+      fxGuide:
+        'أخبرني بالمبلغ والعملة المطلوبة. مثال: "حوّل 20 دولارًا إلى يورو" أو "حوّل 20 يورو إلى دولار."',
       audioUnheard: 'لم أتمكن من فهم رسالتك الصوتية. يرجى إعادة إرسالها أو كتابة طلبك نصًا.',
       audioTooLarge: 'تتجاوز رسالتك الصوتية حد 4 ميجابايت. يرجى إرسال مقطع أقصر أو رسالة نصية.',
       emptyFallback: 'تم. أخبرني إذا أردت التحقق من رصيدك أو إرسال أموال أو تحويل عملات.',
@@ -199,7 +200,6 @@ export const MESSAGES_AR: AppMessages = {
     receiptConfirmedFx: 'تم تأكيد تحويل العملة: {summary}',
     receiptConfirmedTransfer: 'تم تأكيد التحويل: {summary}',
     receiptConfirmedAction: 'تم تأكيد العملية: {summary}',
-    receiptUpdatedBalanceLabel: '*الرصيد المحدث:*',
     receiptRefLabel: 'المرجع',
     errorNotFoundTitle: 'الرابط غير موجود',
     errorNotFoundBody: 'رابط الموافقة هذا غير موجود أو تمت إزالته مسبقًا.',

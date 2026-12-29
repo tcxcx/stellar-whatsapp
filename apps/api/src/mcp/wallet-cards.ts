@@ -135,9 +135,7 @@ const tools = z.object({
   unavailableSavings: z.array(z.unknown()),
   requests: z.array(link),
   paymentLinks: z.array(link),
-  swapPairs: z.array(
-    z.object({ fromCurrency: currency, toCurrency: currency, issuer: short, toAsset: short })
-  ),
+  swapPairs: z.array(z.object({ fromCurrency: currency, toCurrency: currency })),
   alerts: z.array(
     z.object({
       fromCurrency: currency,
@@ -501,10 +499,10 @@ function accountCard(b: Builder, args: Record<string, unknown>, data: Record<str
     );
     table(
       'swaps',
-      ['currency', 'issuer', 'asset'],
+      ['currency'],
       swapPairs.map((row) => ({
-        id: [row.fromCurrency, row.toAsset].join('-'),
-        cells: [row.fromCurrency + ' → ' + row.toCurrency, row.issuer, row.toAsset],
+        id: [row.fromCurrency, row.toCurrency].join('-'),
+        cells: [row.fromCurrency + ' → ' + row.toCurrency],
       })),
       40
     );

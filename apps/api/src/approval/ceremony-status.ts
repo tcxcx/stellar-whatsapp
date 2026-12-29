@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { receiptLinks } from '../receipts';
 import { subscribeToChanges, type WalletEventRooms } from '../wallet-events';
 import { sealValue, openValue } from './finality';
+import { receivedInExchange } from './swap';
 
 const cookie = '__Secure-pasillo-ceremony';
 const grantSchema = z.strictObject({ exp: z.number().int(), hash: z.string() });
@@ -91,6 +92,7 @@ async function publicResult(
     ...links,
     claimUrl,
     whatsappReceipt,
+    received: receivedInExchange(result),
     referralCode: typeof result['referralCode'] === 'string' ? result['referralCode'] : undefined,
   };
 }

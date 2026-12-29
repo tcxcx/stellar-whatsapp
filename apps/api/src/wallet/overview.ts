@@ -238,8 +238,6 @@ export async function getWalletFeatures(
   const rampProviders = tools.cashProviders?.(wallet) ?? [];
   const needsExchange =
     !action ||
-    action.kind === 'swap' ||
-    action.kind === 'quote' ||
     (action.kind === 'permission' &&
       action.terms.allowedActions.some((name) => name.endsWith('fx_convert')));
   const vaults = canSubmit && enabled ? (savings?.vaults ?? []) : [];
@@ -249,7 +247,7 @@ export async function getWalletFeatures(
     requestCurrencies: enabled ? [...fiat.options] : [],
     merchantWebhooks: !action && (await webhookAccess(ctx)),
     merchantCurrencies: secret ? [...fiat.options] : [],
-    swapPairs: enabled && canSubmit && needsExchange ? (await ctx.swaps()).swapPairs : [],
+    swapPairs: enabled && needsExchange ? await ctx.swaps().swapPairs() : [],
     rampProviders,
     vaults,
     verification: !!(secret && tools.startKycSession),

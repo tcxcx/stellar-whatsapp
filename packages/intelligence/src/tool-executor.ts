@@ -413,9 +413,7 @@ export interface ToolExecutorCapabilities {
   readonly canSubmitStellar?: (wallet: CustomerWalletRecord) => boolean;
   readonly swapPairs?: (
     wallet: CustomerWalletRecord
-  ) => Promise<
-    readonly { fromCurrency: string; toCurrency: string; toAsset: string; issuer: string }[]
-  >;
+  ) => Promise<readonly { fromCurrency: string; toCurrency: string }[]>;
   readonly receiptLinks?: (
     settlement: RemittanceSettlementRecord
   ) => Promise<{ receiptPngUrl: string; receiptSvgUrl: string }>;
@@ -1498,10 +1496,6 @@ const walletPair = {
 const swapRequest = z.strictObject({
   delegationId: walletId.optional(),
   action: z.literal('swap').optional(),
-  toAsset: z
-    .string()
-    .regex(/^[A-Z0-9]{2,16}$/)
-    .optional(),
   ...walletPair,
   amountCents: fiatAmount.amountCents,
 });
@@ -3432,21 +3426,17 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         },
       };
     }
-    const { fromCurrency, toCurrency, toAsset, amountCents, delegationId } = parseWalletArgs(
+    const { fromCurrency, toCurrency, amountCents, delegationId } = parseWalletArgs(
       swapRequest,
       args
     );
-    if (fromCurrency !== 'USD' || fromCurrency === toCurrency)
+    if (fromCurrency === toCurrency)
       throw new ToolExecutionError('Choose a supported conversion pair.', 400, 'UNSUPPORTED_PAIR');
     const wallet = await paymentOwner(ctx);
     const pairs = await ctx.capabilities?.swapPairs?.(wallet);
-    const selected = pairs?.find(
-      (pair) =>
-        pair.fromCurrency === fromCurrency &&
-        pair.toCurrency === toCurrency &&
-        (toAsset === undefined || pair.toAsset === toAsset)
-    );
-    if (!selected) {
+    if (
+      !pairs?.some((pair) => pair.fromCurrency === fromCurrency && pair.toCurrency === toCurrency)
+    ) {
       throw new ToolExecutionError(
         'This currency pair is unavailable.',
         503,
@@ -3455,20 +3445,13 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     }
     const staged = await stageWalletAction(ctx, 'cctp_convert', {
       actionType: 'multicurrency_fx_convert',
-      summary:
-        'Convert ' +
-        formatMoneyAmount(amountCents, fromCurrency) +
-        ' to ' +
-        toCurrency +
-        ' · ' +
-        selected.issuer,
+      summary: 'Convert ' + formatMoneyAmount(amountCents, fromCurrency) + ' to ' + toCurrency,
       amountCents,
       currency: fromCurrency,
       payload: {
         kind: 'multicurrency_fx_convert',
         fromCurrency,
         toCurrency,
-        toAsset: selected.toAsset,
         amountCents,
         ...(delegationId ? { preparationId: delegationId } : {}),
       },

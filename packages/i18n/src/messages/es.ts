@@ -48,7 +48,7 @@ export const MESSAGES_ES: AppMessages = {
     },
     flowFx: {
       header: 'Cambiar divisa',
-      body: 'Elige una moneda y un emisor para consultar el cambio desde dólares.',
+      body: 'Consulta cuántos euros recibes por tus dólares. Para cambiar euros a dólares, dime el monto en este chat.',
       footer: 'Pasillo · Revisa la cotización antes de firmar.',
       ctaLabel: 'Cambiar divisa',
     },
@@ -113,7 +113,8 @@ export const MESSAGES_ES: AppMessages = {
     bot: {
       sendGuide:
         'Escribe el monto, la moneda y el número de WhatsApp con código de país. Revisa los datos y aprueba con tu llave de acceso.',
-      fxGuide: 'Dime cuánto quieres cambiar y a qué moneda. Ejemplo: "Cambia $20 a euros."',
+      fxGuide:
+        'Dime cuánto quieres cambiar y a qué moneda. Ejemplo: "Cambia $20 a euros" o "Cambia 20 euros a dólares."',
       audioUnheard:
         'No pude escuchar bien tu nota de voz. Envíala de nuevo o escríbeme lo que necesitas.',
       audioTooLarge:
@@ -205,7 +206,6 @@ export const MESSAGES_ES: AppMessages = {
     receiptConfirmedFx: 'Cambio confirmado: {summary}',
     receiptConfirmedTransfer: 'Envío confirmado: {summary}',
     receiptConfirmedAction: 'Operación confirmada: {summary}',
-    receiptUpdatedBalanceLabel: '*Saldo actualizado:*',
     receiptRefLabel: 'Referencia',
     errorNotFoundTitle: 'Enlace no encontrado',
     errorNotFoundBody: 'Este enlace de confirmación no existe o ya fue eliminado.',

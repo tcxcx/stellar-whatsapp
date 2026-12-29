@@ -8,7 +8,6 @@ const text = {
     phone: 'WhatsApp number',
     amount: 'Amount',
     currency: 'Currency',
-    destination: 'Currency and issuer',
     review: 'Review',
     reviewFx: 'Check rate',
     country: 'Include the country code.',
@@ -17,7 +16,6 @@ const text = {
     phone: 'Número de WhatsApp',
     amount: 'Monto',
     currency: 'Moneda',
-    destination: 'Moneda y emisor',
     review: 'Revisar',
     reviewFx: 'Consultar tipo',
     country: 'Incluye el código de país.',
@@ -26,7 +24,6 @@ const text = {
     phone: 'Número de WhatsApp',
     amount: 'Valor',
     currency: 'Moeda',
-    destination: 'Moeda e emissor',
     review: 'Revisar',
     reviewFx: 'Consultar taxa',
     country: 'Inclua o código do país.',
@@ -35,7 +32,6 @@ const text = {
     phone: 'رقم WhatsApp',
     amount: 'المبلغ',
     currency: 'العملة',
-    destination: 'العملة والمُصدر',
     review: 'مراجعة',
     reviewFx: 'عرض السعر',
     country: 'أدخل رمز البلد.',
@@ -77,7 +73,7 @@ export function renderWhatsAppFlow(spec: PasilloFlowSpec, locale: SupportedLangu
     {
       type: 'Dropdown',
       name: fx ? 'to_currency' : 'currency',
-      label: fx ? labels.destination : labels.currency,
+      label: labels.currency,
       required: true,
       'data-source': fx
         ? '${data.destinations}'
@@ -98,7 +94,7 @@ export function renderWhatsAppFlow(spec: PasilloFlowSpec, locale: SupportedLangu
             type: 'object',
             properties: { id: { type: 'string' }, title: { type: 'string' } },
           },
-          __example__: [{ id: 'EUR:EURC', title: 'EUR · Circle' }],
+          __example__: [{ id: 'EUR', title: 'EUR' }],
         },
       }
     : {};

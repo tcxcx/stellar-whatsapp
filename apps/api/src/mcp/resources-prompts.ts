@@ -350,7 +350,7 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
       },
       {
         name: 'toCurrency',
-        description: 'Target 3-letter currency code (e.g. EUR, MXN).',
+        description: 'Target 3-letter currency code (e.g. EUR).',
         required: true,
       },
       {
@@ -1226,8 +1226,8 @@ export function getMcpPrompt(
               type: 'text',
               text: [
                 `Convert ${args['amount']} ${fromCurrency} to ${toCurrency}.`,
-                '1. Use execute_read for wallet.get_fiat_balance and whatsapp.get_wallet with view tools. Only proceed for a listed USD swap pair.',
-                '2. Stage the conversion via execute -> whatsapp.stage_fx_convert with amountCents and toCurrency. Ask the owner to check the quoted minimum and authorize with their passkey. Stop if the pair or provider is unavailable.',
+                '1. Use execute_read for wallet.get_fiat_balance and whatsapp.get_wallet with view tools. Only proceed for a listed swap pair.',
+                '2. Stage the conversion via execute -> whatsapp.stage_fx_convert with amountCents, fromCurrency and toCurrency. Ask the owner to check the quoted minimum and authorize with their passkey. Stop if the pair or provider is unavailable.',
               ].join('\n'),
             },
           },

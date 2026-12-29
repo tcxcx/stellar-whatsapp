@@ -200,9 +200,7 @@ export interface ChannelBotDeps {
   readonly swapPairs?: (owner: {
     workspaceId: string;
     customerId: string;
-  }) => Promise<
-    readonly { fromCurrency: string; toCurrency: string; toAsset: string; issuer: string }[]
-  >;
+  }) => Promise<readonly { fromCurrency: string; toCurrency: string }[]>;
   readonly recentTransferAmounts?: (owner: {
     workspaceId: string;
     customerId: string;
@@ -893,10 +891,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
           .catch(() => []);
         const destinations = pairs
           ?.filter((p) => p.fromCurrency === 'USD')
-          .map(({ toCurrency, toAsset, issuer }) => ({
-            id: toCurrency + ':' + toAsset,
-            title: toCurrency + ' · ' + issuer,
-          }));
+          .map(({ toCurrency }) => ({ id: toCurrency, title: toCurrency }));
         if (!destinations?.length) {
           const reply: OutboundChannelReply = {
             channel: message.channel,

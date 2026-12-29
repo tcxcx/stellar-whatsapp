@@ -551,21 +551,12 @@ export async function executeWalletAction(
       return { ok: true };
     }
     case 'quote': {
-      if (
-        !capabilities.swapPairs.some(
-          (p) =>
-            p.fromCurrency === action.fromCurrency &&
-            p.toCurrency === action.toCurrency &&
-            (action.toAsset === undefined || p.toAsset === action.toAsset)
-        )
-      )
-        return unavailable();
-      return { ok: true, quote: await (await ctx.swaps()).quote(action) };
+      if (!capabilities.permissions) return unavailable();
+      return { ok: true, quote: await ctx.swaps().quote(action) };
     }
     case 'swap': {
-      if (!capabilities.swapPairs.length) return unavailable();
-      const { lockQuote } = await ctx.swaps();
-      const quote = await lockQuote(action.quoteId).catch(paymentFailure);
+      if (!capabilities.permissions) return unavailable();
+      const quote = await ctx.swaps().lockQuote(action.quoteId).catch(paymentFailure);
       return stage(
         'multicurrency_fx_convert',
         'Currency exchange',

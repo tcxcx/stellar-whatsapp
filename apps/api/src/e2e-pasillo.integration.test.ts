@@ -1,15 +1,9 @@
 import { enableReceipts } from './testing/receipts';
-import {
-  MOTORA_FX_SIGNATURE_HEADER,
-  signMotoraFxRequest,
-  getCanonicalArcRegistry,
-} from './fx/stablefx';
 import { receiptLinks } from './receipts';
 import { walletIdentity } from './wallet/identity';
 import { serviceClient } from './testing/service-client';
 import { browserRegistration } from './approval/registration-fixture';
 import { describe, expect, test } from 'bun:test';
-import { nativeToScVal, StrKey } from '@stellar/stellar-sdk';
 import { DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
 import {
@@ -20,6 +14,7 @@ import {
 import type { LanguageModelV4, LanguageModelV4CallOptions } from '@stellar-whatsapp/intelligence';
 import { bytesToBase64Url } from '@stellar-whatsapp/wallet-core';
 import {
+  createOpenZeppelinChannelsRelayerProxy,
   createStellarWalletAdapter,
   getStellarNetworkContracts,
 } from '@stellar-whatsapp/wallet-stellar';
@@ -28,6 +23,7 @@ import {
   signWhatsAppPayload,
   type WhatsAppInteractiveReplyPayload,
 } from '@stellar-whatsapp/whatsapp';
+import { exchangeWorld } from '../../../packages/wallet-stellar/src/testing/exchange-world';
 import { type ApiWorkerEnv } from './app';
 
 const PUBLIC_URL = 'https://pasillo.example.test';
@@ -321,16 +317,8 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
     const store = createSqliteHarnessStore(':memory:');
     const outboundMessages: WhatsAppInteractiveReplyPayload[] = [];
 
-    const arcAccount = '0x' + '1'.repeat(40);
-    const eurc = getCanonicalArcRegistry(5042002).assets.EURC!.address.toLowerCase();
-    const usdc = Buffer.from(
-      StrKey.decodeContract(getStellarNetworkContracts('stellar-testnet').usdcSac)
-    );
-    const mintTx = '0x' + 'ab'.repeat(32);
-    const tradeTx = '0x' + 'ef'.repeat(32);
-    let balanceUSDC = 5_000_000_000n;
-    let balanceEURC = 0n;
-    let tradeCount = 0;
+    const world = exchangeWorld();
+    const { sorobanRpcUrl } = getStellarNetworkContracts('stellar-testnet');
     const mockMetaFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const req = input instanceof Request ? input : new Request(input, init);
       if (req.url.startsWith('https://graph.facebook.com/')) {
@@ -343,113 +331,13 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
           { status: 200 }
         );
       }
-      if (req.url === 'https://relay.arc.test/submit') {
-        const body = (await req.json()) as {
-          action: string;
-          network: string;
-          customerId: string;
-          passkey: { credentialId: string };
-        };
-        expect(req.headers.get('authorization')).toBe('Bearer relay-token');
-        expect(body).toMatchObject({
-          action: 'resolve_account',
-          network: 'arc-testnet',
-          customerId: CUSTOMER_ID,
-        });
-        return Response.json({
-          address: arcAccount,
-          network: body.network,
-          customerId: body.customerId,
-          credentialId: body.passkey.credentialId,
-        });
-      }
-      if (req.url === 'https://dex.arc.test/quote') {
-        const body = (await req.json()) as { fromAmount?: string };
-        const amt = Number.parseFloat(body.fromAmount ?? '20');
-        return Response.json({
-          quoteId: 'sfx_q_dex_e2e_1',
-          toAmount: (amt * 0.92).toFixed(2),
-          minAmountOut: (amt * 0.91).toFixed(2),
-          rate: '0.920000',
-          feeAmount: '0.03',
-          expiresAt: new Date(Date.now() + 60_000).toISOString(),
-        });
-      }
-      if (req.url === 'https://dex.arc.test/swap') {
-        tradeCount++;
-        return Response.json({
-          tradeId: 'dex_t_e2e_1',
-          status: 'settled',
-          amountOut: '18.40',
-          txHash: tradeTx,
-        });
-      }
-      if (req.url.includes('soroban') || req.url.includes('rpc.testnet.arc')) {
-        const rpcBody = (await req.json()) as {
-          method?: string;
-          params?: { transaction?: string; 0?: { to?: string } };
-        };
-        if (rpcBody.method === 'eth_call') {
-          const amount = rpcBody.params?.[0]?.to?.toLowerCase() === eurc ? balanceEURC : 0n;
-          return Response.json({
-            jsonrpc: '2.0',
-            id: 1,
-            result: '0x' + amount.toString(16).padStart(64, '0'),
-          });
-        }
-        if (rpcBody.method === 'eth_getTransactionReceipt')
-          return Response.json({ jsonrpc: '2.0', id: 1, result: null });
-        if (rpcBody.method === 'eth_getCode') {
-          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x6001' });
-        }
-        if (rpcBody.method === 'eth_chainId') {
-          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x4cef52' });
-        }
-        if (rpcBody.method === 'getLatestLedger') {
-          return Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 6_500_000 } });
-        }
-        if (rpcBody.method === 'simulateTransaction') {
-          const isUSDC = Buffer.from(rpcBody.params?.transaction ?? '', 'base64').includes(usdc);
-          const usdcXdr = nativeToScVal(isUSDC ? balanceUSDC : 0n, { type: 'i128' }).toXdr(
-            'base64'
-          );
-          return Response.json({
-            jsonrpc: '2.0',
-            id: 1,
-            result: {
-              latestLedger: 6_499_900,
-              minResourceFee: '145000',
-              results: [{ xdr: usdcXdr, auth: [] }],
-            },
-          });
-        }
-        return Response.json({ jsonrpc: '2.0', id: 1, result: { entries: [] } });
-      }
+      if (req.url.startsWith(sorobanRpcUrl)) return world.fetchImpl(input, init);
       throw new Error(`Unexpected external network request in offline E2E test: ${req.url}`);
     }) as unknown as typeof fetch;
 
-    let relayerSeq = 0;
     const e2eStellarAdapter = createStellarWalletAdapter({
-      defaultSignatureExpirationLedger: 6_500_000,
       fetchImpl: mockMetaFetch,
-      relayerProxy: {
-        async submitSorobanAuth(input) {
-          relayerSeq += 1;
-          return {
-            txHash: `${input.intentHash.slice(0, 48)}${String(relayerSeq).padStart(16, '0')}`,
-            status: 'confirmed',
-            ledger: 6_500_000 + relayerSeq,
-          };
-        },
-        async submitHostFunction() {
-          relayerSeq += 1;
-          return {
-            txHash: `${String(relayerSeq).padStart(64, 'b')}`,
-            status: 'confirmed',
-            ledger: 6_500_000 + relayerSeq,
-          };
-        },
-      },
+      relayerProxy: createOpenZeppelinChannelsRelayerProxy({ channelsClient: world.channels }),
     });
 
     const unifiedEnv: ApiWorkerEnv = {
@@ -458,17 +346,9 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       APPROVAL_RP_ID: RP_ID,
       APPROVAL_PUBLIC_URL: PUBLIC_URL,
       NEXT_PUBLIC_APP_URL: PUBLIC_URL,
-      ARC_DEX_API_URL: 'https://dex.arc.test',
-      STABLEFX_CHAIN_ID: '5042002',
       STELLAR_NETWORK: 'stellar-testnet',
       STELLAR_LIVE_RPC: 'true',
-      STELLAR_ALLOW_CCTP_CONTRACTS: 'true',
-      CCTP_LIVE: 'true',
-      ARC_SUBMITTER_URL: 'https://relay.arc.test/submit',
-      ARC_SUBMITTER_TOKEN: 'relay-token',
-      ARC_SPONSOR_PRIVATE_KEY: '0x' + '45'.repeat(32),
-      STABLEFX_HMAC_SECRET: 'e2e-stablefx-hmac-secret-32-bytes!',
-      GOLDSKY_WEBHOOK_SECRET: crypto.randomUUID(),
+      STELLAR_WEBHOOK_SECRET: crypto.randomUUID(),
       APPROVAL_CONTINUATION_SECRET: 'e2e-test-approval-continuation-key-' + crypto.randomUUID(),
       WHATSAPP_APP_SECRET: WA_APP_SECRET,
       WHATSAPP_VERIFY_TOKEN: WA_VERIFY_TOKEN,
@@ -482,22 +362,6 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       approvalPublicUrl: PUBLIC_URL,
       approvalRpId: RP_ID,
       stellarAdapter: e2eStellarAdapter,
-      fxBridgeAdapter: {
-        async submitBurn(input) {
-          if (!input.existingTxHash) throw new Error('Expected signed burn');
-          balanceUSDC -= 200_000_000n;
-          return { txHash: input.existingTxHash, status: 'submitted' };
-        },
-        async fetchAttestation() {
-          return { attestationHash: '0x' + 'a'.repeat(64), cctpNonce: '42' };
-        },
-        async mintDestination() {
-          return { txHash: mintTx, status: 'submitted' };
-        },
-        async unwindToSource() {
-          throw new Error('Unexpected unwind');
-        },
-      },
       modelConfig: { customModel: createE2eToolDrivingModel() },
       adapterConfig: {
         whatsappAppSecret: WA_APP_SECRET,
@@ -596,8 +460,10 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(completeOnboardJson.ok).toBe(true);
       expect(completeOnboardJson.wallet.customerId).toBe(CUSTOMER_ID);
       expect(completeOnboardJson.wallet.stellarAddress).toMatch(/^C[A-Z2-7]{55}$/);
-      expect(completeOnboardJson.wallet.arcAddress).toBe(arcAccount);
       expect(completeOnboardJson.whatsappReceipt?.ok).toBe(true);
+      const { stellarAddress } = completeOnboardJson.wallet;
+      const held = { USDC: 5_000_000_000n, EURC: 0n };
+      world.holdings.set(stellarAddress, held);
 
       const persistedWallet = await store.getCustomerWalletByWhatsApp(CUSTOMER_WA_ID);
       await enableReceipts(store, CUSTOMER_ID);
@@ -718,14 +584,9 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(fxPrepareJson.ok).toBe(true);
       expect(fxPrepareJson.sessionKind).toBe('cctp_convert');
       expect(fxPrepareJson.hasRegisteredPasskey).toBe(true);
-      expect(fxPrepareJson.steps).toHaveLength(2);
-      expect(fxPrepareJson.steps[0]?.kind).toBe('usdc_approve');
-      expect(fxPrepareJson.steps[1]?.kind).toBe('cctp_deposit_for_burn');
-      expect(fxPrepareJson.steps[0]?.challengeBase64Url).not.toBe(
-        fxPrepareJson.steps[1]?.challengeBase64Url
-      );
+      expect(fxPrepareJson.steps).toMatchObject([{ kind: 'currency_exchange' }]);
 
-      const fxStep0Signed = await signPasskeyAssertion({
+      const fxSigned = await signPasskeyAssertion({
         privateKey: keyPair.privateKey,
         challenge: fxPrepareJson.steps[0]!.challengeBase64Url,
         origin: PUBLIC_URL,
@@ -733,15 +594,6 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
         signCount: 1,
         format: 'der',
       });
-      const fxStep1Signed = await signPasskeyAssertion({
-        privateKey: keyPair.privateKey,
-        challenge: fxPrepareJson.steps[1]!.challengeBase64Url,
-        origin: PUBLIC_URL,
-        rpId: RP_ID,
-        signCount: 2,
-        format: 'raw',
-      });
-
       const fxAuthorizeRequest = new Request(`${PUBLIC_URL}/v1/approvals/${fxIntentId}/authorize`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -749,101 +601,30 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
           token: fxToken,
           customerId: CUSTOMER_ID,
           decision: 'approved',
-          passkeyProof: { credentialId, ...fxStep0Signed },
-          stepProofs: [
-            { credentialId, ...fxStep0Signed },
-            { credentialId, ...fxStep1Signed },
-          ],
+          passkeyProof: { credentialId, ...fxSigned },
         }),
       });
-      const paused = await unifiedApp.fetch(fxAuthorizeRequest.clone(), {
-        ...unifiedEnv,
-        CCTP_LIVE: 'false',
-      });
-      expect(paused.status).toBe(503);
-      expect(await paused.json()).toMatchObject({ code: 'CONVERSION_NOT_CONFIGURED' });
-      const fxAuthorizeRes = await gateway.fetch(fxAuthorizeRequest);
-      expect(fxAuthorizeRes.status).toBe(202);
+      const fxAuthorizeRes = await gateway.fetch(fxAuthorizeRequest.clone());
+      expect(fxAuthorizeRes.status).toBe(200);
       const fxAuthorizeJson = (await fxAuthorizeRes.json()) as {
-        fxConversion: { conversionId: string };
+        submission: { txHash: string };
       };
       expect(fxAuthorizeJson).toMatchObject({
         ok: true,
-        status: 'awaiting_conversion',
-        stepSubmissions: [{ kind: 'usdc_approve' }, { kind: 'cctp_deposit_for_burn' }],
-        fxConversion: { status: 'mint_submitted', toAsset: 'EURC' },
+        status: 'approved',
+        received: { amountCents: 1_698, currency: 'EUR' },
       });
-      const { conversionId } = fxAuthorizeJson.fxConversion;
-      const postTransfer = async (
-        txHash: string,
-        asset: string,
-        amountMinor: string,
-        senderAddress: string | null,
-        logIndex: number,
-        recipientAddress = arcAccount
-      ) => {
-        const path = '/v1/webhooks/fx-events';
-        const method = 'POST';
-        const body = JSON.stringify({
-          kind: 'transfer',
-          conversionId,
-          network: 'arc-testnet',
-          recipientAddress,
-          txHash,
-          asset,
-          amountMinor,
-          senderAddress,
-          logIndex,
-          blockOrLedger: txHash === mintTx ? 100 : 101,
-        });
-        const signature = await signMotoraFxRequest({
-          secret: unifiedEnv.STABLEFX_HMAC_SECRET!,
-          path,
-          method,
-          body,
-          timestampSeconds: Math.floor(Date.now() / 1000),
-        });
-        return gateway.fetch(
-          new Request(PUBLIC_URL + path, {
-            method,
-            body,
-            headers: {
-              'content-type': 'application/json',
-              [MOTORA_FX_SIGNATURE_HEADER]: signature,
-            },
-          })
-        );
-      };
-      expect(outboundMessages).toHaveLength(4);
-      expect(tradeCount).toBe(0);
-      const minted = await postTransfer(mintTx, 'USDC', '20000000', null, 1);
-      expect(await minted.json()).toMatchObject({ ok: true, status: 'fx_submitted' });
-      expect(tradeCount).toBe(1);
-      expect(outboundMessages).toHaveLength(4);
-      expect((await store.getWalletApprovalSession(fxIntentId))?.executionResult?.['status']).toBe(
-        'awaiting_conversion'
-      );
-      balanceEURC = 18_400_000n;
-      const debit = await postTransfer(
-        tradeTx,
-        'USDC',
-        '20000000',
-        arcAccount,
-        2,
-        '0x' + '3'.repeat(40)
-      );
-      expect(await debit.json()).toMatchObject({ ok: true, status: 'fx_submitted' });
-      expect(outboundMessages).toHaveLength(4);
-      const settle = () =>
-        postTransfer(tradeTx, 'EURC', String(balanceEURC), '0x' + '3'.repeat(40), 3);
-      expect(await (await settle()).json()).toMatchObject({ ok: true, status: 'completed' });
-      expect((await settle()).status).toBe(200);
+      expect((await gateway.fetch(fxAuthorizeRequest)).status).toBe(409);
+      const fxTxHash = fxAuthorizeJson.submission.txHash;
+      expect([...world.sent.keys()].at(-1)).toBe(fxTxHash);
+      expect(held).toEqual({ USDC: 4_800_000_000n, EURC: 169_826_606n });
       expect((await store.getWalletApprovalSession(fxIntentId))?.executionResult).toMatchObject({
         status: 'approved',
-        fxConversion: { actualReceivedAmount: '18.40', toAsset: 'EURC', txHash: tradeTx },
+        fxConversion: { actualReceivedAmount: '16.9826606', currency: 'EUR' },
+        txHash: fxTxHash,
       });
       const walletAfterFx = await store.getCustomerWallet(CUSTOMER_ID);
-      expect(walletAfterFx?.passkeyCounter).toBe(2);
+      expect(walletAfterFx?.passkeyCounter).toBe(1);
       expect(walletAfterFx?.holdings).toHaveLength(0);
       const approvedAfterFx = await store.listPendingApprovals(PERSONAL_WORKSPACE_ID, 'approved');
       expect(
@@ -854,7 +635,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       const fxReceiptOutbound = outboundMessages[4]!;
       expect(fxReceiptOutbound.to).toBe(CUSTOMER_WA_ID);
       expect(fxReceiptOutbound.type).toBe('text');
-      expect(fxReceiptOutbound.text?.body).toContain('EUR');
+      expect(fxReceiptOutbound.text?.body).toContain('*$20.00 USD* → *€16.98 EUR*');
       expect(fxReceiptOutbound.text?.body).toContain('confirmado');
       assertNoCryptoJargon(fxReceiptOutbound.text?.body ?? '');
 
@@ -872,7 +653,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(postFxBalanceOutbound.to).toBe(CUSTOMER_WA_ID);
       expect(postFxBalanceOutbound.type).toBe('text');
       expect(postFxBalanceOutbound.text?.body).toContain('USD: $480.00');
-      expect(postFxBalanceOutbound.text?.body).toContain('EUR: €18.40');
+      expect(postFxBalanceOutbound.text?.body).toContain('EUR: €16.98');
       assertNoCryptoJargon(postFxBalanceOutbound.text?.body ?? '');
 
       const peer = await walletIdentity('15550100002');
@@ -973,8 +754,8 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
         challenge: txPrepareJson.webAuthnChallenge,
         origin: PUBLIC_URL,
         rpId: RP_ID,
-        signCount: 3,
-        format: 'der',
+        signCount: 2,
+        format: 'raw',
       });
 
       const txAuthorizeRes = await gateway.fetch(
@@ -1031,7 +812,8 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(txReplayRes.status).toBe(409);
 
       const walletAfterTx = await store.getCustomerWallet(CUSTOMER_ID);
-      expect(walletAfterTx?.passkeyCounter).toBe(3);
+      expect(walletAfterTx?.passkeyCounter).toBe(2);
+      expect(held.USDC).toBe(4_300_000_000n);
 
       const approvedAfterTx = await store.listPendingApprovals(PERSONAL_WORKSPACE_ID, 'approved');
       expect(
@@ -1077,58 +859,28 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(txReceiptOutbound.text?.body).toContain('confirmado');
       assertNoCryptoJargon(txReceiptOutbound.text?.body ?? '');
 
-      const goldsky = async (events: readonly unknown[]) => {
+      for (const event of [...world.pushed(fxTxHash, stellarAddress)].reverse()) {
         const response = await gateway.fetch(
-          new Request(PUBLIC_URL + '/v1/webhooks/goldsky', {
+          new Request(PUBLIC_URL + '/v1/webhooks/stellar-events', {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'x-goldsky-secret': unifiedEnv.GOLDSKY_WEBHOOK_SECRET!,
+              'x-webhook-secret': unifiedEnv.STELLAR_WEBHOOK_SECRET!,
             },
-            body: JSON.stringify({ network: 'arc-testnet', events }),
+            body: JSON.stringify(event),
           })
         );
         expect(response.status).toBe(200);
-        return (await store.getWalletApprovalSession(fxIntentId))?.executionResult?.['status'];
-      };
-      const tx = { tx_hash: tradeTx, block_number: 101 };
-      const pool = '0x' + '3'.repeat(40);
-      const spent = {
-        ...tx,
-        log_index: 2,
-        asset: 'USDC',
-        amount_minor: '20000000',
-        sender: arcAccount,
-        recipient: pool,
-      };
-      const received = {
-        ...tx,
-        log_index: 3,
-        asset: 'EURC',
-        amount_minor: '18400000',
-        sender: pool,
-        recipient: arcAccount,
-      };
-      expect(await goldsky([spent, received])).toBe('approved');
-      expect(await goldsky([{ ...tx, log_index: 4, _gs_op: 'd' }])).toBe('approved');
-      expect(await goldsky([{ ...spent, _gs_op: 'd' }])).toBe('reversed');
-      expect(await goldsky([{ ...spent, _gs_op: 'd' }])).toBe('reversed');
-      expect(await goldsky([spent])).toBe('reversed');
-      const newDebit = { ...spent, block_number: 102, log_index: 6 };
-      const newCredit = { ...received, block_number: 102, log_index: 7 };
-      expect(await goldsky([{ ...newDebit, log_index: 5, recipient: '0x' + '4'.repeat(40) }])).toBe(
-        'reversed'
+      }
+      expect((await store.getWalletApprovalSession(fxIntentId))?.executionResult?.['status']).toBe(
+        'approved'
       );
-      expect(await goldsky([{ ...received, _gs_op: 'd' }, newCredit])).toBe('reversed');
-      expect(await goldsky([newDebit])).toBe('approved');
       expect(
-        await goldsky([
-          { ...spent, _gs_op: 'd' },
-          { ...received, _gs_op: 'd' },
-        ])
-      ).toBe('approved');
-      expect(await goldsky([{ ...newCredit, _gs_op: 'd' }])).toBe('reversed');
-      expect(tradeCount).toBe(1);
+        await store.listWalletCashflowByTransaction({
+          network: 'stellar-testnet',
+          txHash: fxTxHash,
+        })
+      ).toHaveLength(2);
       expect(outboundMessages).toHaveLength(8);
     } finally {
       store.close();

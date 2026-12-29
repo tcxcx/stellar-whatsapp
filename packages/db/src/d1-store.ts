@@ -255,7 +255,7 @@ function blockingRemoval(input: WalletCashflowLocation) {
 }
 
 const walletDebits = sql`(
-  s.session_kind IN ('transfer','claimable_link','cctp_convert','yield_deposit','anchor_cashout')
+  s.session_kind IN ('transfer','claimable_link','yield_deposit','anchor_cashout')
     OR (s.session_kind='payment_request' AND json_extract(s.prepared_json,'$.actionMetadata.mode')='pay')
 )`;
 function walletSpendSince(owner: string | ReturnType<typeof sql>, since: string) {

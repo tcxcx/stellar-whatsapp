@@ -24,6 +24,7 @@ import {
 import { EVM_PINNED_CONTRACTS } from '@stellar-whatsapp/wallet-evm';
 import {
   ALLOWED_SAC_ASSETS,
+  STELLAR_EXCHANGE_ROUTERS,
   STELLAR_PINNED_CONTRACTS,
   STELLAR_YIELD_VAULTS,
   stellarRecipientAccount,
@@ -74,6 +75,7 @@ const PINNED_CCTP_BRIDGE_CONTRACTS: ReadonlySet<string> = new Set([
 ]);
 
 const PINNED_FX_SWAP_CONTRACTS: ReadonlySet<string> = new Set([
+  ...Object.values(STELLAR_EXCHANGE_ROUTERS),
   STELLAR_PINNED_CONTRACTS.mainnet.soroswapRouter.toUpperCase(),
   STELLAR_PINNED_CONTRACTS.mainnet.soroswapAggregator.toUpperCase(),
   ARC_TESTNET_FX_ESCROW.toLowerCase(),

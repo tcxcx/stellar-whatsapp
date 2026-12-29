@@ -208,7 +208,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.get_wallet(args?: {view:"open";section:string}|{view:"contacts";query?:string}|{ view?: "overview" | "tools"; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{view:"open";section:string;userAction:"wallet"}|{view:"contacts";contacts:Array<{contactId:string;name:string;last4:string}>;more:boolean}|{ available: boolean; wallet: { customerId: string; stellarAddress: string; arcAddress?: string; arcDeployed?:true; deployed: boolean; network: string } | null; balances: Array<{ currency: string; availableCents: number }>; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; unavailableAccounts: Array<"primary" | "secondary">; savingsBalanceCents: number | null; unquotedCurrencies: string[]; totalDisplayUsdCents: number | null } | {swapPairs:Array<{fromCurrency:string;toCurrency:string;toAsset:string;issuer:string}>;vaults:Array<{id:string;name:string;currency:string;balanceCents:number}>;unavailableSavings:string[];alertPairs:Array<{fromCurrency:string;toCurrency:string}>;alerts:Array<{id:string;fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number;status:"active"|"unavailable"|"triggered"|"delivery_failed"|"delivery_unconfirmed";observedRateMicros:number|null;lastTriggeredAt:string|null}>;requests:Array<{id:string;amountCents:number;currency:string;expiresAt:string}>;paymentLinks:Array<{id:string;amountCents:number;currency:string;expiresAt:string;status:string}>;limits?:{dailyLimitCents:number;singleTxLimitCents:number;currency:"USD";spentLast24hCents:number|null;maximumSingleCents:number;maximumDailyCents:number}}>',
+      'whatsapp.get_wallet(args?: {view:"open";section:string}|{view:"contacts";query?:string}|{ view?: "overview" | "tools"; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{view:"open";section:string;userAction:"wallet"}|{view:"contacts";contacts:Array<{contactId:string;name:string;last4:string}>;more:boolean}|{ available: boolean; wallet: { customerId: string; stellarAddress: string; arcAddress?: string; arcDeployed?:true; deployed: boolean; network: string } | null; balances: Array<{ currency: string; availableCents: number }>; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; unavailableAccounts: Array<"primary" | "secondary">; savingsBalanceCents: number | null; unquotedCurrencies: string[]; totalDisplayUsdCents: number | null } | {swapPairs:Array<{fromCurrency:string;toCurrency:string}>;vaults:Array<{id:string;name:string;currency:string;balanceCents:number}>;unavailableSavings:string[];alertPairs:Array<{fromCurrency:string;toCurrency:string}>;alerts:Array<{id:string;fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number;status:"active"|"unavailable"|"triggered"|"delivery_failed"|"delivery_unconfirmed";observedRateMicros:number|null;lastTriggeredAt:string|null}>;requests:Array<{id:string;amountCents:number;currency:string;expiresAt:string}>;paymentLinks:Array<{id:string;amountCents:number;currency:string;expiresAt:string;status:string}>;limits?:{dailyLimitCents:number;singleTxLimitCents:number;currency:"USD";spentLast24hCents:number|null;maximumSingleCents:number;maximumDailyCents:number}}>',
     intentTags: [
       'contacts',
       'contactos',
@@ -347,7 +347,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     name: 'whatsapp.stage_fx_convert',
     toolset: 'whatsapp',
     description:
-      'Stage an available USD conversion for passkey approval. Offer an owner-confirmed one-time WhatsApp alert for an exact alertPairs entry from whatsapp.get_wallet view tools, or cancel by ID. A draft requires wallet confirmation.',
+      'Stage an available conversion in either direction, from swapPairs in whatsapp.get_wallet view tools, for passkey approval. Offer an owner-confirmed one-time WhatsApp alert for an exact alertPairs entry from whatsapp.get_wallet view tools, or cancel by ID. A draft requires wallet confirmation.',
     readOnly: false,
     destructive: true,
     uiResourceUri: 'ui://pasillo/approval-preview',
@@ -360,14 +360,16 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
           description: 'Default swap.',
         },
         delegationId: { type: 'string', description: 'Active USD exchange draft limit.' },
-        amountCents: { type: 'integer', minimum: 1, description: 'Swap amount in cents.' },
-        fromCurrency: { type: 'string', description: 'Three-letter currency code. USD for swaps.' },
-        toCurrency: { type: 'string', description: 'Three-letter target currency code.' },
-        toAsset: {
-          type: 'string',
-          description:
-            'Use the toAsset value from get_wallet view tools when the customer selects an issuer. Swaps only.',
+        amountCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Swap amount in cents of fromCurrency.',
         },
+        fromCurrency: {
+          type: 'string',
+          description: 'Three-letter currency that leaves. Swaps default to USD.',
+        },
+        toCurrency: { type: 'string', description: 'Three-letter target currency code.' },
         rateMicros: {
           type: 'integer',
           minimum: 1,
@@ -385,7 +387,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.stage_fx_convert(args: { action?: "swap"; delegationId?:string; amountCents: number; fromCurrency?: "USD"; toCurrency: string; toAsset?:string } | { action: "alert"; fromCurrency: string; toCurrency: string; rateMicros: number; direction: "above" | "below" } | { action: "cancel_alert"; id: string }): Promise<{approval?: {id:string; actionType:"multicurrency_fx_convert"; status:string}; alert?: {id:string; status:"cancelled"} | {status:"confirmation_required";fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number}}>',
+      'whatsapp.stage_fx_convert(args: { action?: "swap"; delegationId?:string; amountCents: number; fromCurrency?: string; toCurrency: string } | { action: "alert"; fromCurrency: string; toCurrency: string; rateMicros: number; direction: "above" | "below" } | { action: "cancel_alert"; id: string }): Promise<{approval?: {id:string; actionType:"multicurrency_fx_convert"; status:string}; alert?: {id:string; status:"cancelled"} | {status:"confirmation_required";fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number}}>',
     intentTags: [
       'rate alert',
       'alerta de cambio',

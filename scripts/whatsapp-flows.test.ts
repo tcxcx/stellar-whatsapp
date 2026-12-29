@@ -27,7 +27,7 @@ for (const flow of PASILLO_WHATSAPP_FLOWS)
         amount: '5.12',
         currency: 'USD',
         recipient_phone: '+1 555 010 0002',
-        to_currency: 'EUR:EURAU',
+        to_currency: 'EUR',
       };
       for (const [key, value] of Object.entries(action.payload)) {
         const ref = /^\$\{form\.(\w+)\}$/.exec(value)?.[1];
@@ -39,13 +39,7 @@ for (const flow of PASILLO_WHATSAPP_FLOWS)
       expect(parseWalletFlow(JSON.stringify(data))).toEqual(
         flow.entryScreenId === 'RECIPIENT'
           ? { kind: 'send', amountCents: 512, currency: 'USD', recipientWaId: '15550100002' }
-          : {
-              kind: 'swap',
-              amountCents: 512,
-              fromCurrency: 'USD',
-              toCurrency: 'EUR',
-              toAsset: 'EURAU',
-            }
+          : { kind: 'swap', amountCents: 512, fromCurrency: 'USD', toCurrency: 'EUR' }
       );
     });
   }

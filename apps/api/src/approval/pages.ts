@@ -1,7 +1,7 @@
 import { claimDays } from './claim-expiry';
 import { currencyArt } from '../wallet/currency-art';
 import { ceremonyStyles, ceremonyCopy, ceremonyEvents } from './ceremony';
-import { quotedCurrency, type WalletSwapTerms } from '../fx/quote';
+import { exchangeCents, type ExchangeTerms } from '../fx/exchange';
 import type { ClaimablePaymentLinkRecord, WalletApprovalSessionRecord } from '@stellar-whatsapp/db';
 import {
   formatMoneyWithCode,
@@ -22,6 +22,7 @@ import type { PreparedSorobanStep } from '@stellar-whatsapp/wallet-stellar';
 
 export const APPROVAL_SESSION_KINDS = [
   'transfer',
+  // An exchange between the customer's own currencies. Stored rows and Activity use this name.
   'cctp_convert',
   'claimable_link',
   'policy_update',
@@ -38,14 +39,12 @@ export type ApprovalSessionKind = (typeof APPROVAL_SESSION_KINDS)[number];
 
 export type RiskLevel = 'low' | 'medium' | 'high';
 
-export type ConversionMetadata = WalletSwapTerms;
-
 export interface ParsedApprovalSession {
   readonly record: WalletApprovalSessionRecord;
   readonly prepared: PreparedTransaction;
   readonly simulation: TransactionSimulationResult | null;
   readonly steps: readonly PreparedSorobanStep[];
-  readonly conversionMetadata?: ConversionMetadata;
+  readonly conversionMetadata?: ExchangeTerms;
   readonly treasuryPolicy?: Awaited<ReturnType<typeof treasuryPolicyPreview>>;
   readonly actionMetadata?: Record<string, unknown>;
   readonly riskWarnings: readonly string[];
@@ -782,31 +781,18 @@ function buildApprovalRowsHtml(input: {
     case 'cctp_convert': {
       const terms = session.conversionMetadata;
       if (!terms) return hero(msgs.rowConvert) + detailRow(msgs.rowReceiveIn, recipient);
-      const { fromAmount, toAmount, minReceiveAmount, toCurrency, feeAmount, rate, expiresAt } =
-        terms;
+      const { fromCurrency, toCurrency, rate, expiresAt } = terms;
+      const { receiveCents, minimumReceiveCents, feeCents } = exchangeCents(terms);
       return [
-        amountHero(
-          msgs.rowConvert,
-          formatQuoteAmount(fromAmount, bundle.language) + ' USD',
-          'USD',
-          toCurrency
-        ),
-        detailRow(
-          words.expected,
-          formatQuoteAmount(toAmount, bundle.language) + ' ' + quotedCurrency(terms),
-          true
-        ),
-        detailRow(
-          words.minimum,
-          formatQuoteAmount(minReceiveAmount, bundle.language) + ' ' + toCurrency,
-          true
-        ),
+        amountHero(msgs.rowConvert, sendFormatted, fromCurrency, toCurrency),
+        detailRow(words.expected, formatCents(receiveCents, toCurrency), true),
+        detailRow(words.minimum, formatCents(minimumReceiveCents, toCurrency), true),
         detailRow(
           words.rate,
-          '1 USD = ' + formatQuoteAmount(rate, bundle.language) + ' ' + toCurrency,
+          `1 ${fromCurrency} = ${formatQuoteAmount(rate, 'en')} ${toCurrency}`,
           true
         ),
-        detailRow(words.fee, formatQuoteAmount(feeAmount, bundle.language) + ' USD', true),
+        detailRow(words.fee, formatCents(feeCents, fromCurrency), true),
         detailRow(words.expires, deadline(expiresAt, bundle.language)),
       ].join('');
     }
@@ -1040,7 +1026,6 @@ export function renderApprovalPageHtml(
     receiptConfirmedFx: msgs.receiptConfirmedFx,
     receiptConfirmedTransfer: msgs.receiptConfirmedTransfer,
     receiptConfirmedAction: msgs.receiptConfirmedAction,
-    receiptUpdatedBalanceLabel: msgs.receiptUpdatedBalanceLabel.replace(/\*/g, ''),
     stageVerify: words.verify,
     stageSend,
     stageDone,
@@ -1336,20 +1321,13 @@ export function renderApprovalPageHtml(
           const view = prepared.customerView;
           if (prepared.sessionKind === 'cctp_convert') {
             const sentLabel = formatFiatAmount(view.sendAmountCents, view.currency);
-            const receivedLabel =
-              typeof authData.convertedHoldingSummary === 'string' &&
-              authData.convertedHoldingSummary.trim()
-                ? authData.convertedHoldingSummary.trim()
-                : view.recipientName;
-            const baseMsg = fmt(ui.receiptConfirmedFx, {
+            const received = authData.received;
+            const receivedLabel = received
+              ? formatFiatAmount(received.amountCents, received.currency)
+              : view.recipientName;
+            receiptSummary.textContent = fmt(ui.receiptConfirmedFx, {
               summary: sentLabel + ' → ' + receivedLabel,
             });
-            const balanceSuffix =
-              typeof authData.updatedBalancesSummary === 'string' &&
-              authData.updatedBalancesSummary.trim()
-                ? ' ' + ui.receiptUpdatedBalanceLabel + ' ' + authData.updatedBalancesSummary.trim()
-                : '';
-            receiptSummary.textContent = baseMsg + balanceSuffix;
           } else if (ui.transfer) {
             const netFormatted = formatFiatAmount(view.receiveAmountCents, view.currency);
             receiptSummary.textContent = fmt(ui.receiptConfirmedTransfer, {
@@ -1576,7 +1554,7 @@ export function renderApprovalPageHtml(
           }
 
           cachedStepProofs = [];
-          if(authRes.status===202||['submitted','awaiting_conversion','processing','awaiting_settlement'].includes(authData.status)){
+          if(authRes.status===202||['submitted','processing','awaiting_settlement'].includes(authData.status)){
             watchCeremony(intentId,'approved',revealReceipt);
             returnToApp();
             return;

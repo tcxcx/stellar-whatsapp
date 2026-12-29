@@ -1,9 +1,10 @@
 import { reduceWalletInsights } from '@stellar-whatsapp/intelligence';
+import type { ComponentType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Lang } from '../wallet/api';
 import { Balances, Home, Receive } from '../wallet/dashboard';
 import { labels } from '../wallet/i18n';
-import { Exchange } from '../wallet/trade';
+import { Exchange, Quote } from '../wallet/trade';
 import { LocaleContext, WalletContext, type WalletState, type WalletView } from '../wallet/ui';
 
 type BalanceContext = Pick<
@@ -11,7 +12,13 @@ type BalanceContext = Pick<
   'accounts' | 'unavailableAccounts'
 >;
 
-const screens = { home: Home, balances: Balances, receive: Receive, swap: Exchange };
+const screens = {
+  home: Home,
+  balances: Balances,
+  receive: Receive,
+  swap: Exchange,
+  quote: Quote as ComponentType,
+};
 Object.assign(globalThis, {
   icon: () => '',
   flight: { mark: () => '' },
@@ -40,6 +47,7 @@ export function walletView(
     accounts: [{ network: 'stellar-testnet', address: 'C' + 'A'.repeat(55) }],
     approvals: [],
     alerts: [],
+    permissions: [],
     profile: { phone: '15550100001', name: null, locale: null, avatarUrl: null },
     ...overrides,
     capabilities: {
@@ -55,14 +63,19 @@ export function walletView(
   } as unknown as WalletView;
 }
 
-export function show(name: keyof typeof screens, view: WalletView, lang: Lang = 'en') {
+export function show(
+  name: keyof typeof screens,
+  view: WalletView,
+  lang: Lang = 'en',
+  props: object = {}
+) {
   const Screen = screens[name];
   const locale = { ...labels(lang), marks: (text: string) => text, contact: null, entries: {} };
   const state = { view, selected: null, busy: false } as unknown as WalletState;
   return renderToStaticMarkup(
     <LocaleContext.Provider value={locale}>
       <WalletContext.Provider value={state}>
-        <Screen />
+        <Screen {...props} />
       </WalletContext.Provider>
     </LocaleContext.Provider>
   )

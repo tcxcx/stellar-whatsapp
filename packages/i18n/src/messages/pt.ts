@@ -48,7 +48,7 @@ export const MESSAGES_PT: AppMessages = {
     },
     flowFx: {
       header: 'Converter moeda',
-      body: 'Escolha a moeda e o emissor para cotar a conversão de dólares.',
+      body: 'Veja quantos euros você recebe pelos seus dólares. Para converter euros em dólares, me diga o valor aqui no chat.',
       footer: 'Pasillo · Confira a cotação antes de assinar.',
       ctaLabel: 'Converter',
     },
@@ -114,7 +114,8 @@ export const MESSAGES_PT: AppMessages = {
     bot: {
       sendGuide:
         'Digite o valor, a moeda e o número de WhatsApp com o código do país. Confira os dados e aprove com sua chave de acesso.',
-      fxGuide: 'Me diga o valor e a moeda desejada. Exemplo: "Converter $20 para euros."',
+      fxGuide:
+        'Me diga o valor e a moeda desejada. Exemplo: "Converter $20 para euros" ou "Converter 20 euros para dólares."',
       audioUnheard:
         'Não consegui entender seu áudio. Envie novamente ou escreva o que você precisa.',
       audioTooLarge:
@@ -209,7 +210,6 @@ export const MESSAGES_PT: AppMessages = {
     receiptConfirmedFx: 'Conversão confirmada: {summary}',
     receiptConfirmedTransfer: 'Transferência confirmada: {summary}',
     receiptConfirmedAction: 'Operação confirmada: {summary}',
-    receiptUpdatedBalanceLabel: '*Saldo atualizado:*',
     receiptRefLabel: 'Referência',
     errorNotFoundTitle: 'Link não encontrado',
     errorNotFoundBody: 'Este link de aprovação não existe ou já foi removido.',
