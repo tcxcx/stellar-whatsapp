@@ -101,7 +101,7 @@ window.mountLanding = function ({
           <div class="lead">
             <h1 tabindex="-1">${t.headline[0]} <span>${marks(t.headline[1])}</span></h1>
             <p>${marks(t.intro)}</p>
-            <div class="actions">${entry()}<button data-stop="1" class="watch"><i>${play}</i>${t.watch}</button></div>
+            <div class="actions">${entry()}<button data-stop="8" class="watch"><i>${play}</i>${t.watch}</button></div>
           </div>
           <div class="draft"></div>
           <button class="explore" data-stop="2">${icon('down')}${t.tour}</button>

@@ -1,6 +1,7 @@
 .hero-demo {
   position: relative;
   width: 100%;
+  --control: max(38px, 2.62em);
   color: #fff;
   font-weight: 600;
   line-height: 1.36;
@@ -80,7 +81,7 @@
 }
 
 .hero-demo-composer .hero-demo-send {
-  width: max(38px, 2.62em);
+  width: var(--control);
   background: #d9c2ff;
   color: #241039;
 }
@@ -121,6 +122,7 @@
 .hero-demo-bubble {
   min-height: 0;
   height: max-content;
+  max-width: 100%;
   margin-top: 0.5em;
   justify-self: start;
   background: #1f2c34;
@@ -128,7 +130,7 @@
   border-radius: 1.18em;
   border-start-start-radius: 0.28em;
   box-shadow: 0 5px 22px #08001252;
-  transform-origin: 0 100%;
+  transform-origin: var(--anchor, 0) 100%;
   animation: hero-demo-in 350ms cubic-bezier(0.18, 1.38, 0.42, 1);
 }
 
@@ -138,10 +140,11 @@
   background: #005c4b;
   border-start-start-radius: 1.18em;
   border-start-end-radius: 0.28em;
-  transform-origin: 100% 100%;
+  transform-origin: var(--other, 100%) 100%;
 }
 
-.hero-demo-greeting {
+.hero-demo-greeting,
+.hero-demo-request {
   --enter-y: 3.2em;
 }
 
@@ -155,16 +158,16 @@
   color: #75d5ff;
 }
 
-.hero-demo-review {
-  min-width: 68%;
+:is(.hero-demo-review, .hero-demo-receipt) {
+  min-width: min(100%, 18.75em);
 }
 
-.hero-demo-review strong {
+:is(.hero-demo-review, .hero-demo-receipt) strong {
   color: #65e5b1;
   font-size: 0.9em;
 }
 
-.hero-demo-review span {
+:is(.hero-demo-review, .hero-demo-receipt) span {
   display: flex;
   justify-content: space-between;
   gap: 1em;
@@ -193,15 +196,12 @@
   animation-delay: 190ms;
 }
 
-.hero-demo[data-running='true'] .hero-demo-thread:has(.hero-demo-review) {
+.hero-demo[data-running='true'] .hero-demo-thread:has(.hero-demo-review, .hero-demo-receipt) {
   animation-name: hero-demo-out;
   animation-fill-mode: forwards;
 }
 
-.hero-demo[data-running='false'] .hero-demo-thread * {
-  animation-play-state: paused;
-}
-
+.hero-demo[data-running='false'] .hero-demo-thread *,
 .hero-demo[data-reduced='true'] .hero-demo-thread * {
   animation: none;
 }
@@ -237,5 +237,113 @@
 @keyframes hero-demo-dot {
   40% {
     transform: translateY(-0.35em);
+  }
+}
+
+.hero-demo:dir(rtl) {
+  --anchor: 100%;
+  --other: 0;
+}
+
+.hero-demo-composer:has(:focus-visible) {
+  border-color: #dcc8ff;
+}
+
+.hero-demo-composer button:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
+}
+
+.hero-demo-composer button:active {
+  scale: 0.97;
+}
+
+.hero-demo-label {
+  font-size: 0.85em;
+  color: #e2d4f8;
+  margin-inline: 0.5em;
+}
+
+.hero-demo-composer .hero-demo-confirm {
+  width: auto;
+  border-radius: 3em;
+  height: var(--control);
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35em;
+  padding-inline-end: 0.88em;
+  touch-action: pan-y;
+  min-width: 0;
+  user-select: none;
+  color: #fff;
+  background: #120924aa;
+  box-shadow: inset 0 0 0 1px #ceabff60;
+  cursor: pointer;
+  -webkit-user-select: none;
+}
+.hero-demo-composer .hero-demo-confirm:hover {
+  background: #26173e;
+  color: white;
+}
+.hero-demo-confirm > span,
+.hero-demo-confirm > svg {
+  opacity: var(--fade, 1);
+  pointer-events: none;
+}
+.hero-demo-confirm > span {
+  font-size: 0.89em;
+  line-height: 1.12;
+}
+.hero-demo-composer .hero-demo-confirm > svg {
+  width: 1em;
+  color: #d9c2ff;
+  flex: none;
+}
+.hero-demo-confirm i {
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  width: var(--control);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  flex: none;
+  background: #d9c2ff;
+  box-shadow:
+    0 1px 12px #9953ff66,
+    inset 0 1px 0 #fff8;
+  transform: translateX(var(--slide, 0));
+}
+.hero-demo-confirm:dir(rtl) i svg {
+  scale: 1;
+}
+.hero-demo-receipt strong {
+  display: flex;
+  gap: 0.52em;
+  align-items: center;
+}
+.hero-demo-receipt svg {
+  color: #08332c;
+  background: #65e5b1;
+  border-radius: 50%;
+  padding: 0.14em;
+  width: 1.52em;
+  height: 1.52em;
+}
+:is(.hero-demo-review, .hero-demo-receipt) bdi:last-child {
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+.hero-demo[data-reduced='false'] .hero-demo-confirm:not([data-dragging]) i {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.hero-demo[data-reduced='false'] .hero-demo-receipt svg path {
+  stroke-dasharray: 23;
+  animation: hero-demo-tick 360ms 170ms cubic-bezier(0.23, 1, 0.32, 1) backwards;
+}
+@keyframes hero-demo-tick {
+  from {
+    stroke-dashoffset: 23;
   }
 }

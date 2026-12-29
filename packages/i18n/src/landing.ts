@@ -17,7 +17,18 @@ type PageCopy = {
   steps: readonly Pair[];
   play: string;
   pause: string;
-  demo: { label: string; send: string; question: string; request: string; review: string };
+  demo: {
+    label: string;
+    send: string;
+    question: string;
+    request: string;
+    review: string;
+    next: string;
+    confirm: string;
+    slide: string;
+    ready: string;
+    replay: string;
+  };
   magnetic: { title: string; body: string; soon: string };
   trailer: { title: string; play: string; fallback: string };
   safetyTitle: string;
@@ -40,7 +51,7 @@ export const landingCopy = {
     headline: ['Envía dinero', 'por WhatsApp'],
     intro:
       'Escríbele a Pasillo, revisa el monto y el destinatario y confirma el envío desde tu teléfono.',
-    watch: 'Ver cómo funciona',
+    watch: 'Ver demo',
     first: 'Tu primer mensaje',
     guide: 'Del chat a tu primer envío',
     steps: [
@@ -65,6 +76,11 @@ export const landingCopy = {
       question: '¿A quién y cuánto quieres enviar?',
       request: 'Envía $125 a Maya por la cena.',
       review: 'Revisa el envío',
+      next: 'Continuar',
+      confirm: 'Confirmar envío de ejemplo',
+      slide: 'Desliza para confirmar',
+      ready: 'Enlace listo para Maya',
+      replay: 'Repetir ejemplo',
     },
     magnetic: {
       title: 'Pagos magnéticos',
@@ -112,7 +128,7 @@ export const landingCopy = {
     headline: ['Send money', 'on WhatsApp'],
     intro:
       'Tell Pasillo who you want to pay and how much. Review the details and confirm on your phone.',
-    watch: 'See how it works',
+    watch: 'Watch demo',
     first: 'Your first message',
     guide: 'From chat to your first transfer',
     steps: [
@@ -137,6 +153,11 @@ export const landingCopy = {
       question: 'Who’s it for, and how much?',
       request: 'Send Maya $125 for dinner.',
       review: 'Review transfer',
+      next: 'Next step',
+      confirm: 'Confirm demo transfer',
+      slide: 'Slide to confirm',
+      ready: 'Payment link ready',
+      replay: 'Replay demo',
     },
     magnetic: {
       title: 'Magnetic payments',
@@ -184,7 +205,7 @@ export const landingCopy = {
     headline: ['Envie dinheiro', 'pelo WhatsApp'],
     intro:
       'Diga ao Pasillo quem vai receber e quanto você quer enviar. Confira os dados e confirme pelo celular.',
-    watch: 'Veja como funciona',
+    watch: 'Ver demo',
     first: 'Sua primeira mensagem',
     guide: 'Da conversa ao primeiro envio',
     steps: [
@@ -209,6 +230,11 @@ export const landingCopy = {
       question: 'Para quem e quanto quer enviar?',
       request: 'Envie US$ 125 para Maya pelo jantar.',
       review: 'Confira o envio',
+      next: 'Continuar',
+      confirm: 'Confirmar envio de exemplo',
+      slide: 'Deslize para confirmar',
+      ready: 'Link de pagamento pronto',
+      replay: 'Repetir exemplo',
     },
     magnetic: {
       title: 'Pagamentos magnéticos',
@@ -256,7 +282,7 @@ export const landingCopy = {
     headline: ['أرسل المال', 'عبر واتساب'],
     intro:
       'أخبر Pasillo باسم المستلم والمبلغ الذي تود إرساله. راجع التفاصيل وأكّد الحوالة من هاتفك.',
-    watch: 'شاهد طريقة الاستخدام',
+    watch: 'شاهد العرض',
     first: 'رسالتك الأولى',
     guide: 'من المحادثة إلى أول حوالة',
     steps: [
@@ -278,6 +304,11 @@ export const landingCopy = {
       question: 'لمن تريد الإرسال وكم المبلغ؟',
       request: 'أرسل 125 دولارًا إلى مايا للعشاء.',
       review: 'راجع الحوالة',
+      next: 'الخطوة التالية',
+      confirm: 'تأكيد الحوالة التجريبية',
+      slide: 'اسحب للتأكيد',
+      ready: 'رابط الدفع جاهز',
+      replay: 'أعد العرض',
     },
     magnetic: {
       title: 'المدفوعات المغناطيسية',

@@ -167,7 +167,7 @@ export default async function AboutPage(props: Props) {
             <p>{t.intro}</p>
             <div className={styles.heroActions}>
               {start}
-              <a className={styles.watch} href="#guide">
+              <a className={styles.watch} href="#trailer">
                 <Play size={15} fill="currentColor" />
                 {t.watch}
               </a>
