@@ -120,9 +120,10 @@ export async function signContractCall(
 /** Sends once. The answer is ignored, because only the network can say what became of it. */
 export async function sendStellarTransaction(at: StellarNode, raw: string): Promise<void> {
   const { networkPassphrase } = getStellarNetworkContracts(at.network);
-  await connect(at)
-    .sendTransaction(TransactionBuilder.fromXdr(raw, networkPassphrase))
-    .catch(() => undefined);
+  const { status } = await connect(at).sendTransaction(
+    TransactionBuilder.fromXdr(raw, networkPassphrase)
+  );
+  if (status === 'ERROR' || status === 'TRY_AGAIN_LATER') throw new Error(`STELLAR_SEND_${status}`);
 }
 
 /** `expired` is proof. The node has closed a ledger past the deadline and still knows that time. */

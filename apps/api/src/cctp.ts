@@ -109,6 +109,8 @@ export interface TransferTerms {
 /** Circle's message is checked against all of it. */
 export interface CctpTerms extends TransferTerms {
   readonly maxFee: string;
+  /** The most this Worker pays on an EVM network to deliver the money itself, in its own coin. */
+  readonly maxDeliveryCost?: string;
   readonly finality: 1000 | 2000;
   readonly hookData: Hex;
 }
@@ -202,37 +204,60 @@ const ZERO = `0x${'0'.repeat(64)}` as Hex;
  * for. Fast transfers exist only where standard finality takes minutes. `settles` is how long a
  * block there can still be dropped, for the networks where that is minutes and not seconds.
  * https://developers.circle.com/cctp/concepts/finality-and-block-confirmations.md
+ *
+ * `maxDelivery` caps what this Worker pays to deliver the money when Circle does not, in the
+ * network's own coin with 18 decimals. A delivery on Arc cost 0.004 USDC.
  */
 const EVM_NODES: Partial<
   Record<
     TreasuryChainId,
-    { rpcUrl: string; logRange: number; finality: 1000 | 2000; settles?: number }
+    {
+      rpcUrl: string;
+      logRange: number;
+      finality: 1000 | 2000;
+      settles?: number;
+      maxDelivery: bigint;
+    }
   >
 > = {
-  'arc-testnet': { rpcUrl: 'https://rpc.testnet.arc.io', logRange: 1000, finality: 2000 },
-  'arc-mainnet': { rpcUrl: 'https://rpc.mainnet.arc.io', logRange: 1000, finality: 2000 },
+  'arc-testnet': {
+    rpcUrl: 'https://rpc.testnet.arc.io',
+    logRange: 1000,
+    finality: 2000,
+    maxDelivery: 10n ** 17n,
+  },
+  'arc-mainnet': {
+    rpcUrl: 'https://rpc.mainnet.arc.io',
+    logRange: 1000,
+    finality: 2000,
+    maxDelivery: 10n ** 17n,
+  },
   'avalanche-fuji': {
     rpcUrl: 'https://api.avax-test.network/ext/bc/C/rpc',
     logRange: 100,
     finality: 2000,
+    maxDelivery: 10n ** 16n,
   },
   'ethereum-sepolia': {
     rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
     logRange: 1000,
     finality: 1000,
     settles: 20 * MINUTE,
+    maxDelivery: 2n * 10n ** 15n,
   },
   'base-sepolia': {
     rpcUrl: 'https://sepolia.base.org',
     logRange: 200,
     finality: 1000,
     settles: 22 * MINUTE,
+    maxDelivery: 2n * 10n ** 14n,
   },
   'arbitrum-sepolia': {
     rpcUrl: 'https://sepolia-rollup.arbitrum.io/rpc',
     logRange: 1000,
     finality: 1000,
     settles: 22 * MINUTE,
+    maxDelivery: 2n * 10n ** 14n,
   },
 };
 
@@ -293,12 +318,19 @@ function burnOf(terms: CctpTerms): CctpBurn {
   };
 }
 
+/** What an account must hold on the destination, so that a transfer Circle gives up on still arrives. */
+export function cctpDeliveryCost(to: TreasuryChainId): bigint {
+  return EVM_NODES[to]?.maxDelivery ?? 0n;
+}
+
 /** The two calls a person's own EVM wallet sends, in order. */
 export function cctpBurnCalls(terms: CctpTerms) {
   return evmBurnCalls(evmNetwork(undefined, terms.from), burnOf(terms));
 }
 
-export async function cctpTerms(input: Omit<CctpTerms, 'hookData'>): Promise<CctpTerms> {
+export async function cctpTerms(
+  input: Omit<CctpTerms, 'hookData' | 'maxDeliveryCost'>
+): Promise<CctpTerms> {
   if (!isCctpRoute(input.from, input.to)) throw new Error('CCTP_NETWORK_UNAVAILABLE');
   if (!/^[A-Za-z0-9_:-]{8,160}$/.test(input.id)) throw new Error('CCTP_ID_INVALID');
   if (
@@ -318,6 +350,7 @@ export async function cctpTerms(input: Omit<CctpTerms, 'hookData'>): Promise<Cct
     ...input,
     sender: normalizeTreasuryAddress(input.sender, cctpSpec(input.from).family),
     recipient,
+    ...(to.family === 'evm' ? { maxDeliveryCost: String(cctpDeliveryCost(input.to)) } : {}),
     hookData: to.cctp.cctpForwarder
       ? `${buildCctpForwarderHookData(recipient)}${tag}`
       : FORWARD_HOOK,
@@ -642,8 +675,11 @@ async function mint(
     const late = now - since > lateAfter(terms, progress);
     if (!key || !(late || (await askCircle())?.deliveryFailed)) return null;
     const network = evmNetwork(env, terms.to);
-    const { raw } = await signEvmMint(network, key, progress.message, progress.attestation);
-    return { progress: trying, broadcast: () => sendEvmTransaction(network, raw) };
+    const { message, attestation } = progress;
+    const maxCost = BigInt(terms.maxDeliveryCost ?? 0);
+    const signed = await signEvmMint(network, key, message, attestation, maxCost);
+    if (signed === 'cost_too_high') throw new Error('CCTP_DELIVERY_COSTS_TOO_MUCH');
+    return { progress: trying, broadcast: () => sendEvmTransaction(network, signed.raw) };
   }
   return {
     progress: trying,
@@ -723,11 +759,15 @@ export async function cctpStep(
   }
 }
 
-/** Takes a transfer as far as it can go right now. Safe to run again at any point. */
+/**
+ * Takes a transfer as far as it can go right now. Safe to run again at any point. A send that fails is
+ * only reported, because the network may have taken it all the same.
+ */
 export async function advanceTransfer<Terms extends TransferTerms>(
   transfer: CctpTransfer<Terms>,
   save: (transfer: CctpTransfer<Terms>) => void,
-  step: (transfer: CctpTransfer<Terms>, now: number) => Promise<Step | null>
+  step: (transfer: CctpTransfer<Terms>, now: number) => Promise<Step | null>,
+  report: (error: unknown) => void
 ): Promise<CctpTransfer<Terms>> {
   let current = transfer;
   const keep = (progress: CctpProgress) => {
@@ -740,7 +780,7 @@ export async function advanceTransfer<Terms extends TransferTerms>(
     const next = await step(current, Date.now());
     if (!next) return current;
     const moved = keep(next.progress);
-    await next.broadcast?.();
+    await next.broadcast?.().catch(report);
     if (!moved) return current;
   }
 }

@@ -94,8 +94,12 @@ export interface SimulatedNetwork {
   height: number;
   /** What Stellar charges for a contract call, in stroops. */
   resourceFee: bigint;
+  /** What an EVM network charges for a unit of gas, before the tip. */
+  baseFee: bigint;
   /** `requests` never arrive. `answers` arrive and are applied, but the reply is lost. */
   lose: 'requests' | 'answers' | null;
+  /** Stellar's answer to a transaction it does not take, for instance one with a used sequence number. */
+  refuses: boolean;
   /** Keeps accepted transactions out of the ledger. */
   hold: boolean;
   /** While false, new blocks are not final yet and `world.takeBack` can still drop them. */
@@ -164,7 +168,9 @@ export function simulateCctp() {
       broadcasts: [],
       height: 10_000,
       resourceFee: 258_808n,
+      baseFee: 20_000_000_000n,
       lose: null,
+      refuses: false,
       hold: false,
       settles: true,
       final: null,
@@ -321,6 +327,8 @@ export function simulateCctp() {
           : null;
     at.broadcasts.push({ hash, kind: call?.functionName ?? 'empty' });
     if (at.lose === 'requests') throw new Error('request lost');
+    if (coin(at, sender) < (tx.gas ?? 0n) * (tx.maxFeePerGas ?? 0n))
+      throw new Error('insufficient funds for gas * price + value');
     const nonce = tx.nonce ?? 0;
     if (nonce !== (at.sequences.get(sender) ?? 0)) throw new Error('nonce too low');
     include(at, hash, () => {
@@ -406,7 +414,7 @@ export function simulateCctp() {
       case 'eth_getBlockByNumber':
         return {
           number: toHex(((params[0] === 'finalized' && !at.settles && at.final) || at).height),
-          baseFeePerGas: toHex(20_000_000_000),
+          baseFeePerGas: toHex(at.baseFee),
           transactions: [],
         };
       case 'eth_getBalance':
@@ -551,6 +559,7 @@ export function simulateCctp() {
         const hash = Buffer.from(tx.hash()).toString('hex');
         at.broadcasts.push({ hash, kind: name });
         if (at.lose === 'requests') throw new Error('request lost');
+        if (at.refuses) return { status: 'ERROR', hash, latestLedger: at.height };
         const deadline = Number(tx.timeBounds?.maxTime);
         include(at, hash, () => {
           if (Math.floor(Date.now() / 1000) > deadline) return at.outcomes.delete(hash);

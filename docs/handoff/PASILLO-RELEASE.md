@@ -145,7 +145,11 @@ is missing, a rebalance answers HTTP 503 before anyone is asked to approve it.
 Prepare the accounts and the policy:
 
 1. Give the Stellar account a USDC trustline, USDC and a few lumens for network
-   costs. Give the Arc account USDC, which also pays the network there.
+   costs. Give the Arc account USDC, which also pays the network there. When
+   Circle gives up on a delivery, the treasury delivers the money itself. So a
+   rebalance is offered only while the receiving account can pay for that. It
+   must hold 0.10 USDC on Arc, 0.01 AVAX on Avalanche, 0.002 ETH on Ethereum, or
+   0.0002 ETH on Base or Arbitrum.
 2. Save a spending policy with `PUT /v1/treasury/policy` and approve it with the
    owner's passkey. A new policy allows no network and no amount, so name the
    networks, the two accounts and the limits.

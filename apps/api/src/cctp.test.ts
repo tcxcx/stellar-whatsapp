@@ -209,14 +209,18 @@ describe('a transfer', () => {
     }
   );
 
-  test('a burn Stellar never saw ends failed once its deadline has passed', async () => {
-    lab.world
-      .network('stellar-testnet')
-      .allowances.set(treasury.stellar.toLowerCase(), 25_000_000n);
+  test.each([
+    ['never saw', { lose: 'requests' }, 'request lost'],
+    ['refused', { refuses: true }, 'STELLAR_SEND_ERROR'],
+  ] as const)('a burn Stellar %s ends failed once its deadline has passed', async (...given) => {
+    const [, trouble, logged] = given;
+    const stellar = lab.world.network('stellar-testnet');
+    stellar.allowances.set(treasury.stellar.toLowerCase(), 25_000_000n);
     const terms = await begin(toArc);
-    lab.world.network('stellar-testnet').lose = 'requests';
+    Object.assign(stellar, trouble);
     const early = await lab.pass(terms.id, 100);
     expect(early.progress.at).toBe('burning');
+    expect(JSON.stringify(warn.mock.calls)).toContain(logged);
     const { progress } = await lab.pass(terms.id, 60);
     expect(progress).toEqual({ at: 'failed', reason: 'never_sent' });
     expect(burns('stellar-testnet')).toHaveLength(1);
@@ -316,6 +320,29 @@ describe('a transfer', () => {
         expect(lab.world.balance('arc-testnet', arcRecipient)).toBe(25_000_000n);
       }
     );
+
+    test('waits while the account there is empty, says so in the logs, and then arrives', async () => {
+      lab.world.fund('arc-testnet', treasury.evm, -100_000_000n);
+      const terms = await refused();
+      const waiting = await lab.pass(terms.id, 3600);
+      expect([waiting.progress.at, cctpStatus(waiting)]).toEqual(['minting', 'checking']);
+      expect(JSON.stringify(warn.mock.calls)).toContain('insufficient funds for gas');
+      lab.world.fund('arc-testnet', treasury.evm, 100_000n);
+      expect((await lab.pass(terms.id, 3600)).progress.at).toBe('done');
+      expect(lab.world.balance('arc-testnet', arcRecipient)).toBe(25_000_000n);
+    });
+
+    test('waits while the network charges more for it than was agreed', async () => {
+      const arc = lab.world.network('arc-testnet');
+      const terms = await refused();
+      arc.baseFee *= 50n;
+      expect((await lab.pass(terms.id, 3600)).progress.at).toBe('minting');
+      expect(deliveries()).toHaveLength(0);
+      expect(JSON.stringify(warn.mock.calls)).toContain('CCTP_DELIVERY_COSTS_TOO_MUCH');
+      arc.baseFee /= 50n;
+      expect((await lab.pass(terms.id, 3600)).progress.at).toBe('done');
+      expect(deliveries()).toHaveLength(1);
+    });
 
     test('stays open, and arrives as soon as somebody else delivers it', async () => {
       lab.restore();

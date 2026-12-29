@@ -896,19 +896,20 @@ function buildApprovalRowsHtml(input: {
       const { recipientAddress, network } = session.prepared.intent;
       const amount = (field: string, currency?: string) =>
         formatQuoteAmount(meta(field) ?? '', bundle.language, currency);
-      const coin = meta('networkFeeCoin');
+      const cost = (field: string, coin: string | undefined) =>
+        coin === 'USDC'
+          ? amount(field, 'USD')
+          : `${amount(field)} ${coin === 'XLM' ? words.lumens : coin}`;
+      const deliveryCoin = meta('deliveryFeeCoin');
       return (
         hero(msgs.rowYouSend) +
         detailRow(words.route, record.bankDisplayName, true) +
         detailRow(words.arrives, amount('minimumReceived', 'USD'), true) +
         detailRow(words.fee, amount('maximumTransferFee', 'USD'), true) +
-        detailRow(
-          words.networkFee,
-          coin === 'USDC'
-            ? amount('maximumNetworkFee', 'USD')
-            : `${amount('maximumNetworkFee')} ${coin === 'XLM' ? words.lumens : coin}`,
-          true
-        ) +
+        detailRow(words.networkFee, cost('maximumNetworkFee', meta('networkFeeCoin')), true) +
+        (deliveryCoin
+          ? detailRow(words.deliveryFee, cost('maximumDeliveryFee', deliveryCoin), true)
+          : '') +
         detailRow(
           msgs.rowDestination,
           words.accountEnding.replace('{end}', recipientAddress.slice(-6))

@@ -187,6 +187,12 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
       'Custo de rede, no máximo',
       'تكلفة الشبكة كحد أقصى'
     ),
+    deliveryFee: local(
+      'If Circle cannot deliver it, at most',
+      'Si Circle no puede entregarlo, como máximo',
+      'Se a Circle não conseguir entregar, no máximo',
+      'إذا تعذّر على Circle التسليم، كحد أقصى'
+    ),
     lumens: local('lumens', 'lúmenes', 'lumens', 'لومن'),
     axelarDollar: local(
       'Axelar’s version of the dollar',

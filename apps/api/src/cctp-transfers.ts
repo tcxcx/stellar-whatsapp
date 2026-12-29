@@ -120,6 +120,11 @@ export class CctpTransfers {
       storage.kv.put('transfer', stored);
     };
     save({ checkedAt: Date.now() });
+    const report = (error: unknown) => {
+      const { terms, progress } = (stored as Stored).transfer;
+      const { id, purpose } = terms;
+      console.warn('cctp_retry', { id, purpose, at: progress.at, error: describe(error) });
+    };
     try {
       const owner = this.owners[stored.transfer.terms.purpose];
       const maySign: AskPermission = async (asked) =>
@@ -127,7 +132,8 @@ export class CctpTransfers {
       const transfer = await advanceTransfer(
         stored.transfer,
         (next) => save({ transfer: next }),
-        stepOf(this.env, maySign)
+        stepOf(this.env, maySign),
+        report
       );
       if (stored.told !== transfer.progress.at) {
         await owner?.onChange?.(this.env, transfer);
@@ -136,12 +142,7 @@ export class CctpTransfers {
       if (hasCctpEnded(transfer)) await storage.deleteAlarm();
       else await book(transfer);
     } catch (error) {
-      const { terms, progress } = stored.transfer;
-      console.warn('cctp_retry', {
-        purpose: terms.purpose,
-        at: progress.at,
-        error: describe(error),
-      });
+      report(error);
     }
   }
 }

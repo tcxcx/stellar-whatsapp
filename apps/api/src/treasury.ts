@@ -70,6 +70,7 @@ import { z } from 'zod';
 import { assertFiatCustomerCopy, formatCents, type ParsedApprovalSession } from './approval/pages';
 import { axelarRoute, axelarSeconds, type AxelarTerms, quoteAxelar } from './axelar';
 import {
+  cctpDeliveryCost,
   cctpSeconds,
   cctpStatus,
   type CctpTerms,
@@ -902,6 +903,8 @@ interface BridgePrice {
   readonly fee: bigint;
   /** The most the whole transfer costs on the source network, in its own coin. */
   readonly networkCost: bigint;
+  /** The most it costs on the destination if this Worker has to deliver it, in the coin there. */
+  readonly deliveryCost: bigint;
   readonly seconds: number;
 }
 
@@ -927,6 +930,7 @@ async function priceBridge(
       terms: { over: 'axelar', ...route, gas, maxNetworkCost },
       fee: 0n,
       networkCost: BigInt(gas) + BigInt(maxNetworkCost),
+      deliveryCost: 0n,
       seconds: axelarSeconds(route.to),
     };
   }
@@ -939,6 +943,7 @@ async function priceBridge(
     fee: BigInt(maxFee),
     // Raising the allowance is a transaction of its own, so a burn can take two.
     networkCost: 2n * BigInt(maxNetworkCost),
+    deliveryCost: cctpDeliveryCost(route.to),
     seconds: cctpSeconds(route.to),
   };
 }
@@ -1039,7 +1044,7 @@ async function priceTreasuryRequest(
       'TREASURY_QUOTE_UNAVAILABLE'
     );
   });
-  const { fee, networkCost } = price;
+  const { fee, networkCost, deliveryCost } = price;
   if (fee >= BigInt(amount))
     throw new ToolExecutionError(
       'The fee would take all of this amount. Move a larger one.',
@@ -1047,26 +1052,27 @@ async function priceTreasuryRequest(
       'AMOUNT_TOO_SMALL'
     );
   const paysInUsd = source.nativeGasAsset === 'USDC';
-  const bridgeFeeUsdCents =
-    Number(ceilDiv(fee, 10_000n)) +
-    (paysInUsd ? Number(ceilDiv(networkCost, 10n ** BigInt(source.nativeGasDecimals - 2))) : 0);
+  const bridgeFeeUsdCents = Number(ceilDiv(fee, 10_000n)) + coinUsdCents(from, networkCost);
   const decision = evaluate(
-    bridgeFeeUsdCents,
+    bridgeFeeUsdCents + coinUsdCents(to, deliveryCost),
     source.family === 'stellar' ? networkCost.toString() : '0'
   );
   if (!decision.allowed) throw refusal(decision);
 
   const account = treasuryAccount(env, workspaceId, from);
+  const accountThere = treasuryAccount(env, workspaceId, to);
   const problem =
-    missing.length || !account
+    missing.length || !account || !accountThere
       ? notConfigured(workspaceId, missing)
       : await accountProblem(deps, {
           from,
           to,
           account,
           destination,
+          accountThere,
           usdc: BigInt(amount),
           coin: networkCost + (paysInUsd ? BigInt(amount) * 10n ** 12n : 0n),
+          deliveryCost,
         });
   return {
     ...price,
@@ -1107,11 +1113,13 @@ async function accountProblem(
     readonly to: TreasuryChainId;
     readonly account: string;
     readonly destination: string;
+    readonly accountThere: string;
     readonly usdc: bigint;
     readonly coin: bigint;
+    readonly deliveryCost: bigint;
   }
 ): Promise<Error | null> {
-  const { from, to, account, destination, usdc, coin } = transfer;
+  const { from, to, account, destination, accountThere, usdc, coin, deliveryCost } = transfer;
   const notReady = (reason: string) => new ToolExecutionError(reason, 409, 'TREASURY_NOT_READY');
   if (await store.isTreasurySourceLinked(account))
     return new ToolExecutionError(
@@ -1119,24 +1127,47 @@ async function accountProblem(
       409,
       'TREASURY_ACCOUNT_SHARED'
     );
-  const [held, receiver] = await Promise.all([
+  const intoStellar = TREASURY_CHAIN_REGISTRY[to].family === 'stellar';
+  const [held, heldThere] = await Promise.all([
     readCctpBalances(env, from, account).catch(() => null),
-    // Money sent to a Stellar account that cannot hold it would wait there, unminted.
-    TREASURY_CHAIN_REGISTRY[to].family === 'stellar'
-      ? readCctpBalances(env, to, destination).catch(() => null)
-      : true,
+    // Money sent to a Stellar account that cannot hold it would wait there, unminted. Money sent
+    // anywhere else would wait if Circle gave up on it and the treasury could not pay the network.
+    readCctpBalances(env, to, intoStellar ? destination : accountThere).catch(() => null),
   ]);
-  const place = treasuryPlace(from);
-  if (!held) return notReady(`The treasury account on ${place} cannot be read right now.`);
+  const [place, placeThere] = [treasuryPlace(from), treasuryPlace(to)];
+  const unread = (where: string) =>
+    notReady(`The treasury account on ${where} cannot be read right now.`);
+  if (!held) return unread(place);
   if (BigInt(held.usdc) < usdc)
     return notReady(
       `The treasury account on ${place} holds ${formatCents(Number(BigInt(held.usdc) / 10_000n), 'USD')}. That is not enough.`
     );
   if (BigInt(held.coin) < coin)
     return notReady(`The treasury account on ${place} cannot pay the network fee.`);
-  return receiver
-    ? null
-    : notReady(`The account on ${treasuryPlace(to)} cannot receive this money yet.`);
+  if (!heldThere)
+    return intoStellar
+      ? notReady(`The account on ${placeThere} cannot receive this money yet.`)
+      : unread(placeThere);
+  return BigInt(heldThere.coin) < deliveryCost
+    ? notReady(
+        `The treasury account on ${placeThere} needs ${coinLabel(to, deliveryCost)} to deliver the money itself if Circle does not.`
+      )
+    : null;
+}
+
+/** What an amount of a network's own coin is worth in cents, where that coin is the dollar itself. */
+function coinUsdCents(network: TreasuryChainId, amount: bigint): number {
+  const { nativeGasAsset, nativeGasDecimals } = TREASURY_CHAIN_REGISTRY[network];
+  return nativeGasAsset === 'USDC'
+    ? Number(ceilDiv(amount, 10n ** BigInt(nativeGasDecimals - 2)))
+    : 0;
+}
+
+function coinLabel(network: TreasuryChainId, amount: bigint): string {
+  const { nativeGasAsset, nativeGasDecimals } = TREASURY_CHAIN_REGISTRY[network];
+  return nativeGasAsset === 'USDC'
+    ? formatCents(coinUsdCents(network, amount), 'USD')
+    : `${minorUnitsToDecimal(amount.toString(), nativeGasDecimals)} ${nativeGasAsset}`;
 }
 
 function assetDecimals(spec: TreasuryChainSpec): number {
@@ -1339,10 +1370,8 @@ async function stageTreasuryTransferCore(
     return { idempotentReplay: true, transfer: existing, approval };
   }
 
-  const { policy, quote, fee, problem, isOwnDestination, ...price } = await priceTreasuryRequest(
-    deps,
-    request
-  );
+  const { policy, quote, fee, deliveryCost, problem, isOwnDestination, ...price } =
+    await priceTreasuryRequest(deps, request);
   if (problem) throw problem;
   const customerId = policy.customerId;
   const sender = quote.sourceAddress;
@@ -1434,6 +1463,15 @@ async function stageTreasuryTransferCore(
         source.nativeGasDecimals
       ),
       networkFeeCoin: source.nativeGasAsset,
+      ...(deliveryCost > 0n
+        ? {
+            maximumDeliveryFee: minorUnitsToDecimal(
+              deliveryCost.toString(),
+              TREASURY_CHAIN_REGISTRY[quote.destinationChain].nativeGasDecimals
+            ),
+            deliveryFeeCoin: TREASURY_CHAIN_REGISTRY[quote.destinationChain].nativeGasAsset,
+          }
+        : {}),
     },
     channel,
     locale,
