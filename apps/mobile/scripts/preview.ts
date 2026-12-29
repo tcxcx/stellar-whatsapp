@@ -27,11 +27,13 @@ const kit = dirname(Bun.resolveSync('canvaskit-wasm/bin/canvaskit.js', skia));
 
 const html = `<!doctype html><meta charset="utf-8"><title>Pasillo lava</title>
 <style>body{margin:0;background:#020107;display:grid;place-items:center;min-height:100vh}
-canvas{width:390px;height:1688px}</style>
+canvas{display:block}</style>
 <canvas id="c"></canvas><script src="/canvaskit.js"></script><script type="module">
 const kit = await CanvasKitInit({ locateFile: (f) => '/' + f });
 const c = document.getElementById('c');
-c.width = 390 * devicePixelRatio; c.height = 1688 * devicePixelRatio;
+const [w, h] = new URLSearchParams(location.search).get("scene") === "split" ? [402, 874] : [390, 1688];
+Object.assign(c.style, { width: w + "px", height: h + "px" });
+c.width = w * devicePixelRatio; c.height = h * devicePixelRatio;
 const gpu = kit.MakeWebGLContext(kit.GetWebGLContext(c));
 globalThis.page = { kit, gpu, surface: kit.MakeOnScreenGLSurface(gpu, c.width, c.height, kit.ColorSpace.SRGB) };
 await import('/page.js');

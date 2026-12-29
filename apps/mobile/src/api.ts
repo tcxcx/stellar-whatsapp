@@ -1,8 +1,14 @@
 import {
+  type GuestView,
+  type HostView,
   meetingReply,
   type MeetingCommand,
   type MeetingView,
   type nearbyRecipient,
+  receiptReply,
+  type SplitCommand,
+  splitReply,
+  splitsReply,
 } from '@stellar-whatsapp/nearby';
 import { z } from 'zod';
 import type { Amount } from './meeting/machine';
@@ -22,11 +28,30 @@ const overview = z.looseObject({
 export type Overview = z.infer<typeof overview>;
 
 /** The server's instants as milliseconds on this phone's clock, which may be minutes off. */
+type Deadline = 'expiresAt' | 'letGoAt';
 type Local<T> = T extends string ? number : T;
-type OnThisPhone<T> = T extends unknown
-  ? { readonly [K in keyof T]: K extends 'expiresAt' | 'letGoAt' ? Local<T[K]> : T[K] }
-  : never;
+type OnThisPhone<T> = T extends readonly (infer Item)[]
+  ? readonly OnThisPhone<Item>[]
+  : T extends object
+    ? { readonly [K in keyof T]: K extends Deadline ? Local<T[K]> : OnThisPhone<T[K]> }
+    : T;
 export type Meeting = OnThisPhone<MeetingView>;
+export type HostSplit = OnThisPhone<HostView>;
+export type GuestSplit = OnThisPhone<GuestView>;
+export type Split = HostSplit | GuestSplit;
+
+const isDeadline = (key: string): key is Deadline => key === 'expiresAt' || key === 'letGoAt';
+function onThisPhone<T>(value: T, local: (instant: string) => number): OnThisPhone<T>;
+function onThisPhone(value: unknown, local: (instant: string) => number): unknown {
+  if (Array.isArray(value)) return value.map((item) => onThisPhone(item, local));
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      isDeadline(key) && typeof item === 'string' ? local(item) : onThisPhone(item, local),
+    ])
+  );
+}
 
 /** `askedAt` and `heardAt` bracket the reply, so half the trip is taken out of the difference. */
 export function clockOf(serverNow: string, askedAt: number, heardAt: number) {
@@ -94,19 +119,26 @@ export function createApi(
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
-  async function meetingCall(path: string, init?: RequestInit): Promise<Meeting> {
-    const askedAt = clock();
-    const { now, meeting } = await call(path, meetingReply, init);
-    const local = clockOf(now, askedAt, clock());
-    const expiresAt = local(meeting.expiresAt);
-    return meeting.state === 'paying'
-      ? { ...meeting, expiresAt, letGoAt: meeting.letGoAt === null ? null : local(meeting.letGoAt) }
-      : { ...meeting, expiresAt };
-  }
   const review = z.looseObject({
     intentId: z.string().min(1),
     approvalUrl: z.url().refine((url) => new URL(url).origin === origin),
   });
+  async function timed<T extends { now: string }>(
+    path: string,
+    reply: z.ZodType<T>,
+    init?: RequestInit
+  ): Promise<OnThisPhone<T>> {
+    const askedAt = clock();
+    const answer = await call(path, reply, init);
+    return onThisPhone(answer, clockOf(answer.now, askedAt, clock()));
+  }
+  const meetingCall = (path: string, init?: RequestInit): Promise<Meeting> =>
+    timed(path, meetingReply, init).then(({ meeting }) => meeting);
+  const splitCall = (path: string, init?: RequestInit): Promise<Split> =>
+    timed(path, splitReply, init).then(({ split }) => split);
+  /** Stages a review. The approval page and its passkey decide whether money moves. */
+  const stage = (action: object, key: string) =>
+    call('/v1/wallet/actions', review, post(action, { 'Idempotency-Key': key }));
 
   return {
     connect: (code: string) => call('/v1/wallet/session', session, post({ code })),
@@ -120,18 +152,24 @@ export function createApi(
     },
     meeting: (command: MeetingCommand) => meetingCall('/v1/wallet/nearby', post(command)),
     readMeeting: (id: string) => meetingCall(`/v1/wallet/nearby/${id}`),
-    /** Stages a review. The approval page and its passkey decide whether money moves. */
     prepare(meetingId: string, amount: Amount, key: string) {
       const recipient: z.infer<typeof nearbyRecipient> = { kind: 'nearby', meetingId };
-      return call(
-        '/v1/wallet/actions',
-        review,
-        post(
-          { kind: 'send', currency: amount.currency, amountCents: amount.cents, recipient },
-          { 'Idempotency-Key': key }
-        )
-      );
+      const { currency, cents } = amount;
+      return stage({ kind: 'send', currency, amountCents: cents, recipient }, key);
     },
+    split: (command: SplitCommand) => splitCall('/v1/wallet/splits', post(command)),
+    readSplit: (id: string) => splitCall(`/v1/wallet/splits/${id}`),
+    /** The ones that are still open, for this person's own bills and the ones they were asked for. */
+    splits: () => timed('/v1/wallet/splits', splitsReply).then(({ splits }) => splits),
+    /** Sends the photo only to be read. Nothing keeps it. */
+    readReceipt: (photo: Uint8Array<ArrayBuffer>) =>
+      call('/v1/wallet/receipts', receiptReply, {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: photo,
+      }).then(({ receipt }) => receipt),
+    prepareShare: (requestId: string, key: string) =>
+      stage({ kind: 'pay_request', id: requestId }, key),
     cancelApproval: (id: string, key: string) =>
       call(
         '/v1/wallet/actions',

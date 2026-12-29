@@ -1,6 +1,6 @@
 /** Two phones, top edge to top edge, drawn by the app's own lava. Served by `scripts/preview.ts`. */
 import { layoutDots } from '../../src/dots';
-import { makeBench } from '../../src/lava/liquid';
+import { makeBench } from '../../src/lava/bench';
 import { CROSS, ridersOf } from '../../src/lava/pour';
 import { type Reach, restFor, type Role, stepReach } from '../../src/lava/reach';
 import type { Frame } from '../../src/lava/scene';
@@ -11,7 +11,7 @@ import { screen } from './skia';
 const WIDTH = 390;
 const HEIGHT = 844;
 const LET_GO = 8;
-const LENGTH = 12.5;
+export const LENGTH = 12.5;
 /** Seconds, then where the other phone draws from. The length is how near it feels. */
 const APPROACH: readonly (readonly [number, number, number])[] = [
   [0, 0, 0],
@@ -49,7 +49,7 @@ for (const role of ['sender', 'receiver'] as const) {
   }
 }
 
-function draw(seconds: number) {
+export function draw(seconds: number) {
   const canvas = screen.getCanvas();
   const density = devicePixelRatio;
   const start = performance.now();
@@ -83,15 +83,3 @@ function draw(seconds: number) {
   screen.flush();
   return performance.now() - start;
 }
-
-const still = new URLSearchParams(location.search).get('at');
-if (still) draw(Number(still));
-else {
-  const began = performance.now();
-  const loop = () => {
-    draw(((performance.now() - began) / 1000) % LENGTH);
-    requestAnimationFrame(loop);
-  };
-  loop();
-}
-Object.assign(globalThis, { draw });

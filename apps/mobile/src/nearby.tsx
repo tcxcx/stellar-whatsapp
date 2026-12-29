@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Api, Overview } from './api';
+import { newKey } from './approval';
 import { money } from './dots';
 import { useAwake } from './awake';
 import { Drop } from './lava/drop';
@@ -19,7 +20,7 @@ import { useMagnet } from './lava/magnet';
 import { homeOf, scaleOf } from './lava/scene';
 import { RADIUS } from './lava/shape';
 import { type Event, holdFor, roleOf, type State } from './meeting/machine';
-import { newKey, useMeeting } from './meeting/use-meeting';
+import { useMeeting } from './meeting/use-meeting';
 import { wordsFor } from './meeting/words';
 import { NumberPill } from './pill';
 import { Button, color, Copy, Keypad, Title } from './ui';

@@ -13,7 +13,7 @@ import {
 import { scheduleOnRN } from 'react-native-worklets';
 import { layoutDots, money } from '../dots';
 import { fuse, nextTick, type Nudge, type Tick } from './feel';
-import { type Bench, makeBench } from './liquid';
+import { type Bench, makeBench } from './bench';
 import type { Magnet } from './magnet';
 import { CROSS, ridersOf } from './pour';
 import { nearness, restFor, type Role, stepReach } from './reach';
@@ -64,7 +64,7 @@ export function Drop({
   const { reading, nudge } = magnet;
   const motion = useAnimatedSensor(SensorType.ACCELEROMETER);
   const held = useSharedValue<Point>({ x: 0, y: 0 });
-  const felt = useSharedValue<Nudge | null>(nudge.value);
+  const felt = useSharedValue<Nudge | null | undefined>(undefined);
   const reach = useSharedValue(restFor(role));
   const time = useSharedValue(0);
   const since = useSharedValue(-1);
@@ -82,7 +82,8 @@ export function Drop({
       since.value = waited + seconds;
       if (waited < 0 && since.value >= 0) scheduleOnRN(heavy);
     }
-    const fresh = nudge.value === felt.value ? null : nudge.value;
+    // A nudge from before this drop was on screen does not count.
+    const fresh = felt.value === undefined || nudge.value === felt.value ? null : nudge.value;
     felt.value = nudge.value;
     if (!calm) {
       const goal =
@@ -140,7 +141,8 @@ export function Drop({
       accessibilityLabel={label ?? undefined}
       pointerEvents="none"
     >
-      <Canvas style={StyleSheet.absoluteFill}>
+      {/* Wide colour would mix the two halves of every packed field. */}
+      <Canvas style={StyleSheet.absoluteFill} colorSpace="srgb">
         <Picture picture={picture} />
       </Canvas>
     </View>

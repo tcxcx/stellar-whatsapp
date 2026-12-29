@@ -2,40 +2,13 @@
  * Draws lava. White shapes go on a mask, the mask is blurred until they fuse, and a shader cuts the
  * blur at one height and lights it. The same three steps, numbers and lights as the launch film.
  */
-import {
-  BlendMode,
-  FilterMode,
-  MipmapMode,
-  type SkCanvas,
-  Skia,
-  type SkPaint,
-  type SkSurface,
-  TileMode,
-} from '@shopify/react-native-skia';
+import { type SkCanvas, Skia, type SkPaint, TileMode } from '@shopify/react-native-skia';
+import { ABOVE, type Bench, COARSE, compile, cover, CUT, LEFT, PACK, smooth } from './bench';
+import { drawSheet, type Sheet, sheetHides } from './sheet';
 
-/** The mask covers the canonical phone, plus room above the glass so the lava has no edge there. */
-const LEFT = 230;
-const ABOVE = 110;
-const WIDTH = 460;
-const HEIGHT = 960;
-/** The wide blur gives the lava its volume. It is smooth, so a third of the pixels hold it. */
-const COARSE = 3;
-const FAR_WIDTH = Math.ceil(WIDTH / COARSE);
-const FAR_HEIGHT = HEIGHT / COARSE;
 /** Points. */
 const VOLUME = 31;
-const CUT = 0.42;
 
-const compile = (source: string) => {
-  const effect = Skia.RuntimeEffect.Make(source);
-  if (!effect) throw new Error('The lava shader did not compile');
-  return effect;
-};
-
-/** Eight bits would band the highlights, so the wide blur keeps sixteen, split over two channels. */
-const PACK = `
-float4 pack(float v) { float s = clamp(v, 0.0, 1.0) * 255.0; float hi = floor(s); return float4(hi / 255.0, s - hi, 0.0, 1.0); }
-float unpack(float4 c) { return c.r + c.g / 255.0; }`;
 const across = compile(`
 uniform shader mask;
 ${PACK}
@@ -75,15 +48,7 @@ uniform float2 facing;
 ${PACK}
 const float CUT = ${CUT};
 float mask(float2 p) { return near.eval(p + float2(${LEFT}.0, ${ABOVE}.0)).a; }
-float dome(float2 p) {
-  float2 t = (p + float2(${LEFT}.0, ${ABOVE}.0)) / ${COARSE.toFixed(1)} - 0.5;
-  float2 i = floor(t) + 0.5;
-  float2 f = fract(t);
-  return mix(
-    mix(unpack(far.eval(i)), unpack(far.eval(i + float2(1.0, 0.0))), f.x),
-    mix(unpack(far.eval(i + float2(0.0, 1.0))), unpack(far.eval(i + float2(1.0, 1.0))), f.x),
-    f.y);
-}
+${smooth('dome', 'far')}
 float height(float m) { return sqrt(clamp((m - CUT) / (1.0 - CUT), 0.0, 1.0)) * 0.035; }
 float4 main(float2 p) {
   float w = dome(p);
@@ -122,20 +87,6 @@ const white = Skia.Paint();
 white.setColor(Skia.Color('#ffffff'));
 white.setAntiAlias(true);
 
-export type Bench = {
-  readonly near: SkSurface;
-  readonly half: SkSurface;
-  readonly far: SkSurface;
-};
-/** The three small canvases the lava is mixed on. They belong to the thread that makes them. */
-export function makeBench(): Bench | null {
-  'worklet';
-  const near = Skia.Surface.MakeOffscreen(WIDTH, HEIGHT);
-  const half = Skia.Surface.MakeOffscreen(FAR_WIDTH, FAR_HEIGHT);
-  const far = Skia.Surface.MakeOffscreen(FAR_WIDTH, FAR_HEIGHT);
-  return near && half && far ? { near, half, far } : null;
-}
-
 export type Look = {
   /** Points of blur. More lets the drops of a pour melt into one body. */
   readonly soft: number;
@@ -153,7 +104,9 @@ export function drawLiquid(
   canvas: SkCanvas,
   bench: Bench,
   shapes: (canvas: SkCanvas, paint: SkPaint) => void,
-  look: Look
+  look: Look,
+  /** Lava spread over a photo. It is lit by its own shader until it has gathered into a drop. */
+  sheet: Sheet | null = null
 ) {
   'worklet';
   const { near, half, far } = bench;
@@ -169,44 +122,27 @@ export function drawLiquid(
   near.flush();
   const body = near.makeImageSnapshot();
 
-  const pass = Skia.Paint();
-  pass.setBlendMode(BlendMode.Src);
-  pass.setShader(
-    across.makeShaderWithChildren(
-      [],
-      [body.makeShaderOptions(TileMode.Decal, TileMode.Decal, FilterMode.Linear, MipmapMode.None)]
-    )
-  );
-  half.getCanvas().drawPaint(pass);
+  cover(half.getCanvas(), across, [], [{ image: body, read: 'cut' }], 'bench');
   half.flush();
   const wide = half.makeImageSnapshot();
-  pass.setShader(
-    down.makeShaderWithChildren(
-      [],
-      [wide.makeShaderOptions(TileMode.Clamp, TileMode.Clamp, FilterMode.Nearest, MipmapMode.None)]
-    )
-  );
-  far.getCanvas().drawPaint(pass);
+  cover(far.getCanvas(), down, [], [{ image: wide, read: 'packed' }], 'bench');
   far.flush();
   const volume = far.makeImageSnapshot();
 
-  const angle = look.turned * Math.PI;
-  const lit = Skia.Paint();
-  lit.setShader(
-    light.makeShaderWithChildren(
+  if (!sheet || !sheetHides(sheet)) {
+    const angle = look.turned * Math.PI;
+    cover(
+      canvas,
+      light,
       [look.glow, look.pixel, look.show, Math.cos(angle), Math.sin(angle)],
       [
-        body.makeShaderOptions(TileMode.Decal, TileMode.Decal, FilterMode.Linear, MipmapMode.None),
-        volume.makeShaderOptions(
-          TileMode.Clamp,
-          TileMode.Clamp,
-          FilterMode.Nearest,
-          MipmapMode.None
-        ),
-      ]
-    )
-  );
-  canvas.drawRect(Skia.XYWHRect(-LEFT, -ABOVE, WIDTH, HEIGHT), lit);
+        { image: body, read: 'cut' },
+        { image: volume, read: 'packed' },
+      ],
+      'screen'
+    );
+  }
+  if (sheet) drawSheet(canvas, bench, body, volume, sheet, look.pixel);
   // The recorded drawing keeps the textures alive. Letting go here stops them piling up between
   // garbage collections.
   body.dispose();
