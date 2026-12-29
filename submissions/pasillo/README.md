@@ -79,16 +79,3 @@ operator credentials, messaging permissions, network selection, database
 migrations and event delivery. A local test cannot establish that those
 services are active in a deployment.
 
-## Pre-existing work
-
-The project builds on the team's earlier work. The submission period covers
-December 14 through December 29, 2026.
-
-| Earlier project                                          | Reused work                                                                                                 |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `tcxcx/omnichannel-harness` at `666f6c9d`                | WhatsApp integration, four-tool MCP Code Mode, Rust and WASM memory, and the Yellow Tray approval interface |
-| `BuFi007/fx-pasillo` at `c4482266` and `BuFi007/desk-v1` | Prior ramp design, the Arc asset registry and account configuration                                         |
-
-This repository connects the Stellar account, passkey review, wallet activity
-and merchant checkout to those components. The [wallet SDK guide](../../docs/architecture/WALLET-SDK.md)
-maps those responsibilities to the current packages.
