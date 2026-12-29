@@ -81,10 +81,6 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
       toolCount: 4,
       passkeyRequired: true,
       frameAncestors: 'none',
-      fx: {
-        ok: true,
-        service: 'stellar-whatsapp-fx',
-      },
       ramp: {
         ok: true,
         service: 'stellar-whatsapp-ramp',
@@ -2484,12 +2480,6 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     });
     expect(mcpSseRes.status).toBe(405);
     expect(mcpSseRes.headers.get('allow')).toContain('POST');
-
-    const fxPairsRes = await app.request('/v1/fx/pairs');
-    expect(fxPairsRes.status).toBe(200);
-    const fxPairsJson = (await fxPairsRes.json()) as { ok: boolean; pairs: unknown[] };
-    expect(fxPairsJson.ok).toBe(true);
-    expect(fxPairsJson.pairs.length).toBeGreaterThan(0);
 
     const corridorsRes = await app.request('/v1/corridors');
     expect(corridorsRes.status).toBe(200);

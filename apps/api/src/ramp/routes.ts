@@ -27,19 +27,11 @@ import type { BlankSchema, Schema } from 'hono/types';
 import { z } from 'zod';
 import { createDiditKycClient, type DiditKycClient } from '../didit';
 import {
-  createStableFxClient,
-  MOTORA_FX_SIGNATURE_HEADER,
-  signMotoraFxRequest,
-  type StableFxClient,
-  type StableFxServiceBinding,
-} from '../fx/stablefx';
-import {
   AnchorNetworkQuerySchema,
   AnchorRegionQuerySchema,
   ClaimReferralSchema,
   DiscoverAnchorSchema,
   extractCustomerId,
-  extractLiveFxRate,
   extractStoredSettlementState,
   MoneyGramSessionSchema,
   QualifyReferralSchema,
@@ -58,7 +50,7 @@ import {
 import { handleAnchorLedgerEvent, processAnchorNotification } from './settlement';
 import type { ConfirmedWalletTransfer, WalletTransferRemoval } from '../cashflow';
 
-import { cashCorridors, estimateCashWithdrawal } from './estimate';
+import { cashCorridors, estimateCashWithdrawal, type EuroPrice } from './estimate';
 export type { SettlementRecord } from './domain';
 
 export interface RampWorkerEnv extends RampProviderEnv {
@@ -70,8 +62,6 @@ export interface RampWorkerEnv extends RampProviderEnv {
   readonly DIDIT_WORKFLOW_ID?: string;
   readonly DIDIT_WEBHOOK_SECRET?: string;
   readonly APPROVAL_CONTINUATION_SECRET?: string;
-  readonly STABLEFX_HMAC_SECRET?: string;
-  readonly FX?: StableFxServiceBinding;
 }
 
 export interface RampHealthPayload {
@@ -84,25 +74,12 @@ export interface RampHealthPayload {
   readonly moneyGramReady: boolean;
 }
 
-export interface InProcessFxAppLike {
-  fetch(request: Request, env?: unknown): Response | Promise<Response>;
-}
-
-export type ResolveLiveFxRateFn = (input: {
-  readonly fromAsset: 'EURC';
-  readonly toAsset: 'USDC';
-  readonly fromAmount: string;
-  readonly env: RampWorkerEnv | undefined;
-}) => Promise<ReturnType<typeof extractLiveFxRate>>;
-
 export interface CreateRampAppOptions {
   readonly balanceAdapter?: (env?: RampWorkerEnv) => StellarWalletAdapter | null;
   readonly store?: HarnessStore;
   readonly resolveStore?: (env?: RampWorkerEnv) => Promise<HarnessStore> | HarnessStore;
   readonly diditClient?: DiditKycClient;
-  readonly stableFxClient?: StableFxClient;
-  readonly fxApp?: InProcessFxAppLike;
-  readonly resolveLiveFxRate?: ResolveLiveFxRateFn;
+  readonly estimateEuros?: (amount: string, env: RampWorkerEnv | undefined) => Promise<EuroPrice>;
   readonly diditWebhookSecret?: string;
   readonly now?: () => Date;
   readonly fetchImpl?: typeof fetch;
@@ -132,7 +109,7 @@ function anchorFailure(c: Context, err: unknown) {
 
 export function getRampHealthPayload(
   env?: RampWorkerEnv,
-  options?: Pick<CreateRampAppOptions, 'diditClient' | 'diditWebhookSecret'>
+  options?: Pick<CreateRampAppOptions, 'diditClient' | 'diditWebhookSecret' | 'estimateEuros'>
 ): RampHealthPayload {
   const config = rampConfig(env);
   const countries = cashCorridors(env).map((c) => c.countryCode);
@@ -150,7 +127,7 @@ export function getRampHealthPayload(
     corridors: countries.flatMap((country) => [
       'US-' + country,
       ...(country === 'EC' ? ['EC-EC'] : []),
-      ...(env?.FX ? ['EU-' + country] : []),
+      ...(options?.estimateEuros ? ['EU-' + country] : []),
     ]),
     supportedCountries: countries,
     diditReady,
@@ -182,75 +159,6 @@ export function mountRampRoutes<
       webhookSecret: options.diditWebhookSecret ?? env?.DIDIT_WEBHOOK_SECRET,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     });
-  }
-
-  function resolveStableFxClient(env: RampWorkerEnv | undefined): StableFxClient {
-    if (options.stableFxClient) return options.stableFxClient;
-    if (!env?.FX) {
-      throw new ProviderNotConfiguredError('FX_SERVICE', ['FX']);
-    }
-    return createStableFxClient({
-      serviceBinding: env.FX,
-      now: nowFn,
-    });
-  }
-
-  async function resolveEurToUsdRate(
-    env: RampWorkerEnv | undefined,
-    fromAmount: string
-  ): Promise<ReturnType<typeof extractLiveFxRate>> {
-    if (options.resolveLiveFxRate) {
-      return options.resolveLiveFxRate({
-        fromAsset: 'EURC',
-        toAsset: 'USDC',
-        fromAmount,
-        env,
-      });
-    }
-
-    if (options.fxApp) {
-      const path = '/v1/fx/quote';
-      const body = JSON.stringify({
-        fromAsset: 'EURC',
-        toAsset: 'USDC',
-        fromAmount,
-      });
-      const headers: Record<string, string> = {
-        'content-type': 'application/json',
-        accept: 'application/json',
-      };
-      if (env?.STABLEFX_HMAC_SECRET) {
-        headers[MOTORA_FX_SIGNATURE_HEADER] = await signMotoraFxRequest({
-          secret: env.STABLEFX_HMAC_SECRET,
-          method: 'POST',
-          path,
-          body,
-          timestampSeconds: Math.floor(nowFn().getTime() / 1000),
-        });
-      }
-      const response = await options.fxApp.fetch(
-        new Request(`https://motora-fx.internal${path}`, {
-          method: 'POST',
-          headers,
-          body,
-        }),
-        env
-      );
-      if (!response.ok) {
-        const text = await response.text().catch(() => '');
-        throw new Error(`StableFX request failed (${response.status}): ${text.slice(0, 200)}`);
-      }
-      const fxQuote: unknown = await response.json();
-      return extractLiveFxRate(fxQuote);
-    }
-
-    const fx = resolveStableFxClient(env);
-    const fxQuote = await fx.quote({
-      fromAsset: 'EURC',
-      toAsset: 'USDC',
-      fromAmount,
-    });
-    return extractLiveFxRate(fxQuote);
   }
 
   function assertDiditSessionConfigured(env: RampWorkerEnv | undefined): void {
@@ -483,8 +391,13 @@ export function mountRampRoutes<
   app.post('/v1/webhooks/ramp', (c) => receiveAnchor(c, false));
 
   function quoteRemittance(input: unknown, env?: RampWorkerEnv) {
-    return estimateCashWithdrawal(input, env, nowFn(), options.fetchImpl, (amount) =>
-      resolveEurToUsdRate(env, amount)
+    const { estimateEuros } = options;
+    return estimateCashWithdrawal(
+      input,
+      env,
+      nowFn(),
+      options.fetchImpl,
+      estimateEuros && ((amount) => estimateEuros(amount, env))
     );
   }
 

@@ -1944,10 +1944,6 @@ export interface HarnessStore {
   getFxConversion(conversionId: string): Promise<FxConversionStoreRecord | null>;
   getFxConversionByIdempotencyKey(idempotencyKey: string): Promise<FxConversionStoreRecord | null>;
   listFxConversions(limit?: number): Promise<FxConversionStoreRecord[]>;
-  listSubmittingFxConversions(
-    arcWalletAddress: string,
-    sinceIso: string
-  ): Promise<FxConversionStoreRecord[]>;
   listFxConversionsByTxHash(txHash: string): Promise<FxConversionStoreRecord[]>;
   upsertCustomerCompliance(input: UpsertCustomerComplianceInput): Promise<CustomerComplianceRecord>;
   getCustomerCompliance(customerId: string): Promise<CustomerComplianceRecord | null>;

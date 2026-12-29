@@ -250,10 +250,7 @@ export async function resolveLiveCustomerBalances(
   }
 
   if (validSource && hasArc) {
-    const registry = getCanonicalArcRegistry(
-      arcNetwork === 'arc-mainnet' ? 5042 : 5042002,
-      input.now
-    );
+    const registry = getCanonicalArcRegistry(arcNetwork === 'arc-mainnet' ? 5042 : 5042002);
     const arcAssets = registry.assetList.filter((asset) => isStableFxAsset(asset.symbol));
     for (const asset of arcAssets) supportedCurrencies.add(asset.currency);
 

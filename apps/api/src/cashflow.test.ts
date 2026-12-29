@@ -43,7 +43,7 @@ import {
   recordProtocolCashflowEvent,
 } from './cashflow';
 import { parseGoldskyDepositWebhookPayload } from './deposits';
-import { ARC_TESTNET_FX_ESCROW } from './fx/stablefx';
+import { ARC_TESTNET_FX_ESCROW } from './fx/stablefx/registry';
 
 const TEST_HMAC_SECRET = 'cashflow-test-hmac-secret-0123456789';
 const TEST_AUTH_SECRET = 'cashflow-test-auth-secret-0123456789';

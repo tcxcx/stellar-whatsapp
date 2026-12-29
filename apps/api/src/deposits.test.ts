@@ -13,7 +13,7 @@ import {
   type HarnessStore,
 } from '@stellar-whatsapp/db';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
-import { getCanonicalArcRegistry } from './fx/stablefx';
+import { getCanonicalArcRegistry } from './fx/stablefx/registry';
 import { EVM_PINNED_CONTRACTS, GOLDSKY_EDGE_BALANCES_URL } from '@stellar-whatsapp/wallet-evm';
 import {
   ALLOWED_SAC_ASSETS,
@@ -712,95 +712,6 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
     expect(sentMessages[2]?.body).toContain('*+100.00 XLM*');
   });
 
-  test.each(['mint_submitting', 'fx_submitting', 'reversed'])(
-    'Goldsky defers only the matching wallet credit during %s and releases it if the relay fails',
-    async (status) => {
-      const store = createSqliteHarnessStore(':memory:');
-      try {
-        const wallet = await seedCustomerWallet(store);
-        let now = FIXED_NOW();
-        const sent: string[] = [];
-        const app = createApiApp({
-          store,
-          now: () => now,
-          liveRpc: false,
-          sendWhatsAppReceiptImpl: async ({ body }) => {
-            sent.push(body);
-            return {
-              ok: true,
-              status: 200,
-              messageId: 'test-credit-' + sent.length,
-              responseBody: {},
-            };
-          },
-        });
-        const conversion = {
-          conversionId: 'fx_early',
-          idempotencyKey: 'fx_early_idem',
-          payload: {
-            status,
-            ...(status === 'reversed' ? { reorg: { resume: 'fx_submitting' } } : {}),
-            arcNetwork: 'arc-testnet',
-            arcWalletAddress: wallet.arcAddress,
-            direction: 'stellar_to_arc_fx',
-            mintAmountUsdc: '5.00',
-            toAsset: 'EURC',
-            quote: { minReceiveAmount: '4.50' },
-          },
-          updatedAt: now.toISOString(),
-        };
-        await store.saveFxConversion(conversion);
-        const mint = status === 'mint_submitting';
-        const credit = {
-          network: 'arc-testnet',
-          txHash: '0x' + 'a'.repeat(64),
-          logIndex: 1,
-          block_number: 321,
-          asset: mint ? 'USDC' : 'EURC',
-          amountMinor: mint ? '5000000' : '4600000',
-          senderAddress: mint ? '0x' + '0'.repeat(40) : ARC_SENDER_ADDRESS,
-          recipientAddress: ARC_CUSTOMER_ADDRESS,
-        };
-        const unrelated = { ...credit, logIndex: 2, amountMinor: '1200000' };
-        const deliver = () =>
-          app.request(
-            '/v1/webhooks/goldsky',
-            {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                'x-goldsky-secret': TEST_STELLAR_WEBHOOK_SECRET,
-              },
-              body: JSON.stringify([credit, unrelated]),
-            },
-            { ...DETERMINISTIC_ENV, GOLDSKY_WEBHOOK_SECRET: TEST_STELLAR_WEBHOOK_SECRET }
-          );
-        expect((await deliver()).status).toBe(503);
-        expect((await deliver()).status).toBe(503);
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).toContain('1.20');
-        expect(
-          await store.listWalletCashflowByTransaction({
-            network: 'arc-testnet',
-            txHash: credit.txHash,
-          })
-        ).toHaveLength(2);
-        if (mint) now = new Date(now.getTime() + 61_000);
-        else
-          await store.saveFxConversion({
-            ...conversion,
-            payload: { ...conversion.payload, status: 'failed_recoverable', reorg: undefined },
-          });
-        expect((await deliver()).status).toBe(200);
-        expect((await deliver()).status).toBe(200);
-        expect(sent).toHaveLength(2);
-        expect(await store.listInboundDeposits(wallet.customerId)).toHaveLength(2);
-      } finally {
-        store.close();
-      }
-    }
-  );
-
   test('POST /v1/webhooks/goldsky enforces fail-closed auth, processes batched Stellar + Arc Turbo rows, skips _gs_op deletions, and deduplicates replays', async () => {
     const store = createMemoryHarnessStore();
     await seedCustomerWallet(store);
@@ -1095,7 +1006,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       stellarNetwork: 'stellar-mainnet',
       arcNetwork: 'arc-mainnet',
     });
-    const arcMainnetEurc = getCanonicalArcRegistry(5042, FIXED_NOW).assets['EURC'];
+    const arcMainnetEurc = getCanonicalArcRegistry(5042).assets['EURC'];
     if (!arcMainnetEurc) {
       throw new Error('Expected EURC in canonical Arc Mainnet registry');
     }

@@ -1,4 +1,4 @@
-import { minorUnitsToDecimal } from './fx/stablefx/providers';
+import { minorUnitsToDecimal } from './fx/amounts';
 import { workerStore } from './worker-store';
 import { approvalOrigin as resolveApprovalOrigin } from './public-origin';
 import { sealValue } from './approval/finality';

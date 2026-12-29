@@ -26,7 +26,6 @@ export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
       'WHATSAPP_PHONE_NUMBER_ID',
       'HARNESS_HMAC_SECRET',
       'AUTH_SESSION_SECRET',
-      'STABLEFX_HMAC_SECRET',
       'GOLDSKY_WEBHOOK_SECRET',
       'TRANSACTION_RECEIPT_SECRET',
       'STELLAR_WEBHOOK_SECRET',
@@ -43,9 +42,6 @@ export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
       'STELLAR_RAVEN_OAUTH_TOKEN',
       'STELLAR_SPONSOR_SECRET',
       'STELLAR_RECEIPT_ACCOUNTS',
-      'LIFI_API_KEY',
-      'ARC_SPONSOR_PRIVATE_KEY',
-      'ARC_DEX_API_KEY',
       'GOOGLE_GENERATIVE_AI_API_KEY',
       'OPENAI_API_KEY',
       'ANTHROPIC_API_KEY',
@@ -56,13 +52,6 @@ export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
       'STELLAR_CLAIM_ESCROW_SECRET',
       'STELLAR_CLAIM_ESCROW_ADDRESS',
       'STELLAR_SAVINGS_VAULTS',
-      'STABLEFX_API_KEY',
-      'STABLEFX_BASE_URL',
-      'STABLEFX_PRINCIPAL_ADDRESS',
-      'ARC_SUBMITTER_URL',
-      'ARC_SUBMITTER_TOKEN',
-      'ARC_DEX_API_URL',
-      'ARC_FX_PAIRS_URL',
       'WHATSAPP_RECEIPT_TEMPLATE',
       'WHATSAPP_ACTIVITY_TEMPLATE',
       'WHATSAPP_MERCHANT_REPORT_TEMPLATE',
@@ -145,8 +134,6 @@ export function mergeEnvWithAliases(
         merged.OZ_CHANNELS_API_KEY = value;
       } else if (key === 'OZ_CHANNELS_API_KEY' && !(layer.CHANNELS_API_KEY?.trim() ?? '')) {
         merged.CHANNELS_API_KEY = value;
-      } else if (key === 'LIFI-API-KEY' && !(layer.LIFI_API_KEY?.trim() ?? '')) {
-        merged.LIFI_API_KEY = value;
       } else if (key === 'ELEVEN_LABS_KEY' && !(layer.ELEVENLABS_API_KEY?.trim() ?? '')) {
         merged.ELEVENLABS_API_KEY = value;
       }
@@ -160,9 +147,6 @@ export function mergeEnvWithAliases(
   const elevenLabsAlias = merged.ELEVENLABS_API_KEY || merged.ELEVEN_LABS_KEY;
   if (elevenLabsAlias) {
     merged.ELEVENLABS_API_KEY = elevenLabsAlias;
-  }
-  if (merged.ARC_SPONSOR_PRIVATE_KEY && /^[0-9a-fA-F]{64}$/.test(merged.ARC_SPONSOR_PRIVATE_KEY)) {
-    merged.ARC_SPONSOR_PRIVATE_KEY = `0x${merged.ARC_SPONSOR_PRIVATE_KEY}`;
   }
   return merged;
 }
@@ -279,7 +263,7 @@ export function reusedSecrets(secretEnv: Readonly<Record<string, string>>) {
   for (const [name, value] of Object.entries(secretEnv)) {
     if (
       !value ||
-      !/(?:_SECRET|_PRIVATE_KEY|_AUTH_TOKEN|_ENCRYPTION_KEY|_ACCESS_TOKEN|_VERIFY_TOKEN|_SUBMITTER_TOKEN)$/.test(
+      !/(?:_SECRET|_PRIVATE_KEY|_AUTH_TOKEN|_ENCRYPTION_KEY|_ACCESS_TOKEN|_VERIFY_TOKEN)$/.test(
         name
       )
     )

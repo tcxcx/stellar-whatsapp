@@ -304,7 +304,6 @@ test('a cash pickup paid from euros is priced by the pool that would change them
     body: {
       quote: {
         corridor: 'EU-EC',
-        requiresStableFx: false,
         feeCents: 84,
         receiveAmountCents: 11_667,
       },

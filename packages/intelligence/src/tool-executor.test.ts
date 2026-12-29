@@ -260,7 +260,6 @@ describe('canonical tool-executor', () => {
             destinationCountry,
             receiveCurrency: 'USD',
             fxRate: '1',
-            requiresStableFx: false,
             countryName: 'Ecuador',
             expiresAt: '2026-12-25T10:45:00Z',
           };

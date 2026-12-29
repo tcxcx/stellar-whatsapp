@@ -20,7 +20,7 @@ import {
   type ExchangeTerms,
   wholeCents,
 } from '../fx/exchange';
-import { minorUnitsToDecimal } from '../fx/stablefx/providers';
+import { minorUnitsToDecimal } from '../fx/amounts';
 import type { SavingsSettings } from '../savings';
 import type { ParsedApprovalSession } from './pages';
 

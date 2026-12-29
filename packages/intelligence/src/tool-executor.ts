@@ -348,7 +348,6 @@ export interface ToolRemittanceEstimate extends ToolRemittanceInput {
   readonly receiveAmountCents: number;
   readonly fxRate: string;
   readonly expiresAt: string;
-  readonly requiresStableFx: boolean;
 }
 
 export interface CashProvider {

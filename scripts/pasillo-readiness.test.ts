@@ -59,8 +59,6 @@ test('release checks separate local testnet defaults, runtime secrets and pendin
 test('release reads region, passkey and event requirements from the selected config', () => {
   const profile = deployment();
   profile.api.vars.STELLAR_NETWORK = 'stellar-testnet';
-  profile.api.vars.STABLEFX_ENVIRONMENT = 'sandbox';
-  profile.api.vars.STABLEFX_CHAIN_ID = '5042002';
   profile.api.vars.APPROVAL_RP_ID = 'example.invalid';
   profile.api.triggers = { crons: ['*/5 * * * *'] };
   const report = evaluateRelease(profile, 'testnet', {
@@ -211,18 +209,10 @@ test('release reports rejected configuration values without including credential
   const profile = deployment();
   Object.assign(profile.api.vars, {
     STELLAR_NETWORK: 'stellar-testnet',
-    STABLEFX_CHAIN_ID: '5042002',
-    STABLEFX_ENVIRONMENT: 'sandbox',
-    LIFI_ENABLED: 'false',
-    STELLAR_ALLOW_CCTP_CONTRACTS: 'false',
-    STABLEFX_ALLOW_PRINCIPAL_FLOW: 'true',
+    ARC_RPC_URL: 'http://localhost',
   });
   const privateValue = crypto.randomUUID();
   const credentials = {
-    STABLEFX_BASE_URL: 'https://api-sandbox.circle.com',
-    STABLEFX_PRINCIPAL_ADDRESS: '0x' + '0'.repeat(40),
-    ARC_SPONSOR_PRIVATE_KEY: 'invalid',
-    LIFI_API_KEY: privateValue,
     STELLAR_CLAIM_ESCROW_SECRET: privateValue,
     WHATSAPP_ACTIVITY_TEMPLATE: 'not a template',
     WHATSAPP_MERCHANT_REPORT_LANGUAGE: 'xy',
@@ -234,7 +224,6 @@ test('release reports rejected configuration values without including credential
     STELLAR_SAVINGS_VAULTS: privateValue,
     TREASURY_STELLAR_SECRET: privateValue,
     TREASURY_EVM_PRIVATE_KEY: privateValue,
-    ARC_SUBMITTER_URL: 'http://localhost',
   };
   const keys = {
     api: new Set(Object.keys(credentials)),
@@ -243,14 +232,9 @@ test('release reports rejected configuration values without including credential
   };
   const local = evaluateRelease(profile, 'testnet', keys, credentials);
   const missing = local.flatMap((row) => row.issues);
-  expect(missing).toContain('STELLAR_ALLOW_CCTP_CONTRACTS');
-  expect(missing).toContain('ARC_DEX_API_URL or LIFI_ENABLED');
   expect(missing).toContain('RAMP_ESTIMATE_TTL_SECONDS');
   for (const key of [
-    'STABLEFX_BASE_URL',
-    'STABLEFX_PRINCIPAL_ADDRESS',
-    'STABLEFX_INSTITUTIONAL_KYB_APPROVED',
-    'ARC_SUBMITTER_URL',
+    'ARC_RPC_URL',
     'STELLAR_CLAIM_ESCROW_SECRET',
     'WHATSAPP_ACTIVITY_TEMPLATE',
     'WHATSAPP_MERCHANT_REPORT_LANGUAGE',
@@ -261,7 +245,6 @@ test('release reports rejected configuration values without including credential
     'TREASURY_WORKSPACE_ID',
     'TREASURY_STELLAR_SECRET',
     'TREASURY_EVM_PRIVATE_KEY',
-    'ARC_SPONSOR_PRIVATE_KEY',
   ])
     expect(missing).toContain(key);
   expect(JSON.stringify(local)).not.toContain(privateValue);

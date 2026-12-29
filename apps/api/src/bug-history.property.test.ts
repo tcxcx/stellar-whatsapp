@@ -139,8 +139,7 @@ import { resolveLiveCustomerBalances } from './balances';
 import { parseGoldskyDepositWebhookPayload, processInboundDepositNotification } from './deposits';
 import { createDiditKycClient } from './didit';
 import { exchangeNonce, exchangeStroops, priceExchange } from './fx/exchange';
-import { createFxApp } from './fx/routes';
-import { getCanonicalArcRegistry } from './fx/stablefx';
+import { getCanonicalArcRegistry } from './fx/stablefx/registry';
 import { sliceUtf8Chunk } from './mcp/resources-prompts';
 import { createMcpApp } from './mcp/routes';
 import { hashSnippetSha256, runInLocalSandbox, runInWorkerLoaderSandbox } from './mcp/sandbox';
@@ -157,19 +156,11 @@ const ISOLATED_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'AUTH_SESSION_SECRET',
   'HARNESS_HMAC_SECRET',
-  'STABLEFX_API_KEY',
-  'STABLEFX_HMAC_SECRET',
-  'ARC_DEX_API_KEY',
-  'ARC_DEX_API_URL',
-  'LIFI_API_KEY',
-  'LIFI_ENABLED',
   'STELLAR_LIVE_RPC',
   'STELLAR_SPONSOR_SECRET',
   'STELLAR_HORIZON_URL',
   'STELLAR_SOROBAN_RPC_URL',
-  'CCTP_LIVE',
   'DIDIT_MOCK',
-  'STABLEFX_MOCK',
 ] as const;
 
 const savedEnv: Record<string, string | undefined> = {};
@@ -1206,24 +1197,16 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
     );
   });
 
-  test('BUG-07: Secret env alias normalization, 0x prefixing, AUTH_SESSION_SECRET spec, and relayer alias', async () => {
+  test('BUG-07: Secret env alias normalization, AUTH_SESSION_SECRET spec, and relayer alias', async () => {
     await assertProperty(
-      'BUG-07 mergeEnvWithAliases idempotency and 0x key prefixing',
+      'BUG-07 mergeEnvWithAliases idempotency',
       {
         seed: 701,
         trials: 100,
         edgeCases: [
           {
             base: { CHANNELS_API_KEY: 'ch_1', OZ_CHANNELS_API_KEY: '' },
-            override: { ARC_SPONSOR_PRIVATE_KEY: 'A'.repeat(64) },
-          },
-          {
-            base: { ARC_SPONSOR_PRIVATE_KEY: `0x${'b'.repeat(64)}` },
-            override: { 'LIFI-API-KEY': 'lifi_k', ELEVEN_LABS_KEY: 'el_k' },
-          },
-          {
-            base: { ARC_SPONSOR_PRIVATE_KEY: 'c'.repeat(63) },
-            override: {},
+            override: { ELEVEN_LABS_KEY: 'el_k' },
           },
         ],
       },
@@ -1232,13 +1215,7 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
           const out: Record<string, string | undefined> = {};
           if (rng.bool(0.5)) out['CHANNELS_API_KEY'] = rng.bool(0.8) ? `ch_${rng.hex(4)}` : '';
           if (rng.bool(0.5)) out['OZ_CHANNELS_API_KEY'] = rng.bool(0.8) ? `oz_${rng.hex(4)}` : '';
-          if (rng.bool(0.4)) out['LIFI-API-KEY'] = `lifi_${rng.hex(4)}`;
           if (rng.bool(0.4)) out['ELEVEN_LABS_KEY'] = `el_${rng.hex(4)}`;
-          if (rng.bool(0.5)) {
-            const mode = rng.int(0, 2);
-            out['ARC_SPONSOR_PRIVATE_KEY'] =
-              mode === 0 ? rng.hex(32) : mode === 1 ? `0x${rng.hex(32)}` : rng.hex(16);
-          }
           return out;
         };
         return { base: makeLayer(), override: makeLayer() };
@@ -1250,15 +1227,8 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
           expect(merged['CHANNELS_API_KEY']).toBeTruthy();
           expect(merged['OZ_CHANNELS_API_KEY']).toBeTruthy();
         }
-        if (merged['LIFI-API-KEY']) {
-          expect(merged['LIFI_API_KEY']).toBeTruthy();
-        }
         if (merged['ELEVEN_LABS_KEY']) {
           expect(merged['ELEVENLABS_API_KEY']).toBeTruthy();
-        }
-        const arcKey = merged['ARC_SPONSOR_PRIVATE_KEY'];
-        if (arcKey) {
-          expect(/^[0-9a-fA-F]{64}$/.test(arcKey)).toBe(false);
         }
       }
     );
@@ -3485,7 +3455,7 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
     expect(unlinked.totalAvailableCents).toBe(0);
   });
 
-  test('BUG-28: Zero-mock EUR/USD fail-closed ProviderNotConfiguredError, Didit without keys, and FX simulated-rfq rejection', async () => {
+  test('BUG-28: Zero-mock EUR/USD and Didit without keys fail closed with ProviderNotConfiguredError', async () => {
     const badRates = [
       undefined,
       0,
@@ -3570,38 +3540,6 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
         counterpartyName: 'Ana',
       })
     ).rejects.toThrow(/DIDIT_API_KEY/);
-
-    const fxApp = createFxApp({
-      lifiEnabled: false,
-      fetchImpl: (async () => {
-        throw new Error('offline_test');
-      }) as unknown as typeof fetch,
-    });
-    const simRes = await fxApp.request('/v1/fx/quote', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        fromAsset: 'USDC',
-        toAsset: 'EURC',
-        fromAmount: '100',
-        provider: 'simulated-rfq',
-      }),
-    });
-    expect(simRes.status).toBe(400);
-
-    const unconfRes = await fxApp.request('/v1/fx/quote', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        fromAsset: 'USDC',
-        toAsset: 'EURC',
-        fromAmount: '100',
-        provider: 'arc-dex',
-      }),
-    });
-    expect(unconfRes.status).toBe(503);
-    const unconfJson = (await unconfRes.json()) as { code?: string };
-    expect(unconfJson.code).toBe('PROVIDER_UNAVAILABLE');
   });
 
   test('BUG-29: Partial codemodeBackend undefined fall-through and waBold single-asterisk normalization', async () => {

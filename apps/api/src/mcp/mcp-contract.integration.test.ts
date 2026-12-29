@@ -1298,7 +1298,6 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
           receiveAmountCents: sendAmountCents - 31,
           fxRate: '1',
           expiresAt: '2027-01-01T00:00:00Z',
-          requiresStableFx: false,
         }),
       }),
     });

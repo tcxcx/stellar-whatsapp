@@ -5,7 +5,6 @@ import { createD1HarnessStore, type D1DatabaseLike, type HarnessStore } from '@s
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
 import { whatsappNumber } from '@stellar-whatsapp/i18n';
 import { type ModelConfig, resolveLanguageModel } from '@stellar-whatsapp/intelligence';
-import { createArcSubmitter } from '@stellar-whatsapp/wallet-evm';
 import type { StellarWalletAdapter } from '@stellar-whatsapp/wallet-stellar';
 import type { sendWhatsAppCloudReply, sendWhatsAppTextReceipt } from '@stellar-whatsapp/whatsapp';
 import { type ApiWorkerEnv, createApiApp } from '../apps/api/src/app';
@@ -158,17 +157,8 @@ export function createUnifiedPasilloGateway(
     STELLAR_DEFAULT_TREASURY_ADDRESS: env.STELLAR_DEFAULT_TREASURY_ADDRESS,
     OZ_CHANNELS_BASE_URL: env.OZ_CHANNELS_BASE_URL,
     OZ_CHANNELS_PLUGIN_ID: env.OZ_CHANNELS_PLUGIN_ID,
-    STABLEFX_ENVIRONMENT: env.STABLEFX_ENVIRONMENT,
-    STABLEFX_CHAIN_ID: env.STABLEFX_CHAIN_ID,
-    STABLEFX_BASE_URL: env.STABLEFX_BASE_URL,
-    STABLEFX_INSTITUTIONAL_KYB_APPROVED: env.STABLEFX_INSTITUTIONAL_KYB_APPROVED,
-    STABLEFX_ALLOW_PRINCIPAL_FLOW: env.STABLEFX_ALLOW_PRINCIPAL_FLOW,
     ARC_RPC_URL: env.ARC_RPC_URL,
-    CCTP_LIVE: env.CCTP_LIVE,
     STELLAR_ALLOW_CCTP_CONTRACTS: env.STELLAR_ALLOW_CCTP_CONTRACTS,
-    IRIS_API_BASE_URL: env.IRIS_API_BASE_URL,
-    LIFI_API_URL: env.LIFI_API_URL,
-    LIFI_ENABLED: env.LIFI_ENABLED,
     REFERRAL_REWARD_CENTS: env.REFERRAL_REWARD_CENTS,
     DIDIT_CALLBACK_URL: env.DIDIT_CALLBACK_URL,
     DIDIT_TX_MONITORING: env.DIDIT_TX_MONITORING,
@@ -252,14 +242,6 @@ function gatewayConfiguration(env: ApiWorkerEnv, model: ModelConfig) {
       return 'enabled (' + network + ')';
     }),
     'Stellar relay': check(() => configured(canRelay(env, stellarNetwork(env)))),
-    'Arc submitter': check(() =>
-      configured(
-        createArcSubmitter({
-          url: env.ARC_SUBMITTER_URL ?? '',
-          token: env.ARC_SUBMITTER_TOKEN ?? '',
-        })
-      )
-    ),
     'Goldsky webhook': configured(env.GOLDSKY_WEBHOOK_SECRET),
     'Stellar webhook': configured(env.STELLAR_WEBHOOK_SECRET),
     'Relay receipts': configured(env.TRANSACTION_RECEIPT_SECRET),

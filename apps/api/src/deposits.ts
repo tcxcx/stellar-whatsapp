@@ -1116,39 +1116,6 @@ export async function matchInternalFxTransfer(
   return matchesByOwner.find((match) => match !== null) ?? null;
 }
 
-const FX_SUBMISSION_GRACE_MS = 60_000;
-
-async function awaitsFxHash(input: ProcessInboundDepositNotificationInput, now: Date) {
-  if (!isArcNetwork(input.network)) return false;
-  const since = new Date(now.getTime() - FX_SUBMISSION_GRACE_MS).toISOString();
-  const submissions = await input.store.listSubmittingFxConversions(input.wallet.arcAddress, since);
-  const { decimals } = resolveDepositAssetMeta(input.network, input.asset);
-  return submissions.some(({ payload }) => {
-    if (payload['arcNetwork'] !== input.network || payload['direction'] !== 'stellar_to_arc_fx')
-      return false;
-    const reorg = payload['reorg'];
-    const phase = isRecord(reorg) ? reorg['resume'] : payload['status'];
-    if (phase === 'mint_submitting') {
-      const amount = asNonEmptyString(payload['mintAmountUsdc']);
-      return (
-        !input.senderAddress &&
-        input.asset === 'USDC' &&
-        amount !== null &&
-        decimalAmountToMinor(amount, decimals) === input.amountMinor
-      );
-    }
-    const quote = payload['quote'];
-    const minimum = isRecord(quote) && asNonEmptyString(quote['minReceiveAmount']);
-    const units = minimum && decimalAmountToMinor(minimum, decimals);
-    return Boolean(
-      input.senderAddress &&
-      input.asset === payload['toAsset'] &&
-      units &&
-      BigInt(input.amountMinor) >= BigInt(units)
-    );
-  });
-}
-
 export async function processInboundDepositNotification(
   input: ProcessInboundDepositNotificationInput
 ): Promise<ProcessInboundDepositNotificationResult> {
@@ -1169,7 +1136,6 @@ export async function processInboundDepositNotification(
   if (!owner || network !== input.network || (recipient !== undefined && recipient !== owner)) {
     return unrelated;
   }
-  const pending = await awaitsFxHash(input, nowDate);
   if (await matchInternalFxTransfer(input)) {
     return {
       deposit: null,
@@ -1179,8 +1145,6 @@ export async function processInboundDepositNotification(
       reason: 'internal_fx_bridge_mint',
     };
   }
-  if (pending)
-    return { deposit: null, duplicate: false, notified: false, reason: 'fx_submission_pending' };
 
   const { record, created } = await input.store.recordInboundDepositIfNew({
     customerId: input.wallet.customerId,

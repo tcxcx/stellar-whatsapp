@@ -49,7 +49,11 @@ export {
   toCashflowNetwork,
   type WalletTransferRemoval,
 } from './deposits';
-import { ARC_MAINNET_FX_ESCROW, ARC_PERMIT2_ADDRESS, ARC_TESTNET_FX_ESCROW } from './fx/stablefx';
+import {
+  ARC_MAINNET_FX_ESCROW,
+  ARC_PERMIT2_ADDRESS,
+  ARC_TESTNET_FX_ESCROW,
+} from './fx/stablefx/registry';
 
 const USD_FX_RATE_MICROS = 1_000_000;
 const POSITIVE_DIGITS_RE = /^\d+$/;

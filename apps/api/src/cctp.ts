@@ -75,7 +75,7 @@ export type CctpPurpose = 'treasury' | 'deposit' | 'exchange';
 
 export const CCTP_KEYS = {
   treasury: { stellar: 'TREASURY_STELLAR_SECRET', evm: 'TREASURY_EVM_PRIVATE_KEY' },
-  exchange: { stellar: undefined, evm: 'ARC_SPONSOR_PRIVATE_KEY' },
+  exchange: { stellar: undefined, evm: undefined },
   deposit: { stellar: undefined, evm: undefined },
 } as const satisfies Record<CctpPurpose, object>;
 
@@ -85,7 +85,6 @@ export interface CctpEnv extends StellarRelayerEnv {
     get(id: unknown): { fetch(request: Request): Promise<Response> };
   };
   readonly ARC_RPC_URL?: string;
-  readonly ARC_SPONSOR_PRIVATE_KEY?: string;
   readonly TREASURY_STELLAR_SECRET?: string;
   readonly TREASURY_EVM_PRIVATE_KEY?: string;
 }

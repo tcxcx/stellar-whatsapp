@@ -36,7 +36,6 @@ export interface RampQuote {
   readonly feeBps: number;
   readonly fxRate: string;
   readonly receiveAmountCents: number;
-  readonly requiresStableFx: boolean;
   readonly expiresAt: string;
 }
 

@@ -2,7 +2,7 @@ import { fxAlertConsent, fxAlertFields, supportsAlertPair } from '@stellar-whats
 import type { CustomerWalletRecord, FxRateAlertRecord, HarnessStore } from '@stellar-whatsapp/db';
 import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
 import { sendWhatsAppTemplateMessage } from '@stellar-whatsapp/whatsapp';
-import { minorUnitsToDecimal } from './stablefx/providers';
+import { minorUnitsToDecimal } from './amounts';
 import {
   DEFAULT_HMAC_REPLAY_WINDOW_SECONDS,
   MAX_HMAC_FUTURE_SKEW_SECONDS,
@@ -28,7 +28,6 @@ export function fxAlertConfig(
       serviceSecret,
       env.HARNESS_HMAC_SECRET,
       env.AUTH_SESSION_SECRET,
-      env.STABLEFX_HMAC_SECRET,
       env.APPROVAL_CONTINUATION_SECRET,
       env.WHATSAPP_APP_SECRET,
       adapter.whatsappAccessToken,

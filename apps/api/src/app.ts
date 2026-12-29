@@ -87,7 +87,6 @@ import {
   type WalletInsightsFocus,
 } from '@stellar-whatsapp/intelligence';
 import { buildToolUiSpec } from './tool-ui';
-import type { WalletAdapter } from '@stellar-whatsapp/wallet-core';
 import {
   createStellarWalletAdapter,
   type StellarWalletAdapter,
@@ -141,7 +140,6 @@ import {
   isNotifiableDeposit,
 } from './deposits';
 import { type DiditKycClient } from './didit';
-import { type FxWorkerEnv, mountFxRoutes } from './fx/routes';
 import { getMcpHealthPayload, type McpRouteEnv, mountMcpRoutes } from './mcp/routes';
 import { issueMcpGrant, mcpAccess, verifyMcpGrant } from './mcp/grants';
 import type { WorkerLoaderBinding } from './mcp/sandbox';
@@ -218,13 +216,7 @@ const walletChanges = Symbol('wallet changes');
 const internalRequest = Symbol('local dispatch');
 
 export interface ApiWorkerEnv
-  extends
-    FxWorkerEnv,
-    Omit<RampWorkerEnv, 'FX'>,
-    Omit<WalletApprovalEnv, 'FX' | 'RAMP'>,
-    McpRouteEnv,
-    MerchantWorkerEnv,
-    TreasuryWorkerEnv {
+  extends RampWorkerEnv, WalletApprovalEnv, McpRouteEnv, MerchantWorkerEnv, TreasuryWorkerEnv {
   readonly DB?: D1DatabaseLike;
   readonly WALLET_EVENTS?: WalletEventRooms;
   readonly IMAGES?: AvatarImages;
@@ -242,6 +234,7 @@ export interface ApiWorkerEnv
   readonly APPROVAL_RP_ID?: string;
   readonly APPROVAL_BASE_URL?: string;
   readonly APPROVAL_PUBLIC_URL?: string;
+  readonly FX_RATES_WEBHOOK_SECRET?: string;
   readonly FX_RATES_PAIRS?: string;
   readonly WHATSAPP_RECEIPT_TEMPLATE?: string;
   readonly WHATSAPP_FX_ALERT_TEMPLATE?: string;
@@ -272,23 +265,6 @@ export interface ApiWorkerEnv
   readonly OZ_CHANNELS_BASE_URL?: string;
   readonly OZ_CHANNELS_PLUGIN_ID?: string;
   readonly ARC_RPC_URL?: string;
-  readonly ARC_FX_PAIRS_URL?: string;
-  readonly ARC_DEX_API_URL?: string;
-  readonly ARC_DEX_API_KEY?: string;
-  readonly ARC_SPONSOR_PRIVATE_KEY?: string;
-  readonly STABLEFX_ENVIRONMENT?: string;
-  readonly STABLEFX_CHAIN_ID?: string;
-  readonly STABLEFX_BASE_URL?: string;
-  readonly STABLEFX_API_KEY?: string;
-  readonly STABLEFX_HMAC_SECRET?: string;
-  readonly STABLEFX_INSTITUTIONAL_KYB_APPROVED?: string;
-  readonly STABLEFX_ALLOW_PRINCIPAL_FLOW?: string;
-  readonly STABLEFX_PRINCIPAL_ADDRESS?: string;
-  readonly CCTP_LIVE?: string;
-  readonly IRIS_API_BASE_URL?: string;
-  readonly LIFI_API_URL?: string;
-  readonly LIFI_API_KEY?: string;
-  readonly LIFI_ENABLED?: string;
   readonly POSTHOG_HOST?: string;
   readonly POSTHOG_PROJECT_TOKEN?: string;
   readonly POSTHOG_API_KEY?: string;
@@ -301,8 +277,6 @@ export interface ApiWorkerEnv
   readonly APPROVAL_CONTINUATION_SECRET?: string;
   readonly STELLAR_CLAIM_ESCROW_SECRET?: string;
   readonly STELLAR_CLAIM_ESCROW_ADDRESS?: string;
-  readonly ARC_SUBMITTER_URL?: string;
-  readonly ARC_SUBMITTER_TOKEN?: string;
   readonly AI_PROVIDER?: string;
   readonly AI_DEFAULT_MODEL?: string;
   readonly GOOGLE_GENERATIVE_AI_API_KEY?: string;
@@ -341,13 +315,11 @@ export interface CreateApiAppDeps {
   readonly approvalService?: ServiceBindingFetcher;
   readonly approvalPublicUrl?: string;
   readonly approvalRpId?: string;
-  readonly fxBridgeAdapter?: NonNullable<Parameters<typeof mountFxRoutes>[1]>['bridgeAdapter'];
   readonly rampService?: ServiceBindingFetcher;
   readonly providers?: CodeModeProviderConfig;
   readonly diditClient?: DiditKycClient;
   readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
   readonly stellarAdapter?: StellarWalletAdapter;
-  readonly evmAdapter?: WalletAdapter;
   readonly liveRpc?: boolean;
   readonly dispatchOutboundWhatsApp?: boolean;
   readonly sendWhatsAppReplyImpl?: typeof sendWhatsAppCloudReply;
@@ -591,7 +563,6 @@ type StringEnvKey =
   | 'STELLAR_RAVEN_OAUTH_TOKEN'
   | 'STELLAR_RAVEN_MCP_URL'
   | 'STELLAR_DEFAULT_TREASURY_ADDRESS'
-  | 'STABLEFX_HMAC_SECRET'
   | 'ARC_RPC_URL'
   | 'PASILLO_PASSKEY_ONBOARDING'
   | 'GOLDSKY_EDGE_API_KEY'
@@ -599,8 +570,6 @@ type StringEnvKey =
   | 'GOLDSKY_WEBHOOK_SECRET'
   | 'STELLAR_CLAIM_ESCROW_ADDRESS'
   | 'STELLAR_CLAIM_ESCROW_SECRET'
-  | 'ARC_SUBMITTER_URL'
-  | 'ARC_SUBMITTER_TOKEN'
   | 'MEMORY_API_KEY'
   | 'MEMORY_HMAC_SECRET'
   | 'MEMORY_BRAIN_URL'
@@ -1578,13 +1547,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     );
   });
 
-  const fxRoutes = mountFxRoutes(app, {
-    bridgeAdapter: deps?.fxBridgeAdapter,
-    resolveStore: (env) => resolveStore(env as ApiWorkerEnv | undefined),
-    ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-    now: nowFn,
-  });
-
+  const euroPrice = (amount: string, env: RampWorkerEnv | undefined) =>
+    estimateEuros(exchangeNode(env, deps?.fetchImpl), amount);
   const ramp = mountRampRoutes(app, {
     pickupSecret: (env) =>
       env?.APPROVAL_CONTINUATION_SECRET?.trim() ||
@@ -1598,8 +1562,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     ...(deps?.diditClient ? { diditClient: deps.diditClient } : {}),
     ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
     now: nowFn,
-    resolveLiveFxRate: ({ fromAmount, env }) =>
-      estimateEuros(exchangeNode(env, deps?.fetchImpl), fromAmount),
+    estimateEuros: euroPrice,
   });
 
   const merchant = mountMerchantRoutes(app, {
@@ -1680,7 +1643,6 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       : {}),
     ...(deps?.approvalRpId ? { rpId: deps.approvalRpId } : {}),
     ...(deps?.stellarAdapter ? { stellarAdapter: deps.stellarAdapter } : {}),
-    ...(deps?.evmAdapter ? { evmAdapter: deps.evmAdapter } : {}),
     ...(deps?.diditClient ? { diditClient: deps.diditClient } : {}),
     ...(deps?.ravenProvider !== undefined ? { ravenProvider: deps.ravenProvider } : {}),
     ...(deps?.adapterConfig ? { whatsappConfig: deps.adapterConfig } : {}),
@@ -1753,10 +1715,6 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   app.get('/health', async (c) => {
     const mcpHealth = getMcpHealthPayload();
     const approvalHealth = getApprovalHealthPayload();
-    const [fxHealth, rampHealth] = await Promise.all([
-      fxRoutes.getHealthPayload(c.env),
-      Promise.resolve(getRampHealthPayload(c.env, { diditClient: deps?.diditClient })),
-    ]);
     return c.json({
       ok: true,
       service: 'stellar-whatsapp-api',
@@ -1767,8 +1725,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       toolCount: mcpHealth.toolCount,
       passkeyRequired: approvalHealth.passkeyRequired,
       frameAncestors: approvalHealth.frameAncestors,
-      fx: fxHealth,
-      ramp: rampHealth,
+      ramp: getRampHealthPayload(c.env, {
+        diditClient: deps?.diditClient,
+        estimateEuros: euroPrice,
+      }),
       merchant: getMerchantHealthPayload(),
       treasury: getTreasuryHealthPayload(),
     });
@@ -3390,12 +3350,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         await approvalRoutes.onConfirmedTransfer(event, env);
         await merchant.onTransfer(event, env);
         await ramp.onTransfer(event, env);
-        await fxRoutes.onTransfer({ ...event, env });
       },
       async onRemoval(event: WalletTransferRemoval) {
         await approvalRoutes.onTransferRemoval(event, env);
         await ramp.onRemoval(event, env);
-        await fxRoutes.onTransfer({ ...event, removed: true, env });
       },
     };
   }
@@ -3461,7 +3419,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         async onDeposits(events) {
           const active = await filterActiveDepositNotifications(store, events);
           summary = await processExternalDepositBatch(active, store, c.env);
-          for (const { reason, delivery } of summary.results) {
+          for (const { delivery } of summary.results) {
             const retry =
               delivery &&
               !delivery.ok &&
@@ -3470,13 +3428,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
                   delivery.status === 408 ||
                   delivery.status === 429 ||
                   delivery.status >= 500));
-            const code =
-              reason === 'fx_submission_pending'
-                ? 'FX_SUBMISSION_PENDING'
-                : retry
-                  ? 'DEPOSIT_DELIVERY_RETRY'
-                  : null;
-            if (code) throw new HTTPException(503, { res: c.json({ ok: false, code }, 503) });
+            if (retry)
+              throw new HTTPException(503, {
+                res: c.json({ ok: false, code: 'DEPOSIT_DELIVERY_RETRY' }, 503),
+              });
           }
         },
       });
@@ -3633,8 +3588,6 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       now: nowFn,
     });
 
-    if (result.reason === 'fx_submission_pending')
-      return c.json({ ok: false, code: 'FX_SUBMISSION_PENDING' }, 503);
     return c.json(
       {
         ok: true,

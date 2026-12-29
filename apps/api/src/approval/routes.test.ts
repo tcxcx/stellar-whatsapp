@@ -8,6 +8,7 @@ import { accountRuleNonce } from './account-rule';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
 import { createApiApp } from '../app';
+import { cctpSender } from '../cctp';
 import { signServiceRequest } from '../service-auth';
 import { stageWithdrawalInstruction } from '../testing/anchor-instruction';
 import {
@@ -25,9 +26,7 @@ import {
   bytesToBase64Url,
   type CanonicalTransferIntent,
   computeIntentHash,
-  type WalletAccountRecord,
 } from '@stellar-whatsapp/wallet-core';
-import { createEvmWalletAdapter, ERC20_TRANSFER_EVENT_TOPIC } from '@stellar-whatsapp/wallet-evm';
 import {
   createStellarWalletAdapter,
   createOpenZeppelinChannelsRelayerProxy,
@@ -122,13 +121,6 @@ function createTestStellarRelayer(): StellarRelayerProxy {
       };
     },
   };
-}
-
-function createTestArcAdapter() {
-  return createEvmWalletAdapter({
-    fetchImpl: TEST_CHAIN_RPC_FETCH,
-    resolveAccount: async () => '0x2222222222222222222222222222222222222222',
-  });
 }
 
 function createTestStellarAdapter() {
@@ -353,15 +345,18 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       };
       const whatsappUserId = '15550104010';
       let duringLookup: (() => Promise<void>) | undefined;
+      const stellar = createTestStellarAdapter();
       const app = createWalletApprovalApp({
         store,
-        evmAdapter: createEvmWalletAdapter({
-          fetchImpl: TEST_CHAIN_RPC_FETCH,
-          resolveAccount: async () => {
-            await duringLookup?.();
-            return '0x2222222222222222222222222222222222222222';
+        stellarAdapter: {
+          ...stellar,
+          async createAccount(input) {
+            const race = duringLookup;
+            duringLookup = undefined;
+            await race?.();
+            return stellar.createAccount(input);
           },
-        }),
+        },
       });
       const register = (overrides: Record<string, unknown>) =>
         app.request('/v1/accounts/register', {
@@ -375,37 +370,32 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
             ...overrides,
           }),
         });
-      const arc = { family: 'evm', network: 'arc-testnet' };
       try {
         duringLookup = async () => {
           expect((await register({})).status).toBe(201);
         };
         expect(
-          (await register({ ...arc, passkey: { ...passkey, credentialId: 'losing-account' } }))
-            .status
+          (await register({ passkey: { ...passkey, credentialId: 'losing-account' } })).status
         ).toBe(409);
         const initial = await store.getCustomerWallet(customerId);
-        expect(initial).toMatchObject({
-          passkeyCredentialId: passkey.credentialId,
-          arcAddress: '',
-        });
+        expect(initial).toMatchObject({ passkeyCredentialId: passkey.credentialId });
         duringLookup = async () => {
           expect(
             await store.updateCustomerWalletPasskeyCounter(customerId, 9, passkey.credentialId)
           ).toBe(true);
         };
-        expect((await register(arc)).status).toBe(409);
+        const renamed = { displayName: 'Ana' };
+        expect((await register(renamed)).status).toBe(409);
         expect(await store.getCustomerWallet(customerId)).toMatchObject({
-          arcAddress: '',
+          displayName: null,
           passkeyCounter: 9,
         });
 
-        duringLookup = undefined;
-        expect((await register(arc)).status).toBe(201);
+        expect((await register(renamed)).status).toBe(201);
         const linked = await store.getCustomerWallet(customerId);
         expect(linked).toMatchObject({
+          ...renamed,
           stellarAddress: initial!.stellarAddress,
-          arcAddress: '0x2222222222222222222222222222222222222222',
           passkeyCounter: 9,
         });
         for (const claim of [
@@ -5058,273 +5048,191 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(updatedDel?.contextRuleId).toBeNull();
   });
 
-  const arcApprovalTime = () => new Date('2026-12-26T05:00:00Z');
-  test.each([
-    'before',
-    'after',
-    'verified',
-    'rejected',
-    'offline',
-    'stale',
-    'rotated',
-    'relay',
-  ] as const)('Arc passkey transfers require matched settlement evidence, %s', async (scenario) => {
+  test('the second account opens for nobody and pays nobody, because an outside key would control it', async () => {
     const store = createMemoryHarnessStore();
-    const now = arcApprovalTime;
-    const network = 'arc-testnet' as const;
-    const customerId = 'customer_arc';
+    const now = () => new Date('2026-12-26T05:00:00Z');
     const origin = 'https://approve.pasillo.app';
     const rpId = 'approve.pasillo.app';
     const env = {
       STELLAR_NETWORK: 'stellar-testnet',
-      ARC_SUBMITTER_URL: 'https://relay.invalid',
+      ARC_SUBMITTER_URL: 'https://relay.example.org',
       ARC_SUBMITTER_TOKEN: 'test-only',
-    } as const;
-    const key = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-      'sign',
-      'verify',
-    ]);
-    const publicKeySpkiBase64Url = bytesToBase64Url(
-      new Uint8Array(await crypto.subtle.exportKey('spki', key.publicKey))
-    );
-    const credentialId = 'cred_arc_customer';
-    const walletAddress = '0x' + '2'.repeat(40);
-    const recipientAddress = '0x' + '3'.repeat(40);
-    const txHash = '0x' + 'bc'.repeat(32);
-    const blockHash = '0x' + 'af'.repeat(32);
-    const location = { transactionHash: txHash, blockHash, blockNumber: '0x64' };
-    const event = {
-      network,
-      txHash,
-      blockHash,
-      blockOrLedger: 100,
-      logIndex: 3,
-      occurredAtMs: now().getTime(),
-      senderAddress: walletAddress,
-      recipientAddress,
-      amountMinor: '1250000',
-      amountDisplayCents: 125,
-      asset: 'USDC' as const,
-      currency: 'USD' as const,
+      ARC_SPONSOR_PRIVATE_KEY: '0x' + '1'.repeat(64),
     };
-    const receipt = {
-      network,
-      txHash,
-      blockHash,
-      blockOrLedger: 100,
-      status: 'confirmed' as const,
-    };
-    let rpcStatus: 'rejected' | 'offline' | 'success' = 'success';
-    let resolvedAddress = walletAddress;
-    let submissions = 0;
-    const synchronized = scenario === 'before' || scenario === 'rotated';
-    const fetchImpl = Object.assign(
-      async (url: RequestInfo | URL, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body));
-        if (String(url).startsWith(env.ARC_SUBMITTER_URL)) {
-          if (body.action === 'resolve_account') {
-            const linked = await store.getCustomerWallet(customerId);
-            if (linked && scenario === 'stale')
-              await store.updateCustomerWalletPasskeyCounter(customerId, 5, credentialId);
-            if (linked && scenario === 'rotated')
-              await store.upsertCustomerWallet({ ...linked, passkeyCredentialId: 'replacement' });
-            return Response.json({ network, address: resolvedAddress, customerId, credentialId });
-          }
-          expect(body.action).toBe('submit_transaction');
-          submissions++;
-          if (scenario === 'relay') throw new Error('relay disconnected');
-          return Response.json({
-            network,
-            txHash,
-            intentHash: body.intentHash,
-            status: scenario === 'verified' ? 'confirmed' : 'submitted',
-          });
-        }
-        if (body.method === 'eth_call' && rpcStatus === 'rejected')
-          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) });
-        if (body.method === 'eth_call' && rpcStatus === 'offline')
-          return new Response(null, { status: 503 });
-        if (body.method === 'eth_getTransactionReceipt')
-          return Response.json({
-            jsonrpc: '2.0',
-            id: 1,
-            result: {
-              ...location,
-              status: '0x1',
-              logs: [
-                {
-                  ...location,
-                  address: '0x3600000000000000000000000000000000000000',
-                  logIndex: '0x3',
-                  removed: false,
-                  topics: [
-                    ERC20_TRANSFER_EVENT_TOPIC,
-                    '0x' + walletAddress.slice(2).padStart(64, '0'),
-                    '0x' + recipientAddress.slice(2).padStart(64, '0'),
-                  ],
-                  data: '0x' + (1_250_000).toString(16).padStart(64, '0'),
-                },
-              ],
-            },
-          });
-        return TEST_CHAIN_RPC_FETCH(url, init);
-      },
-      { preconnect: () => {} }
-    );
-    const app = createWalletApprovalApp({ store, now, origin, rpId, fetchImpl });
-    const post = (path: string, body: unknown, config: Partial<typeof env> = env) =>
+    const asked: string[] = [];
+    const app = createWalletApprovalApp({
+      store,
+      now,
+      origin,
+      rpId,
+      stellarAdapter: createTestStellarAdapter(),
+      fetchImpl: Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          asked.push(input instanceof Request ? input.url : String(input));
+          return TEST_CHAIN_RPC_FETCH(input, init);
+        },
+        { preconnect: () => {} }
+      ),
+    });
+    const post = (path: string, body: unknown) =>
       app.request(
         path,
         {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-          body: JSON.stringify(body),
+          body: typeof body === 'string' ? body : JSON.stringify(body),
         },
-        config
+        env
       );
-    const register = {
-      network,
+    const closed = { ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' };
+    const key = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const passkey = {
+      credentialId: bytesToBase64Url(new TextEncoder().encode('second-account-owner')),
+      publicKeySpkiBase64Url: bytesToBase64Url(
+        new Uint8Array(await crypto.subtle.exportKey('spki', key.publicKey))
+      ),
+      rpId,
+    };
+
+    const start = await post('/v1/onboarding/sessions', {
+      customerId: 'new_customer',
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '15550104030',
+    });
+    const enrollment = (await start.json()) as { sessionId: string; token: string };
+    const opened = await post(
+      '/v1/onboarding/' + enrollment.sessionId + '/complete',
+      await enrollmentBody(app, enrollment.sessionId, { token: enrollment.token, passkey })
+    );
+    expect(opened.status).toBe(200);
+    expect(await store.getCustomerWallet('new_customer')).toMatchObject({
+      stellarDeployed: true,
+      arcAddress: '',
+      arcDeployed: false,
+    });
+
+    const customerId = 'earlier_customer';
+    const refused = await post('/v1/accounts/register', {
       customerId,
       family: 'evm',
-      passkey: { credentialId, rpId, publicKeySpkiBase64Url, counter: synchronized ? 2 : 0 },
-    };
-    const registration = await post('/v1/accounts/register', register);
-    expect(registration.status).toBe(201);
-    const { account } = (await registration.json()) as { account: WalletAccountRecord };
+      network: 'arc-testnet',
+      passkey,
+    });
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual(closed);
+    expect(await store.getCustomerWallet(customerId)).toBeNull();
+
+    const walletAddress = '0x' + '2'.repeat(40);
+    await store.upsertCustomerWallet({
+      customerId,
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '15550104031',
+      displayName: null,
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: '',
+      stellarDeployed: false,
+      arcNetwork: 'arc-testnet',
+      arcAddress: walletAddress,
+      arcDeployed: true,
+      passkeyCredentialId: passkey.credentialId,
+      passkeyPublicKeySpki: passkey.publicKeySpkiBase64Url,
+      passkeyRpId: rpId,
+      passkeyCounter: 0,
+      holdings: [],
+    });
     const intent: CanonicalTransferIntent = {
-      intentId: 'reviewed_arc_payment',
+      intentId: 'second_account_payment',
       customerId,
       lane: 'customer_self_custody',
       actionKind: 'p2p_fiat_transfer',
       family: 'evm',
-      network,
+      network: 'arc-testnet',
       walletAddress,
-      recipientAddress,
-      asset: event.asset,
+      recipientAddress: '0x' + '3'.repeat(40),
+      asset: 'USDC',
       assetDecimals: 6,
-      amountMinor: event.amountMinor,
-      displayAmountCents: event.amountDisplayCents,
-      displayCurrency: event.currency,
+      amountMinor: '1250000',
+      displayAmountCents: 125,
+      displayCurrency: 'USD',
       displayFeeCents: 0,
       feeMinor: '0',
       nonce: 'one',
       beneficiaryId: 'recipient',
-      expiresAt: new Date(now().getTime() + 300000).toISOString(),
+      expiresAt: new Date(now().getTime() + 300_000).toISOString(),
       createdAt: now().toISOString(),
     };
-    const prepared = await createEvmWalletAdapter({ now }).prepareTransaction({ account, intent });
-    const stage = (config: Partial<typeof env> = env, transaction = prepared) =>
-      post(
-        '/v1/approvals/intents',
-        {
-          customerId,
-          prepared: transaction,
-          recipientDisplayName: 'Ana',
-          bankDisplayName: 'Pasillo',
-        },
-        config
-      );
-    if (scenario === 'after') {
-      const noRelay = { STELLAR_NETWORK: env.STELLAR_NETWORK };
-      const unavailable = await post('/v1/accounts/register', register, noRelay);
-      expect(unavailable.status).toBe(503);
-      expect(await unavailable.json()).toMatchObject({ code: 'EVM_SUBMITTER_NOT_CONFIGURED' });
-      resolvedAddress = recipientAddress;
-      expect((await post('/v1/accounts/register', register)).status).toBe(409);
-      resolvedAddress = '0x' + '0'.repeat(40);
-      expect((await post('/v1/accounts/register', register)).status).toBe(503);
-      resolvedAddress = walletAddress;
-      expect((await store.getCustomerWallet(customerId))?.arcAddress).toBe(walletAddress);
-      expect((await stage(noRelay)).status).toBe(503);
-      const otherAddress = '0x' + '5'.repeat(40);
-      const other = await createEvmWalletAdapter({ now }).prepareTransaction({
-        account: { ...account, address: otherAddress },
-        intent: { ...intent, walletAddress: otherAddress },
-      });
-      expect((await stage(env, other)).status).toBe(403);
-      rpcStatus = 'offline';
-      expect((await stage()).status).toBe(503);
-      rpcStatus = 'rejected';
-      expect((await stage()).status).toBe(422);
-      expect(await store.getWalletApprovalSession(intent.intentId)).toBeNull();
-      rpcStatus = 'success';
-    }
-    const staged = await stage();
-    expect(staged.status).toBe(201);
-    const { token } = (await staged.json()) as { token: string };
-    const path = '/v1/approvals/' + intent.intentId;
-    const challenge = (await (
-      await app.request(path + '/prepare?token=' + encodeURIComponent(token), {}, env)
-    ).json()) as { webAuthnChallenge: string };
-    expect(challenge).toMatchObject({ validation: 'first_step', simulationVerified: false });
+    const prepared = {
+      intent,
+      intentHash: await computeIntentHash(intent),
+      unsignedPayload: '{}',
+      payloadEncoding: 'erc4337-userop-json',
+      sponsorMode: 'arc-usdc-paymaster',
+    };
+    const names = { recipientDisplayName: 'Ana', bankDisplayName: 'Pasillo' };
+    const staged = await post('/v1/approvals/intents', { customerId, prepared, ...names });
+    expect(staged.status).toBe(503);
+    expect(await staged.json()).toEqual(closed);
+    expect(await store.getWalletApprovalSession(intent.intentId)).toBeNull();
+
+    const token = 'a'.repeat(48);
+    await store.saveWalletApprovalSession({
+      intentId: intent.intentId,
+      approvalId: null,
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId,
+      sessionKind: 'transfer',
+      tokenHash: new Bun.CryptoHasher('sha256').update(token).digest('hex'),
+      channelThreadId: null,
+      ...names,
+      destinationCity: 'Ana',
+      prepared: { ...prepared, riskLevel: 'low' },
+      simulation: {
+        ok: true,
+        coverage: 'first_step',
+        intentHash: prepared.intentHash,
+        estimatedFeeStroopsOrWei: '1',
+        sponsorAbsorbsGas: false,
+        expectedBalanceDeltaMinor: '-' + intent.amountMinor,
+        warnings: [],
+        simulatedAt: now().toISOString(),
+      },
+      steps: [],
+      executionResult: null,
+      locale: null,
+      expiresAt: intent.expiresAt,
+      consumedAt: null,
+      createdAt: now().toISOString(),
+    });
     const proof = await signPasskeyAssertion({
       privateKey: key.privateKey,
-      challenge: challenge.webAuthnChallenge,
+      challenge: prepared.intentHash,
       origin,
       rpId,
-      signCount: synchronized ? 0 : 5,
+      signCount: 1,
       format: 'der',
     });
-    if (scenario === 'before') await app.onTransactionFinality(receipt, env);
-    if (scenario === 'rejected' || scenario === 'offline') rpcStatus = scenario;
-    const authorize = () =>
-      post(path + '/authorize', {
-        customerId,
-        token,
-        decision: 'approved',
-        passkeyProof: { credentialId, ...proof },
-      });
-    const approved = await authorize();
-    const history = () => store.listWalletCashflowByTransaction({ network, txHash });
-    const execution = async () =>
-      (await store.getWalletApprovalSession(intent.intentId))?.executionResult;
-    if (scenario === 'relay') {
-      expect(approved.status).toBe(503);
-      expect(await approved.json()).toEqual({ ok: false, code: 'EVM_SUBMISSION_UNAVAILABLE' });
-      expect(await execution()).toMatchObject({ status: 'unverified' });
-      expect(await history()).toHaveLength(0);
-      expect((await authorize()).ok).toBe(false);
-      expect(submissions).toBe(1);
-      return;
-    }
-    if (scenario === 'stale' || scenario === 'rotated') {
-      expect(approved.status).toBe(409);
-      expect(await approved.json()).toMatchObject({ code: 'PASSKEY_CHANGED' });
-      expect(submissions).toBe(0);
-      expect(await history()).toHaveLength(0);
-      return;
-    }
-    if (scenario === 'rejected' || scenario === 'offline') {
-      expect(approved.status).toBe(scenario === 'rejected' ? 422 : 503);
-      expect(submissions).toBe(0);
-      expect(await history()).toHaveLength(0);
-      return;
-    }
-    expect(approved.status).toBe(scenario === 'verified' ? 200 : 202);
-    expect((await store.getCustomerWallet(customerId))?.passkeyCounter).toBe(synchronized ? 2 : 5);
-    const restarted = createWalletApprovalApp({ store, now, origin, rpId, fetchImpl });
-    if (scenario !== 'verified') {
-      await restarted.onTransactionFinality(receipt, env);
-      await restarted.onConfirmedTransfer({ ...event, amountMinor: '1' }, env);
-      expect(await history()).toHaveLength(0);
-      expect(await execution()).toMatchObject({ status: 'submitted' });
-    } else {
-      expect(await execution()).toMatchObject({ status: 'approved', logIndex: 3, blockHash });
-      expect(await history()).toHaveLength(1);
-    }
-    await Promise.all([
-      restarted.onConfirmedTransfer(event, env),
-      restarted.onConfirmedTransfer(event, env),
-    ]);
-    expect(await history()).toHaveLength(1);
-    expect(await execution()).toMatchObject({ status: 'approved', logIndex: 3, blockHash });
-    await store.tombstoneWalletCashflowEvents({ ...event, reorgedAtIso: now().toISOString() });
-    await restarted.onTransferRemoval(event, env);
-    expect(await execution()).toMatchObject({ status: 'reversed' });
-    expect(submissions).toBe(1);
+    const approved = await post('/v1/approvals/' + intent.intentId + '/authorize', {
+      customerId,
+      token,
+      decision: 'approved',
+      passkeyProof: { credentialId: passkey.credentialId, ...proof },
+    });
+    expect(approved.status).toBe(503);
+    expect(await approved.json()).toEqual(closed);
+    expect(await store.getWalletApprovalSession(intent.intentId)).toMatchObject({
+      consumedAt: null,
+      executionResult: null,
+    });
+    expect(asked.filter((url) => url.startsWith(env.ARC_SUBMITTER_URL))).toEqual([]);
+    expect(
+      cctpSender({ ...env, ARC_RPC_URL: 'https://arc.example.org' }, 'exchange', 'arc-testnet')
+    ).toBeNull();
   });
 
-  test('forwards /v1/kyc/start to RAMP with fail-closed 503 PROVIDER_NOT_CONFIGURED and uses ARC_RPC_URL for EVM mode', async () => {
+  test('forwards /v1/kyc/start to RAMP with fail-closed 503 PROVIDER_NOT_CONFIGURED', async () => {
     const store = createMemoryHarnessStore();
     const appNoRamp = createWalletApprovalApp({ store });
 
@@ -5369,75 +5277,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       code: 'PROVIDER_NOT_CONFIGURED',
       provider: 'DIDIT_KYC',
     });
-
-    const rpcCalls: Array<{ url: string; method: string }> = [];
-    const appWithRpcSpy = createWalletApprovalApp({
-      store,
-      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
-        const url =
-          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (url.startsWith('https://relay.invalid')) {
-          expect(JSON.parse(String(init?.body))).toMatchObject({
-            action: 'resolve_account',
-            network: 'arc-testnet',
-            customerId: 'cust_arc_rpc_check',
-          });
-          return Response.json({
-            network: 'arc-testnet',
-            customerId: 'cust_arc_rpc_check',
-            credentialId: 'cred_arc_rpc_1',
-            address: '0x2222222222222222222222222222222222222222',
-          });
-        }
-        const parsed = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
-        rpcCalls.push({ url, method: parsed.method ?? '' });
-        if (parsed.method === 'eth_chainId')
-          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x4cef52' });
-        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x60016000' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }) as typeof fetch,
-    });
-    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-      'sign',
-      'verify',
-    ]);
-    const spki = bytesToBase64Url(
-      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
-    );
-    const evmRegReq = new Request('http://localhost/v1/accounts/register', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        customerId: 'cust_arc_rpc_check',
-        workspaceId: DEMO_WORKSPACE_ID,
-        family: 'evm',
-        network: 'arc-testnet',
-        passkey: {
-          credentialId: 'cred_arc_rpc_1',
-          publicKeySpkiBase64Url: spki,
-          rpId: 'approve.pasillo.app',
-        },
-      }),
-    });
-    const evmRegRes = await appWithRpcSpy.fetch(evmRegReq, {
-      ARC_RPC_URL: 'https://rpc-custom.invalid',
-      ARC_SUBMITTER_URL: 'https://relay.invalid',
-      ARC_SUBMITTER_TOKEN: 'test',
-    });
-    expect(evmRegRes.status).toBe(201);
-    const evmRegJson = (await evmRegRes.json()) as {
-      ok: boolean;
-      account: { deployed: boolean; address: string };
-    };
-    expect(evmRegJson.ok).toBe(true);
-    expect(evmRegJson.account.address).toBe('0x2222222222222222222222222222222222222222');
-    expect(evmRegJson.account.deployed).toBe(true);
-    expect(rpcCalls).toEqual([
-      { url: 'https://rpc-custom.invalid', method: 'eth_chainId' },
-      { url: 'https://rpc-custom.invalid', method: 'eth_getCode' },
-    ]);
   });
 
   test('INV-25: concurrent double POST /v1/approvals/:intentId/authorize executes on-chain submitter exactly once and returns 409 for loser', async () => {
@@ -5821,13 +5660,12 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(await replayAuthRes.json()).toMatchObject({ ok: false, code: 'DENY_NONCE_REPLAYED' });
   });
 
-  test('INV-25: enforces live rolling 24h daily spend across transfers, merges wallet.onchainPolicy, and permits stellar-mainnet and arc-mainnet', async () => {
+  test('INV-25: enforces live rolling 24h daily spend across transfers, merges wallet.onchainPolicy, and permits stellar-mainnet', async () => {
     const store = createMemoryHarnessStore();
     const nowMs = Date.parse('2026-12-26T12:00:00.000Z');
     const nowFn = () => new Date(nowMs);
     const prepAdapter = createTestStellarAdapter();
     const app = createWalletApprovalApp({
-      evmAdapter: createTestArcAdapter(),
       store,
       now: nowFn,
       origin: 'https://approve.pasillo.app',
@@ -5837,7 +5675,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
         maxDailyVolumeCents: 25_000,
         dailySpentCents: 0,
         requirePasskeyAboveCents: 5_000,
-        allowedNetworks: ['stellar-testnet', 'stellar-mainnet', 'arc-testnet', 'arc-mainnet'],
+        allowedNetworks: ['stellar-testnet', 'stellar-mainnet'],
       },
     });
 
@@ -5866,26 +5704,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(regMainnetRes.status).toBe(201);
     const { account: stellarMainnetAccount } = (await regMainnetRes.json()) as {
       account: { address: string; codeHashOrWasmHash: string };
-    };
-
-    const regArcMainnetRes = await app.request('/v1/accounts/register', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-      body: JSON.stringify({
-        customerId: 'cust_inv25_daily',
-        workspaceId: DEMO_WORKSPACE_ID,
-        family: 'evm',
-        network: 'arc-mainnet',
-        passkey: {
-          credentialId: 'cred_inv25_daily',
-          publicKeySpkiBase64Url: spki,
-          rpId: 'approve.pasillo.app',
-        },
-      }),
-    });
-    expect(regArcMainnetRes.status).toBe(201);
-    const { account: arcMainnetAccount } = (await regArcMainnetRes.json()) as {
-      account: WalletAccountRecord;
     };
 
     await store.saveRemittanceSettlement({
@@ -5922,64 +5740,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       createdAt: new Date(nowMs - 60 * 60 * 1000).toISOString(),
       updatedAt: new Date(nowMs - 60 * 60 * 1000).toISOString(),
     });
-
-    const arcMainnetIntent: CanonicalTransferIntent = {
-      intentId: 'wint_arc_mainnet_ok',
-      customerId: 'cust_inv25_daily',
-      lane: 'customer_self_custody',
-      actionKind: 'p2p_fiat_transfer',
-      family: 'evm',
-      network: 'arc-mainnet',
-      walletAddress: arcMainnetAccount.address,
-      asset: 'USDC',
-      assetDecimals: 6,
-      recipientAddress: '0x1111111111111111111111111111111111111111',
-      beneficiaryId: 'ben_arc_main',
-      amountMinor: '50000000',
-      feeMinor: '0',
-      displayCurrency: 'USD',
-      displayAmountCents: 5_000,
-      displayFeeCents: 0,
-      nonce: 'arc_mainnet_nonce_1',
-      expiresAt: new Date(nowMs + 300_000).toISOString(),
-      createdAt: nowFn().toISOString(),
-    };
-    const arcMainnetHash = await computeIntentHash(arcMainnetIntent);
-    const evmMainnet = createEvmWalletAdapter({
-      now: nowFn,
-      fetchImpl: TEST_CHAIN_RPC_FETCH,
-    });
-    const defaultPolicyApp = createWalletApprovalApp({
-      evmAdapter: evmMainnet,
-      store,
-      now: nowFn,
-      origin: 'https://approve.pasillo.app',
-      rpId: 'approve.pasillo.app',
-    });
-    const stageArcMainnetRes = await defaultPolicyApp.request('/v1/approvals/intents', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-      body: JSON.stringify({
-        customerId: 'cust_inv25_daily',
-        recipientDisplayName: 'Ana Mainnet',
-        bankDisplayName: 'Pasillo',
-        destinationCity: 'Quito',
-        prepared: await evmMainnet.prepareTransaction({
-          account: arcMainnetAccount,
-          intent: arcMainnetIntent,
-        }),
-        simulation: {
-          ok: true,
-          intentHash: arcMainnetHash,
-          estimatedFeeStroopsOrWei: '0',
-          sponsorAbsorbsGas: true,
-          expectedBalanceDeltaMinor: '-50000000',
-          warnings: [],
-          simulatedAt: nowFn().toISOString(),
-        },
-      }),
-    });
-    expect(stageArcMainnetRes.status).toBe(201);
 
     const stellarMainnetWallet = {
       accountId: 'swa_inv25_main',
@@ -6358,7 +6118,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
 
     mountApprovalRoutes(hostApp, {
       origin: 'https://approve.pasillo.app',
-      evmAdapter: createTestArcAdapter(),
       store,
       skipSharedRoutes: true,
       stellarAdapter: createTestStellarAdapter(),

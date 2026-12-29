@@ -107,11 +107,6 @@ import {
 } from '@stellar-whatsapp/wallet-core';
 import { RegistrationSchema, readRegisteredPasskey } from './registration';
 import {
-  createArcSubmitter,
-  isVerifiedArcAccount,
-  createEvmWalletAdapter,
-} from '@stellar-whatsapp/wallet-evm';
-import {
   createStellarRelayerFromEnv,
   createStellarWalletAdapter,
   type DeployStellarAccountResult,
@@ -225,9 +220,6 @@ export interface WalletApprovalEnv extends ClaimReturnBindings {
   readonly REFERRAL_REWARD_CENTS?: string;
   readonly AUTH_SESSION_SECRET?: string;
   readonly APPROVAL_CONTINUATION_SECRET?: string;
-  readonly ARC_RPC_URL?: string;
-  readonly ARC_SUBMITTER_TOKEN?: string;
-  readonly ARC_SUBMITTER_URL?: string;
   readonly STELLAR_SAVINGS_VAULTS?: string;
   readonly STELLAR_LIVE_RPC?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
@@ -355,6 +347,8 @@ const PreparedSorobanStepSchema = z.object({
 });
 
 const recoveryUnavailable = { ok: false, code: 'RECOVERY_UNAVAILABLE' } as const;
+/** Only a key outside the customer's passkey could move money there, so nothing opens or spends it. */
+const evmUnavailable = { ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' } as const;
 
 const RegisterAccountSchema = z.object({
   customerId: z.string().min(1).max(120),
@@ -732,7 +726,6 @@ export interface CreateWalletApprovalAppOptions {
   readonly merchant?: MerchantHooks;
   readonly sessionSecret?: (env?: WalletApprovalEnv) => string | undefined;
   readonly stellarAdapter?: WalletAdapter | StellarWalletAdapter;
-  readonly evmAdapter?: WalletAdapter;
   readonly origin?: string;
   readonly rpId?: string;
   readonly policy?: WalletPolicyConfig;
@@ -755,13 +748,10 @@ export type MountApprovalRoutesOptions = CreateWalletApprovalAppOptions;
 async function hydrateCustomerPasskey(input: {
   readonly wallet: CustomerWalletRecord | null;
   readonly stellarAdapter: WalletAdapter;
-  readonly evmAdapter: WalletAdapter;
   readonly targetAddress?: string;
-  readonly family: 'stellar' | 'evm';
-  readonly network: CanonicalTransferIntent['network'];
   readonly fallbackRpId: string;
 }): Promise<PasskeyPublicCredential | undefined> {
-  const { wallet, stellarAdapter, targetAddress, family, fallbackRpId } = input;
+  const { wallet, stellarAdapter, targetAddress, fallbackRpId } = input;
   if (!wallet || !wallet.passkeyCredentialId || !wallet.passkeyPublicKeySpki) {
     return undefined;
   }
@@ -773,7 +763,7 @@ async function hydrateCustomerPasskey(input: {
     createdAt: wallet.createdAt,
   };
 
-  if (family === 'stellar' && isStellarWalletAdapter(stellarAdapter)) {
+  if (isStellarWalletAdapter(stellarAdapter)) {
     const addressesToHydrate = new Set<string>();
     if (targetAddress) addressesToHydrate.add(targetAddress);
     if (wallet.stellarAddress) addressesToHydrate.add(wallet.stellarAddress);
@@ -828,39 +818,8 @@ export function mountApprovalRoutes<
   };
   const defaultMemoryStore = createMemoryHarnessStore();
   const stellarAdapterCache = new Map<string, StellarWalletAdapter>();
-  const evmAdapterCache = new Map<string, WalletAdapter>();
   const secretSlotMap = new Map<string, number>();
   let nextSecretSlot = 1;
-
-  function hasArcSubmitter(env: WalletApprovalEnv | undefined) {
-    if (options.evmAdapter) return true;
-    const url = env?.ARC_SUBMITTER_URL?.trim();
-    if (!url || !env?.ARC_SUBMITTER_TOKEN?.trim() || !URL.canParse(url)) return false;
-    const endpoint = new URL(url);
-    return endpoint.protocol === 'https:' && !endpoint.username && !endpoint.password;
-  }
-
-  function resolveEvmAdapter(env: WalletApprovalEnv | undefined): WalletAdapter {
-    if (options.evmAdapter) return options.evmAdapter;
-    const rpcUrl = env?.ARC_RPC_URL?.trim() ?? '';
-    const url = env?.ARC_SUBMITTER_URL?.trim();
-    const token = env?.ARC_SUBMITTER_TOKEN?.trim();
-    const cacheKey = JSON.stringify([rpcUrl, url, getSecretSlot(token)]);
-    const cached = evmAdapterCache.get(cacheKey);
-    if (cached) return cached;
-    const adapter = createEvmWalletAdapter({
-      ...(url && token && hasArcSubmitter(env)
-        ? {
-            submitter: createArcSubmitter({ url, token, fetchImpl: options.fetchImpl, now: nowFn }),
-          }
-        : {}),
-      ...(rpcUrl ? { rpcUrl } : {}),
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      now: nowFn,
-    });
-    evmAdapterCache.set(cacheKey, adapter);
-    return adapter;
-  }
 
   function hasRampBinding(env: WalletApprovalEnv | undefined): boolean {
     return Boolean(
@@ -1267,11 +1226,8 @@ export function mountApprovalRoutes<
     }
 
     const stellarAdapter = resolveStellarAdapter(c.env);
-    const evmAdapter = resolveEvmAdapter(c.env);
     const stellarNetwork = selectedStellarNetwork(c.env);
-    const arcNetwork = stellarNetwork === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet';
     let stellarAccount;
-    let arcAccount;
     let deployment: DeployStellarAccountResult;
     let profile: UpsertCustomerWalletInput;
     let broadcasting = consumed;
@@ -1281,17 +1237,7 @@ export function mountApprovalRoutes<
         network: stellarNetwork,
         passkey,
       });
-      arcAccount = await evmAdapter.createAccount({
-        customerId: session.customerId,
-        network: arcNetwork,
-        passkey,
-      });
-      if (
-        stellarAccount.network !== stellarNetwork ||
-        arcAccount.network !== arcNetwork ||
-        (arcAccount.address && !isVerifiedArcAccount(arcAccount))
-      )
-        throw new Error('ACCOUNT_MISMATCH');
+      if (stellarAccount.network !== stellarNetwork) throw new Error('ACCOUNT_MISMATCH');
       profile = {
         customerId: session.customerId,
         workspaceId: session.workspaceId,
@@ -1301,9 +1247,9 @@ export function mountApprovalRoutes<
         stellarNetwork,
         stellarAddress: stellarAccount.address,
         stellarDeployed: false,
-        arcNetwork,
-        arcAddress: arcAccount.address,
-        arcDeployed: arcAccount.deployed,
+        arcNetwork: stellarNetwork === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet',
+        arcAddress: '',
+        arcDeployed: false,
         passkeyCredentialId: passkey.credentialId,
         passkeyPublicKeySpki: passkey.publicKeySpkiBase64Url,
         passkeyRpId: passkey.rpId,
@@ -1542,17 +1488,15 @@ export function mountApprovalRoutes<
     }
     if (parsed.data.recoveryGuardianIds.length) return c.json(recoveryUnavailable, 503);
     const { network, family } = parsed.data;
+    if (family === 'evm') return c.json(evmUnavailable, 503);
     if (
       !activeNetwork(c.env, network) ||
-      !network.startsWith(family === 'stellar' ? 'stellar-' : 'arc-')
+      (network !== 'stellar-testnet' && network !== 'stellar-mainnet')
     )
       return c.json({ ok: false, code: 'NETWORK_MISMATCH' }, 409);
-    if (family === 'evm' && !hasArcSubmitter(c.env))
-      return c.json({ ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' }, 503);
-    const stellar = network.endsWith('-mainnet') ? 'stellar-mainnet' : 'stellar-testnet';
     const store = await resolveStore(c.env);
     const existing = await store.getCustomerWallet(parsed.data.customerId);
-    if (existing && !walletOnNetwork(existing, stellar))
+    if (existing && !walletOnNetwork(existing, network))
       return c.json({ ok: false, code: 'NETWORK_MISMATCH' }, 409);
     const workspaceId =
       parsed.data.workspaceId ?? existing?.workspaceId ?? c.req.header('x-workspace-id');
@@ -1567,43 +1511,20 @@ export function mountApprovalRoutes<
         (parsed.data.whatsappUserId && existing.whatsappUserId !== parsed.data.whatsappUserId))
     )
       return c.json({ ok: false, code: 'REGISTRATION_CONFLICT' }, 409);
-    const stellarAdapter = resolveStellarAdapter(c.env);
-    const evmAdapter = resolveEvmAdapter(c.env);
-    const adapter = parsed.data.family === 'evm' ? evmAdapter : stellarAdapter;
     const passkey: PasskeyPublicCredential = {
       ...parsed.data.passkey,
       counter: existing?.passkeyCounter ?? parsed.data.passkey.counter,
       createdAt: parsed.data.passkey.createdAt ?? nowFn().toISOString(),
     };
-    const account = await adapter
-      .createAccount({
-        customerId: parsed.data.customerId,
-        network: parsed.data.network,
-        passkey,
-      })
-      .catch((error: unknown) => {
-        if (family === 'evm') return null;
-        throw error;
-      });
+    const account = await resolveStellarAdapter(c.env).createAccount({
+      customerId: parsed.data.customerId,
+      network,
+      passkey,
+    });
 
-    if (!account) return c.json({ ok: false, code: 'ACCOUNT_NOT_VERIFIED' }, 503);
     if (account.network !== network || account.family !== family)
       return c.json({ ok: false, code: 'NETWORK_MISMATCH' }, 409);
-    if (family === 'evm') {
-      if (
-        !isVerifiedArcAccount(account) ||
-        account.primaryPasskeyId !== passkey.credentialId ||
-        account.customerId !== parsed.data.customerId
-      )
-        return c.json({ ok: false, code: 'ACCOUNT_NOT_VERIFIED' }, 503);
-      if (existing?.arcAddress && !sameAddress(existing.arcAddress, account.address))
-        return c.json({ ok: false, code: 'REGISTRATION_CONFLICT' }, 409);
-    }
-    if (
-      family === 'stellar' &&
-      existing?.stellarAddress &&
-      existing.stellarAddress !== account.address
-    )
+    if (existing?.stellarAddress && existing.stellarAddress !== account.address)
       return c.json({ ok: false, code: 'REGISTRATION_CONFLICT' }, 409);
     const resolvedLocale = normalizeSupportedLocale(parsed.data.locale) ?? existing?.locale ?? null;
     const registration: UpsertCustomerWalletInput = {
@@ -1611,18 +1532,12 @@ export function mountApprovalRoutes<
       workspaceId,
       whatsappUserId: parsed.data.whatsappUserId ?? existing?.whatsappUserId ?? null,
       displayName: parsed.data.displayName ?? existing?.displayName ?? null,
-      stellarNetwork: parsed.data.family === 'stellar' ? account.network : stellar,
-      stellarAddress:
-        parsed.data.family === 'stellar' ? account.address : (existing?.stellarAddress ?? ''),
-      stellarDeployed: !!existing?.stellarDeployed || (family === 'stellar' && account.deployed),
-      arcNetwork:
-        parsed.data.family === 'evm'
-          ? account.network
-          : stellar === 'stellar-mainnet'
-            ? 'arc-mainnet'
-            : 'arc-testnet',
-      arcAddress: parsed.data.family === 'evm' ? account.address : (existing?.arcAddress ?? ''),
-      arcDeployed: !!existing?.arcDeployed || (family === 'evm' && account.deployed),
+      stellarNetwork: network,
+      stellarAddress: account.address,
+      stellarDeployed: !!existing?.stellarDeployed || account.deployed,
+      arcNetwork: network === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet',
+      arcAddress: existing?.arcAddress ?? '',
+      arcDeployed: !!existing?.arcDeployed,
       passkeyCredentialId: passkey.credentialId,
       passkeyPublicKeySpki: passkey.publicKeySpkiBase64Url,
       passkeyRpId: passkey.rpId,
@@ -1713,16 +1628,7 @@ export function mountApprovalRoutes<
         { ok: false, code: problem },
         problem === 'PAYOUT_PROVIDER_REQUIRED' ? 503 : 400
       );
-    if (prepared.intent.family === 'evm') {
-      if (
-        !customerWallet?.arcAddress ||
-        customerWallet.arcNetwork !== prepared.intent.network ||
-        !sameAddress(customerWallet.arcAddress, prepared.intent.walletAddress)
-      )
-        return c.json({ ok: false, code: 'WALLET_MISMATCH' }, 403);
-      if (!hasArcSubmitter(c.env))
-        return c.json({ ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' }, 503);
-    }
+    if (prepared.intent.family === 'evm') return c.json(evmUnavailable, 503);
     if (
       prepared.intent.actionKind === 'update_spending_policy' &&
       !(await matchesAccountRule(
@@ -1781,8 +1687,6 @@ export function mountApprovalRoutes<
       if (resolvedSteps.length || extractSorobanAuthDigestChallenge(prepared.unsignedPayload))
         return c.json({ ok: false, code: 'UNEXPECTED_BROADCAST' }, 409);
     } else {
-      const adapter =
-        prepared.intent.family === 'evm' ? resolveEvmAdapter(c.env) : resolveStellarAdapter(c.env);
       const input = resolvedSteps.length
         ? {
             ...prepared,
@@ -1792,7 +1696,9 @@ export function mountApprovalRoutes<
             }),
           }
         : prepared;
-      simulation = await adapter.simulateTransaction({ prepared: input }).catch(() => null);
+      simulation = await resolveStellarAdapter(c.env)
+        .simulateTransaction({ prepared: input })
+        .catch(() => null);
       if (!simulation || (!simulation.ok && simulation.error?.endsWith('_SIMULATION_UNAVAILABLE')))
         return c.json({ ok: false, code: 'SIMULATION_UNAVAILABLE' }, 503);
       if (!simulation.ok || simulation.intentHash !== prepared.intentHash)
@@ -2459,12 +2365,12 @@ export function mountApprovalRoutes<
     const expectedOrigin = resolveOrigin(c.env);
     const expectedRpId = resolveRpId(c.env);
     const stellarAdapter = resolveStellarAdapter(c.env);
-    const evmAdapter = resolveEvmAdapter(c.env);
     const { intent } = prepared;
     if (!activeNetwork(c.env, intent.network))
       return c.json({ ok: false, code: 'NETWORK_MISMATCH' }, 409);
     const problem = intentProblem(sessionKind, intent, record.customerId, actionMetadata?.['mode']);
     if (problem) return c.json({ ok: false, code: problem }, 409);
+    if (intent.family === 'evm') return c.json(evmUnavailable, 503);
     if (
       intent.actionKind === 'update_spending_policy' &&
       !(await matchesAccountRule(wallet, prepared, steps, actionMetadata).catch(() => false))
@@ -2490,47 +2396,20 @@ export function mountApprovalRoutes<
     if (
       !wallet ||
       intent.customerId !== record.customerId ||
-      !sameAddress(
-        intent.walletAddress,
-        intent.family === 'stellar' ? wallet.stellarAddress : wallet.arcAddress
-      ) ||
+      !sameAddress(intent.walletAddress, wallet.stellarAddress) ||
       record.workspaceId !== wallet.workspaceId ||
-      intent.network !== (intent.family === 'stellar' ? wallet.stellarNetwork : wallet.arcNetwork)
+      intent.network !== wallet.stellarNetwork
     ) {
       return c.json({ ok: false, code: 'WALLET_MISMATCH' }, 403);
     }
     const hydratedPasskey = await hydrateCustomerPasskey({
       wallet,
       stellarAdapter,
-      evmAdapter,
       targetAddress: prepared.intent.walletAddress,
-      family: prepared.intent.family,
-      network: prepared.intent.network,
       fallbackRpId: expectedRpId,
     });
 
     if (!hydratedPasskey) return c.json({ ok: false, code: 'PASSKEY_NOT_REGISTERED' }, 403);
-    if (intent.family === 'evm' && !hasArcSubmitter(c.env))
-      return c.json({ ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' }, 503);
-    if (intent.family === 'evm') {
-      const arc = await evmAdapter
-        .createAccount({
-          customerId: wallet.customerId,
-          network: wallet.stellarNetwork === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet',
-          passkey: hydratedPasskey,
-        })
-        .catch(() => null);
-      if (
-        !arc ||
-        !isVerifiedArcAccount(arc) ||
-        arc.network !== wallet.arcNetwork ||
-        !sameAddress(arc.address, wallet.arcAddress) ||
-        arc.primaryPasskeyId !== wallet.passkeyCredentialId ||
-        arc.customerId !== wallet.customerId
-      ) {
-        return c.json({ ok: false, code: 'ACCOUNT_NOT_VERIFIED' }, 503);
-      }
-    }
     if (
       intent.lane === 'treasury_settlement' &&
       (!record.approvalId || (!treasuryPolicy && sessionKind !== 'treasury_transfer'))
@@ -2610,8 +2489,6 @@ export function mountApprovalRoutes<
         return c.json({ ok: false, code: 'CLAIM_RETURN_UNAVAILABLE' }, 503);
       if (!escrow) return c.json({ ok: false, code: 'CLAIM_ESCROW_NOT_CONFIGURED' }, 503);
       if (
-        !wallet ||
-        intent.family !== 'stellar' ||
         intent.recipientAddress !== escrow ||
         intent.actionKind !== 'claimable_payment_link' ||
         intent.amountMinor !== (BigInt(intent.displayAmountCents) * 100000n).toString() ||
@@ -2702,7 +2579,7 @@ export function mountApprovalRoutes<
       }
     } else if (isDirectBroadcastBranch) {
       registeredPasskey =
-        (prepared.intent.family === 'stellar' && isStellarWalletAdapter(stellarAdapter)
+        (isStellarWalletAdapter(stellarAdapter)
           ? stellarAdapter.getRegisteredPasskey(prepared.intent.walletAddress)
           : undefined) ?? hydratedPasskey;
       if (registeredPasskey) {
@@ -2725,15 +2602,11 @@ export function mountApprovalRoutes<
             401
           );
         }
-        if (intent.family === 'evm') verifiedOffchainSignCount = verified.signCount;
       } else {
         return c.json(
           {
             ok: false,
-            error:
-              prepared.intent.family === 'stellar'
-                ? 'Passkey credential not registered for target Stellar smart account.'
-                : 'Passkey credential not registered for target customer wallet.',
+            error: 'Passkey credential not registered for target Stellar smart account.',
           },
           401
         );
@@ -2794,27 +2667,6 @@ export function mountApprovalRoutes<
         },
         409
       );
-    }
-
-    if (intent.family === 'evm' && isDirectBroadcastBranch) {
-      const accepted =
-        verifiedOffchainSignCount === 0
-          ? (await store.getCustomerWallet(record.customerId))?.passkeyCredentialId ===
-            wallet.passkeyCredentialId
-          : verifiedOffchainSignCount !== undefined &&
-            (await store.updateCustomerWalletPasskeyCounter(
-              record.customerId,
-              verifiedOffchainSignCount,
-              wallet.passkeyCredentialId
-            ));
-      if (!accepted) {
-        await store.updateWalletApprovalSessionExecution(
-          intentId,
-          { status: 'failed', code: 'PASSKEY_CHANGED' },
-          consumed.executionResult
-        );
-        return c.json({ ok: false, code: 'PASSKEY_CHANGED' }, 409);
-      }
     }
 
     if (isPaying) {
@@ -2882,7 +2734,7 @@ export function mountApprovalRoutes<
       return c.json({ ok: false, code: 'CHARGE_UNAVAILABLE' }, 409);
     }
 
-    if (hasSorobanSteps || (isDirectBroadcastBranch && intent.family === 'stellar')) {
+    if (hasSorobanSteps || isDirectBroadcastBranch) {
       return submitStellar({
         store,
         env: c.env,
@@ -2898,73 +2750,19 @@ export function mountApprovalRoutes<
         remaining: stepProofInputs?.slice(1),
       });
     }
-    let submitted: Submission;
-    if (isDirectBroadcastBranch && simulation) {
-      const proof: PasskeyAssertionProof = {
-        ...parsed.data.passkeyProof!,
-        expectedOrigin,
-        expectedRpId,
-      };
-
-      try {
-        submitted = await evmAdapter.submitTransaction({
-          prepared,
-          simulation,
-          authorization: {
-            method: 'passkey_webauthn',
-            proof,
-          },
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Passkey authorization failed';
-        if (intent.family === 'evm' && message === 'EVM_SUBMISSION_UNAVAILABLE') {
-          await store.updateWalletApprovalSessionExecution(
-            intentId,
-            { status: 'unverified', code: message },
-            consumed.executionResult
-          );
-          return c.json({ ok: false, code: message }, 503);
-        }
-        console.error('[wallet-approval.authorize]', 'submitTransaction_failed', intentId, message);
-        await store.updateWalletApprovalSessionExecution(intentId, {
-          status: 'failed',
-          error: message,
-          failedAt: nowFn().toISOString(),
-        });
-        if (intent.family === 'evm') {
-          if (message === 'EVM_SIMULATION_UNAVAILABLE')
-            return c.json({ ok: false, code: 'SIMULATION_UNAVAILABLE' }, 503);
-          if (
-            message === 'EVM_SIMULATION_REJECTED' ||
-            message === 'EVM_INTENT_EXPIRED' ||
-            message === 'EVM_PAYLOAD_MISMATCH' ||
-            message === 'EVM_INVALID_TRANSFER'
-          )
-            return c.json({ ok: false, code: 'SIMULATION_FAILED' }, 422);
-          if (message.startsWith('EVM_SUBMITTER_NOT_CONFIGURED'))
-            return c.json({ ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' }, 503);
-        }
-        return c.json({ ok: false, error: message }, 401);
-      }
-    } else {
-      if (
-        wallet &&
-        verifiedOffchainSignCount !== undefined &&
-        verifiedOffchainSignCount > wallet.passkeyCounter
-      ) {
-        await store.updateCustomerWalletPasskeyCounter(
-          record.customerId,
-          verifiedOffchainSignCount
-        );
-      }
-      submitted = {
-        status: 'authorized',
-        intentId: prepared.intent.intentId,
-        intentHash: prepared.intentHash,
-        network: prepared.intent.network,
-        submittedAt: nowIso,
-      };
+    if (
+      verifiedOffchainSignCount !== undefined &&
+      verifiedOffchainSignCount > wallet.passkeyCounter
+    ) {
+      await store.updateCustomerWalletPasskeyCounter(record.customerId, verifiedOffchainSignCount);
     }
+    const submitted: Submission = {
+      status: 'authorized',
+      intentId: prepared.intent.intentId,
+      intentHash: prepared.intentHash,
+      network: prepared.intent.network,
+      submittedAt: nowIso,
+    };
 
     return await deliverSubmission({
       store,
@@ -3050,44 +2848,12 @@ export function mountApprovalRoutes<
   }
 
   async function deliverSubmission(input: PendingReceipt): Promise<Response> {
-    const {
-      store,
-      session,
-      submitted: reported,
-      stepSubmissions,
-      complianceScreening,
-      env,
-      remaining,
-    } = input;
+    const { store, session, submitted, stepSubmissions, complianceScreening, env, remaining } =
+      input;
     const { record, prepared } = session;
     const { intentId } = record;
     const now = nowFn();
-    const network = toCashflowNetwork(reported.network);
-    const evm = prepared.intent.family === 'evm';
-    const verifiedLocation =
-      evm &&
-      reported.status === 'confirmed' &&
-      network &&
-      reported.ledgerOrBlock !== undefined &&
-      Number.isSafeInteger(reported.ledgerOrBlock) &&
-      reported.ledgerOrBlock > 0 &&
-      reported.logIndex !== undefined &&
-      Number.isSafeInteger(reported.logIndex) &&
-      reported.logIndex >= 0 &&
-      reported.blockHash &&
-      /^0x[a-f0-9]{64}$/i.test(reported.blockHash)
-        ? {
-            network,
-            txHash: reported.txHash,
-            blockOrLedger: reported.ledgerOrBlock,
-            blockHash: reported.blockHash,
-            logIndex: reported.logIndex,
-          }
-        : undefined;
-    const submitted =
-      evm && reported.status === 'confirmed' && !verifiedLocation
-        ? { ...reported, status: 'submitted' as const }
-        : reported;
+    const network = toCashflowNetwork(submitted.network);
     if (
       submitted.intentId !== intentId ||
       submitted.intentHash !== prepared.intentHash ||
@@ -3159,8 +2925,7 @@ export function mountApprovalRoutes<
     }
     if (submitted.status === 'submitted') {
       const first =
-        (await findObservedTransfer(store, pendingSession, submitted.txHash)) ??
-        (evm ? null : activeReceipt);
+        (await findObservedTransfer(store, pendingSession, submitted.txHash)) ?? activeReceipt;
       if (first) {
         return applyReceipt({
           ...input,
@@ -3178,12 +2943,7 @@ export function mountApprovalRoutes<
         { status: 202 }
       );
     }
-    return applyReceipt({
-      ...input,
-      session: pendingSession,
-      submitted,
-      location: verifiedLocation ?? input.location,
-    });
+    return applyReceipt({ ...input, session: pendingSession });
   }
 
   async function releaseReservation(
@@ -3362,10 +3122,7 @@ export function mountApprovalRoutes<
         const passkey = await hydrateCustomerPasskey({
           wallet,
           stellarAdapter: stellar,
-          evmAdapter: resolveEvmAdapter(env),
           targetAddress: prepared.intent.walletAddress,
-          family: 'stellar',
-          network: prepared.intent.network,
           fallbackRpId: resolveRpId(env),
         });
         if (!isStellarWalletAdapter(stellar) || !passkey) throw new Error('Passkey unavailable.');
@@ -3841,8 +3598,6 @@ export function mountApprovalRoutes<
         submission.network !== event.network ||
         submission.txHash?.toLowerCase() !== event.txHash.toLowerCase()
       )
-        continue;
-      if (session.prepared.intent.family === 'evm' && !transfer && event.status === 'confirmed')
         continue;
       if (transfer && !transferMatchesApproval(session, transfer)) continue;
       const location: WalletTransferRemoval = {

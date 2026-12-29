@@ -52,7 +52,6 @@ export {
   toCashflowNetwork,
 } from './cashflow';
 export { createDiditKycClient, type DiditFetch, signDiditWebhookV2 } from './didit';
-export { createFxApp, type FxWorkerEnv, getFxHealthPayload, mountFxRoutes } from './fx/routes';
 export { createMcpApp, getMcpHealthPayload, type McpRouteEnv, mountMcpRoutes } from './mcp/routes';
 export {
   createMerchantApp,

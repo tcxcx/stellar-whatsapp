@@ -7,14 +7,12 @@ const worker = `
 import { Keypair } from '@stellar/stellar-sdk';
 import { signServiceRequest } from '@stellar-whatsapp/harness/hmac';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
-import { createArcSubmitter, readIrisCctpV2Attestation } from '@stellar-whatsapp/wallet-evm';
+import { readIrisCctpV2Attestation } from '@stellar-whatsapp/wallet-evm';
 import { submitStellarClaimPayout } from '@stellar-whatsapp/wallet-stellar';
 import { callEvmJsonRpc } from '../../../packages/wallet-evm/src/rpc';
 import { prepareSep45Challenge } from '../../../packages/wallet-stellar/src/sep45';
 import { callSorobanJsonRpc } from '../../../packages/wallet-stellar/src/stellar-rpc';
 import { createUrlServiceFetcher } from './pasillo-wiring';
-import { createStableFxClient } from './fx/stablefx/client';
-import { discoverFxRegistry } from './fx/stablefx/registry';
 import { startAnchorSession } from './ramp/provider';
 import { cctpTerms, openCctpTransfer, quoteCctp } from './cctp';
 import { signedDeskRequest } from '../../web/src/lib/desk-session';
@@ -46,10 +44,8 @@ export default { async fetch(request) {
     () => desk('/v1/desk'),
     () => desk('/v1/desk/events'),
     () => verifyWebhook(new Request('https://desk.example.org/webhook?hub.mode=subscribe')),
-    () => createStableFxClient({baseUrl:'https://fx.example.org',apiKey:'fixture'}).quote({fromAsset:'USDC',toAsset:'EURC',fromAmount:'5'}),
     () => callSorobanJsonRpc(globalThis.fetch,'https://stellar.example.org','getHealth'),
     () => readIrisCctpV2Attestation({irisApiBaseUrl:'https://iris.example.org',sourceDomain:1,transactionHash:'ab'.repeat(32)}),
-    () => createArcSubmitter({url:'https://arc.example.org',token:'fixture'}).resolveAccount({customerId,network:'arc-testnet',passkey:{credentialId:'cred'}}),
     () => startAnchorSession(store,{customerId,kind:'deposit',amount:'5.00'},{
       STELLAR_NETWORK:network,RAMP_AUTH_URL:'https://anchor.example.org/authorize',
       RAMP_AUTH_TOKEN:'fixture',RAMP_CALLBACK_ORIGIN:'https://wallet.example.org',
@@ -70,7 +66,6 @@ export default { async fetch(request) {
       {by:'wallet'}
     ),
     () => callEvmJsonRpc(globalThis.fetch,'https://arc-node.example.org','eth_chainId',[]),
-    () => discoverFxRegistry({chainId:5042002,upstreamPairsUrl:'https://pairs.example.org',strictUpstream:true}),
     async () => {
       const {binding,endpoint,toml} = await request.json();
       return prepareSep45Challenge({binding,fetchImpl:async (url,init) =>
@@ -160,16 +155,13 @@ test('Workers send signed requests and reject redirects across providers, Desk a
       'desk-api.example.org',
       'desk-api.example.org',
       'desk-api.example.org',
-      'fx.example.org',
       'stellar.example.org',
       'iris.example.org',
-      'arc.example.org',
       'anchor.example.org',
       'claim.example.org',
       'iris-api-sandbox.circle.com',
       'evm.example.org',
       'arc-node.example.org',
-      'pairs.example.org',
       login.binding.anchorDomain,
     ]);
     expect(rejected).toEqual(seen.map(() => true));

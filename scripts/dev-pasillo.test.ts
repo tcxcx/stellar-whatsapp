@@ -39,7 +39,6 @@ test('local diagnostics identify missing bindings without printing secrets or cl
       AI: 'unavailable',
       'Stellar RPC': 'disabled',
       'Stellar relay': 'configured',
-      'Arc submitter': 'unavailable',
       MoneyGram: 'unavailable',
       Didit: 'unavailable',
     });

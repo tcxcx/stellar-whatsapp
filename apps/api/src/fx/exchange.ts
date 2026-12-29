@@ -3,7 +3,7 @@ import type { LiveFxRateLookup } from '@stellar-whatsapp/intelligence';
 import { quoteStellarExchange, type StellarExchangeQuote } from '@stellar-whatsapp/wallet-stellar';
 import { z } from 'zod';
 import { type ChainConfig, stellarNetwork, stellarRpcOptions } from '../chain-config';
-import { decimalToMinorUnits, minorUnitsToDecimal } from './stablefx/providers';
+import { decimalToMinorUnits, minorUnitsToDecimal } from './amounts';
 
 /** The currencies a customer can change into each other, with the token that holds each one. */
 export const EXCHANGE_ASSETS = { USD: 'USDC', EUR: 'EURC' } as const;
@@ -111,14 +111,10 @@ export async function estimateEuros(node: ReturnType<typeof exchangeNode>, fromA
   const offer = node && (await quoteStellarExchange({ ...node, fromAsset: 'EURC', amountStroops }));
   if (!offer) throw new Error('No pool changes euros into dollars.');
   return {
-    fromAsset: 'EURC',
-    toAsset: 'USDC',
     fromAmount,
     toAmount: minorUnitsToDecimal(offer.receiveStroops.toString(), 7),
     rate: minorUnitsToDecimal(rateMicros(offer, amountStroops).toString(), 6),
-    settlementNetwork: node.network,
-    expiresAt: null,
-  } as const;
+  };
 }
 
 /**

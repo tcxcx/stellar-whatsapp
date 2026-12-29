@@ -1622,25 +1622,6 @@ export function createMemoryHarnessStore(): HarnessStore {
       return existing ? cloneFxConversion(existing) : null;
     },
 
-    async listSubmittingFxConversions(arcWalletAddress, sinceIso) {
-      const address = arcWalletAddress.toLowerCase();
-      return [...fxConversions.values()]
-        .filter(({ payload, updatedAt }) => {
-          const reorg = payload['reorg'];
-          const phase =
-            reorg && typeof reorg === 'object' && 'resume' in reorg
-              ? reorg.resume
-              : payload['status'];
-          return (
-            updatedAt >= sinceIso &&
-            (phase === 'mint_submitting' || phase === 'fx_submitting') &&
-            typeof payload['arcWalletAddress'] === 'string' &&
-            payload['arcWalletAddress'].toLowerCase() === address
-          );
-        })
-        .map(cloneFxConversion);
-    },
-
     async listFxConversionsByTxHash(txHash) {
       const key = txHash.trim().toLowerCase().replace(/^0x/, '');
       if (!key) return [];

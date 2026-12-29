@@ -71,7 +71,7 @@ const SERVICES: Record<ServiceId, ServiceDescriptor> = {
 
 const API_SMOKE_PROBES: readonly SmokeProbe[] = [
   {
-    name: 'GET /health returns 200, unified sub-module health (fx, ramp, merchant, treasury), and security/trace headers',
+    name: 'GET /health returns 200, unified sub-module health (ramp, merchant, treasury), and security/trace headers',
     async run(fetchFn) {
       const res = await fetchFn(new Request('http://localhost/health'));
       const body = (await res.json()) as {
@@ -79,7 +79,6 @@ const API_SMOKE_PROBES: readonly SmokeProbe[] = [
         service?: string;
         toolCount?: number;
         passkeyRequired?: boolean;
-        fx?: { ok?: boolean; chainId?: number; providers?: string[] };
         ramp?: { ok?: boolean; sep24AnchorsEnabled?: boolean };
         merchant?: { ok?: boolean; service?: string };
         treasury?: { ok?: boolean; service?: string; rails?: string[] };
@@ -92,7 +91,6 @@ const API_SMOKE_PROBES: readonly SmokeProbe[] = [
         body.service === 'stellar-whatsapp-api' &&
         body.toolCount === 4 &&
         body.passkeyRequired === true &&
-        body.fx?.ok === true &&
         body.ramp?.ok === true &&
         body.ramp?.sep24AnchorsEnabled === false &&
         body.merchant?.ok === true &&
@@ -327,47 +325,6 @@ const API_SMOKE_PROBES: readonly SmokeProbe[] = [
       const body = (await res.json()) as { result?: { isError?: boolean } };
       const ok = res.status === 200 && body.result?.isError === true;
       return { ok, detail: `status=${res.status} isError=${String(body.result?.isError)}` };
-    },
-  },
-  {
-    name: 'GET /v1/fx/pairs returns canonical Arc Testnet pair registry',
-    async run(fetchFn) {
-      const res = await fetchFn(new Request('http://localhost/v1/fx/pairs?chainId=5042002'));
-      const body = (await res.json()) as {
-        ok?: boolean;
-        chainId?: number;
-        pairs?: Array<{ id: string }>;
-      };
-      return {
-        ok:
-          res.status === 200 &&
-          body.ok === true &&
-          body.chainId === 5042002 &&
-          (body.pairs?.length ?? 0) >= 10,
-        detail: `status=${res.status} pairs=${body.pairs?.length ?? 0}`,
-      };
-    },
-  },
-  {
-    name: 'POST /v1/fx/quote fails closed without unconfigured live FX providers',
-    async run(fetchFn) {
-      const res = await fetchFn(
-        new Request('http://localhost/v1/fx/quote', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            fromAsset: 'USDC',
-            toAsset: 'AUDF',
-            fromAmount: '200.00',
-            provider: 'arc-dex',
-          }),
-        })
-      );
-      const body = (await res.json()) as { ok?: boolean; code?: string };
-      return {
-        ok: res.status === 503 && body.ok === false && body.code === 'PROVIDER_UNAVAILABLE',
-        detail: `status=${res.status} code=${body.code ?? 'none'}`,
-      };
     },
   },
   {

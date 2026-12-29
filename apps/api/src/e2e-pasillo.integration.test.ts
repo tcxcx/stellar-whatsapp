@@ -912,9 +912,8 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       Promise.resolve(unifiedApp.fetch(request, unifiedEnv));
 
     try {
-      const [healthRes, fxRes, rampRes, verifyRes] = await Promise.all([
+      const [healthRes, rampRes, verifyRes] = await Promise.all([
         gatewayFetch(new Request(`${PUBLIC_URL}/health`)),
-        gatewayFetch(new Request(`${PUBLIC_URL}/v1/fx/pairs`)),
         gatewayFetch(
           new Request(`${PUBLIC_URL}/v1/ramp/quote`, {
             method: 'POST',
@@ -933,7 +932,6 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
         ),
       ]);
       expect(healthRes.status).toBe(200);
-      expect(fxRes.status).toBe(200);
       expect(rampRes.status).toBe(503);
       expect(await rampRes.json()).toMatchObject({ code: 'PROVIDER_NOT_CONFIGURED' });
       expect(verifyRes.status).toBe(200);

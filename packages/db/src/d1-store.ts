@@ -1868,21 +1868,6 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
       return row ? toFxConversionStoreRecord(row) : null;
     },
 
-    async listSubmittingFxConversions(arcWalletAddress, sinceIso) {
-      const payload = fxConversions.payloadJson;
-      const rows = await db
-        .select()
-        .from(fxConversions)
-        .where(
-          and(
-            sql`lower(json_extract(${payload}, '$.arcWalletAddress')) = ${arcWalletAddress.toLowerCase()}`,
-            sql`coalesce(json_extract(${payload}, '$.reorg.resume'), json_extract(${payload}, '$.status')) IN ('mint_submitting', 'fx_submitting')`,
-            gte(fxConversions.updatedAt, sinceIso)
-          )
-        );
-      return rows.map(toFxConversionStoreRecord);
-    },
-
     async listFxConversionsByTxHash(txHash) {
       const key = txHash.trim().toLowerCase().replace(/^0x/, '');
       if (!key) return [];
