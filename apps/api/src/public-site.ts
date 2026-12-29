@@ -79,6 +79,21 @@ function fallback(lang: SupportedLanguageCode, phone?: string) {
             </li>`
         )}
       </ol>
+      <h2>${t.magnetic.title}</h2>
+      <p>${t.magnetic.body}</p>
+      <p>${t.magnetic.soon} <bdi>App Store</bdi> · <bdi>Google Play</bdi></p>
+      <h2>${t.trailer.title}</h2>
+      <video
+        controls
+        playsinline
+        preload="none"
+        style="width:100%"
+        poster="/wallet/media/launch-v1.webp"
+        src="/wallet/media/launch-v1.mp4"
+        aria-label="${t.trailer.title}"
+      >
+        <a href="/wallet/media/launch-v1.mp4">${t.trailer.fallback}</a>
+      </video>
       <h2>${t.safetyTitle}</h2>
       <p>${t.safety}</p>
       <nav>

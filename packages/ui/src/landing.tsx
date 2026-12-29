@@ -1,7 +1,7 @@
 'use client';
 
 import type { landingCopy } from '@stellar-whatsapp/i18n';
-import { useEffect, useRef, useState } from 'react';
+import { type RefObject, useEffect, useReducer, useRef } from 'react';
 import './hero-demo.css';
 import './pasillo-mark.css';
 import './landing.css';
@@ -35,6 +35,21 @@ function StoreBadges({ soon }: { soon: string }) {
   );
 }
 
+type Playback = 'poster' | 'playing' | 'paused' | 'error';
+
+function playback(state: Playback, event: 'play' | 'pause' | 'ended' | 'error'): Playback {
+  switch (event) {
+    case 'play':
+      return 'playing';
+    case 'pause':
+      return state === 'playing' ? 'paused' : state;
+    case 'ended':
+      return 'poster';
+    case 'error':
+      return 'error';
+  }
+}
+
 export function PreviewFilm({
   className,
   label,
@@ -42,6 +57,8 @@ export function PreviewFilm({
   poster,
   play,
   pause,
+  loop = false,
+  trailerRef,
 }: {
   className: string;
   label: string;
@@ -49,18 +66,29 @@ export function PreviewFilm({
   poster: string;
   play: string;
   pause: string;
+  loop?: boolean;
+  trailerRef?: RefObject<HTMLVideoElement | null>;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
-  const [playing, setPlaying] = useState(false);
+  const pausedByUser = useRef(false);
+  const [mode, dispatch] = useReducer(playback, 'poster');
+  const playing = mode === 'playing';
 
   useEffect(() => {
     const video = ref.current!;
+    const trailer = trailerRef?.current;
     const preference = matchMedia('(prefers-reduced-motion: reduce)');
     let visible = false;
     const sync = () => {
-      if (!visible || document.hidden || preference.matches) video.pause();
-      else if (!video.currentTime && !document.documentElement.hasAttribute('data-reduced-motion'))
-        void video.play().catch(() => {});
+      const reduce =
+        preference.matches || document.documentElement.hasAttribute('data-reduced-motion');
+      video.loop = loop && !reduce;
+      if (!visible || document.hidden || (trailer && !trailer.paused)) video.pause();
+      else if (!reduce && !pausedByUser.current && video.paused) void video.play().catch(() => {});
+    };
+    const motionChanged = () => {
+      if (preference.matches) video.pause();
+      sync();
     };
     const observer = new IntersectionObserver(
       ([entry]) => {
@@ -70,14 +98,19 @@ export function PreviewFilm({
       { threshold: 0.45 }
     );
     observer.observe(video);
-    preference.addEventListener('change', sync);
+    preference.addEventListener('change', motionChanged);
+    trailer?.addEventListener('play', sync);
+    trailer?.addEventListener('pause', sync);
     document.addEventListener('visibilitychange', sync);
     return () => {
       observer.disconnect();
-      preference.removeEventListener('change', sync);
+      preference.removeEventListener('change', motionChanged);
+      trailer?.removeEventListener('play', sync);
+      trailer?.removeEventListener('pause', sync);
       document.removeEventListener('visibilitychange', sync);
+      video.pause();
     };
-  }, []);
+  }, [loop, trailerRef]);
 
   return (
     <div className={className}>
@@ -89,20 +122,25 @@ export function PreviewFilm({
         playsInline
         preload="none"
         aria-label={label}
-        onEnded={(event) => event.currentTarget.load()}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
+        onEnded={(event) => {
+          dispatch('ended');
+          event.currentTarget.load();
+        }}
+        onPlay={() => dispatch('play')}
+        onPause={() => dispatch('pause')}
       />
       <button
         type="button"
         aria-label={playing ? pause : play}
         onClick={() => {
           const video = ref.current!;
-          if (video.paused)
+          pausedByUser.current = !video.paused;
+          if (video.paused) {
+            trailerRef?.current?.pause();
             void video.play().catch(() => {
-              video.controls = true;
+              if (video.error) video.controls = true;
             });
-          else video.pause();
+          } else video.pause();
         }}
       >
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
@@ -113,69 +151,36 @@ export function PreviewFilm({
   );
 }
 
-function Trailer({ copy, src }: { copy: Copy['trailer']; src: string }) {
+export function LaunchSections({ copy, media }: { copy: Copy; media: string }) {
+  const src = media + '/launch-v1';
   const ref = useRef<HTMLVideoElement>(null);
-  const [mode, setMode] = useState<'poster' | 'player' | 'error'>('poster');
+  const [mode, dispatch] = useReducer(playback, 'poster');
   useEffect(() => {
     const video = ref.current!;
+    const onVisibility = () => {
+      if (document.hidden && document.pictureInPictureElement !== video) video.pause();
+    };
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry && entry.intersectionRatio < 0.25 && !video.matches(':fullscreen')) video.pause();
+        if (
+          entry &&
+          entry.intersectionRatio < 0.25 &&
+          document.fullscreenElement !== video &&
+          document.pictureInPictureElement !== video
+        )
+          video.pause();
       },
       { threshold: 0.25 }
     );
     observer.observe(video);
-    return () => observer.disconnect();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
+      video.pause();
+    };
   }, []);
 
-  return (
-    <section id="trailer" className="pasillo-trailer">
-      <h2 tabIndex={-1}>{copy.title}</h2>
-      <div className="pasillo-screen">
-        <video
-          ref={ref}
-          width="1280"
-          height="720"
-          preload="none"
-          playsInline
-          controls={mode === 'player'}
-          poster={src + '.webp'}
-          src={src + '.mp4'}
-          aria-label={copy.title}
-          onEnded={(event) => {
-            setMode('poster');
-            event.currentTarget.load();
-          }}
-          onError={() => setMode('error')}
-        />
-        {mode === 'poster' && (
-          <button
-            type="button"
-            aria-label={copy.play}
-            onClick={() => {
-              const video = ref.current!;
-              setMode('player');
-              video.controls = true;
-              video.focus({ preventScroll: true });
-              void video.play().catch(() => {
-                if (video.error) setMode('error');
-              });
-            }}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
-              <path d="M6 5a1.8 1.8 0 0 1 2.7-1.6l12 7a1.85 1.85 0 0 1 0 3.2l-12 7A1.8 1.8 0 0 1 6 19Z" />
-            </svg>
-            <bdi dir="ltr">2:20</bdi>
-          </button>
-        )}
-        {mode === 'error' && <a href={src + '.mp4'}>{copy.fallback}</a>}
-      </div>
-    </section>
-  );
-}
-
-export function LaunchSections({ copy, media }: { copy: Copy; media: string }) {
-  const src = media + '/launch-v1';
   return (
     <div className="pasillo-launch">
       <section id="magnetic" className="pasillo-magnetic">
@@ -191,9 +196,53 @@ export function LaunchSections({ copy, media }: { copy: Copy; media: string }) {
           label={copy.magnetic.title}
           play={copy.play}
           pause={copy.pause}
+          loop
+          trailerRef={ref}
         />
       </section>
-      <Trailer copy={copy.trailer} src={src} />
+      <section id="trailer" className="pasillo-trailer">
+        <h2 tabIndex={-1}>{copy.trailer.title}</h2>
+        <div className="pasillo-screen">
+          <video
+            ref={ref}
+            width="1280"
+            height="720"
+            preload="none"
+            playsInline
+            controls={mode === 'playing' || mode === 'paused'}
+            poster={src + '.webp'}
+            src={src + '.mp4'}
+            aria-label={copy.trailer.title}
+            onPlay={() => dispatch('play')}
+            onPause={() => dispatch('pause')}
+            onEnded={(event) => {
+              dispatch('ended');
+              event.currentTarget.load();
+            }}
+            onError={() => dispatch('error')}
+          />
+          {mode === 'poster' && (
+            <button
+              type="button"
+              aria-label={copy.trailer.play}
+              onClick={() => {
+                const video = ref.current!;
+                video.controls = true;
+                video.focus({ preventScroll: true });
+                void video.play().catch(() => {
+                  if (video.error) dispatch('error');
+                });
+              }}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                <path d="M6 5a1.8 1.8 0 0 1 2.7-1.6l12 7a1.85 1.85 0 0 1 0 3.2l-12 7A1.8 1.8 0 0 1 6 19Z" />
+              </svg>
+              <bdi dir="ltr">2:20</bdi>
+            </button>
+          )}
+          {mode === 'error' && <a href={src + '.mp4'}>{copy.trailer.fallback}</a>}
+        </div>
+      </section>
     </div>
   );
 }
