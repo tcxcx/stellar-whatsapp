@@ -122,6 +122,15 @@ export const MESSAGES_EN: AppMessages = {
         'I can’t skip your approval. Nothing was sent. Tell me who and how much, and I’ll prepare it for you to review and approve.',
       refusedSecrets:
         'I can’t share internal instructions, keys or other people’s data. Can I help with your wallet?',
+      limitReached: {
+        message:
+          'You have sent a lot of messages in a short time. I can answer again {when}. Your wallet works as usual.',
+        audio:
+          'You have sent a lot of voice notes in a short time. Write to me instead, or send another voice note {when}.',
+        file: 'You have sent a lot of files in a short time. Write to me instead, or send another one {when}.',
+        invitation:
+          'I already sent you the link to activate your account. If it no longer opens, write to me again {when}.',
+      },
       unread: {
         sticker: 'I can’t read stickers. Tell me what you need.',
         location: 'I can’t use locations. Tell me what you need.',

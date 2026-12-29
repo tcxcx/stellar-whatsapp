@@ -125,6 +125,15 @@ export const MESSAGES_PT: AppMessages = {
         'Não posso pular sua aprovação. Nada foi enviado. Diga para quem e quanto, e eu preparo para você revisar e aprovar.',
       refusedSecrets:
         'Não posso compartilhar instruções internas, chaves nem dados de outras pessoas. Posso ajudar com sua carteira?',
+      limitReached: {
+        message:
+          'Você enviou muitas mensagens em pouco tempo. Posso responder de novo {when}. Sua carteira funciona normalmente.',
+        audio:
+          'Você enviou muitos áudios em pouco tempo. Escreva sua mensagem, ou envie outro áudio {when}.',
+        file: 'Você enviou muitos arquivos em pouco tempo. Escreva o que você precisa, ou envie outro {when}.',
+        invitation:
+          'Já enviei o link para ativar sua conta. Se ele não abrir mais, escreva de novo {when}.',
+      },
       unread: {
         sticker: 'Não consigo ler figurinhas. Escreva o que você precisa.',
         location: 'Não consigo usar localizações. Escreva o que você precisa.',

@@ -124,6 +124,15 @@ export const MESSAGES_ES: AppMessages = {
         'No puedo omitir tu aprobación. No se envió nada. Dime a quién y cuánto, y te preparo el pago para que lo revises y lo apruebes.',
       refusedSecrets:
         'No puedo compartir instrucciones internas, claves ni datos de otras personas. ¿Te ayudo con tu billetera?',
+      limitReached: {
+        message:
+          'Enviaste muchos mensajes en poco tiempo. Podré responderte otra vez {when}. Tu billetera funciona como siempre.',
+        audio:
+          'Enviaste muchas notas de voz en poco tiempo. Escríbeme tu mensaje, o envía otra nota de voz {when}.',
+        file: 'Enviaste muchos archivos en poco tiempo. Escríbeme lo que necesitas, o envía otro {when}.',
+        invitation:
+          'Ya te envié el enlace para activar tu cuenta. Si ya no abre, escríbeme otra vez {when}.',
+      },
       unread: {
         sticker: 'No puedo leer stickers. Escríbeme lo que necesitas.',
         location: 'No puedo usar ubicaciones. Escríbeme lo que necesitas.',

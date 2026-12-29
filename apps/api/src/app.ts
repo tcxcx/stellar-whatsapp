@@ -37,7 +37,7 @@ import { respondToWallet } from './wallet/routes';
 import { WalletFailure } from './wallet/operations';
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
-import { d1WhatsAppReplay } from './whatsapp-replay';
+import { d1WhatsAppReplay, d1WhatsAppUsage } from './whatsapp-replay';
 import { requiresServiceAccess, serviceRequestPayload, signServiceRequest } from './service-auth';
 import {
   createMemoryHarnessStore,
@@ -2534,6 +2534,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       runTurn: turnRunner,
       issueWalletLogin: walletConfig ? walletLoginIssuer(walletConfig, store, nowFn) : undefined,
       replayStore,
+      ...(c.env?.DB ? { takeUse: d1WhatsAppUsage(c.env.DB, nowFn) } : {}),
       ...(deps?.dispatchOutboundWhatsApp !== undefined
         ? { dispatchOutboundReply: deps.dispatchOutboundWhatsApp }
         : {}),

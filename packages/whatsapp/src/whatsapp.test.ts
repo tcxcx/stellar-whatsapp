@@ -47,6 +47,7 @@ import {
   splitWhatsAppMessage,
   stripDuplicateCtaUrlFromText,
 } from './formatting';
+import { limitReachedText, type WhatsAppUse } from './limits';
 import { formatFiatMinorUnits, parseFiatAmountInput } from './money';
 import { ChannelOnboardingCore, type OtpDeliveryPayload } from './onboarding';
 import { classifyInboundReaction, OUTCOME_EMOJI_MAP } from './reactions';
@@ -871,7 +872,7 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
       pasilloHooks: {
         ensureCustomerOnboarded: async ({ externalUserId }) => ({
           kind: 'needs_onboarding',
-          reply: {
+          invite: async () => ({
             channel: 'whatsapp',
             threadId: externalUserId,
             text: 'Activa tu cuenta Pasillo en segundos con tu huella o Face ID.',
@@ -887,7 +888,7 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
                 },
               ],
             },
-          },
+          }),
         }),
       },
     });
@@ -1945,6 +1946,137 @@ describe('messages that are not text', () => {
     await send({ type: 'text', text: { body: 'Divide $20 con ellos' } });
     expect(turns[1]?.attachedText).toBeUndefined();
     expect(turns[1]?.history?.[0]?.content).toContain('+15550100100');
+  });
+});
+
+describe('limits for one number', () => {
+  test('past a limit nothing that costs money runs, and the answer says when to try again', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const secret = 'limit_secret';
+    const phone = '593990001122';
+    const now = new Date();
+    let paid: string[] = [];
+    let reached: WhatsAppUse | 'unavailable' | undefined;
+    let id = 0;
+    const bot = createWhatsAppBot({
+      store,
+      now: () => now,
+      flowIds: { walletSend: 'flow_send' },
+      adapterConfig: {
+        whatsappAppSecret: secret,
+        whatsappAccessToken: 'test',
+        whatsappPhoneNumberId: '101',
+      },
+      sendReplyImpl: async () => ({ ok: true, status: 200, responseBody: {} }),
+      transcribeInboundAudioImpl: async () => {
+        paid.push('audio');
+        return { ok: true, transcript: 'Dime mi saldo' };
+      },
+      extractInboundVisionImpl: async () => {
+        paid.push('file');
+        return { ok: false, reason: 'vision_failed', error: 'unused' };
+      },
+      synthesizeVoiceNoteImpl: async () => {
+        paid.push('voice');
+        return null;
+      },
+      runTurn: async ({ walletDraft }) => {
+        paid.push(walletDraft ? 'draft' : 'message');
+        return { text: 'Tu saldo es $5.' };
+      },
+      takeUse: async (use, number) => {
+        expect(number).toBe(phone);
+        if (reached === 'unavailable') throw new Error('Storage is down');
+        return use === reached
+          ? { until: new Date(now.getTime() + 2 * 3_600_000), silent: false }
+          : null;
+      },
+      pasilloHooks: {
+        ensureCustomerOnboarded: async () => ({
+          kind: 'ready',
+          workspaceId: workspace.id,
+          userId: user.id,
+          customerId: 'cust_limit',
+          locale: 'es',
+        }),
+      },
+    });
+    const send = async (at: typeof reached, message: Record<string, unknown>) => {
+      reached = at;
+      paid = [];
+      const body = JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  metadata: { phone_number_id: '101' },
+                  messages: [
+                    {
+                      from: phone,
+                      id: `wamid.limit.${id++}`,
+                      timestamp: String(Math.floor(now.getTime() / 1000)),
+                      ...message,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const response = await bot.handleWebhookRequest(
+        'whatsapp',
+        new Request('https://api.example/v1/channels/whatsapp/webhook', {
+          method: 'POST',
+          headers: { 'x-hub-signature-256': await signWhatsAppPayload(body, secret) },
+          body,
+        })
+      );
+      const { reply } = (await response.json()) as { reply: { text: string } };
+      return [reply.text, ...paid];
+    };
+    const voiceNote = { type: 'audio', audio: { id: 'a1', mime_type: 'audio/ogg', voice: true } };
+    const photo = { type: 'image', image: { id: 'p1', mime_type: 'image/jpeg', caption: 'Paga' } };
+    const answer = 'Tu saldo es $5.';
+    const wait = (what: string) => expect.stringMatching(new RegExp(what + '.*dentro de 2 horas'));
+
+    expect(await send(undefined, voiceNote)).toEqual([answer, 'audio', 'message', 'voice']);
+    expect(await send('audio', voiceNote)).toEqual([wait('notas de voz')]);
+    expect(await send('message', voiceNote)).toEqual([wait('mensajes'), 'audio']);
+    expect(await send('voice', voiceNote)).toEqual([answer, 'audio', 'message']);
+    expect(await send('file', photo)).toEqual([wait('archivos')]);
+    expect(await send('unavailable', voiceNote)).toEqual([answer, 'audio', 'message', 'voice']);
+
+    const menu = { type: 'text', text: { body: 'menú' } };
+    expect(await send('message', menu)).toEqual([expect.not.stringContaining('dentro de')]);
+    const form = {
+      flow_token: 'pasillo_send_money_v2:' + crypto.randomUUID(),
+      amount: '1.00',
+      recipient_phone: '+15550100002',
+      currency: 'USD',
+    };
+    const submitted = {
+      type: 'interactive',
+      interactive: { nfm_reply: { name: 'flow', response_json: JSON.stringify(form) } },
+    };
+    expect(await send('message', submitted)).toEqual([answer, 'draft']);
+  });
+
+  test('the waiting time is plain in every language', () => {
+    const waits = {
+      en: ['in 6 hours', 'in 75 minutes', 'in 1 minute'],
+      es: ['dentro de 6 horas', 'dentro de 75 minutos', 'dentro de 1 minuto'],
+      pt: ['em 6 horas', 'em 75 minutos', 'em 1 minuto'],
+      ar: ['خلال 6 ساعات', 'خلال 75 دقيقة', 'خلال دقيقة واحدة'],
+    };
+    for (const locale of SUPPORTED_LANGUAGE_CODES)
+      for (const use of ['message', 'audio', 'file', 'invitation'] as const)
+        for (const [index, minutes] of [330, 75, 0].entries())
+          expect(limitReachedText(use, minutes * 60_000, locale), locale + use).toContain(
+            waits[locale][index]!
+          );
   });
 });
 

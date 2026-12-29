@@ -1094,8 +1094,10 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     });
     expect(onboardRes.kind).toBe('needs_onboarding');
     if (onboardRes.kind === 'needs_onboarding') {
-      expect(onboardRes.reply.locale).toBe('pt');
-      expect(onboardRes.reply.card?.title).toBe('Boas-vindas ao Pasillo');
+      expect(stagedPayloads).toEqual([]);
+      const invitation = await onboardRes.invite();
+      expect(invitation.locale).toBe('pt');
+      expect(invitation.card?.title).toBe('Boas-vindas ao Pasillo');
       expect(stagedPayloads[0]?.body['locale']).toBe('pt');
     }
 

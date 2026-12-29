@@ -102,6 +102,12 @@ export interface AppMessages {
       readonly unfinished: string;
       readonly refusedApproval: string;
       readonly refusedSecrets: string;
+      readonly limitReached: {
+        readonly message: string;
+        readonly audio: string;
+        readonly file: string;
+        readonly invitation: string;
+      };
       readonly unread: {
         readonly sticker: string;
         readonly location: string;
