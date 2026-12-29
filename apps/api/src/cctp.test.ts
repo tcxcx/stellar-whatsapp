@@ -1,0 +1,368 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { ProviderNotConfiguredError } from '@stellar-whatsapp/intelligence';
+import type { TreasuryChainId } from '@stellar-whatsapp/wallet-core';
+import { outsideWallet } from '../../../packages/wallet-evm/src/testing/cctp-world';
+import {
+  cctpBurnCalls,
+  type CctpBurnSource,
+  type CctpPurpose,
+  cctpStatus,
+  cctpTerms,
+  quoteCctp,
+  readCctpMessage,
+  startCctpTransfer,
+} from './cctp';
+import { openCctp, treasuryKeys } from './testing/cctp';
+
+const customer = 'CAUPRCMCHEIDB5ZNPBL2H3PCPF3KIJBC6SN2WL4DLNF2D56FXPGZ3WZY';
+const arcRecipient = '0xf05922ba79493d173d859a44bc5f9bbb94b487a6';
+const treasury = { stellar: treasuryKeys.stellar.publicKey(), evm: treasuryKeys.evm.address };
+
+/** Burns on the public test networks that Circle attested, read back from its sandbox API. */
+const realStellarToArc = {
+  burnTxHash: 'c1921b6e4333126d56af072ae087f46c7544c8e8d2bc905c4a107bb0b29c9809',
+  sender: 'GBYUJZLFOLSLG65TAT66G4QCP6QX55AOYJYSA2C76RWSTPS73I5A7MME',
+  message:
+    '0x000000010000001b0000001af61904ee728903fa7b58e2762df58430e33041c80e45595fcf0c1e1e9ed300f3da6f9ee0786c812344d82817ef19b648b4af120f8bd10bf658e6b99eacff24b80000000000000000000000008fe6b999dc680ccfdd5bf7eb0974218be2542daa0000000000000000000000000000000000000000000000000000000000000000000007d0000007d0000000015045cd5ec0729a768fd5ad02505852df4f028dce830e5ac52209ba48483b2f01000000000000000000000000f05922ba79493d173d859a44bc5f9bbb94b487a600000000000000000000000000000000000000000000000000000000002dc6c07144e56572e4b37bb304fde372027fa17ef40ec27120685ff46d29be5fda3a0f000000000000000000000000000000000000000000000000000000000000d23e000000000000000000000000000000000000000000000000000000000000d23e0000000000000000000000000000000000000000000000000000000000000000636374702d666f72776172640000000000000000000000000000000000000000',
+} as const;
+const realArcToStellar = {
+  id: 'proof_a2s_my93jeas',
+  burnTxHash: '0x6e2f6c6069037ed16eeb54f4a8769b054f0aaae74ba70d33a8b798e274043f9a',
+  message:
+    '0x000000010000001a0000001bd95bb1456da9b8d22485c38d47c3774ab9354ee3af7121b15aedc820f95229540000000000000000000000008fe6b999dc680ccfdd5bf7eb0974218be2542daada6f9ee0786c812344d82817ef19b648b4af120f8bd10bf658e6b99eacff24b83de86ac50b47eaf2840fe23e48179551660fd1072fba6f445d4a6bd7af4ab93e000007d0000007d00000000100000000000000000000000036000000000000000000000000000000000000003de86ac50b47eaf2840fe23e48179551660fd1072fba6f445d4a6bd7af4ab93e000000000000000000000000000000000000000000000000000000000010c8e0000000000000000000000000f05922ba79493d173d859a44bc5f9bbb94b487a600000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000384341555052434d434845494442355a4e50424c32483350435046334b494a424336534e32574c34444c4e4632443536465850475a33575a59acd72a478a4859214f6be5813b0e66a7c00e1a2b6d92d97eb2bf934e687bb1bf',
+} as const;
+
+describe('Circle messages from real test network transfers', () => {
+  const real = async () => [
+    {
+      terms: await cctpTerms({
+        id: 'proof_s2a_first',
+        purpose: 'treasury',
+        from: 'stellar-testnet',
+        to: 'arc-testnet',
+        sender: realStellarToArc.sender,
+        recipient: arcRecipient,
+        amount: '3000000',
+        maxFee: '53822',
+        finality: 2000,
+      }),
+      message: realStellarToArc.message,
+      received: '2946178',
+    },
+    {
+      terms: await cctpTerms({
+        id: realArcToStellar.id,
+        purpose: 'treasury',
+        from: 'arc-testnet',
+        to: 'stellar-testnet',
+        sender: arcRecipient,
+        recipient: customer,
+        amount: '1100000',
+        maxFee: '0',
+        finality: 2000,
+      }),
+      message: realArcToStellar.message,
+      received: '1100000',
+    },
+  ];
+
+  test('are accepted for the terms that made them, and say what arrives', async () => {
+    for (const { terms, message, received } of await real())
+      expect(readCctpMessage(terms, message)).toMatchObject({ received, expires: false });
+  });
+
+  test('are refused when any agreed term differs', async () => {
+    for (const { terms, message } of await real()) {
+      const changes = [
+        { amount: String(BigInt(terms.amount) + 1n) },
+        { sender: terms.from === 'stellar-testnet' ? treasury.stellar : treasury.evm },
+        { recipient: terms.to === 'stellar-testnet' ? treasury.stellar : treasury.evm },
+        { [terms.to === 'arc-testnet' ? 'to' : 'from']: 'avalanche-fuji' },
+        ...(terms.maxFee === '0' ? [] : [{ maxFee: '1' }]),
+        ...(terms.to === 'stellar-testnet' ? [{ id: 'someone_else' }] : []),
+      ] as const;
+      for (const change of changes) {
+        const { hookData: _, ...input } = { ...terms, ...change };
+        const wrong = { ...(await cctpTerms(input)) };
+        expect(() => readCctpMessage(wrong, message)).toThrow('CCTP_MESSAGE_MISMATCH');
+      }
+    }
+  });
+});
+
+describe('a transfer', () => {
+  let lab: ReturnType<typeof openCctp>;
+  let warn: ReturnType<typeof spyOn>;
+  beforeEach(() => {
+    lab = openCctp();
+    warn = spyOn(console, 'warn').mockImplementation(() => undefined);
+    lab.world.fund('stellar-testnet', treasury.stellar, 100_000_000n);
+    lab.world.fund('arc-testnet', treasury.evm, 100_000_000n);
+  });
+  afterEach(() => {
+    lab.restore();
+    warn.mockRestore();
+  });
+
+  async function begin(
+    route: { from: TreasuryChainId; to: TreasuryChainId; sender: string; recipient: string },
+    options: { id?: string; purpose?: CctpPurpose; burn?: CctpBurnSource; amount?: string } = {}
+  ) {
+    const amount = options.amount ?? '25000000';
+    const { maxFee, finality } = await quoteCctp({ ...route, amount });
+    const terms = await cctpTerms({
+      id: options.id ?? 'transfer_one',
+      purpose: options.purpose ?? 'treasury',
+      ...route,
+      amount,
+      maxFee,
+      finality,
+    });
+    const burn = options.burn ?? { by: 'worker', before: Date.now() + 600_000 };
+    await startCctpTransfer(lab.env, terms, burn);
+    return terms;
+  }
+  const toArc = {
+    from: 'stellar-testnet',
+    to: 'arc-testnet',
+    sender: treasury.stellar,
+    recipient: arcRecipient,
+  } as const;
+  const toStellar = {
+    from: 'arc-testnet',
+    to: 'stellar-testnet',
+    sender: treasury.evm,
+    recipient: customer,
+  } as const;
+  const burns = (id: TreasuryChainId) =>
+    lab.world.network(id).broadcasts.filter(({ kind }) => kind.startsWith('deposit'));
+  const mints = () =>
+    lab.world
+      .network('stellar-testnet')
+      .broadcasts.filter(({ kind }) => kind === 'mint_and_forward');
+
+  test('from Stellar burns once and ends when Arc has the money', async () => {
+    const terms = await begin(toArc);
+    const { progress } = await lab.pass(terms.id, 60);
+    expect(progress).toMatchObject({ at: 'done', received: '24981862' });
+    expect(lab.world.balance('arc-testnet', arcRecipient)).toBe(24_981_862n);
+    expect(lab.world.balance('stellar-testnet', treasury.stellar)).toBe(75_000_000n);
+    expect(burns('stellar-testnet')).toHaveLength(1);
+    expect(lab.booked(terms.id)).toBeNull();
+  });
+
+  test('into Stellar is minted by this Worker and arrives whole', async () => {
+    const terms = await begin(toStellar);
+    const { progress } = await lab.pass(terms.id, 60);
+    expect(progress).toMatchObject({ at: 'done', received: '25000000' });
+    expect(progress).toHaveProperty('mintTxHash', mints()[0]?.hash);
+    expect(lab.world.balance('stellar-testnet', customer)).toBe(25_000_000n);
+    expect(burns('arc-testnet')).toHaveLength(1);
+  });
+
+  test.each([
+    'arc-testnet',
+    'avalanche-fuji',
+    'ethereum-sepolia',
+    'base-sepolia',
+    'arbitrum-sepolia',
+  ] as const)('finds a burn made in an outside wallet on %s without being told', async (from) => {
+    lab.world.fund(from, outsideWallet.address, 30_000_000n);
+    const terms = await begin(
+      { from, to: 'stellar-testnet', sender: outsideWallet.address, recipient: customer },
+      { purpose: 'deposit', burn: { by: 'wallet' } }
+    );
+    expect((await lab.pass(terms.id, 3600)).progress.at).toBe('waiting');
+    const node = lab.world.network(from);
+    node.height += 1_500;
+    const { approve, burn } = cctpBurnCalls(terms);
+    await lab.world.pay(from, outsideWallet, [approve, burn]);
+    const { progress } = await lab.pass(terms.id, 900);
+    expect(progress).toMatchObject({ at: 'done', burnTxHash: node.logs[0]?.hash });
+    expect(lab.world.balance('stellar-testnet', customer)).toBeGreaterThan(24_990_000n);
+  });
+
+  test.each([
+    ['stellar-testnet', toArc],
+    ['arc-testnet', toStellar],
+  ] as const)(
+    'never burns again on %s when the answer to the burn is lost',
+    async (from, route) => {
+      const terms = await begin(route);
+      lab.world.network(from).lose = 'answers';
+      await lab.pass(terms.id, 30);
+      lab.world.network(from).lose = null;
+      expect((await lab.pass(terms.id, 600)).progress.at).toBe('done');
+      expect(burns(from)).toHaveLength(1);
+    }
+  );
+
+  test('a burn Stellar never saw ends failed once its deadline has passed', async () => {
+    lab.world
+      .network('stellar-testnet')
+      .allowances.set(treasury.stellar.toLowerCase(), 25_000_000n);
+    const terms = await begin(toArc);
+    lab.world.network('stellar-testnet').lose = 'requests';
+    const early = await lab.pass(terms.id, 100);
+    expect(early.progress.at).toBe('burning');
+    const { progress } = await lab.pass(terms.id, 60);
+    expect(progress).toEqual({ at: 'failed', reason: 'never_sent' });
+    expect(burns('stellar-testnet')).toHaveLength(1);
+    expect(lab.world.balance('stellar-testnet', treasury.stellar)).toBe(100_000_000n);
+  });
+
+  test('a burn an EVM network never saw is made impossible, then ends failed', async () => {
+    const arc = lab.world.network('arc-testnet');
+    arc.allowances.set(treasury.evm, 25_000_000n);
+    const terms = await begin(toStellar);
+    arc.lose = 'requests';
+    expect((await lab.pass(terms.id, 60)).progress.at).toBe('burning');
+    arc.lose = null;
+    const { progress } = await lab.pass(terms.id, 600);
+    expect(progress).toEqual({ at: 'failed', reason: 'never_sent' });
+    expect(burns('arc-testnet')).toHaveLength(1);
+    expect(arc.broadcasts.at(-1)?.kind).toBe('empty');
+    expect(lab.world.balance('arc-testnet', treasury.evm)).toBe(100_000_000n);
+  });
+
+  test('a burn that lands late is followed to the end, not reported as failed', async () => {
+    const arc = lab.world.network('arc-testnet');
+    arc.allowances.set(treasury.evm, 25_000_000n);
+    const terms = await begin(toStellar);
+    arc.hold = true;
+    const slow = await lab.pass(terms.id, 400);
+    expect([slow.progress.at, cctpStatus(slow)]).toEqual(['burning', 'checking']);
+    arc.hold = false;
+    lab.world.mine('arc-testnet');
+    expect((await lab.pass(terms.id, 600)).progress.at).toBe('done');
+    expect(burns('arc-testnet')).toHaveLength(1);
+  });
+
+  test('a crash between saving and sending never leads to a second burn', async () => {
+    lab.world
+      .network('stellar-testnet')
+      .allowances.set(treasury.stellar.toLowerCase(), 25_000_000n);
+    const terms = await begin(toArc);
+    lab.crash.after = 'burning';
+    const { progress } = await lab.pass(terms.id, 600);
+    expect(progress).toEqual({ at: 'failed', reason: 'never_sent' });
+    expect(burns('stellar-testnet')).toHaveLength(0);
+  });
+
+  test('keeps trying the mint until it lands, and pays once', async () => {
+    const terms = await begin(toStellar);
+    lab.world.attests = false;
+    expect((await lab.pass(terms.id, 60)).progress.at).toBe('burned');
+    lab.world.attests = true;
+    lab.world.network('stellar-testnet').lose = 'requests';
+    expect((await lab.pass(terms.id, 60)).progress.at).toBe('minting');
+    lab.world.network('stellar-testnet').lose = 'answers';
+    expect((await lab.pass(terms.id, 600)).progress.at).toBe('done');
+    expect(mints()).toHaveLength(2);
+    expect(lab.world.balance('stellar-testnet', customer)).toBe(25_000_000n);
+  });
+
+  test('says it is checking when Circle takes too long, and still finishes', async () => {
+    lab.world.attests = false;
+    const terms = await begin(toArc);
+    expect(cctpStatus(await lab.pass(terms.id, 600))).toBe('moving');
+    expect(cctpStatus(await lab.pass(terms.id, 1200))).toBe('checking');
+    lab.world.attests = true;
+    expect(cctpStatus(await lab.pass(terms.id, 600))).toBe('done');
+  });
+
+  test('asks Circle for a new attestation when a fast one would have run out', async () => {
+    lab.world.fund('base-sepolia', treasury.evm, 50_000_000n);
+    const terms = await begin({ ...toStellar, from: 'base-sepolia' });
+    lab.world.network('stellar-testnet').offline = true;
+    expect((await lab.pass(terms.id, 13 * 3600)).progress.at).toBe('minting');
+    lab.world.network('stellar-testnet').offline = false;
+    lab.world.network('stellar-testnet').lose = 'requests';
+    await lab.pass(terms.id, 3600);
+    expect(lab.world.requests.some((entry) => entry.includes('/v2/reattest/0x'))).toBe(true);
+    lab.world.network('stellar-testnet').lose = null;
+    expect((await lab.pass(terms.id, 3600)).progress.at).toBe('done');
+  });
+
+  test('never mints a message that differs from what was agreed', async () => {
+    lab.world.tamper = (message) =>
+      message.replace(/0+17d7840/, (amount) =>
+        amount.replace('17d7840', '27d7840')
+      ) as `0x${string}`;
+    const terms = await begin(toStellar);
+    const { progress } = await lab.pass(terms.id, 3600);
+    expect(progress.at).toBe('burned');
+    expect(mints()).toHaveLength(0);
+  });
+
+  test.each<[string, 'fee_rose' | 'balance_too_low' | 'too_late', () => void]>([
+    [
+      'the price rose since it was agreed',
+      'fee_rose',
+      () => void (lab.world.forwardFee = { low: 90_000, med: 95_000, high: 99_000 }),
+    ],
+    [
+      'the balance is too low',
+      'balance_too_low',
+      () => lab.world.fund('stellar-testnet', treasury.stellar, -90_000_000n),
+    ],
+    [
+      'the source could not be read before the deadline',
+      'too_late',
+      () => void (lab.world.network('stellar-testnet').offline = true),
+    ],
+  ])('stops before burning when %s', async (_, reason, change) => {
+    const terms = await begin(toArc);
+    change();
+    const { progress } = await lab.pass(terms.id, 1200);
+    expect(progress).toEqual({ at: 'failed', reason });
+    expect(burns('stellar-testnet')).toHaveLength(0);
+  });
+
+  test('gives up on a wallet that never pays, after a week', async () => {
+    const terms = await begin(toStellar, { purpose: 'deposit', burn: { by: 'wallet' } });
+    expect((await lab.pass(terms.id, 6 * 86_400)).progress.at).toBe('waiting');
+    expect((await lab.pass(terms.id, 2 * 86_400)).progress).toEqual({
+      at: 'failed',
+      reason: 'never_sent',
+    });
+    expect(lab.booked(terms.id)).toBeNull();
+  });
+
+  test('started twice is one transfer, and its terms cannot change', async () => {
+    const terms = await begin(toArc);
+    const burn = { by: 'worker', before: Date.now() + 600_000 } as const;
+    await Promise.all([
+      startCctpTransfer(lab.env, terms, burn),
+      startCctpTransfer(lab.env, terms, burn),
+    ]);
+    await expect(
+      startCctpTransfer(lab.env, { ...terms, amount: '26000000' }, burn)
+    ).rejects.toThrow('CCTP_TERMS_CONFLICT');
+    await lab.pass(terms.id, 60);
+    await startCctpTransfer(lab.env, terms, burn);
+    expect((await lab.pass(terms.id, 60)).progress.at).toBe('done');
+    expect(burns('stellar-testnet')).toHaveLength(1);
+  });
+
+  test('is checked right away when somebody is looking', async () => {
+    lab.world.attests = false;
+    const terms = await begin(toArc);
+    await lab.pass(terms.id, 3600);
+    expect(lab.booked(terms.id)! - Date.now()).toBeLessThanOrEqual(5_000);
+  });
+
+  test('is refused before it starts when a setting is missing', async () => {
+    const terms = await begin(toStellar);
+    const burn = { by: 'worker', before: Date.now() + 600_000 } as const;
+    const without = async (setting: string) => {
+      const env = { ...lab.env, [setting]: undefined };
+      const error = await startCctpTransfer(env, terms, burn).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(ProviderNotConfiguredError);
+      expect((error as ProviderNotConfiguredError).missingEnvVars).toEqual([setting]);
+    };
+    await without('CCTP_TRANSFERS');
+    await without('STELLAR_SPONSOR_SECRET');
+    await without('TREASURY_EVM_PRIVATE_KEY');
+  });
+});
