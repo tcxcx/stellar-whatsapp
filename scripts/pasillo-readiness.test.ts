@@ -63,6 +63,7 @@ test('release reads region, passkey and event requirements from the selected con
   profile.api.vars.STABLEFX_CHAIN_ID = '5042002';
   profile.api.vars.APPROVAL_RP_ID = 'example.invalid';
   profile.api.triggers = { crons: ['*/5 * * * *'] };
+  profile.api.ratelimits = [];
   const report = evaluateRelease(profile, 'testnet', {
     api: new Set([
       'GOLDSKY_WEBHOOK_SECRET',
@@ -75,9 +76,10 @@ test('release reads region, passkey and event requirements from the selected con
   expect(report.find((row) => row.feature === 'Payment events')?.issues).toEqual([]);
   expect(report.find((row) => row.feature === 'Network')?.issues).not.toContain('STELLAR_NETWORK');
   expect(report.find((row) => row.feature === 'Passkeys')?.issues).toContain('APPROVAL_RP_ID');
-  expect(report.find((row) => row.feature === 'Event delivery')?.issues).toContain(
-    'api.triggers.crons'
-  );
+  expect(report.find((row) => row.feature === 'Event delivery')?.issues).toEqual([
+    'api.triggers.crons',
+    'REQUEST_LIMITS',
+  ]);
 });
 
 test('the release schema builds from the first migration and upgrades the existing history without gaps', () => {

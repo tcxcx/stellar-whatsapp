@@ -40,7 +40,7 @@ procedure in the deployment's secret manager.
 | Identity | Configure `AUTH_SESSION_SECRET`, `APPROVAL_CONTINUATION_SECRET` and the service HMAC. Desk and API must share the correct `HARNESS_HMAC_SECRET`. Point Desk at the same API and `/mcp`. |
 | Messaging | Verify `PASILLO_WHATSAPP_NUMBER` is the approved public number ending in 5499. The phone number ID is a separate Meta identifier. Supply the access token, app secret and verify token. Verify webhook GET and signed POST. |
 | AI and memory | Match the selected model to its provider key. Verify the memory binding, API key, signing key and memory encryption key. Check a real authorized conversation and scoped memory access. |
-| Data and assets | Bind `DB`, `ASSETS`, `IMAGES`, `WALLET_EVENTS`, `PAYMENT_CHECKS`, `CLAIM_RETURNS`, `MERCHANT_CALLBACKS` and `MERCHANT_REPORTS`. Keep the Durable Object migration tags. Use a separate store per environment. |
+| Data and assets | Bind `DB`, `ASSETS`, `IMAGES`, `REQUEST_LIMITS`, `WALLET_EVENTS`, `PAYMENT_CHECKS`, `CLAIM_RETURNS`, `MERCHANT_CALLBACKS` and `MERCHANT_REPORTS`. Keep the Durable Object migration tags. Use a separate store per environment. |
 | Transactions | Configure the Stellar sponsor or Channels relayer. Configure `ARC_SUBMITTER_URL`, `ARC_SUBMITTER_TOKEN` and the Arc sponsor for supported routes. Require sender, nonce and account checks at the submitter. |
 | Payment links | Provision a dedicated `STELLAR_CLAIM_ESCROW_SECRET`. Match the optional address to its public key. Check trustlines, asset reserves and fees. Test a return as well as a redemption. |
 | Chain delivery | Configure the two distinct Turbo secrets plus `TRANSACTION_RECEIPT_SECRET`. Match `STELLAR_RECEIPT_ACCOUNTS` to the public addresses of escrow, sponsor and any dedicated relay accounts. Render the [network-specific pipeline](../../infra/stellar/setup.md). Exercise both paths, including a failed payment, deployment, deletion and replacement. Confirm [signed relayer delivery](../architecture/PASILLO-EVENTS.md#stellar-transaction-evidence) for any dynamic account pool. |
@@ -221,6 +221,11 @@ Every failed request writes one JSON line with `event`, `traceId`, `method`,
 `route`, `status`, `code` and the redacted error. The caller gets the same
 `traceId` in the `x-trace-id` header. Search the Worker logs for it. Keep
 customer data out of the [reporter's](../../apps/api/src/failures.ts) fields.
+
+A caller that asks too often gets a `429` and can try again after a minute. The
+[table of limits](../../apps/api/src/request-limits.ts) covers every public
+route except static pages and signed provider events. When the limiter itself
+fails, requests pass and the log shows `request_limit_unavailable`.
 
 Pause new actions on the affected route. Preserve webhook delivery and event
 IDs. Review pending submissions and failed delivery attempts before redelivery.

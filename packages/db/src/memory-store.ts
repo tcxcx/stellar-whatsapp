@@ -789,20 +789,22 @@ export function createMemoryHarnessStore(): HarnessStore {
       return found;
     },
 
-    async createChannelOtp(input) {
-      const otp: ChannelOtpRecord = {
+    async createChannelOtp({ limit, since, ...input }) {
+      const recent = channelOtps.filter(
+        (otp) =>
+          otp.channel === input.channel &&
+          otp.externalUserId === input.externalUserId &&
+          otp.createdAt > since
+      );
+      if (recent.length >= limit) return false;
+      channelOtps.push({
+        ...input,
         id: `otp_${crypto.randomUUID().slice(0, 12)}`,
-        channel: input.channel,
-        externalUserId: input.externalUserId,
         email: input.email.trim().toLowerCase(),
-        codeHash: input.codeHash,
         attempts: 0,
-        expiresAt: input.expiresAt,
         consumedAt: null,
-        createdAt: new Date().toISOString(),
-      };
-      channelOtps.push(otp);
-      return otp;
+      });
+      return true;
     },
 
     async verifyAndConsumeChannelOtp(input) {

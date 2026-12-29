@@ -245,13 +245,24 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
 
         const codeHash = await hashSecretToken('123456', 'otp');
         const now = new Date();
-        await store.createChannelOtp({
+        const otp = {
           channel: 'whatsapp',
           externalUserId: 'wa_user_1',
           email: user.email,
           codeHash,
           expiresAt: new Date(now.getTime() + 60_000).toISOString(),
-        });
+          createdAt: now.toISOString(),
+          limit: 1,
+          since: new Date(now.getTime() - 60_000).toISOString(),
+        } as const;
+        const starts = await Promise.all([
+          store.createChannelOtp(otp),
+          store.createChannelOtp(otp),
+        ]);
+        expect(starts.filter(Boolean)).toHaveLength(1);
+        const elsewhere = { ...otp, externalUserId: 'wa_user_2' };
+        expect(await store.createChannelOtp(elsewhere)).toBe(true);
+        expect(await store.createChannelOtp({ ...elsewhere, since: otp.createdAt })).toBe(true);
 
         const bad = await store.verifyAndConsumeChannelOtp({
           channel: 'whatsapp',

@@ -14,7 +14,7 @@ import { resolveLiveCustomerBalances, type ResolveLiveCustomerBalancesInput } fr
 
 const codeTtl = 5 * 60;
 const sessionTtl = 30 * 60;
-const cookieName = '__Host-pasillo-wallet';
+export const walletCookie = '__Host-pasillo-wallet';
 const cookieOptions = { httpOnly: true, secure: true, path: '/', sameSite: 'Strict' } as const;
 const redemption = z.strictObject({ code: z.string().regex(/^[0-9A-Fa-f]{16}$/) });
 const sessionRow = z.object({
@@ -133,7 +133,7 @@ export async function authenticateWalletSessionCookie(
     return { ok: false, status: 403 };
   }
   const now = Math.floor((options.now?.().getTime() ?? Date.now()) / 1000);
-  const token = getCookie(c, cookieName);
+  const token = getCookie(c, walletCookie);
   const digest =
     token && /^[a-f0-9]{64}$/.test(token)
       ? await hashSecretToken(token, 'wallet-browser:session:v1')
@@ -173,7 +173,7 @@ export async function handleWalletSession(c: Context, config: Config, options: B
   }
   const now = Math.floor((options.now?.().getTime() ?? Date.now()) / 1000);
   const disconnected = () => c.json({ connected: false }, 401);
-  const token = method === 'POST' ? generateRandomTokenHex(32) : getCookie(c, cookieName);
+  const token = method === 'POST' ? generateRandomTokenHex(32) : getCookie(c, walletCookie);
   const digest =
     token && /^[a-f0-9]{64}$/.test(token)
       ? await hashSecretToken(token, 'wallet-browser:session:v1')
@@ -187,7 +187,7 @@ export async function handleWalletSession(c: Context, config: Config, options: B
         digest
       ).run();
     }
-    setCookie(c, cookieName, '', { ...cookieOptions, maxAge: 0 });
+    setCookie(c, walletCookie, '', { ...cookieOptions, maxAge: 0 });
     return c.json({ connected: false });
   }
   if (!token || !digest) return disconnected();
@@ -228,7 +228,7 @@ export async function handleWalletSession(c: Context, config: Config, options: B
   )
     return disconnected();
   if (method === 'POST') {
-    setCookie(c, cookieName, token, { ...cookieOptions, maxAge: sessionTtl });
+    setCookie(c, walletCookie, token, { ...cookieOptions, maxAge: sessionTtl });
     return c.json({ connected: true });
   }
   const live =

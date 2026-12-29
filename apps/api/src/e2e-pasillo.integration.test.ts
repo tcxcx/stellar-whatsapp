@@ -474,6 +474,8 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       WHATSAPP_VERIFY_TOKEN: WA_VERIFY_TOKEN,
       WHATSAPP_ACCESS_TOKEN: WA_ACCESS_TOKEN,
       WHATSAPP_PHONE_NUMBER_ID: WA_PHONE_NUMBER_ID,
+      // An approved exchange asks this server for its own quote, which must not count as a caller.
+      REQUEST_LIMITS: { limit: async ({ key }) => ({ success: !key.startsWith('quotes ') }) },
     };
 
     const unifiedApp = serviceClient({

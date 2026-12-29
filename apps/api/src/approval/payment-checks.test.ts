@@ -546,6 +546,13 @@ test.each(['confirmed', 'impossible'])('a new account ends as %s without an even
   expect(f.node.sent).toHaveLength(1);
 });
 
+test('a customer can still approve while the request limiter is down', async () => {
+  const f = await request();
+  const REQUEST_LIMITS = { limit: () => Promise.reject(new Error('limiter down')) };
+  expect((await f.approve({ REQUEST_LIMITS })).status).toBe(202);
+  expect(f.node.sent).toHaveLength(1);
+});
+
 test('a real Workers alarm finishes a payment that no event reports', async () => {
   setSystemTime();
   const node = stellarNode();

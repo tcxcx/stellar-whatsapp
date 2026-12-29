@@ -1777,13 +1777,17 @@ export interface HarnessStore {
     externalUserId: string,
     workspaceId: string
   ): Promise<boolean>;
+  /** False when this person already has `limit` codes newer than `since`. */
   createChannelOtp(input: {
     channel: ChannelKind;
     externalUserId: string;
     email: string;
     codeHash: string;
     expiresAt: string;
-  }): Promise<ChannelOtpRecord>;
+    createdAt: string;
+    limit: number;
+    since: string;
+  }): Promise<boolean>;
   verifyAndConsumeChannelOtp(input: {
     channel: ChannelKind;
     externalUserId: string;

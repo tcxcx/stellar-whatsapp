@@ -40,6 +40,13 @@
     "APPROVAL_PUBLIC_URL": "https://stellar-whatsapp-api.tomas-cordero-esp.workers.dev",
     "NEXT_PUBLIC_APP_URL": "https://stellar-whatsapp-api.tomas-cordero-esp.workers.dev",
   },
+  "ratelimits": [
+    {
+      "name": "REQUEST_LIMITS",
+      "namespace_id": "7281",
+      "simple": { "limit": 3000, "period": 60 },
+    },
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "WALLET_EVENTS", "class_name": "WalletEvents" },

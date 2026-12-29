@@ -38,6 +38,7 @@ import { WalletFailure } from './wallet/operations';
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
 import { d1WhatsAppReplay } from './whatsapp-replay';
+import { overRequestLimit, requestLimits, type RequestLimiter } from './request-limits';
 import { requiresServiceAccess, serviceRequestPayload, signServiceRequest } from './service-auth';
 import {
   createMemoryHarnessStore,
@@ -233,6 +234,7 @@ export interface ApiWorkerEnv
   readonly DB?: D1DatabaseLike;
   readonly WALLET_EVENTS?: WalletEventRooms;
   readonly IMAGES?: AvatarImages;
+  readonly REQUEST_LIMITS?: RequestLimiter;
   readonly [walletChanges]?: WalletChanges;
   readonly [internalRequest]?: Request;
   readonly AI?: WorkersAiRunner;
@@ -1601,6 +1603,23 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       );
     return next();
   });
+
+  for (const [group, { paths }] of Object.entries(requestLimits))
+    for (const path of paths)
+      app.use(path, async (c, next) => {
+        if (
+          c.env?.[internalRequest] === c.req.raw ||
+          !(await overRequestLimit(c, group as keyof typeof requestLimits))
+        )
+          return next();
+        c.header('retry-after', '60');
+        // There is no `code`. The phone app takes one as the final answer and forgets the key that
+        // makes it safe to send the same payment request again.
+        return c.json(
+          { ok: false, error: 'Too many requests. Please wait a minute and try again.' },
+          429
+        );
+      });
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) {
