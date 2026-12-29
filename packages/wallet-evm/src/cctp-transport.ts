@@ -53,6 +53,8 @@ export interface SignedEvmBurn {
   readonly txHash: Hex;
   readonly raw: Hex;
   readonly nonce: number;
+  /** The most the network can charge for it, in its own coin's smallest unit. */
+  readonly cost: bigint;
 }
 
 function connect(network: EvmCctpNetwork) {
@@ -60,7 +62,7 @@ function connect(network: EvmCctpNetwork) {
     transport: http(network.rpcUrl, {
       retryCount: 0,
       timeout: 10_000,
-      fetchOptions: { redirect: 'error' },
+      fetchOptions: { redirect: 'manual' },
       fetchFn: (input, init) => globalThis.fetch(input, init),
     }),
   });
@@ -118,18 +120,20 @@ async function sign(
     client.estimateGas({ account: account.address, ...call }),
     client.estimateFeesPerGas(),
   ]);
+  const limit = (gas * 12n) / 10n;
+  // A replacement must outbid the transaction it replaces.
+  const maxFeePerGas = fees.maxFeePerGas * 2n;
   const raw = await account.signTransaction({
     ...call,
     type: 'eip1559',
     chainId: network.chainId,
     nonce: next,
-    gas: (gas * 12n) / 10n,
-    // A replacement must outbid the transaction it replaces.
-    maxFeePerGas: fees.maxFeePerGas * 2n,
+    gas: limit,
+    maxFeePerGas,
     maxPriorityFeePerGas:
       nonce === undefined ? fees.maxPriorityFeePerGas : fees.maxPriorityFeePerGas * 2n + 1n,
   });
-  return { txHash: keccak256(raw), raw, nonce: next };
+  return { txHash: keccak256(raw), raw, nonce: next, cost: limit * maxFeePerGas };
 }
 
 /** Sends once. The answer is ignored, because only the network can say what became of it. */
@@ -139,12 +143,19 @@ export async function sendEvmTransaction(network: EvmCctpNetwork, raw: Hex): Pro
     .catch(() => undefined);
 }
 
+/** A burn and its allowance use about 180,000 gas together. This leaves room for the price to move. */
+export async function quoteEvmBurnCost(network: EvmCctpNetwork): Promise<bigint> {
+  const { maxFeePerGas } = await connect(network).estimateFeesPerGas();
+  return 250_000n * maxFeePerGas * 3n;
+}
+
 /** Signs the burn without sending it. Raising the allowance moves no money, so ask again after it. */
 export async function signEvmBurn(
   network: EvmCctpNetwork,
   privateKey: string,
-  burn: CctpBurn
-): Promise<SignedEvmBurn | 'allowance_raised' | 'balance_too_low'> {
+  burn: CctpBurn,
+  maxCost?: bigint
+): Promise<SignedEvmBurn | 'allowance_raised' | 'balance_too_low' | 'cost_too_high'> {
   const owner = evmAddress(privateKey);
   const client = connect(network);
   const usdc = { address: network.usdc, abi: erc20Abi } as const;
@@ -158,11 +169,12 @@ export async function signEvmBurn(
   ]);
   if (balance < burn.amount) return 'balance_too_low';
   const calls = evmBurnCalls(network, burn);
-  if (allowance < burn.amount) {
-    await sendEvmTransaction(network, (await sign(network, privateKey, calls.approve)).raw);
-    return 'allowance_raised';
-  }
-  return sign(network, privateKey, calls.burn);
+  const raise = allowance < burn.amount;
+  const signed = await sign(network, privateKey, raise ? calls.approve : calls.burn);
+  if (maxCost !== undefined && signed.cost > maxCost) return 'cost_too_high';
+  if (!raise) return signed;
+  await sendEvmTransaction(network, signed.raw);
+  return 'allowance_raised';
 }
 
 /** `replaced` means another transaction used this nonce, so this one can never be mined. */
@@ -228,13 +240,17 @@ export async function findEvmBurn(
   return { txHash: null, nextBlock: Math.max(wanted.fromBlock, Math.min(from, settled)) };
 }
 
-/** Circle lets each message be used once, so a used nonce means the money was minted. */
+/**
+ * Circle lets each message be used once, so a used nonce means the money was minted. Read from the
+ * last final block, because a newer one can still be dropped together with the mint inside it.
+ */
 export async function isEvmMessageUsed(network: EvmCctpNetwork, nonce: Hex): Promise<boolean> {
   const used = await connect(network).readContract({
     address: network.messageTransmitter,
     abi: MESSAGE_TRANSMITTER_V2,
     functionName: 'usedNonces',
     args: [nonce],
+    blockTag: 'finalized',
   });
   return used !== 0n;
 }

@@ -11,6 +11,7 @@ import { callSorobanJsonRpc } from '../../../packages/wallet-stellar/src/stellar
 import { createUrlServiceFetcher } from './pasillo-wiring';
 import { createStableFxClient } from './fx/stablefx/client';
 import { startAnchorSession } from './ramp/provider';
+import { cctpTerms, openCctpTransfer, quoteCctp } from './cctp';
 import { submitTreasuryTransfer } from './treasury-submission';
 import { signedDeskRequest } from '../../web/src/lib/desk-session';
 import { GET as verifyWebhook } from '../../web/src/app/api/webhook/whatsapp/route';
@@ -58,7 +59,16 @@ export default { async fetch(request) {
     () => submitTreasuryTransfer({
       transfer:{transferId:'test',sourceChain:'stellar-testnet'},policy:{policyVersion:1},approval:{termsHash:'fixture'},now:new Date(),
       env:{TREASURY_SOURCE_SUBMITTER:{fetch:request=>fetch(request)}},
-    })
+    }),
+    () => quoteCctp({from:network,to:'arc-testnet',amount:'1000000'}),
+    async () => openCctpTransfer(
+      {CCTP_TRANSFERS:{},ARC_RPC_URL:'https://evm.example.org',STELLAR_NETWORK:network,STELLAR_SPONSOR_SECRET:signer.secret()},
+      await cctpTerms({
+        id:'dep_redirect_1',purpose:'deposit',from:'arc-testnet',to:network,sender:'0x'+'1'.repeat(40),
+        recipient:account.publicKey(),amount:'1000000',maxFee:'0',finality:1000,
+      }),
+      {by:'wallet'}
+    ),
   ];
   const rejected = [];
   for (const send of requests){
@@ -143,6 +153,8 @@ test('Workers send signed requests and reject redirects across providers, Desk a
       'anchor.example.org',
       'claim.example.org',
       'treasury.internal',
+      'iris-api-sandbox.circle.com',
+      'evm.example.org',
     ]);
     expect(rejected).toEqual(seen.map(() => true));
     direct = true;

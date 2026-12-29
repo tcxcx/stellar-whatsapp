@@ -16,9 +16,10 @@
  *                               burn must carry exactly these terms, hook data included
  *
  * Starting an id twice with the same terms is one transfer, and with other terms it is refused.
- * `done` means the destination network reports Circle's message as used. `failed` means the source
- * network proves the burn never happened, so no money moved. Anything else is still being worked on,
- * and cctpStatus calls it `checking` once it takes longer than it should.
+ * `done` means the destination network reports Circle's message as used, in a block it can no longer
+ * drop. `failed` means the source network proves the burn never happened, so no money moved. Anything
+ * else is still being worked on, and cctpStatus calls it `checking` once it takes longer than it
+ * should. A burn that its network drops goes back a step, so `burned` can turn into `failed`.
  *
  * To act on each change, add a handler for your purpose in cctp-transfers.ts.
  *
@@ -95,6 +96,8 @@ export interface CctpTerms {
   readonly maxFee: string;
   readonly finality: 1000 | 2000;
   readonly hookData: Hex;
+  /** The most the source network may charge this Worker for each transaction, in its own coin. */
+  readonly maxNetworkCost?: string;
 }
 
 export type CctpBurnSource =
@@ -113,7 +116,13 @@ export type CctpProgress =
       readonly nonce?: number;
       readonly lostAt?: number;
     }
-  | { readonly at: 'burned'; readonly burnTxHash: string }
+  | {
+      readonly at: 'burned';
+      readonly burnTxHash: string;
+      /** Where to go back to if the source network drops the burn before Circle attests it. */
+      readonly nonce?: number;
+      readonly fromBlock?: number;
+    }
   | {
       readonly at: 'minting';
       readonly burnTxHash: string;
@@ -168,11 +177,15 @@ const ZERO = `0x${'0'.repeat(64)}` as Hex;
 
 /**
  * Public nodes that need no key, the widest log search each one accepts, and the finality to ask
- * for. Fast transfers exist only where standard finality takes minutes.
+ * for. Fast transfers exist only where standard finality takes minutes. `settles` is how long a
+ * block there can still be dropped, for the networks where that is minutes and not seconds.
  * https://developers.circle.com/cctp/concepts/finality-and-block-confirmations.md
  */
 const EVM_NODES: Partial<
-  Record<TreasuryChainId, { rpcUrl: string; logRange: number; finality: 1000 | 2000 }>
+  Record<
+    TreasuryChainId,
+    { rpcUrl: string; logRange: number; finality: 1000 | 2000; settles?: number }
+  >
 > = {
   'arc-testnet': { rpcUrl: 'https://rpc.testnet.arc.io', logRange: 1000, finality: 2000 },
   'arc-mainnet': { rpcUrl: 'https://rpc.mainnet.arc.io', logRange: 1000, finality: 2000 },
@@ -185,12 +198,19 @@ const EVM_NODES: Partial<
     rpcUrl: 'https://ethereum-sepolia-rpc.publicnode.com',
     logRange: 1000,
     finality: 1000,
+    settles: 20 * MINUTE,
   },
-  'base-sepolia': { rpcUrl: 'https://sepolia.base.org', logRange: 200, finality: 1000 },
+  'base-sepolia': {
+    rpcUrl: 'https://sepolia.base.org',
+    logRange: 200,
+    finality: 1000,
+    settles: 22 * MINUTE,
+  },
   'arbitrum-sepolia': {
     rpcUrl: 'https://sepolia-rollup.arbitrum.io/rpc',
     logRange: 1000,
     finality: 1000,
+    settles: 22 * MINUTE,
   },
 };
 
@@ -438,10 +458,12 @@ async function signBurn(
   // Circle leaves an underpaid transfer unminted, so stop while the money is still here.
   const { minimumFee } = await quoteCctp(terms);
   if (BigInt(minimumFee) > BigInt(terms.maxFee)) return failed('fee_rose');
+  const maxCost = terms.maxNetworkCost === undefined ? undefined : BigInt(terms.maxNetworkCost);
   if (cctpSpec(terms.from).family === 'stellar') {
     const network = stellarNetwork(env, terms.from);
-    const signed = await signStellarBurn(network, key, burnOf(terms));
+    const signed = await signStellarBurn(network, key, burnOf(terms), maxCost);
     if (signed === 'balance_too_low') return failed(signed);
+    if (signed === 'cost_too_high') return failed('fee_rose');
     if (signed === 'allowance_raised') return null;
     return {
       progress: { at: 'burning', burnTxHash: signed.txHash, expiresAt: signed.expiresAt },
@@ -449,8 +471,9 @@ async function signBurn(
     };
   }
   const network = evmNetwork(env, terms.from);
-  const signed = await signEvmBurn(network, key, burnOf(terms));
+  const signed = await signEvmBurn(network, key, burnOf(terms), maxCost);
   if (signed === 'balance_too_low') return failed(signed);
+  if (signed === 'cost_too_high') return failed('fee_rose');
   if (signed === 'allowance_raised') return null;
   return {
     progress: { at: 'burning', burnTxHash: signed.txHash, nonce: signed.nonce },
@@ -465,7 +488,9 @@ async function settleBurn(
   now: number
 ): Promise<Step | null> {
   const { burnTxHash, expiresAt, nonce, lostAt } = progress;
-  const burned: Step = { progress: { at: 'burned', burnTxHash } };
+  const burned: Step = {
+    progress: { at: 'burned', burnTxHash, ...(nonce === undefined ? {} : { nonce }) },
+  };
   if (cctpSpec(terms.from).family === 'stellar') {
     const sent = { txHash: burnTxHash, expiresAt };
     const outcome = await readStellarTransaction(stellarNetwork(env, terms.from), sent);
@@ -490,6 +515,25 @@ async function settleBurn(
   if (nonce === undefined || !key || now - since < CANCEL_UNSEEN_AFTER) return null;
   const { lostAt: _, ...unseen } = progress;
   return { progress: unseen, broadcast: () => cancelEvmTransaction(network, key, nonce) };
+}
+
+/** Goes back a step when the source network dropped a burn it had confirmed. */
+async function recheckBurn(
+  env: CctpEnv,
+  { terms, since }: CctpTransfer,
+  { burnTxHash, nonce, fromBlock }: Extract<CctpProgress, { at: 'burned' }>,
+  now: number
+): Promise<Step | null> {
+  // Stellar never takes a ledger back. Elsewhere, one node that lags behind must not count.
+  if (cctpSpec(terms.from).family === 'stellar' || now - since < LOSS_MUST_HOLD_FOR) return null;
+  const sent = { txHash: burnTxHash as Hex, sender: terms.sender as Hex, nonce };
+  if ((await readEvmTransaction(evmNetwork(env, terms.from), sent)) === 'confirmed') return null;
+  return {
+    progress:
+      fromBlock === undefined
+        ? { at: 'burning', burnTxHash, ...(nonce === undefined ? {} : { nonce }) }
+        : { at: 'waiting', fromBlock },
+  };
 }
 
 async function mint(
@@ -519,7 +563,7 @@ async function mint(
             transactionHash: burnTxHash,
           })
         )?.mintTxHash;
-    if (!mintTxHash && now - since < LATE_AFTER.minting) return null;
+    if (!mintTxHash && now - since < lateAfter(terms, progress)) return null;
     return { progress: { at: 'done', burnTxHash, mintTxHash: mintTxHash ?? null, received } };
   }
   if (!intoStellar) return null;
@@ -570,7 +614,10 @@ async function step(env: CctpEnv, transfer: CctpTransfer, now: number): Promise<
         hookData: terms.hookData,
         fromBlock: progress.fromBlock,
       });
-      if (txHash) return { progress: { at: 'burned', burnTxHash: txHash } };
+      if (txHash)
+        return {
+          progress: { at: 'burned', burnTxHash: txHash, fromBlock: progress.fromBlock },
+        };
       if (now - since > WATCH_WALLET_FOR) return failed('never_sent');
       return { progress: { at: 'waiting', fromBlock: nextBlock } };
     }
@@ -585,7 +632,7 @@ async function step(env: CctpEnv, transfer: CctpTransfer, now: number): Promise<
         sourceDomain: domain,
         transactionHash: progress.burnTxHash,
       });
-      if (!attested) return null;
+      if (!attested) return recheckBurn(env, transfer, progress, now);
       const { message, attestation } = attested;
       return {
         progress: {
@@ -631,13 +678,22 @@ export function hasCctpEnded({ progress }: CctpTransfer): boolean {
   return progress.at === 'done' || progress.at === 'failed';
 }
 
+function lateAfter(terms: CctpTerms, { at }: { readonly at: keyof typeof LATE_AFTER }): number {
+  return LATE_AFTER[at] + (at === 'minting' ? (EVM_NODES[terms.to]?.settles ?? 0) : 0);
+}
+
+/** How long a transfer usually takes, in seconds. */
+export function cctpSeconds(to: TreasuryChainId): number {
+  return 30 + (EVM_NODES[to]?.settles ?? 0) / 1000;
+}
+
 export function cctpStatus(
-  { progress, since }: CctpTransfer,
+  { terms, progress, since }: CctpTransfer,
   now = Date.now()
 ): 'waiting' | 'moving' | 'checking' | 'done' | 'failed' {
   if (progress.at === 'done' || progress.at === 'failed' || progress.at === 'waiting')
     return progress.at;
-  return now - since > LATE_AFTER[progress.at] ? 'checking' : 'moving';
+  return now - since > lateAfter(terms, progress) ? 'checking' : 'moving';
 }
 
 function transferObject(env: CctpEnv | undefined, id: string) {
