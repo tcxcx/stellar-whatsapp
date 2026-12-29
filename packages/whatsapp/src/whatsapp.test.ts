@@ -60,7 +60,7 @@ import {
   buildSettlementReceiptCard,
   buildWelcomeMenuCard,
 } from './remittance-card';
-import { createMemoryWebhookReplayStore } from './replay';
+import { createMemoryWebhookReplayStore, WHATSAPP_REDELIVERY_SECONDS } from './replay';
 import type { OutboundChannelReply } from './types';
 
 describe('inbound and outcome reaction classification', () => {
@@ -576,7 +576,7 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
       adapterConfig: {
         whatsappAppSecret: appSecret,
         nowSeconds: nowSec,
-        replayToleranceSeconds: 300,
+        replayToleranceSeconds: WHATSAPP_REDELIVERY_SECONDS,
       },
       runTurn: async () => {
         turnCalls += 1;
@@ -614,40 +614,52 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
     expect(replayJson.reason).toBe('duplicate_message_replay');
     expect(turnCalls).toBe(1);
 
-    const staleBody = JSON.stringify({
-      entry: [
-        {
-          changes: [
-            {
-              value: {
-                messages: [
-                  {
-                    id: 'wamid.stale_1',
-                    from: '15550199000',
-                    timestamp: String(nowSec - 601),
-                    type: 'text',
-                    text: { body: 'Hola' },
-                  },
-                ],
+    const deliver = async (id: string, sentAt: number) => {
+      const body = JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  messages: [
+                    {
+                      id,
+                      from: '15550199000',
+                      timestamp: String(sentAt),
+                      type: 'text',
+                      text: { body: 'Hola' },
+                    },
+                  ],
+                },
               },
-            },
-          ],
-        },
-      ],
+            ],
+          },
+        ],
+      });
+      return bot.handleWebhookRequest(
+        'whatsapp',
+        new Request('https://api.example/v1/channels/whatsapp/webhook', {
+          method: 'POST',
+          headers: { 'x-hub-signature-256': await signWhatsAppPayload(body, appSecret) },
+          body,
+        })
+      );
+    };
+    expect((await deliver('wamid.late', nowSec - 601)).status).toBe(200);
+    expect(await (await deliver('wamid.late', nowSec - 601)).json()).toMatchObject({
+      replayBlocked: true,
     });
-    const staleSig = await signWhatsAppPayload(staleBody, appSecret);
-    const staleRes = await bot.handleWebhookRequest(
-      'whatsapp',
-      new Request('https://api.example/v1/channels/whatsapp/webhook', {
-        method: 'POST',
-        headers: { 'x-hub-signature-256': staleSig },
-        body: staleBody,
-      })
-    );
-    expect(staleRes.status).toBe(401);
-    const staleJson = (await staleRes.json()) as { error?: string };
-    expect(staleJson.error).toBe('stale_webhook_timestamp');
-    expect(turnCalls).toBe(1);
+    expect(turnCalls).toBe(2);
+    const refusals = [
+      await deliver('wamid.expired', nowSec - WHATSAPP_REDELIVERY_SECONDS - 1),
+      await deliver('wamid.future', nowSec + 301),
+    ];
+    expect(refusals.map((res) => res.status)).toEqual([401, 401]);
+    expect(await Promise.all(refusals.map((res) => res.json()))).toMatchObject([
+      { error: 'stale_webhook_timestamp' },
+      { error: 'future_webhook_timestamp' },
+    ]);
+    expect(turnCalls).toBe(2);
   });
 
   test('formats pure-fiat Pasillo remittance cards and rejects leaked blockchain jargon', () => {
@@ -2289,6 +2301,52 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     expect(confirmQuoteReply.reply.text).toContain('qt_42');
   });
 
+  test('an amount typed before a contact was picked never becomes a payment to that contact', async () => {
+    const store = createMemoryHarnessStore();
+    const { workspace, user } = await store.seedDemoWorkspace();
+    const contactId = crypto.randomUUID();
+    const pickedAt = Date.parse('2026-06-01T12:00:00.400Z');
+    const drafts: unknown[] = [];
+    const bot = createWhatsAppBot({
+      store,
+      now: () => new Date(pickedAt + 60_000),
+      pasilloHooks: {
+        ensureCustomerOnboarded: async () => ({
+          kind: 'ready',
+          workspaceId: workspace.id,
+          userId: user.id,
+          customerId: user.id,
+        }),
+      },
+      runTurn: async ({ walletDraft }) => {
+        drafts.push(walletDraft);
+        return { text: 'ok' };
+      },
+    });
+    for (const sentAt of [pickedAt - 3_600_000, pickedAt - 400, pickedAt + 20_000]) {
+      const threadId = '5939911122' + drafts.length;
+      await store.appendWhatsAppTurn({
+        workspaceId: workspace.id,
+        channelThreadId: threadId,
+        role: 'assistant',
+        content: 'Mamá Rosa',
+        metadata: { interactiveActionId: buildPaymentContactActionId(contactId) },
+        createdAt: new Date(pickedAt).toISOString(),
+      });
+      await bot.handleMessage({
+        channel: 'whatsapp',
+        externalUserId: threadId,
+        externalMessageId: 'wamid.' + sentAt,
+        threadId,
+        text: '25 USD',
+        attachments: [],
+        timestamp: new Date(sentAt).toISOString(),
+      });
+    }
+    const draft = { kind: 'send', amountCents: 2_500, currency: 'USD', contactId };
+    expect(drafts).toEqual([undefined, draft, draft]);
+  });
+
   test('extracts every message across multi-message batches, changes, and entries (INV-08) while preserving parseWebhook compatibility', async () => {
     const secret = 'wa-batch-secret-test';
     const nowSec = 1_760_005_000;
@@ -2393,7 +2451,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     const verified = await whatsappAdapter.verifyRequest(req, rawBody, {
       whatsappAppSecret: secret,
       nowSeconds: nowSec,
-      replayToleranceSeconds: 300,
+      replayToleranceSeconds: WHATSAPP_REDELIVERY_SECONDS,
     });
     expect(verified.ok).toBe(true);
 
@@ -2434,7 +2492,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
                   {
                     id: 'wamid.stale.1',
                     from: '15551110002',
-                    timestamp: String(nowSec - 600),
+                    timestamp: String(nowSec - WHATSAPP_REDELIVERY_SECONDS - 1),
                     type: 'text',
                     text: { body: 'stale' },
                   },
@@ -2454,7 +2512,7 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     const staleCheck = await whatsappAdapter.verifyRequest(staleSecondReq, staleSecondRaw, {
       whatsappAppSecret: secret,
       nowSeconds: nowSec,
-      replayToleranceSeconds: 300,
+      replayToleranceSeconds: WHATSAPP_REDELIVERY_SECONDS,
     });
     expect(staleCheck).toEqual({
       ok: false,

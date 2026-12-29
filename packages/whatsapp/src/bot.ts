@@ -64,6 +64,7 @@ import {
 } from './remittance-card';
 import {
   createMemoryWebhookReplayStore,
+  replayLeaseSeconds,
   type WebhookReplayStore,
   type DurableWebhookReplayStore,
   type WhatsAppStatusEvent,
@@ -216,7 +217,6 @@ export interface ChannelBotDeps {
   readonly now?: () => Date;
   readonly runTurn?: AgentTurnRunner;
   readonly replayStore?: WebhookReplayStore | DurableWebhookReplayStore;
-  readonly replayTtlSeconds?: number;
   readonly handleStatus?: (event: WhatsAppStatusEvent) => Promise<void>;
   readonly dispatchOutboundReply?: boolean;
   readonly privateWebhookAck?: boolean;
@@ -517,7 +517,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
   const runTurn: AgentTurnRunner = deps.runTurn ?? ((input) => runAgentTurn(input));
   const nowFn = deps.now ?? (() => new Date());
   const replayStore = deps.replayStore ?? createMemoryWebhookReplayStore();
-  const replayTtlSeconds = deps.replayTtlSeconds ?? 86_400;
+  const replayTtlSeconds = replayLeaseSeconds(adapterConfig.replayToleranceSeconds);
   const sendReply = deps.sendReplyImpl ?? sendWhatsAppCloudReply;
   const transcribeInboundAudio = deps.transcribeInboundAudioImpl ?? defaultTranscribeInboundAudio;
   const extractInboundVision = deps.extractInboundVisionImpl ?? defaultExtractInboundVision;
@@ -1029,10 +1029,11 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       caller.customerId &&
       previous?.role === 'assistant'
     ) {
-      const age = nowFn().getTime() - Date.parse(previous.createdAt);
+      const age = Date.parse(message.timestamp) - Date.parse(previous.createdAt);
       const id = previous.metadata['interactiveActionId'];
       const picked = typeof id === 'string' ? parsePasilloInteractiveAction(id) : undefined;
-      if (age >= 0 && age < CONTACT_REPLY_WINDOW_MS && picked?.kind === 'contact_select')
+      // WhatsApp stamps whole seconds, so a quick answer can look up to a second older.
+      if (age > -1000 && age < CONTACT_REPLY_WINDOW_MS && picked?.kind === 'contact_select')
         walletDraft = contactAmountReply(inboundText, picked.contactId);
     }
     const history = walletDraft

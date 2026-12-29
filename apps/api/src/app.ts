@@ -107,6 +107,7 @@ import {
   type sendWhatsAppTemplateMessage,
   sendWhatsAppTextReceipt,
   type WebhookReplayStore,
+  WHATSAPP_REDELIVERY_SECONDS,
   type WhatsAppAudioConfig,
   type WhatsAppVisionConfig,
   type WorkersAiRunner,
@@ -187,7 +188,6 @@ import { isUiSpec } from '@stellar-whatsapp/ui/json-render';
 import { handleDesk, existingPasskeyLink, requiresWalletPasskey } from './desk';
 
 export const DEFAULT_APPROVAL_INTENT_TTL_SECONDS = 300;
-export const DEFAULT_WHATSAPP_REPLAY_TOLERANCE_SECONDS = 300;
 const BUFI_HARNESS_SIGNATURE_HEADER = 'x-bufi-harness-signature';
 function signedIdentity(...values: (string | undefined)[]) {
   const identities = new Set(values.map((v) => v?.trim()).filter((v): v is string => Boolean(v)));
@@ -330,7 +330,6 @@ export interface CreateApiAppDeps {
   readonly authSessionSecret?: string;
   readonly appBaseUrl?: string;
   readonly adapterConfig?: ChannelAdapterConfig;
-  readonly replayToleranceSeconds?: number;
   readonly audioConfig?: WhatsAppAudioConfig;
   readonly visionConfig?: WhatsAppVisionConfig;
   readonly flowIds?: PasilloFlowIdsConfig;
@@ -753,13 +752,9 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       whatsappAccessToken: readEnvValue(env, 'WHATSAPP_ACCESS_TOKEN'),
       whatsappPhoneNumberId: readEnvValue(env, 'WHATSAPP_PHONE_NUMBER_ID'),
     };
-    const replayToleranceSeconds =
-      deps?.replayToleranceSeconds ??
-      base.replayToleranceSeconds ??
-      DEFAULT_WHATSAPP_REPLAY_TOLERANCE_SECONDS;
     return {
       ...base,
-      replayToleranceSeconds,
+      replayToleranceSeconds: base.replayToleranceSeconds ?? WHATSAPP_REDELIVERY_SECONDS,
       nowSeconds: base.nowSeconds ?? Math.floor(nowFn().getTime() / 1000),
     };
   }

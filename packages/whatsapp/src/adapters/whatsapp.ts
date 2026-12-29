@@ -33,6 +33,7 @@ import { computeHmacSha256Hex, constantTimeEqualString } from './crypto';
 export const WHATSAPP_MAX_REPLY_BUTTONS = 3;
 export const WHATSAPP_MAX_BUTTON_LABEL_LENGTH = 20;
 export const DEFAULT_WHATSAPP_GRAPH_API_VERSION = 'v25.0';
+const MAX_CLOCK_SKEW_SECONDS = 300;
 
 export interface WhatsAppInteractiveReplyPayload {
   readonly messaging_product: 'whatsapp';
@@ -425,7 +426,10 @@ export const whatsappAdapter: WhatsAppChannelUiAdapter = {
         if (!Number.isFinite(stamped) || stamped <= 0) {
           return { ok: false, status: 401, reason: 'missing_or_invalid_timestamp' };
         }
-        if (Math.abs(nowSeconds - stamped) > config.replayToleranceSeconds) {
+        if (stamped - nowSeconds > MAX_CLOCK_SKEW_SECONDS) {
+          return { ok: false, status: 401, reason: 'future_webhook_timestamp' };
+        }
+        if (nowSeconds - stamped > config.replayToleranceSeconds) {
           return { ok: false, status: 401, reason: 'stale_webhook_timestamp' };
         }
       }

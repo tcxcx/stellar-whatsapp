@@ -19,6 +19,7 @@ const sender = '15550199000';
 const privateText = 'A private wallet reminder';
 const followUp = 'https://wallet.example/receipt?signature=__private-test-only__';
 const incoming = 'wamid.concurrent';
+const day = 86_400;
 async function fixture(runTurn?: AgentTurnRunner) {
   const { d1, close, sqlite } = createSqliteBackedD1Shim();
   await ensureD1Schema(d1);
@@ -54,7 +55,7 @@ async function fixture(runTurn?: AgentTurnRunner) {
       callbackData?: string;
       recipient?: string;
       tampered?: boolean;
-      stale?: boolean;
+      age?: number;
       otherAccount?: boolean;
       offline?: boolean;
     } = {}
@@ -103,7 +104,7 @@ async function fixture(runTurn?: AgentTurnRunner) {
         return { ok: true, messageId: 'wamid.response', status: 200, responseBody: {} };
       },
     });
-    const timestamp = String(Math.floor(now / 1000) - (options.stale ? 900 : 0));
+    const timestamp = String(Math.floor(now / 1000) - (options.age ?? 0));
     const value = options.status
       ? {
           statuses: [
@@ -340,16 +341,39 @@ test('A failed Code Mode step alongside a valid review never implies that both a
   }
 });
 
+test('a message delayed by an outage is answered once, for as long as Meta redelivers it', async () => {
+  const f = await fixture();
+  try {
+    for (const [index, age] of [360, 3600, day, 7 * day].entries()) {
+      const id = 'wamid.outage.' + age;
+      expect((await f.push(id, { age })).status).toBe(200);
+      expect(f.turns()).toBe(index + 1);
+      expect(await (await f.push(id, { age })).json()).toMatchObject({ duplicates: 1 });
+      expect(f.turns()).toBe(index + 1);
+    }
+    f.fail('turn');
+    expect((await f.push('wamid.crash')).status).toBe(503);
+    f.advance(6 * day * 1000);
+    expect((await f.push('wamid.crash', { age: 6 * day })).status).toBe(200);
+    f.advance(day * 1000);
+    expect(await (await f.push('wamid.crash', { age: 7 * day })).json()).toMatchObject({
+      duplicates: 1,
+    });
+  } finally {
+    f.close();
+  }
+});
+
 test('D1 deduplicates signed message and status pushes across Worker restarts and receiving accounts', async () => {
   const f = await fixture();
   try {
     expect((await f.push(incoming, { tampered: true })).status).toBe(401);
-    expect((await f.push(incoming, { stale: true })).status).toBe(401);
+    expect((await f.push(incoming, { age: 9 * day })).status).toBe(401);
     expect((await f.push(incoming)).status).toBe(200);
     expect(await (await f.push(incoming)).json()).toMatchObject({ processed: 0, duplicates: 1 });
     expect(f.turns()).toBe(1);
     for (const status of ['sent', 'delivered', 'read', 'failed']) {
-      expect((await f.push(incoming, { status, stale: true })).status).toBe(401);
+      expect((await f.push(incoming, { status, age: 9 * day })).status).toBe(401);
       expect(await (await f.push(incoming, { status })).json()).toMatchObject({
         processed: 1,
         duplicates: 0,
@@ -436,9 +460,11 @@ test('An unconfigured or different receiving account cannot process a push. A te
     };
     expect(row.sealed_reply).toBeNull();
     expect(row.state).toBe('terminal');
-    f.advance(86_401_000);
-    expect(await (await f.push(incoming)).json()).toMatchObject({ processed: 1 });
-    expect(f.turns()).toBe(2);
+    f.advance(8 * day * 1000);
+    expect(await (await f.push(incoming, { age: 8 * day })).json()).toMatchObject({
+      duplicates: 1,
+    });
+    expect(f.turns()).toBe(1);
   } finally {
     f.close();
   }

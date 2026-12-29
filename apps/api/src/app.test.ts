@@ -221,7 +221,7 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     expect(auditEvents.some((e) => e.action === 'approval.one_tap_approved')).toBe(true);
   });
 
-  test('accepts WhatsApp webhooks, enforces default 300s timestamp window (INV-08), processes multi-message batches, and rejects non-WhatsApp channels fail-closed', async () => {
+  test('accepts WhatsApp webhooks, answers a late delivery once and refuses its replay (INV-08), processes multi-message batches, and rejects non-WhatsApp channels fail-closed', async () => {
     const store = createMemoryHarnessStore();
     await store.seedDemoWorkspace();
     const appSecret = 'wa-test-app-secret';
@@ -283,38 +283,47 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
     expect(challengeRes.status).toBe(200);
     expect(await challengeRes.text()).toBe('challenge_ok');
 
-    const staleRaw = JSON.stringify({
-      entry: [
-        {
-          changes: [
-            {
-              value: {
-                contacts: [{ wa_id: '15550199000', profile: { name: 'Alex Founder' } }],
-                messages: [
-                  {
-                    id: 'wamid.stale.1',
-                    from: '15550199000',
-                    timestamp: String(fixedNowSec - 600),
-                    type: 'text',
-                    text: { body: 'Stale replay attempt' },
-                  },
-                ],
+    const deliver = async (id: string, ageSeconds: number) => {
+      const raw = JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  contacts: [{ wa_id: '15550199000', profile: { name: 'Alex Founder' } }],
+                  messages: [
+                    {
+                      id,
+                      from: '15550199000',
+                      timestamp: String(fixedNowSec - ageSeconds),
+                      type: 'text',
+                      text: { body: 'Sent during an outage' },
+                    },
+                  ],
+                },
               },
-            },
-          ],
+            ],
+          },
+        ],
+      });
+      return app.request('/v1/channels/whatsapp/webhook', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-hub-signature-256': await signWhatsAppPayload(raw, appSecret),
         },
-      ],
+        body: raw,
+      });
+    };
+    expect(await (await deliver('wamid.late', 6 * 86_400)).json()).toMatchObject({
+      reply: { text: 'Handled: Sent during an outage' },
     });
-    const staleSig = await signWhatsAppPayload(staleRaw, appSecret);
-    const staleRes = await app.request('/v1/channels/whatsapp/webhook', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-hub-signature-256': staleSig,
-      },
-      body: staleRaw,
+    expect(await (await deliver('wamid.late', 6 * 86_400)).json()).toMatchObject({
+      duplicate: true,
+      replayBlocked: true,
     });
-    expect(staleRes.status).toBe(401);
+    expect((await deliver('wamid.ancient', 9 * 86_400)).status).toBe(401);
+    expect(seenMessages.splice(0)).toEqual(['Sent during an outage']);
 
     const rawBody = JSON.stringify({
       entry: [
