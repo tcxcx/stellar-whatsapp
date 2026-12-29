@@ -372,6 +372,25 @@ describe('deposit helpers and formatting', () => {
     expect(formatDepositAmountText(10000, 'XLM')).toBe('+100.00 XLM');
   });
 
+  test('a deposit message shows yen, won and Chilean pesos without cents', () => {
+    for (const [cents, currency, amount] of [
+      [500_000, 'JPY', '¥5,000 JPY'],
+      [500_000, 'KRW', '₩5,000 KRW'],
+      [100_000_000, 'CLP', '$1,000,000 CLP'],
+      [500_050, 'MXN', '$5,000.50 MXN'],
+    ] as const) {
+      const message = formatInboundDepositWhatsAppMessage({
+        network: 'arc-mainnet',
+        asset: currency,
+        amountDisplayCents: cents,
+        currency,
+        txHash: '0x998877',
+        locale: 'es',
+      });
+      expect(message).toContain(`*+${amount}*`);
+    }
+  });
+
   test('formats clean WhatsApp deposit notifications in Spanish and English', () => {
     const esMsg = formatInboundDepositWhatsAppMessage({
       network: 'stellar-testnet',

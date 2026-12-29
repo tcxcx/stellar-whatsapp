@@ -77,6 +77,7 @@ import {
 } from '@stellar-whatsapp/harness';
 import {
   formatLocaleMoney,
+  formatMoneyWithCode,
   formatTemplate,
   getLocaleBundle,
   getMessages,
@@ -639,9 +640,7 @@ function sanitizeFiatCurrency(raw: string | undefined, fallback = 'USD'): string
 }
 
 function formatMoneyAmount(cents: number, currency: string): string {
-  const code = sanitizeFiatCurrency(currency);
-  const prefix = code === 'EUR' ? '€' : code === 'GBP' ? '£' : code === 'USD' ? '$' : '';
-  return `${prefix}${getCachedDecimalFormatter('en-US').format(cents / 100)} ${code}`;
+  return formatMoneyWithCode(cents, sanitizeFiatCurrency(currency));
 }
 
 function maskAccountLast4(accountNumber: string | null | undefined): string | undefined {

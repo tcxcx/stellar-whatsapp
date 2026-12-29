@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   detectMessageLocale,
   formatLocaleMoney,
+  formatMoneyWithCode,
   formatQuoteAmount,
   getLocaleBundle,
   getMessages,
@@ -182,4 +183,22 @@ test('wallet, chat and passkey review keep every significant decimal of a quoted
   expect(formatQuoteAmount('0.010000', 'pt')).toEqual('0,01');
   expect(formatQuoteAmount('10', 'en')).toEqual('10.00');
   expect(formatLocaleMoney(10001, 'JPY', 'en')).toContain('100.01');
+});
+
+test('an amount shows the decimals its own currency uses and never hides a fraction', () => {
+  const plain = (value: string) => value.replace(/\u00a0/g, ' ');
+  expect(formatLocaleMoney(500_000, 'JPY', 'en')).toBe('¥5,000');
+  expect(formatLocaleMoney(500_000, 'KRW', 'en')).toBe('₩5,000');
+  expect(plain(formatLocaleMoney(100_000_000, 'CLP', 'es'))).toBe('CLP 1.000.000');
+  expect(plain(formatLocaleMoney(500_000, 'MXN', 'es'))).toBe('MXN 5.000,00');
+
+  expect(formatMoneyWithCode(500_000, 'JPY')).toBe('¥5,000 JPY');
+  expect(formatMoneyWithCode(100_000_000, 'CLP')).toBe('$1,000,000 CLP');
+  expect(formatMoneyWithCode(123_456, 'USD')).toBe('$1,234.56 USD');
+  expect(formatMoneyWithCode(-500, 'EUR')).toBe('-€5.00 EUR');
+  expect(formatMoneyWithCode(10_000, 'CHF')).toBe('100.00 CHF');
+  expect(formatMoneyWithCode(10_000, 'XLM')).toBe('100.00 XLM');
+
+  expect(formatMoneyWithCode(10_001, 'JPY')).toBe('¥100.01 JPY');
+  expect(formatLocaleMoney(10_001, 'CLP', 'en')).toContain('100.01');
 });

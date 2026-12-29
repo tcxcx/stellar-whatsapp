@@ -9,7 +9,12 @@ import type {
   WalletCashflowEventRecord,
   WalletTransferFact,
 } from '@stellar-whatsapp/db';
-import { formatTemplate, getMessages, isolateLtr } from '@stellar-whatsapp/i18n';
+import {
+  formatMoneyWithCode,
+  formatTemplate,
+  getMessages,
+  isolateLtr,
+} from '@stellar-whatsapp/i18n';
 import type { WalletPortfolioSummary } from '@stellar-whatsapp/intelligence';
 import { getCanonicalArcRegistry } from './fx/stablefx/registry';
 import { type ArcNetwork } from '@stellar-whatsapp/wallet-evm';
@@ -32,7 +37,6 @@ export interface DepositAssetMeta {
   readonly asset: string;
   readonly currency: string;
   readonly decimals: number;
-  readonly prefix: string;
 }
 
 export type DepositNotificationLocale = string;
@@ -118,23 +122,6 @@ export interface ProcessInboundDepositNotificationResult {
 const ARC_ASSETS = {
   'arc-testnet': getCanonicalArcRegistry(5042002).assetList,
   'arc-mainnet': getCanonicalArcRegistry(5042).assetList,
-};
-
-const CURRENCY_PREFIX_TABLE: Readonly<Record<string, string>> = {
-  USD: '$',
-  EUR: '€',
-  GBP: '£',
-  JPY: '¥',
-  MXN: '$',
-  BRL: 'R$',
-  CAD: 'CA$',
-  AUD: 'A$',
-  CHF: 'CHF ',
-  SEK: 'kr ',
-  KRW: '₩',
-  ZAR: 'R',
-  PHP: '₱',
-  XLM: '',
 };
 
 const TEXT_ENCODER = new TextEncoder();
@@ -273,18 +260,6 @@ function scaleMinorUnits(raw: bigint, fromDecimals: number, toDecimals: number):
   return (raw + divisor / 2n) / divisor;
 }
 
-function formatCentsUnsigned(amountDisplayCents: number, currency: string): string {
-  const code = currency.trim().toUpperCase();
-  const prefix = CURRENCY_PREFIX_TABLE[code] ?? '';
-  const safeCents =
-    Number.isFinite(amountDisplayCents) && amountDisplayCents > 0
-      ? BigInt(Math.trunc(amountDisplayCents))
-      : 0n;
-  const whole = safeCents / 100n;
-  const frac = (safeCents % 100n).toString().padStart(2, '0');
-  return `${prefix}${whole.toString()}.${frac} ${code}`;
-}
-
 function formatBalanceEntry(entry: {
   readonly currency: string;
   readonly formattedAmount: string;
@@ -324,7 +299,7 @@ function extractPortfolioBalanceText(
     Number.isFinite(portfolio.totalDisplayUsdCents) &&
     portfolio.totalDisplayUsdCents >= 0
   ) {
-    return formatCentsUnsigned(portfolio.totalDisplayUsdCents, 'USD');
+    return formatMoneyWithCode(portfolio.totalDisplayUsdCents, 'USD');
   }
   return null;
 }
@@ -341,7 +316,6 @@ export function resolveDepositAssetMeta(
     asset: symbol,
     currency,
     decimals: arc?.decimals ?? (isStellarNetwork(network) ? 7 : 6),
-    prefix: CURRENCY_PREFIX_TABLE[currency] ?? '',
   };
 }
 
@@ -422,7 +396,7 @@ export function decimalAmountToMinor(value: string | number, decimals: number): 
 }
 
 export function formatDepositAmountText(amountDisplayCents: number, currency: string): string {
-  return `+${formatCentsUnsigned(amountDisplayCents, currency)}`;
+  return `+${formatMoneyWithCode(amountDisplayCents, currency)}`;
 }
 
 function plainWhatsAppFieldLabel(label: string): string {

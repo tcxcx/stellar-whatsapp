@@ -22,6 +22,7 @@ import {
 } from '@stellar-whatsapp/harness';
 import {
   detectMessageLocale,
+  formatMoneyWithCode,
   getMessages,
   normalizeSupportedLanguage,
   type SupportedLanguageCode,
@@ -180,20 +181,6 @@ const SPANISH_HINT_RE =
 const WALLET_ADDRESS_INTENT_RE =
   /(?:^|[\s¿¡,.;:])(?:direcci[oó]n(?:es)?|address(?:es)?|endere[cç]os?|depositar|fondear|recibir|receive|receber|عنوان|عناوين|عنواني|mi\s+cuenta\s+stellar|cuenta\s+arc|wallet\s+address)(?=$|[\s.,!?;:؟،])/iu;
 
-const NUMBER_FORMAT_CACHE = new Map<string, Intl.NumberFormat>();
-
-function getCachedNumberFormat(locale: string): Intl.NumberFormat {
-  let formatter = NUMBER_FORMAT_CACHE.get(locale);
-  if (!formatter) {
-    formatter = new Intl.NumberFormat(locale, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
-    NUMBER_FORMAT_CACHE.set(locale, formatter);
-  }
-  return formatter;
-}
-
 function isSpanishPrompt(text: string, locale?: string): boolean {
   if (locale?.toLowerCase().startsWith('es')) return true;
   return SPANISH_HINT_RE.test(text);
@@ -228,9 +215,7 @@ function sanitizeFiatCurrencyLabel(raw: string): string {
 }
 
 export function formatCurrency(amountCents: number, currency: string): string {
-  const upper = sanitizeFiatCurrencyLabel(currency);
-  const symbol = upper === 'EUR' ? '€' : upper === 'GBP' ? '£' : '$';
-  return `${symbol}${getCachedNumberFormat('en-US').format(amountCents / 100)} ${upper}`;
+  return formatMoneyWithCode(amountCents, sanitizeFiatCurrencyLabel(currency));
 }
 
 function parseFormattedMoneyToCents(formatted: string): number {

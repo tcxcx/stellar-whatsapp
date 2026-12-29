@@ -831,7 +831,7 @@ export function connectMcpView(
       return new Intl.NumberFormat(document.documentElement.lang, {
         style: 'currency',
         currency,
-        minimumFractionDigits: 2,
+        ...(cents % 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {}),
       }).format(cents / 100);
     },
     balances(data: Record<string, any>) {

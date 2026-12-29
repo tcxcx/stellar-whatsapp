@@ -9,7 +9,7 @@ import { base64UrlToBytes, bytesToBase64Url } from '@stellar-whatsapp/wallet-cor
 import { anchorDisplayName, type StellarNetwork } from '@stellar-whatsapp/wallet-stellar';
 import type { UiSpec, StatusTableRow, TransferTimelineStep } from '@stellar-whatsapp/ui/spec';
 import { z } from 'zod';
-import type { SupportedLanguageCode } from '@stellar-whatsapp/i18n';
+import { formatLocaleMoney, type SupportedLanguageCode } from '@stellar-whatsapp/i18n';
 import { categoryLabel } from './wallet-insights';
 import { matchesSettlementDebit, hasPickupReference } from './transfer-status';
 
@@ -357,13 +357,7 @@ function stage(row: CashSummary) {
 }
 
 function amount(lang: SupportedLanguageCode, cents: number, currency: string) {
-  return new Intl.NumberFormat(lang, {
-    style: 'currency',
-    currency,
-    currencyDisplay: 'code',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(cents / 100);
+  return formatLocaleMoney(cents, currency, lang, 'code');
 }
 
 export function historyTable(

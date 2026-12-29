@@ -4,6 +4,7 @@ import {
   type PendingApprovalRecord,
 } from '@stellar-whatsapp/db';
 import { type HarnessScope, KNOWN_TOOLSETS, type KnownToolset } from '@stellar-whatsapp/harness';
+import { formatMoneyWithCode } from '@stellar-whatsapp/i18n';
 import {
   approvalState,
   merchantHistoryQuery,
@@ -400,12 +401,6 @@ export const MCP_PROMPTS: readonly McpPromptDescriptor[] = [
     ],
   },
 ];
-
-function formatMoney(cents: number, currency: string): string {
-  const code = currency.trim().toUpperCase();
-  const sym = code === 'EUR' ? '€' : '$';
-  return `${sym}${(cents / 100).toFixed(2)} ${code}`;
-}
 
 function isUtf8ContinuationByte(byte: number): boolean {
   return (byte & 0xc0) === 0x80;
@@ -1136,7 +1131,7 @@ export async function readMcpResource(
           approvalId: approval.id,
           actionType: approval.actionType,
           summary: scrubPii(approval.summary),
-          amountDisplay: formatMoney(approval.amountCents, approval.currency),
+          amountDisplay: formatMoneyWithCode(approval.amountCents, approval.currency),
           status,
           sourceChannel: approval.sourceChannel,
         },

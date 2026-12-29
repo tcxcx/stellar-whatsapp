@@ -20,7 +20,9 @@ import type {
 import { toWalletUrl, type WalletApi, type Incoming, type CommandResult } from './api';
 import { labels } from './i18n';
 import { messageUrl } from './messages';
+import { money } from './money';
 
+export { money };
 export type { WalletView, WalletAction, WalletQuote, WalletActivity, WalletCharge };
 export type Tab = 'home' | 'activity' | 'merchant' | 'cash' | 'more';
 export type Screen =
@@ -339,20 +341,6 @@ export function Avatar({
   );
 }
 
-export function money(lang: string, cents: number, currency = 'USD') {
-  if (!/^[A-Z]{3}$/.test(currency))
-    return new Intl.NumberFormat(lang + '-u-nu-latn', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(cents / 100);
-  return new Intl.NumberFormat(lang + '-u-nu-latn', {
-    style: 'currency',
-    currency,
-    currencyDisplay: 'narrowSymbol',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(cents / 100);
-}
 export function when(lang: string, at: string | number, dateOnly = false) {
   const date = new Date(at);
   return Number.isFinite(date.getTime())

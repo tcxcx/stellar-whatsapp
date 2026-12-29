@@ -4,6 +4,7 @@ import { ceremonyStyles, ceremonyCopy, ceremonyEvents } from './ceremony';
 import { quotedCurrency, type WalletSwapTerms } from '../fx/quote';
 import type { ClaimablePaymentLinkRecord, WalletApprovalSessionRecord } from '@stellar-whatsapp/db';
 import {
+  formatMoneyWithCode,
   formatQuoteAmount,
   getLocaleBundle,
   normalizeSupportedLanguage,
@@ -187,11 +188,7 @@ export function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function formatCents(cents: number, currency: string): string {
-  const code = currency.trim().toUpperCase() || 'USD';
-  const symbol = code === 'USD' ? '$' : code === 'EUR' ? '€' : code === 'GBP' ? '£' : '';
-  return `${symbol}${(cents / 100).toFixed(2)} ${code}`;
-}
+export const formatCents = formatMoneyWithCode;
 
 export function ltrSpan(value: string): string {
   return `<span dir="ltr">${escapeHtml(value)}</span>`;
@@ -535,7 +532,7 @@ export async function treasuryPolicyPreview(
 }
 
 function policyUsd(cents: number) {
-  return '$' + Math.trunc(cents / 100) + '.' + String(cents % 100).padStart(2, '0') + ' USD';
+  return formatMoneyWithCode(cents, 'USD');
 }
 
 function treasuryPolicyRows(
@@ -1221,8 +1218,8 @@ export function renderApprovalPageHtml(
       }
 
       function formatFiatAmount(cents, currency) {
-        const symbol = currency === 'USD' ? '$' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : '';
-        return symbol + (cents / 100).toFixed(2) + ' ' + currency;
+        const fraction = cents % 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {};
+        return new Intl.NumberFormat('en-US', { style: 'currency', currency, currencyDisplay: 'narrowSymbol', ...fraction }).format(cents / 100) + ' ' + currency;
       }
 
       function setBusy(busy) {

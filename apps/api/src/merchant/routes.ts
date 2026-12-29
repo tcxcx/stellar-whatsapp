@@ -10,7 +10,7 @@ import {
   resolveEffectiveChargeState,
 } from '@stellar-whatsapp/intelligence';
 import { cashierCopy } from './copy';
-import type { SupportedLanguageCode } from '@stellar-whatsapp/i18n';
+import { formatMoneyWithCode, type SupportedLanguageCode } from '@stellar-whatsapp/i18n';
 import { resolveActiveLocale } from '../approval/pages';
 import {
   createMemoryHarnessStore,
@@ -59,7 +59,6 @@ import {
   type MerchantLeg,
 } from './proof';
 import {
-  formatMerchantMoney,
   merchantQrPayload,
   renderMerchantCheckoutPageHtml,
   renderMerchantNotFoundPageHtml,
@@ -317,7 +316,7 @@ export function formatMerchantCashierWhatsAppAlert(
   lang: SupportedLanguageCode = 'es'
 ): string {
   const settledCents = charge.paidAmountCents ?? charge.amountCents ?? 0;
-  const amountText = formatMerchantMoney(settledCents, charge.currency);
+  const amountText = formatMoneyWithCode(settledCents, charge.currency);
   const locationParts = [charge.branchId, charge.registerId].filter(
     (part): part is string => typeof part === 'string' && part.trim().length > 0
   );

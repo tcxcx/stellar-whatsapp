@@ -18,6 +18,7 @@ import {
 import {
   detectMessageLocale,
   formatLocaleMoney,
+  formatMoneyWithCode,
   formatQuoteAmount,
   formatTemplate,
   getMessages,
@@ -80,21 +81,6 @@ export interface CreatePasilloWiringInput {
 }
 
 const STELLAR_STRKEY_RE = /^[GC][A-Z2-7]{55}$/;
-const CURRENCY_SYMBOL_PREFIX: Readonly<Record<string, string>> = {
-  USD: '$',
-  EUR: '€',
-  GBP: '£',
-  JPY: '¥',
-  MXN: '$',
-  BRL: 'R$',
-  CAD: 'CA$',
-  AUD: 'A$',
-  CHF: 'CHF ',
-  SEK: 'kr ',
-  KRW: '₩',
-  ZAR: 'R',
-  PHP: '₱',
-};
 
 type PasilloApprovalKind =
   | 'fx_convert'
@@ -125,18 +111,6 @@ function readPositiveNumber(value: unknown): number | undefined {
     return Math.round(value);
   }
   return undefined;
-}
-
-function formatCentsWithCode(amountCents: number, currency: string): string {
-  const code = currency.trim().toUpperCase();
-  const symbol = code === 'EUR' ? '€' : code === 'GBP' ? '£' : '$';
-  return `${symbol}${(amountCents / 100).toFixed(2)} ${code}`;
-}
-
-function formatCurrencyDisplayAmount(currencyCode: string, displayAmount: string): string {
-  const code = currencyCode.trim().toUpperCase();
-  const prefix = CURRENCY_SYMBOL_PREFIX[code] ?? '';
-  return `${prefix}${displayAmount}`;
 }
 
 function rewritePublicOrigin(rawUrl: string, publicOrigin: string | undefined): string {
@@ -512,7 +486,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
       function fxCardDetails(terms: WalletSwapTerms) {
         const { toCurrency } = terms;
         const amountCents = approval.amountCents;
-        const sendFormatted = isolateLtr(formatCentsWithCode(amountCents, 'USD'), resolvedLocale);
+        const sendFormatted = isolateLtr(formatMoneyWithCode(amountCents, 'USD'), resolvedLocale);
         const targetCurrencyIsolated = isolateLtr(
           formatQuoteAmount(terms.toAmount, resolvedLocale) + ' ' + quotedCurrency(terms),
           resolvedLocale
@@ -1227,14 +1201,16 @@ export function createPasilloWalletPortfolioProvider(
       .filter((entry) => entry.availableCents > 0)
       .map(({ currency, availableCents }) => ({
         currency,
-        formattedAmount: formatCurrencyDisplayAmount(currency, (availableCents / 100).toFixed(2)),
+        formattedAmount: formatLocaleMoney(availableCents, currency, 'en-US', 'narrowSymbol'),
       }));
     if (value.savingsVaultsUsdCents) {
       balances.push({
         currency: 'USD (Savings)',
-        formattedAmount: formatCurrencyDisplayAmount(
+        formattedAmount: formatLocaleMoney(
+          value.savingsVaultsUsdCents,
           'USD',
-          (value.savingsVaultsUsdCents / 100).toFixed(2)
+          'en-US',
+          'narrowSymbol'
         ),
       });
     }
