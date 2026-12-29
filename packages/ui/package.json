@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./logos": "./src/logos.tsx",
+    "./landing": "./src/landing.tsx",
     "./spec": "./src/spec.ts",
     "./catalog": "./src/catalog.ts",
     "./json-render": "./src/json-render.tsx",

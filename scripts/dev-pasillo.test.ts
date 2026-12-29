@@ -112,6 +112,8 @@ test('the built wallet uses Worker metadata, private query handling and matching
       '/wallet/flight.js',
       '/wallet/fonts/manrope.woff2',
       '/wallet/media/brand.svg',
+      '/wallet/media/launch-v1.webp',
+      '/wallet/media/launch-v1-magnetic.webp',
       ...Object.keys(printedNotes).flatMap((code) => {
         const { note, flag } = currencyArt(code)!;
         return flag ? [note, flag] : [note];
@@ -132,6 +134,14 @@ test('the built wallet uses Worker metadata, private query handling and matching
     expect(segment.headers.get('content-range')).toMatch(/^bytes 4-7\/\d+$/);
     expect(await segment.text()).toBe('ftyp');
     expect((await get(clip, { headers: { range: 'bytes=9-3' } })).status).toBe(416);
+    await Promise.all(
+      ['/wallet/media/launch-v1.mp4', '/wallet/media/launch-v1-magnetic.mp4'].map(async (video) => {
+        const start = await get(video, { headers: { range: 'bytes=0-63' } });
+        expect(start.status).toBe(206);
+        expect(start.headers.get('content-type')).toContain('video/mp4');
+        expect(await start.text()).toMatch(/ftyp.*moov/s);
+      })
+    );
     const rejected = [
       '/.gitignore',
       '/_headers',

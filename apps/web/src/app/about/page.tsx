@@ -5,11 +5,13 @@ import {
   ChevronDown,
   Fingerprint,
   Globe,
+  Magnet,
   Play,
   Plus,
   Wallet,
 } from 'lucide-react';
-import { Film, Message, Navigation } from './interactions';
+import { Navigation } from './interactions';
+import { HeroDemo, LaunchSections, PasilloMark, PreviewFilm } from '@stellar-whatsapp/ui/landing';
 import {
   landingCopy as copy,
   getLocaleBundle,
@@ -76,7 +78,7 @@ export default async function AboutPage(props: Props) {
   const { whatsapp: wa } = messages;
   const logo = (
     <a href="#top" className={styles.logo}>
-      <img src="/brand/pasillo.svg" width="168" height="70" alt="Pasillo" />
+      <PasilloMark />
     </a>
   );
   const start = (
@@ -139,6 +141,14 @@ export default async function AboutPage(props: Props) {
               <ArrowLeftRight />
               {wa.menu.rowFxTitle}
             </a>
+            <a href="#magnetic">
+              <Magnet />
+              {t.magnetic.title}
+            </a>
+            <a href="#trailer">
+              <Play />
+              {t.trailer.title}
+            </a>
           </div>
         </details>
         {links}
@@ -157,14 +167,14 @@ export default async function AboutPage(props: Props) {
             <p>{t.intro}</p>
             <div className={styles.heroActions}>
               {start}
-              <a className={styles.watch} href="#guide">
+              <a className={styles.watch} href="#trailer">
                 <Play size={15} fill="currentColor" />
                 {t.watch}
               </a>
             </div>
           </div>
-          <div id="message">
-            <Message text={entry.send.text} label={t.copy} copied={t.copied} />
+          <div id="message" className={styles.message}>
+            <HeroDemo key={language} copy={t} draft={entry.send.text} />
           </div>
         </div>
       </section>
@@ -189,11 +199,14 @@ export default async function AboutPage(props: Props) {
             </ol>
           </div>
           <figure>
-            <Film
-              language={language}
+            <PreviewFilm
+              key={language}
+              className={styles.film!}
+              src={'/brand/first-' + language + '.mp4'}
+              poster={'/brand/first-' + language + '.png'}
               play={t.play}
               pause={t.pause}
-              transcript={[
+              label={[
                 entry.send.text,
                 wa.onboardingCardTitle,
                 wa.onboardingCardBody,
@@ -205,6 +218,9 @@ export default async function AboutPage(props: Props) {
           </figure>
         </div>
       </section>
+      <div className={styles.launch}>
+        <LaunchSections key={language} copy={t} media="/brand" />
+      </div>
       <section className={styles.security} id="security">
         <div className={styles.content}>
           <div>

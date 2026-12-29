@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
+import { landingCopy, SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
 import { createApiApp } from './app';
 
 const site = 'https://wallet.example';
@@ -21,6 +21,19 @@ const env = {
 const app = createApiApp();
 const get = (path: string) =>
   app.request(site + path, { headers: { Cookie: '__Host-pasillo-wallet=private' } }, env);
+
+for (const lang of SUPPORTED_LANGUAGE_CODES) {
+  test(`the ${lang} page without scripts shows magnetic payments and the film before security`, async () => {
+    const html = await (await get('/wallet/?lang=' + lang)).text();
+    const t = landingCopy[lang];
+    const magnetic = html.indexOf(t.magnetic.title);
+    const trailer = html.indexOf('/wallet/media/launch-v1.mp4');
+    expect(magnetic).toBeGreaterThan(0);
+    expect(html).toContain(t.magnetic.soon);
+    expect(trailer).toBeGreaterThan(magnetic);
+    expect(html.indexOf(t.safetyTitle)).toBeGreaterThan(trailer);
+  });
+}
 
 test('index entries serve localized public metadata without exposing private parameters', async () => {
   const home = await get('/');

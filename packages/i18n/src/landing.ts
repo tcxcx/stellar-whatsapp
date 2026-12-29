@@ -17,6 +17,20 @@ type PageCopy = {
   steps: readonly Pair[];
   play: string;
   pause: string;
+  demo: {
+    label: string;
+    send: string;
+    question: string;
+    request: string;
+    review: string;
+    next: string;
+    confirm: string;
+    slide: string;
+    ready: string;
+    replay: string;
+  };
+  magnetic: { title: string; body: string; soon: string };
+  trailer: { title: string; play: string; fallback: string };
   safetyTitle: string;
   safety: string;
   questions: Record<'start' | 'balance' | 'exchange' | 'expiry', Pair>;
@@ -37,7 +51,7 @@ export const landingCopy = {
     headline: ['Envía dinero', 'por WhatsApp'],
     intro:
       'Escríbele a Pasillo, revisa el monto y el destinatario y confirma el envío desde tu teléfono.',
-    watch: 'Ver cómo funciona',
+    watch: 'Ver demo',
     first: 'Tu primer mensaje',
     guide: 'Del chat a tu primer envío',
     steps: [
@@ -56,6 +70,28 @@ export const landingCopy = {
     ],
     play: 'Reproducir ejemplo',
     pause: 'Pausar ejemplo',
+    demo: {
+      label: 'Ejemplo',
+      send: 'Enviar mensaje de ejemplo',
+      question: '¿A quién y cuánto quieres enviar?',
+      request: 'Envía $125 a Maya por la cena.',
+      review: 'Revisa el envío',
+      next: 'Continuar',
+      confirm: 'Confirmar envío de ejemplo',
+      slide: 'Desliza para confirmar',
+      ready: 'Enlace listo para Maya',
+      replay: 'Repetir ejemplo',
+    },
+    magnetic: {
+      title: 'Pagos magnéticos',
+      body: 'Acerca tu teléfono al de la otra persona. Si aparece el mismo código en ambas pantallas, revisa el monto y confirma el envío en tu teléfono.',
+      soon: 'Próximamente en',
+    },
+    trailer: {
+      title: 'Mira la demo de Pasillo',
+      play: 'Reproducir la demo de Pasillo',
+      fallback: 'Abrir el video',
+    },
     safetyTitle: 'La última palabra es tuya',
     safety:
       'Antes de confirmar, comprueba el monto, la moneda y el destinatario. Si algo no coincide, rechaza la solicitud y vuelve al chat.',
@@ -92,7 +128,7 @@ export const landingCopy = {
     headline: ['Send money', 'on WhatsApp'],
     intro:
       'Tell Pasillo who you want to pay and how much. Review the details and confirm on your phone.',
-    watch: 'See how it works',
+    watch: 'Watch demo',
     first: 'Your first message',
     guide: 'From chat to your first transfer',
     steps: [
@@ -111,6 +147,28 @@ export const landingCopy = {
     ],
     play: 'Play example',
     pause: 'Pause example',
+    demo: {
+      label: 'Demo',
+      send: 'Send demo message',
+      question: 'Who’s it for, and how much?',
+      request: 'Send Maya $125 for dinner.',
+      review: 'Review transfer',
+      next: 'Next step',
+      confirm: 'Confirm demo transfer',
+      slide: 'Slide to confirm',
+      ready: 'Payment link ready',
+      replay: 'Replay demo',
+    },
+    magnetic: {
+      title: 'Magnetic payments',
+      body: 'Bring your phones together to send money. Check that the codes match on both screens, review the amount and approve on your phone.',
+      soon: 'Coming soon on',
+    },
+    trailer: {
+      title: 'Watch the Pasillo demo',
+      play: 'Play the Pasillo demo',
+      fallback: 'Open the video',
+    },
     safetyTitle: 'You have the final say',
     safety:
       'Check the amount, currency and recipient before you approve. If something looks wrong, reject the request and return to the chat.',
@@ -147,7 +205,7 @@ export const landingCopy = {
     headline: ['Envie dinheiro', 'pelo WhatsApp'],
     intro:
       'Diga ao Pasillo quem vai receber e quanto você quer enviar. Confira os dados e confirme pelo celular.',
-    watch: 'Veja como funciona',
+    watch: 'Ver demo',
     first: 'Sua primeira mensagem',
     guide: 'Da conversa ao primeiro envio',
     steps: [
@@ -166,6 +224,28 @@ export const landingCopy = {
     ],
     play: 'Reproduzir exemplo',
     pause: 'Pausar exemplo',
+    demo: {
+      label: 'Exemplo',
+      send: 'Enviar mensagem de exemplo',
+      question: 'Para quem e quanto quer enviar?',
+      request: 'Envie US$ 125 para Maya pelo jantar.',
+      review: 'Confira o envio',
+      next: 'Continuar',
+      confirm: 'Confirmar envio de exemplo',
+      slide: 'Deslize para confirmar',
+      ready: 'Link de pagamento pronto',
+      replay: 'Repetir exemplo',
+    },
+    magnetic: {
+      title: 'Pagamentos magnéticos',
+      body: 'Aproxime os dois celulares para enviar dinheiro. Veja se o código é o mesmo nas duas telas, confira o valor e confirme no seu celular.',
+      soon: 'Em breve',
+    },
+    trailer: {
+      title: 'Veja a demo do Pasillo',
+      play: 'Reproduzir a demo do Pasillo',
+      fallback: 'Abrir o vídeo',
+    },
     safetyTitle: 'A decisão é sua',
     safety:
       'Confira o valor, a moeda e o destinatário antes de aprovar. Se algo estiver errado, recuse o pedido e volte à conversa.',
@@ -202,7 +282,7 @@ export const landingCopy = {
     headline: ['أرسل المال', 'عبر واتساب'],
     intro:
       'أخبر Pasillo باسم المستلم والمبلغ الذي تود إرساله. راجع التفاصيل وأكّد الحوالة من هاتفك.',
-    watch: 'شاهد طريقة الاستخدام',
+    watch: 'شاهد العرض',
     first: 'رسالتك الأولى',
     guide: 'من المحادثة إلى أول حوالة',
     steps: [
@@ -218,6 +298,28 @@ export const landingCopy = {
     ],
     play: 'تشغيل المثال',
     pause: 'إيقاف المثال مؤقتًا',
+    demo: {
+      label: 'مثال',
+      send: 'إرسال رسالة تجريبية',
+      question: 'لمن تريد الإرسال وكم المبلغ؟',
+      request: 'أرسل 125 دولارًا إلى مايا للعشاء.',
+      review: 'راجع الحوالة',
+      next: 'الخطوة التالية',
+      confirm: 'تأكيد الحوالة التجريبية',
+      slide: 'اسحب للتأكيد',
+      ready: 'رابط الدفع جاهز',
+      replay: 'أعد العرض',
+    },
+    magnetic: {
+      title: 'المدفوعات المغناطيسية',
+      body: 'قرّبا الهاتفين من بعضهما لإرسال المال. تأكّد من تطابق الرمز على الشاشتين، ثم راجع المبلغ ووافق على التحويل من هاتفك.',
+      soon: 'قريبًا على',
+    },
+    trailer: {
+      title: 'شاهد عرض Pasillo التوضيحي',
+      play: 'تشغيل عرض Pasillo التوضيحي',
+      fallback: 'فتح الفيديو',
+    },
     safetyTitle: 'القرار لك',
     safety:
       'تحقّق من المبلغ والعملة والمستلم قبل التأكيد. إذا وجدت خطأ، ارفض الطلب وعُد إلى المحادثة.',
