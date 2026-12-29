@@ -6313,11 +6313,11 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           db
             .query(
               `SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL
-               AND tbl_name IN ('splits','split_seats','receipt_scans') ORDER BY name`
+               AND tbl_name IN ('splits','split_seats') ORDER BY name`
             )
             .all() as Array<{ name: string; sql: string }>
         ).map(({ name, sql }) => [name, sql.replace(/\s+/g, ' ')]);
-      expect(shape(migrated)).toHaveLength(6);
+      expect(shape(migrated)).toHaveLength(5);
       expect(shape(sqlite)).toEqual(shape(migrated));
 
       const split = (state: string, mode: string | null) =>

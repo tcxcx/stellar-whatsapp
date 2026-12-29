@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { HOME, RADIUS } from '../lava/shape';
 import { isClear, isCovered } from './front';
-import { type Act, FULL, type Glass, type Now, stepGlass, stillGlass } from './glass';
+import { type Act, clearFor, FULL, type Glass, type Now, stepGlass, stillGlass } from './glass';
 import { type Line, setTable } from './table';
 
 const edges = { half: 194, bottom: 844 };
@@ -30,6 +30,22 @@ test('a bill goes from the drop to the camera, over the photo, and back into one
   const { front, table } = last(play(covered, { at: 'drop', small: false }, 3));
   expect(front).toBeNull();
   expect(table.middle.r).toBeCloseTo(RADIUS, 0);
+});
+
+test('words never show under the lava that covered the photo, nor under the drop on its way', () => {
+  const covered = last(play(last(play(start, { at: 'camera' }, 2)), { at: 'cover' }, 3));
+  const act: Act = { at: 'drop', small: true };
+  const frames = play(covered, act, 3);
+  for (const frame of frames.slice(1)) {
+    const { middle } = frame.table;
+    if (clearFor(frame, act) > 0.5) {
+      expect(frame.front).toBeNull();
+      expect(middle.y + middle.r).toBeLessThan(240);
+    }
+  }
+  const shown = frames.findIndex((frame, i) => i > 0 && clearFor(frame, act) === 1);
+  expect(shown).toBeGreaterThan(0);
+  expect(shown).toBeLessThan(1.6 * 60);
 });
 
 test('leaving a check of the lines gives the camera back without a cut', () => {

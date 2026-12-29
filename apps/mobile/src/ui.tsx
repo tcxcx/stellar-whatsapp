@@ -118,7 +118,8 @@ export function Bar({ title, onClose }: { readonly title?: string; readonly onCl
 /** Two or three choices, of which one is on. */
 export function Tabs<T extends string>(props: {
   readonly options: Readonly<Record<T, string>>;
-  readonly value: T;
+  /** Null while nobody has chosen. */
+  readonly value: T | null;
   readonly onChange: (value: T) => void;
 }) {
   return (

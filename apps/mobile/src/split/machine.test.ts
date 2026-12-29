@@ -116,10 +116,30 @@ test('a bill that does not add up waits for a person', () => {
   const { effects } = play(
     ...scanned,
     read('check'),
-    { type: 'fix', bill: fixed },
+    { type: 'fix', bill: fixed, currencyIsKnown: true },
     { type: 'accept' }
   );
   expect(commands(effects)).toEqual([{ op: 'open', bill: fixed }]);
+});
+
+test('a bill that names no currency waits until a person does', () => {
+  const unnamed = (state: State) =>
+    ({
+      type: 'read',
+      run: state.run,
+      reading: { kind: 'check', bill: dinner, currencyIsKnown: false },
+    }) as const;
+  const asked = play(...scanned, unnamed, { type: 'accept' });
+  expect(asked.state).toMatchObject({ at: 'checking', currencyIsKnown: false });
+  expect(commands(asked.effects)).toEqual([]);
+  const euros: Bill = { ...dinner, currency: 'EUR' };
+  const { effects } = play(
+    ...scanned,
+    unnamed,
+    { type: 'fix', bill: euros, currencyIsKnown: true },
+    { type: 'accept' }
+  );
+  expect(commands(effects)).toEqual([{ op: 'open', bill: euros }]);
 });
 
 test('a photo that says nothing leads back to the camera with the reason', () => {

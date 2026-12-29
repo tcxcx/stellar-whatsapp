@@ -1,5 +1,5 @@
 /** What the lava does behind a shared bill, from the camera to the last payment. */
-import { HOME, RADIUS } from '../lava/shape';
+import { clamp, HOME, RADIUS } from '../lava/shape';
 import type { State } from './machine';
 import { dropFront, type Front, frontFor, isDrop, stepFront } from './front';
 import {
@@ -9,6 +9,7 @@ import {
   type Pose,
   setTable,
   settle,
+  SMALL,
   stepTable,
   type Table,
 } from './table';
@@ -123,6 +124,15 @@ export function stepGlass(
     return isDrop(next) ? { front: null, table: setTable() } : { front: next, table };
   }
   return { front, table: stepTable(table, goalFor(poseOf(act, now), table), seconds) };
+}
+
+/** How well words can be read, 0 to 1. They wait until the lava has gathered and left their place. */
+export function clearFor({ front, table }: Glass, act: Act): number {
+  'worklet';
+  if (act.at === 'camera' || act.at === 'cover') return 1;
+  if (act.at === 'drop' && act.small)
+    return front ? 0 : clamp((SMALL.y + 40 - table.middle.y) / 24);
+  return front ? clamp((front.melt - 0.8) / 0.15) : 1;
 }
 
 /** For people who asked for less motion. Everything is where it belongs at once. */

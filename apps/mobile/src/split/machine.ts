@@ -74,7 +74,7 @@ export type Event =
   | { readonly type: 'read_failed'; readonly run: number }
   | { readonly type: 'type_total'; readonly currency: Currency }
   | { readonly type: 'total'; readonly cents: number; readonly currency: Currency }
-  | { readonly type: 'fix'; readonly bill: Bill }
+  | { readonly type: 'fix'; readonly bill: Bill; readonly currencyIsKnown: boolean }
   | { readonly type: 'accept' }
   | { readonly type: 'join'; readonly beacon: string }
   | { readonly type: 'answer'; readonly number: number | null }
@@ -426,12 +426,14 @@ export function step(state: State, event: Event): Step {
         ? stay({ ...state, cents: event.cents, currency: event.currency })
         : stay(state);
     case 'fix':
-      return state.at === 'checking' ? stay({ ...state, bill: event.bill }) : stay(state);
+      return state.at === 'checking'
+        ? stay({ ...state, bill: event.bill, currencyIsKnown: event.currencyIsKnown })
+        : stay(state);
     case 'accept': {
       if (state.at === 'typing' && state.cents > 0)
         return open(run + 1, typedBill('', state.cents, state.currency));
       if (state.at === 'opening' && state.failed) return open(run + 1, state.bill);
-      return state.at === 'checking' && isComplete(state.bill)
+      return state.at === 'checking' && state.currencyIsKnown && isComplete(state.bill)
         ? open(run + 1, state.bill)
         : stay(state);
     }

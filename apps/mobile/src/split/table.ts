@@ -114,7 +114,7 @@ export function gathered(
 }
 const HOMEWARD: Place = { x: 0, y: HOME, r: 32, half: 0, tied: false };
 /** Small enough to sit over a list. */
-const SMALL = { x: 0, y: 156, r: 50 };
+export const SMALL = { x: 0, y: 156, r: 50 };
 
 export function goalFor(pose: Pose, table: Table): Goal {
   'worklet';

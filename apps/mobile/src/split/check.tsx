@@ -25,7 +25,12 @@ export function CheckPage(props: {
 }) {
   const { bill, currencyIsKnown, top, send } = props;
   const insets = useSafeAreaInsets();
-  const change = (next: Partial<Bill>) => send({ type: 'fix', bill: { ...bill, ...next } });
+  const change = (next: Partial<Bill>) =>
+    send({
+      type: 'fix',
+      bill: { ...bill, ...next },
+      currencyIsKnown: currencyIsKnown || next.currency !== undefined,
+    });
   const sum = sumOf(bill);
   const adds = sum === bill.totalCents;
   const [title, line] = !adds
@@ -35,7 +40,7 @@ export function CheckPage(props: {
       ]
     : currencyIsKnown
       ? ['Does this look right?', bill.title]
-      : ['Which currency is it?', 'The bill does not say. Choose the one you paid in.'];
+      : ['Which currency is it?', 'The bill does not say.'];
   const extras = (Object.keys(EXTRAS) as Extra[]).filter(
     (key) => key === 'taxCents' || key === 'tipCents' || bill[key] > 0
   );
@@ -52,7 +57,7 @@ export function CheckPage(props: {
         </View>
         <Tabs
           options={CURRENCIES}
-          value={bill.currency}
+          value={currencyIsKnown ? bill.currency : null}
           onChange={(currency) => change({ currency })}
         />
         <View style={styles.card}>
@@ -137,7 +142,7 @@ export function CheckPage(props: {
         ) : null}
         <Button
           label={adds ? 'It is right' : `Split ${money(bill.totalCents, bill.currency)}`}
-          disabled={!isComplete(bill)}
+          disabled={!currencyIsKnown || !isComplete(bill)}
           onPress={() => send({ type: 'accept' })}
         />
         <Button kind="quiet" label="Take another photo" onPress={() => send({ type: 'cancel' })} />

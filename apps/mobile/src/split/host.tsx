@@ -7,13 +7,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { HostSplit } from '../api';
 import { money } from '../dots';
 import { homeOf, scaleOf } from '../lava/scene';
-import { clamp, RADIUS } from '../lava/shape';
+import { RADIUS } from '../lava/shape';
 import { Bar, Button, color, CURRENCIES, font, Keypad, Panel, Row, Tabs } from '../ui';
 import { CameraPage, useCamera, Viewfinder } from './camera';
 import { CheckPage } from './check';
 import { POURED, unitFor } from './draw';
 import { Faces } from './faces';
-import { type Act, actFor } from './glass';
+import { type Act, actFor, clearFor } from './glass';
 import { ListPage } from './list';
 import { type Event, type Hosting, progressOf, type State } from './machine';
 import { othersOf } from './people';
@@ -116,13 +116,8 @@ export function Host({ flow }: { readonly flow: SplitFlow }) {
   if (state.at === 'camera') photo.current = null;
 
   const page = state.at === 'hosting' ? (act.at === 'square' ? 'square' : state.page) : state.at;
-  const isOverCamera = page === 'camera' || page === 'reading';
   const { glass } = board;
-  /** Words wait until the lava that covered the glass has gathered. */
-  const clear = useAnimatedStyle(() => {
-    const { front } = glass.value;
-    return { opacity: front && !isOverCamera ? clamp((front.melt - 0.8) / 0.15) : 1 };
-  });
+  const clear = useAnimatedStyle(() => ({ opacity: clearFor(glass.value, act) }));
   const below = height - homeOf(0, height).y - RADIUS * scaleOf(height);
   return (
     <View style={styles.screen}>

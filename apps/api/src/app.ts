@@ -35,7 +35,7 @@ import { walletSwapRuntime } from './wallet/swap';
 import { walletNetwork } from './wallet/context';
 import { respondToWallet } from './wallet/routes';
 import { WalletFailure } from './wallet/operations';
-import { MAX_RECEIPT_BYTES, readInboundPhoto } from './wallet/receipt';
+import { MAX_RECEIPT_BYTES } from './wallet/receipt';
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
 import { d1WhatsAppReplay, d1WhatsAppUsage } from './whatsapp-replay';
@@ -2530,9 +2530,6 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         ),
       ...(audioConfig ? { audioConfig } : {}),
       ...(visionConfig ? { visionConfig } : {}),
-      ...(visionConfig && c.env?.DB
-        ? { extractInboundVisionImpl: readInboundPhoto(c.env.DB, nowFn) }
-        : {}),
       ...(flowIds ? { flowIds } : {}),
       deliverOtp: deps?.deliverOtp,
       now: nowFn,
