@@ -825,7 +825,7 @@ export async function discoverFxRegistry(
       url.searchParams.set('chainId', String(input.chainId));
       const response = await fetchFn(url.href, {
         method: 'GET',
-        redirect: 'error',
+        redirect: 'manual',
         headers: { accept: 'application/json' },
         signal: AbortSignal.timeout(10_000),
       });

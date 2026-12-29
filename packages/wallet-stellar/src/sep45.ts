@@ -188,7 +188,7 @@ function verifiedChallenge(
 
 async function authRequest(fetcher: typeof fetch, url: URL, body?: string) {
   const response = await fetcher(url, {
-    redirect: 'error',
+    redirect: 'manual',
     signal: AbortSignal.timeout(10_000),
     headers: {
       accept: 'application/json',

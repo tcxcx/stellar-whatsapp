@@ -331,7 +331,7 @@ describe('stellar-whatsapp-fx Worker', () => {
       dexApiUrl: TEST_DEX_API_URL,
       fetchImpl: async (input, init) => {
         if (String(input).startsWith(env.ARC_FX_PAIRS_URL)) {
-          expect(init?.redirect).toBe('error');
+          expect(init?.redirect).toBe('manual');
           if (mode === 'down') return new Response('', { status: 502 });
           return Response.json({
             chainId: mode === 'wrong' ? 5042 : 5042002,

@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import { resolve } from 'node:path';
+import ts from 'typescript';
+import { loginFixture } from '../../../packages/wallet-stellar/src/testing/anchor-login';
 
 const worker = `
 import { Keypair } from '@stellar/stellar-sdk';
@@ -7,9 +9,12 @@ import { signServiceRequest } from '@stellar-whatsapp/harness/hmac';
 import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { createArcSubmitter, readIrisCctpV2Attestation } from '@stellar-whatsapp/wallet-evm';
 import { submitStellarClaimPayout } from '@stellar-whatsapp/wallet-stellar';
+import { callEvmJsonRpc } from '../../../packages/wallet-evm/src/rpc';
+import { prepareSep45Challenge } from '../../../packages/wallet-stellar/src/sep45';
 import { callSorobanJsonRpc } from '../../../packages/wallet-stellar/src/stellar-rpc';
 import { createUrlServiceFetcher } from './pasillo-wiring';
 import { createStableFxClient } from './fx/stablefx/client';
+import { discoverFxRegistry } from './fx/stablefx/registry';
 import { startAnchorSession } from './ramp/provider';
 import { cctpTerms, openCctpTransfer, quoteCctp } from './cctp';
 import { submitTreasuryTransfer } from './treasury-submission';
@@ -69,6 +74,16 @@ export default { async fetch(request) {
       }),
       {by:'wallet'}
     ),
+    () => callEvmJsonRpc(globalThis.fetch,'https://arc-node.example.org','eth_chainId',[]),
+    () => discoverFxRegistry({chainId:5042002,upstreamPairsUrl:'https://pairs.example.org',strictUpstream:true}),
+    async () => {
+      const {binding,endpoint,toml} = await request.json();
+      return prepareSep45Challenge({binding,fetchImpl:async (url,init) =>
+        String(url).startsWith(endpoint) ? fetch(url,init)
+          : String(url).endsWith('.toml') ? new Response(toml)
+          : Response.json({jsonrpc:'2.0',id:1,result:{sequence:1}})
+      });
+    },
   ];
   const rejected = [];
   for (const send of requests){
@@ -113,6 +128,7 @@ test('Workers send signed requests and reject redirects across providers, Desk a
     write: false,
   });
   const seen: string[] = [];
+  const login = loginFixture();
   let direct = false;
   const mf = new Miniflare(
     convertV4MiniflareOptions({
@@ -139,7 +155,10 @@ test('Workers send signed requests and reject redirects across providers, Desk a
   );
   try {
     const base = await mf.ready;
-    const result = await fetch(new URL('/redirect', base));
+    const result = await fetch(new URL('/redirect', base), {
+      method: 'POST',
+      body: JSON.stringify(login),
+    });
     const rejected = await result.json();
     expect(seen).toEqual([
       'signed.example.org',
@@ -155,6 +174,9 @@ test('Workers send signed requests and reject redirects across providers, Desk a
       'treasury.internal',
       'iris-api-sandbox.circle.com',
       'evm.example.org',
+      'arc-node.example.org',
+      'pairs.example.org',
+      login.binding.anchorDomain,
     ]);
     expect(rejected).toEqual(seen.map(() => true));
     direct = true;
@@ -164,3 +186,23 @@ test('Workers send signed requests and reject redirects across providers, Desk a
     await mf.dispose();
   }
 }, 15000);
+
+test('server code never asks for the redirect mode that Workers refuse', async () => {
+  const root = resolve(import.meta.dir, '../../..');
+  const sources = new Bun.Glob('{apps,packages}/*/src/**/*.{ts,tsx}');
+  const files = await Array.fromAsync(sources.scan(root));
+  expect(files).toContain('packages/wallet-evm/src/rpc.ts');
+  const refused: string[] = [];
+  for (const file of files) {
+    const visit = (node: ts.Node) => {
+      if (ts.isPropertyAssignment(node) && /^['"]?redirect['"]?:\s*['"]error/.test(node.getText()))
+        refused.push(file);
+      ts.forEachChild(node, visit);
+    };
+    const code = await Bun.file(resolve(root, file)).text();
+    // Page scripts are text here, and browsers accept this mode.
+    if (/redirect\W+error/.test(code))
+      visit(ts.createSourceFile(file, code, ts.ScriptTarget.Latest, true));
+  }
+  expect(refused).toEqual([]);
+});
