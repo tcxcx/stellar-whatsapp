@@ -178,11 +178,13 @@ proof needed to resolve that ordering.
   ambiguous send stays unconfirmed. Do not resend just because the response
   was lost.
 - The claim deadline and an opted-in merchant report use Durable Object alarms
-  for the exact due event. A return that cannot be sent at the deadline is tried
-  again, at most six hours apart, until it is sent. Merchant webhooks can
-  schedule a bounded retry of an unsuccessful delivery. Only the payment check reads a chain, and only for a
-  payment that Pasillo sent. A blocked or missed event from any other provider
-  requires redelivery or an explicit authorized recovery action.
+  for the exact due event. A return that cannot be sent, or that the network
+  refuses or drops, is tried again until the money is back. The tries become
+  rarer with time, up to six hours apart. Merchant webhooks can schedule a
+  bounded retry of an unsuccessful delivery. Only the payment check reads a
+  chain, and only for a payment that Pasillo sent. A blocked or missed event
+  from any other provider requires redelivery or an explicit authorized
+  recovery action.
 
 ## Merchant reporting and callback delivery
 

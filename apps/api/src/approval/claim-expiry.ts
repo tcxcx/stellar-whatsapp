@@ -68,8 +68,14 @@ interface ClaimState {
   };
 }
 
-const MAX_AUTOMATIC_RETURNS = 2;
 const RETURN_RETRY_DELAY_MS = 60_000;
+
+/** Every return leaves the same account, so links that expire together get in each other's way. */
+function nextReturn(link: ClaimablePaymentLinkRecord) {
+  const now = Date.now();
+  const deadline = Date.parse(link.expiresAt);
+  return Math.max(deadline, now + Math.max(RETURN_RETRY_DELAY_MS, nextWait(now - deadline)));
+}
 
 export class ClaimReturns {
   constructor(
@@ -92,15 +98,11 @@ export class ClaimReturns {
       failed &&
       failed === link.claimTxHash &&
       (link.status === 'returning' || link.status === 'redeeming');
-    const attempts = Number(storage.kv.get('attempts') ?? 0);
-    if (
-      attempts < MAX_AUTOMATIC_RETURNS &&
-      (released || (!failed && link.status === 'funded' && !link.claimTxHash))
-    ) {
+    if (released || (!failed && link.status === 'funded' && !link.claimTxHash)) {
       storage.kv.put('id', id);
-      const retryAt = Number(storage.kv.get('retryAt') ?? 0);
-      const earliest = Date.now() + (released ? RETURN_RETRY_DELAY_MS : 0);
-      await storage.setAlarm(Math.max(earliest, Date.parse(link.expiresAt), retryAt));
+      await storage.setAlarm(
+        released ? nextReturn(link) : Math.max(Date.now(), Date.parse(link.expiresAt))
+      );
     }
     return new Response(null, { status: 204 });
   }
@@ -108,8 +110,7 @@ export class ClaimReturns {
   async alarm() {
     const { storage } = this.state;
     const id = storage.kv.get('id');
-    const attempts = Number(storage.kv.get('attempts') ?? 0);
-    if (!id || attempts >= MAX_AUTOMATIC_RETURNS) return;
+    if (!id) return;
     if (!this.env.DB) throw new Error('CLAIM_RETURN_UNAVAILABLE');
     const source = createD1HarnessStore(this.env.DB);
     const changes = this.env.WALLET_EVENTS && new WalletChanges(this.env.WALLET_EVENTS);
@@ -122,15 +123,9 @@ export class ClaimReturns {
       });
       if (response.status >= 500)
         throw new Error(((await response.json()) as { code: string }).code);
-      if (response.ok || response.status === 422) {
-        const count = attempts + 1;
-        storage.kv.put('attempts', String(count));
-        if (count < MAX_AUTOMATIC_RETURNS) {
-          const retryAt = Date.now() + RETURN_RETRY_DELAY_MS;
-          storage.kv.put('retryAt', String(retryAt));
-          if (response.status === 422) await storage.setAlarm(retryAt);
-        }
-      }
+      const link = await source.getClaimablePaymentLink(id);
+      if (link?.status === 'funded' || link?.status === 'redeeming')
+        await storage.setAlarm(nextReturn(link));
     } catch (error) {
       // Cloudflare drops an alarm that fails seven times in a row, and an outage can last longer.
       reportFailure('claim_return_failed', { id }, error);

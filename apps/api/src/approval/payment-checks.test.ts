@@ -5,14 +5,14 @@ import {
   STELLAR_PINNED_CONTRACTS,
   STELLAR_SIGNATURE_LEDGERS,
 } from '@stellar-whatsapp/wallet-stellar';
-import { afterEach, beforeEach, expect, setSystemTime, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
 import { createSqliteBackedD1Shim } from '../../../../packages/db/src/d1-test-shim';
 import { signServiceRequest } from '../service-auth';
 import { testPasskey } from '../testing/passkey';
 import { address, hashOf, minutes, network, origin, pasillo, request } from '../testing/payment';
 import { stellarNode } from '../testing/stellar-node';
 import { bundledWorker } from '../testing/worker';
-import { ClaimReturns, scheduleClaimReturn } from './claim-expiry';
+import { scheduleClaimReturn } from './claim-expiry';
 import { redeemClaim } from './claims';
 import { enrollmentBody } from './registration-fixture';
 
@@ -20,6 +20,7 @@ beforeEach(() => {
   setSystemTime(new Date('2026-10-12T12:00:00.000Z'));
 });
 afterEach(() => {
+  mock.restore();
   setSystemTime();
 });
 
@@ -250,17 +251,18 @@ test('production refuses an approval that nothing would follow, and keeps it usa
 });
 
 /** Ana sent 8 dollars as a link that nobody has opened. It is valid for an hour. */
-function gift(f: Awaited<ReturnType<typeof pasillo>>) {
+function gift(f: Awaited<ReturnType<typeof pasillo>>, id = 'gift', amountCents = 800) {
   const usdc = new Asset('USDC', STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer);
   expect(usdc.contractId(Networks.TESTNET)).toBe(STELLAR_PINNED_CONTRACTS.testnet.usdcSac);
-  const funding = f.node.transfer(address(1), f.escrow.publicKey(), 80_000_000n);
+  const amount = BigInt(amountCents) * 100_000n;
+  const funding = f.node.transfer(address(1), f.escrow.publicKey(), amount);
   return f.store.saveClaimablePaymentLink({
-    id: 'gift',
+    id,
     senderCustomerId: 'ana',
     workspaceId: 'ws_ana',
     kind: 'claimable_link',
-    claimCodeHash: 'hash',
-    amountCents: 800,
+    claimCodeHash: 'hash of ' + id,
+    amountCents,
     currency: 'USD',
     assetCode: 'USDC',
     onchainEscrowId: f.escrow.publicKey(),
@@ -270,53 +272,106 @@ function gift(f: Awaited<ReturnType<typeof pasillo>>) {
   });
 }
 
-test('an unopened link comes back once, even when the network was down for a day', async () => {
-  const { d1: DB, close } = createSqliteBackedD1Shim();
+/** Links that come back by themselves at their deadline. */
+async function expiringLinks() {
+  const { d1: DB } = createSqliteBackedD1Shim();
   await ensureD1Schema(DB);
-  const f = await pasillo({ store: createD1HarnessStore(DB) });
-  const web = spyOn(globalThis, 'fetch').mockImplementation(f.node.fetchImpl as typeof fetch);
-  try {
-    const link = await gift(f);
-    const kv = new Map<string, string>();
-    let alarm = 0;
-    const timer = new ClaimReturns(
-      {
-        storage: {
-          kv: { get: (key) => kv.get(key), put: (key, value) => void kv.set(key, value) },
-          setAlarm: async (at) => void (alarm = at),
-        },
-      },
-      { ...f.env, DB }
-    );
-    const CLAIM_RETURNS = { idFromName: (name: string) => name, get: () => timer };
-    await scheduleClaimReturn({ CLAIM_RETURNS }, link);
-    const ring = async () => {
-      expect(alarm).toBeGreaterThan(0);
-      setSystemTime(new Date(alarm));
-      alarm = 0;
-      await timer.alarm();
-    };
-    const state = async () => {
-      const health = await f.app.request('/health', {}, f.env);
-      const { stuckPayments } = (await health.json()) as { stuckPayments: number };
-      return [(await f.store.getClaimablePaymentLink('gift'))?.status, stuckPayments];
-    };
-    expect(await state()).toEqual(['funded', 0]);
+  const f = await pasillo({ DB });
+  spyOn(globalThis, 'fetch').mockImplementation(f.node.fetchImpl);
+  return {
+    ...f,
+    async gift(id?: string, amountCents?: number) {
+      const link = await gift(f, id, amountCents);
+      await scheduleClaimReturn(f.env, link);
+      return { ...link, deadline: Date.parse(link.expiresAt) };
+    },
+    status: async (id = 'gift') => (await f.store.getClaimablePaymentLink(id))?.status,
+    async finish() {
+      while (f.watcher.next() !== null) await f.watcher.fire();
+    },
+  };
+}
 
-    f.node.offline = true;
-    const deadline = Date.parse(link.expiresAt);
-    while (Date.now() < deadline + 24 * 60 * minutes) await ring();
-    expect(await state()).toEqual(['funded', 1]);
-    f.node.offline = false;
-    await ring();
-    f.node.include(f.lastSent());
-    while (f.watcher.next() !== null) await f.watcher.fire();
-    expect(await state()).toEqual(['returned', 0]);
-    expect(f.node.sent).toHaveLength(1);
-  } finally {
-    web.mockRestore();
-    close();
+test('an unopened link comes back once, even when the network was down for a day', async () => {
+  const f = await expiringLinks();
+  const { deadline } = await f.gift();
+  const state = async () => {
+    const health = await f.app.request('/health', {}, f.env);
+    const { stuckPayments } = (await health.json()) as { stuckPayments: number };
+    return [await f.status(), stuckPayments];
+  };
+  expect(await state()).toEqual(['funded', 0]);
+
+  f.node.offline = true;
+  await f.watcher.fireUntil(deadline + 24 * 60 * minutes);
+  expect(await state()).toEqual(['funded', 1]);
+  f.node.offline = false;
+  await f.watcher.fire();
+  f.node.include(f.lastSent());
+  await f.finish();
+  expect(await state()).toEqual(['returned', 0]);
+  expect(f.node.sent).toHaveLength(1);
+});
+
+test('links that expire together all come back, though one account returns them all', async () => {
+  const f = await expiringLinks();
+  const ids = ['a', 'b', 'c', 'd'];
+  for (const [i, id] of ids.entries()) await f.gift(id, 800 + i);
+  let seen = 0;
+  while (f.watcher.next() !== null) {
+    // Returns sent at the same moment carry the same sequence number, so a ledger takes only one.
+    if (f.watcher.next()! > 0 && f.node.sent[seen]) {
+      f.node.include(f.node.sent[seen]!);
+      seen = f.node.sent.length;
+    }
+    await f.watcher.fire();
   }
+  expect(await Promise.all(ids.map(f.status))).toEqual(ids.map(() => 'returned'));
+});
+
+test('a return that the network keeps dropping is sent ever less often until it lands', async () => {
+  const f = await expiringLinks();
+  const { deadline } = await f.gift();
+  const sentAt: number[] = [];
+  const nextReturn = async () => {
+    while (f.node.sent.length === sentAt.length) await f.watcher.fire();
+    sentAt.push(Date.now());
+  };
+  while (Date.now() < deadline + 3 * 24 * 60 * minutes) await nextReturn();
+  const waits = sentAt.slice(1).map((at, i) => at - sentAt[i]!);
+  expect(waits).toEqual([...waits].sort((a, b) => a - b));
+  expect(waits.at(-1)! / minutes).toBeWithin(6 * 60, 6 * 60 + 5);
+
+  f.node.include(f.lastSent());
+  await f.finish();
+  expect(await f.status()).toBe('returned');
+});
+
+test('money comes back when a claim still under way at the deadline fails', async () => {
+  const f = await expiringLinks();
+  const { deadline, ...link } = await f.gift();
+  setSystemTime(new Date(deadline - 1_000));
+  const payout = await redeemClaim({
+    store: f.store,
+    env: f.env,
+    now: () => new Date(),
+    claimant: (await f.store.getCustomerWallet('beto'))!,
+    link,
+    fetchImpl: (async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url) !== 'https://horizon.example/transactions')
+        return f.node.fetchImpl(url, init);
+      await f.watcher.fireUntil(deadline);
+      const extras = { result_codes: { transaction: 'tx_failed' } };
+      return Response.json({ extras }, { status: 400 });
+    }) as typeof fetch,
+  });
+  expect(payout.status).toBe(422);
+  expect(await f.status()).toBe('funded');
+
+  while (!f.node.sent.length) await f.watcher.fire();
+  f.node.include(f.lastSent());
+  await f.finish();
+  expect(await f.status()).toBe('returned');
 });
 
 test.each(['confirmed', 'impossible'])(

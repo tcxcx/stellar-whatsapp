@@ -1,5 +1,10 @@
 import { type FeeBumpTransaction, Keypair, StrKey, type Transaction } from '@stellar/stellar-sdk';
-import { createMemoryHarnessStore, type HarnessStore } from '@stellar-whatsapp/db';
+import {
+  createD1HarnessStore,
+  createMemoryHarnessStore,
+  type D1DatabaseLike,
+  type HarnessStore,
+} from '@stellar-whatsapp/db';
 import type { CanonicalTransferIntent } from '@stellar-whatsapp/wallet-core';
 import {
   createSorobanRpcRelayerProxy,
@@ -7,6 +12,7 @@ import {
   STELLAR_PINNED_CONTRACTS,
 } from '@stellar-whatsapp/wallet-stellar';
 import { expect, setSystemTime } from 'bun:test';
+import { ClaimReturns, type ClaimReturnBindings } from '../approval/claim-expiry';
 import { PaymentWatcher } from '../approval/payment-checks';
 import { testPasskey } from './passkey';
 import { serviceClient } from './service-client';
@@ -19,50 +25,47 @@ export const hashOf = (tx: Transaction | FeeBumpTransaction) =>
   Buffer.from(tx.hash()).toString('hex');
 export const minutes = 60_000;
 
-/** Runs the durable object by hand, with the clock moved to the moment of each alarm. */
-function paymentWatcher(app: ReturnType<typeof serviceClient>, env: () => object) {
-  const watched = new Map<string, { at: number | null; object: PaymentWatcher<object> }>();
-  class Watcher extends PaymentWatcher<object> {
-    protected readonly check = app.runPaymentCheck;
-  }
+interface HandRun {
+  fetch(request: Request): Promise<Response>;
+  alarm(): Promise<void>;
+}
+
+function objectState(setAlarm: (at: number) => Promise<void>) {
+  const kv = new Map();
+  const get = (key: string) => kv.get(key);
+  const put = (key: string, value: unknown) => void kv.set(key, value);
+  return { storage: { kv: { get, put }, setAlarm } };
+}
+
+/** Runs durable objects by hand, with the clock moved to the moment of each alarm. */
+function handRun() {
+  const alarms = new Map<HandRun, number>();
+  const first = () => [...alarms].sort(([, a], [, b]) => a - b)[0];
   return {
-    namespace: {
-      idFromName: (name: string) => name,
-      get(id: unknown) {
-        const name = String(id);
-        const known = watched.get(name);
-        if (known) return known.object;
-        const kv = new Map();
-        const setAlarm = async (at: number) => {
-          entry.at = at;
-        };
-        const entry: { at: number | null; object: PaymentWatcher<object> } = {
-          at: null,
-          object: new Watcher(
-            {
-              storage: {
-                kv: { get: (key) => kv.get(key), put: (key, value) => void kv.set(key, value) },
-                setAlarm,
-              },
-            },
-            env()
-          ),
-        };
-        watched.set(name, entry);
-        return entry.object;
-      },
+    namespace(create: (state: ReturnType<typeof objectState>) => HandRun) {
+      const objects = new Map<unknown, HandRun>();
+      return {
+        idFromName: (name: string) => name,
+        get(id: unknown) {
+          const object: HandRun =
+            objects.get(id) ?? create(objectState(async (at) => void alarms.set(object, at)));
+          objects.set(id, object);
+          return object;
+        },
+      };
     },
-    /** Milliseconds until the next check, or null when nothing is left to watch. */
+    /** Milliseconds until the next alarm, or null when nothing is left to do. */
     next() {
-      const at = [...watched.values()].flatMap((entry) => entry.at ?? []);
-      return at.length ? Math.min(...at) - Date.now() : null;
+      const due = first();
+      return due ? due[1] - Date.now() : null;
     },
     async fire() {
-      const due = [...watched.values()].find((entry) => entry.at !== null);
-      if (!due?.at) throw new Error('No check is scheduled.');
-      setSystemTime(new Date(Math.max(Date.now(), due.at)));
-      due.at = null;
-      await due.object.alarm();
+      const due = first();
+      if (!due) throw new Error('No alarm is set.');
+      const [object, at] = due;
+      setSystemTime(new Date(Math.max(Date.now(), at)));
+      alarms.delete(object);
+      await object.alarm();
     },
     async fireUntil(at: number) {
       while (this.next() !== null && Date.now() + this.next()! <= at) await this.fire();
@@ -73,13 +76,16 @@ function paymentWatcher(app: ReturnType<typeof serviceClient>, env: () => object
 interface Setup {
   relay?: 'sponsor' | 'channels';
   node?: ReturnType<typeof stellarNode>;
+  /** With a database, links come back by themselves at their deadline. */
+  DB?: D1DatabaseLike;
   store?: HarnessStore;
 }
 
 export async function pasillo({
   relay = 'sponsor',
   node = stellarNode(),
-  store = createMemoryHarnessStore(),
+  DB,
+  store = DB ? createD1HarnessStore(DB) : createMemoryHarnessStore(),
 }: Setup = {}) {
   const passkey = await testPasskey(Buffer.from('ana-key').toString('base64url'));
   const adapter = createStellarWalletAdapter({
@@ -106,8 +112,18 @@ export async function pasillo({
       ? { OZ_CHANNELS_API_KEY: 'local', OZ_CHANNELS_BASE_URL: 'https://relay.example' }
       : {}),
   };
-  const watcher = paymentWatcher(app, () => bindings);
-  const env = { ...bindings, PAYMENT_CHECKS: watcher.namespace };
+  class Watcher extends PaymentWatcher<object> {
+    protected readonly check = app.runPaymentCheck;
+  }
+  const watcher = handRun();
+  const env: ClaimReturnBindings = {
+    ...bindings,
+    PAYMENT_CHECKS: watcher.namespace((state) => new Watcher(state, env)),
+    ...(DB && {
+      DB,
+      CLAIM_RETURNS: watcher.namespace((state) => new ClaimReturns(state, env)),
+    }),
+  };
   const wallet = {
     stellarNetwork: network,
     stellarDeployed: true,
