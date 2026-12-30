@@ -440,3 +440,24 @@ test('an approval that was prepared after the guest left is withdrawn', () => {
   );
   expect(effects.at(-1)).toEqual({ do: 'cancel_approval', intentId: 'i1' });
 });
+
+test('a typed total opens a table with one line, called what this phone calls it', () => {
+  const typed = play(
+    ...scanned.slice(0, 1),
+    { type: 'type_total', currency: 'USD' },
+    { type: 'typed', name: 'Todo' },
+    { type: 'total', cents: 4_000, currency: 'USD' },
+    { type: 'typed', name: 'Todo' }
+  );
+  expect(typed.state.at).toBe('opening');
+  expect(commands(typed.effects)).toEqual([
+    {
+      op: 'open',
+      bill: expect.objectContaining({
+        title: null,
+        totalCents: 4_000,
+        items: [{ id: 'all', name: 'Todo', quantity: 1, cents: 4_000 }],
+      }),
+    },
+  ]);
+});

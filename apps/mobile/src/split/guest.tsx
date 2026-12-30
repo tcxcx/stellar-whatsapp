@@ -4,15 +4,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { GuestSplit } from '../api';
 import { newKey } from '../approval';
-import { money } from '../dots';
 import { useMagnet } from '../lava/magnet';
 import { Lava } from '../lava/room';
 import { Logo } from '../logo';
-import { crossingWords } from '../meeting/words';
 import { Button, color, font, Panel, Row } from '../ui';
+import { money, t } from '../words/spoken';
 import type { Event, State } from './machine';
 import type { SplitFlow } from './use-split';
-import { guestHold, guestWords, searchNote } from './words';
+import { guestHold, guestWords } from './words';
 
 const landed = () =>
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -34,7 +33,7 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
   }, [paid]);
   const crossing = paid && seat.letGoAt !== null && !arrived;
   const hold = guestHold(state);
-  const [title, line] = crossing ? crossingWords.sender : guestWords(state);
+  const [title, line] = crossing ? [t.nearby.leaving, ''] : guestWords(t, state);
   return (
     <View style={styles.screen}>
       <Lava
@@ -57,9 +56,9 @@ export function GuestScreen({ flow }: { readonly flow: SplitFlow }) {
         line={line}
         warning={
           state.at === 'searching' && radioProblem
-            ? searchNote[radioProblem]
+            ? `${t.table.unfelt[radioProblem]} ${t.table.askForLink}`
             : tooClose
-              ? 'Move the magnet a little farther away.'
+              ? t.moveMagnet
               : null
         }
       >
@@ -86,10 +85,10 @@ function Had({ split: { items, seat, currency } }: { readonly split: GuestSplit 
           <Text style={styles.price}>{money(cents, currency)}</Text>
         </View>
       ))}
-      {more > 1 ? <Text style={styles.name}>{`and ${more} more`}</Text> : null}
+      {more > 1 ? <Text style={styles.name}>{t.guest.more(more)}</Text> : null}
       {rest ? (
         <View style={styles.item}>
-          <Text style={styles.name}>Tax and extras</Text>
+          <Text style={styles.name}>{t.bill.taxAndExtras}</Text>
           <Text style={styles.price}>
             {(rest < 0 ? '-' : '') + money(Math.abs(rest), currency)}
           </Text>
@@ -105,8 +104,9 @@ function Actions(props: {
   readonly send: (event: Event) => void;
 }) {
   const { state, send } = props;
-  const close = <Button kind="quiet" label="Close" onPress={() => send({ type: 'cancel' })} />;
-  if (state.at === 'stopped') return <Button label="Done" onPress={() => send({ type: 'done' })} />;
+  const close = <Button kind="quiet" label={t.close} onPress={() => send({ type: 'cancel' })} />;
+  if (state.at === 'stopped')
+    return <Button label={t.done} onPress={() => send({ type: 'done' })} />;
   if (state.at !== 'guest') return close;
   const { split, answer, payment } = state;
   if (split.state === 'matching' && split.choices)
@@ -125,7 +125,7 @@ function Actions(props: {
         </Row>
         <Button
           kind="quiet"
-          label="None of these"
+          label={t.noneOfThese}
           disabled={answer !== null}
           onPress={() => send({ type: 'answer', number: null })}
         />
@@ -135,32 +135,32 @@ function Actions(props: {
   if (seat?.state === 'asked' && payment.kind === 'approving')
     return payment.sheetOpen ? null : (
       <>
-        <Button label="Open approval again" onPress={() => send({ type: 'reopen' })} />
-        <Button kind="quiet" label="Not now" onPress={() => send({ type: 'cancel' })} />
+        <Button label={t.reopen} onPress={() => send({ type: 'reopen' })} />
+        <Button kind="quiet" label={t.guest.notNow} onPress={() => send({ type: 'cancel' })} />
       </>
     );
   if (seat?.state === 'asked')
     return (
       <>
         <Button
-          label={payment.kind === 'failed' ? 'Try again' : 'Review and approve'}
+          label={payment.kind === 'failed' ? t.tryAgain : t.approve}
           disabled={payment.kind === 'preparing'}
           onPress={() => send({ type: 'approve', key: newKey() })}
         />
-        <Button kind="quiet" label="Not now" onPress={() => send({ type: 'cancel' })} />
+        <Button kind="quiet" label={t.guest.notNow} onPress={() => send({ type: 'cancel' })} />
       </>
     );
   if (seat?.state === 'paid' && !props.crossing)
     return (
       <>
         <Button
-          label="Start your own table"
+          label={t.guest.ownTable}
           onPress={() => {
             send({ type: 'done' });
             send({ type: 'scan' });
           }}
         />
-        <Button kind="quiet" label="Done" onPress={() => send({ type: 'done' })} />
+        <Button kind="quiet" label={t.done} onPress={() => send({ type: 'done' })} />
       </>
     );
   return close;

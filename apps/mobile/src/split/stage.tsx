@@ -8,7 +8,8 @@ import {
   useReducedMotion,
   useSharedValue,
 } from 'react-native-reanimated';
-import { type DotText, layoutDots, money } from '../dots';
+import { type DotText, layoutDots } from '../dots';
+import { money } from '../words/spoken';
 import { makeBench } from '../lava/bench';
 import { bench } from '../lava/one-bench';
 import { makePaints } from '../lava/stage';

@@ -6,10 +6,10 @@ import { Alert, StyleSheet, Text, useWindowDimensions, View } from 'react-native
 import Animated, { FadeIn, FadeOut, useAnimatedStyle } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { HostSplit } from '../api';
-import { money } from '../dots';
 import { homeOf, scaleOf } from '../lava/scene';
 import { RADIUS } from '../lava/shape';
-import { Bar, Button, color, CURRENCIES, font, Keypad, Panel, Row, Tabs } from '../ui';
+import { Bar, Button, color, font, Keypad, Panel, Row, Tabs } from '../ui';
+import { money, t } from '../words/spoken';
 import { CameraPage, useCamera, Viewfinder } from './camera';
 import { CheckPage } from './check';
 import { POURED, unitFor } from './draw';
@@ -21,7 +21,7 @@ import { othersOf } from './people';
 import { type Open, Sheets } from './sheets';
 import { Stage, useBoard } from './stage';
 import type { SplitFlow } from './use-split';
-import { radioNote, refusal, titleOf } from './words';
+import { refusal, titleOf } from './words';
 
 const joined = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 const released = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
@@ -144,7 +144,9 @@ export function Host({ flow }: { readonly flow: SplitFlow }) {
             checkTop={220 * unitFor(width, height)}
             insetTop={insets.top}
             rowHeight={Math.min(54, Math.max(38, (below - insets.bottom - 250) / 4))}
-            radioWords={radioProblem && radioNote[radioProblem]}
+            radioWords={
+              radioProblem && `${t.table.unfelt[radioProblem]} ${t.table.showCodeInstead}`
+            }
             onOpen={setOpen}
             onReview={() => setSquareFrom(null)}
           />
@@ -190,7 +192,7 @@ function Page(props: {
 }) {
   const { state, page, board, onOpen } = props;
   const { send } = props.flow;
-  const cancel = <Button kind="quiet" label="Cancel" onPress={() => send({ type: 'cancel' })} />;
+  const cancel = <Button kind="quiet" label={t.cancel} onPress={() => send({ type: 'cancel' })} />;
   switch (state.at) {
     case 'camera':
       return <CameraPage permission={props.permission} problem={state.problem} send={send} />;
@@ -201,16 +203,16 @@ function Page(props: {
             <Bar onClose={() => send({ type: 'cancel' })} />
           </View>
           <Text style={styles.reading} accessibilityLiveRegion="polite">
-            Reading the bill
+            {t.bill.reading}
           </Text>
         </>
       );
     case 'typing': {
       const { cents, currency } = state;
       return (
-        <Panel title="How much was it?">
+        <Panel title={t.bill.howMuch}>
           <Tabs
-            options={CURRENCIES}
+            options={t.currencies}
             value={currency}
             onChange={(next) => send({ type: 'total', cents, currency: next })}
           />
@@ -221,7 +223,11 @@ function Page(props: {
           />
           <Row>
             {cancel}
-            <Button label="Next" disabled={cents === 0} onPress={() => send({ type: 'accept' })} />
+            <Button
+              label={t.next}
+              disabled={cents === 0}
+              onPress={() => send({ type: 'typed', name: t.bill.everything })}
+            />
           </Row>
         </Panel>
       );
@@ -239,11 +245,11 @@ function Page(props: {
     case 'loading':
       return state.failed ? (
         <Panel
-          title={state.at === 'opening' ? 'We could not open your table' : 'We could not open it'}
-          line="Check your connection and try again."
+          title={state.at === 'opening' ? t.table.notOpened : t.table.billNotOpened}
+          line={t.checkConnection}
         >
           <Button
-            label="Try again"
+            label={t.tryAgain}
             onPress={() =>
               send(
                 state.at === 'opening'
@@ -255,25 +261,24 @@ function Page(props: {
           {cancel}
         </Panel>
       ) : (
-        <Waiting title={state.at === 'opening' ? 'Opening your table' : 'Opening your bill'} />
+        <Waiting title={state.at === 'opening' ? t.table.opening : t.table.openingBill} />
       );
     case 'hosting':
-      if (page === 'square')
+      if (page === 'square') {
+        const [title, line] = t.table.square(props.back, state.split.title);
         return (
-          <Panel
-            title="All square."
-            line={`${props.back} is back${state.split.title ? ' from ' + state.split.title : ''}.`}
-          >
-            <Button label="Done" onPress={() => send({ type: 'done' })} />
-            <Button kind="quiet" label="See who paid" onPress={props.onReview} />
+          <Panel title={title} line={line}>
+            <Button label={t.done} onPress={() => send({ type: 'done' })} />
+            <Button kind="quiet" label={t.table.whoPaid} onPress={props.onReview} />
           </Panel>
         );
+      }
       return page === 'list' ? (
         <ListPage state={state} board={board} send={send} onOpen={onOpen} />
       ) : (
         <>
           <View style={{ paddingTop: props.insetTop }}>
-            <Bar title={titleOf(state.split)} onClose={() => leaveBill(send)} />
+            <Bar title={titleOf(t, state.split)} onClose={() => leaveBill(send)} />
           </View>
           <TablePage state={state} radioWords={props.radioWords} send={send} onOpen={onOpen} />
         </>
@@ -284,9 +289,9 @@ function Page(props: {
 }
 
 const leaveBill = (send: (event: Event) => void) =>
-  Alert.alert('Finish this later?', 'You can open it again from the first screen.', [
-    { text: 'Discard it', style: 'destructive', onPress: () => send({ type: 'end' }) },
-    { text: 'Keep it', isPreferred: true, onPress: () => send({ type: 'cancel' }) },
+  Alert.alert(...t.table.later, [
+    { text: t.table.discard, style: 'destructive', onPress: () => send({ type: 'end' }) },
+    { text: t.table.keep, isPreferred: true, onPress: () => send({ type: 'cancel' }) },
   ]);
 
 /** Who is splitting it. Phones that come close join with the number, and everyone else by invitation. */
@@ -302,24 +307,28 @@ function TablePage(props: {
   const count = split.seats.length;
   return (
     <Panel
-      title={table ? `Table ${table.number}` : 'The table is closed'}
-      line={
-        table
-          ? (radioWords ?? 'Hold their phone to yours. They choose this number.')
-          : 'Nobody else can join. You can still split it.'
-      }
-      warning={refusal(failed)}
+      title={table ? t.table.number(table.number) : t.table.closed[0]}
+      line={table ? (radioWords ?? t.table.hold) : t.table.closed[1]}
+      warning={refusal(t, failed)}
     >
       {table ? (
         <Row>
           {table.inviteUrl ? (
-            <Button kind="quiet" label="Show a code" onPress={() => onOpen({ sheet: 'invite' })} />
+            <Button
+              kind="quiet"
+              label={t.table.showCode}
+              onPress={() => onOpen({ sheet: 'invite' })}
+            />
           ) : null}
-          <Button kind="quiet" label="Add by number" onPress={() => onOpen({ sheet: 'phone' })} />
+          <Button
+            kind="quiet"
+            label={t.table.addByNumber}
+            onPress={() => onOpen({ sheet: 'phone' })}
+          />
         </Row>
       ) : null}
       <Button
-        label={count > 1 ? `Split between ${count}` : 'Waiting for someone'}
+        label={count > 1 ? t.table.splitBetween(count) : t.table.waiting}
         disabled={count === 1}
         onPress={() => send({ type: 'page', page: 'list' })}
       />

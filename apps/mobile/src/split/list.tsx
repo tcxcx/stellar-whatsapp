@@ -4,8 +4,8 @@ import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { HostSplit } from '../api';
-import { money } from '../dots';
 import { Bar, Button, color, Copy, font, Row, Tabs } from '../ui';
+import { money, t } from '../words/spoken';
 import { type Currency, extrasOf } from './bill';
 import { canRequest, type Event, type Hosting, landed, sharesFor } from './machine';
 import { type HostSeat, initialsOf } from './people';
@@ -13,7 +13,7 @@ import type { Open } from './sheets';
 import { type Board, type Box, MARGIN } from './stage';
 import { refusal, seatLine, titleOf } from './words';
 
-const MODES = { items: 'By item', equal: 'Equally' } as const;
+const MODES = { items: t.table.byItem, equal: t.table.equally };
 /** Everyone's face fits beside a dish up to here. A bigger table picks from a sheet. */
 const INLINE = 4;
 
@@ -46,10 +46,11 @@ export function ListPage(props: {
   const asked = seats.reduce((sum, seat) => sum + (seat.via === 'host' ? 0 : shareOf(seat)), 0);
   const { askedCents, backCents, settled } = progressOf(split);
   const letters = lettersOf(seats);
-  const problem = refusal(failed);
+  const problem = refusal(t, failed);
+  const [before, after] = t.table.isBack(money(askedCents, currency));
   return (
     <View style={[styles.page, { paddingTop: insets.top }]}>
-      <Bar title={titleOf(bill)} onClose={() => send({ type: 'cancel' })} />
+      <Bar title={titleOf(t, bill)} onClose={() => send({ type: 'cancel' })} />
       <Animated.ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.content}
@@ -67,8 +68,9 @@ export function ListPage(props: {
           />
         ) : (
           <Copy accessibilityLiveRegion="polite">
+            {before}
             <Text style={styles.strong}>{money(backCents, currency)}</Text>
-            {` of ${money(askedCents, currency)} is back`}
+            {after}
           </Copy>
         )}
         <Dishes state={state} letters={letters} send={send} onOpen={onOpen} />
@@ -93,27 +95,27 @@ export function ListPage(props: {
           <Button
             label={
               openCents > 0
-                ? `${money(openCents, currency)} left to split`
+                ? t.table.left(money(openCents, currency))
                 : asked === 0
-                  ? 'Nobody owes you'
+                  ? t.table.nobodyOwes
                   : doing === 'request'
-                    ? 'Asking everyone'
-                    : `Request ${money(asked, currency)}`
+                    ? t.table.asking
+                    : t.table.request(money(asked, currency))
             }
             disabled={!canRequest(state) || asked === 0}
             onPress={() => send({ type: 'request' })}
           />
         ) : settled || split.state === 'closed' ? (
-          <Button kind="quiet" label="Done" onPress={() => send({ type: 'done' })} />
+          <Button kind="quiet" label={t.done} onPress={() => send({ type: 'done' })} />
         ) : (
           <Row>
             <Button
               kind="quiet"
-              label="Stop asking"
+              label={t.table.stop}
               disabled={doing !== null}
               onPress={() => stopAsking(() => send({ type: 'end' }))}
             />
-            <Button kind="quiet" label="Leave it open" onPress={() => send({ type: 'done' })} />
+            <Button kind="quiet" label={t.table.leaveOpen} onPress={() => send({ type: 'done' })} />
           </Row>
         )}
       </View>
@@ -132,14 +134,10 @@ function useLanded(split: HostSplit) {
   return shown.split;
 }
 const stopAsking = (onStop: () => void) =>
-  Alert.alert(
-    'Stop asking the others?',
-    'Whoever has not paid can no longer pay their part here.',
-    [
-      { text: 'Keep asking', style: 'cancel' },
-      { text: 'Stop asking', style: 'destructive', onPress: onStop },
-    ]
-  );
+  Alert.alert(...t.table.reallyStop, [
+    { text: t.table.keepAsking, style: 'cancel' },
+    { text: t.table.stop, style: 'destructive', onPress: onStop },
+  ]);
 const lettersOf = (seats: readonly HostSeat[]) => {
   const others = initialsOf(seats.slice(1).map(({ name }) => name));
   return [initialsOf([seats[0]!.name])[0]!, ...others];
@@ -166,7 +164,9 @@ function Dishes(props: {
             <Pressable
               disabled={!canPick}
               accessibilityRole="button"
-              accessibilityLabel={isBig ? `Who had ${item.name}` : `Everyone had ${item.name}`}
+              accessibilityLabel={
+                isBig ? t.table.whoHad(item.name) : t.table.everyoneHad(item.name)
+              }
               onPress={() =>
                 isBig
                   ? onOpen({ sheet: 'item', itemId: item.id })
@@ -183,7 +183,7 @@ function Dishes(props: {
             </Pressable>
             {mode === 'items' && isBig ? (
               <Text style={[styles.small, had.length === 0 && canPick && styles.open]}>
-                {had.length === 0 ? 'Nobody yet' : countOf(had.length)}
+                {had.length === 0 ? t.table.nobodyYet : t.table.people(had.length)}
               </Text>
             ) : null}
             {mode === 'items' && !isBig
@@ -195,7 +195,9 @@ function Dishes(props: {
                       disabled={!canPick}
                       hitSlop={{ top: 9, bottom: 9, left: 3, right: 3 }}
                       accessibilityRole="checkbox"
-                      accessibilityLabel={`${isYou ? 'You' : name} had ${item.name}`}
+                      accessibilityLabel={
+                        isYou ? t.table.youHad(item.name) : t.table.had(name, item.name)
+                      }
                       accessibilityState={{ checked }}
                       onPress={() => send({ type: 'toggle', itemId: item.id, seatId })}
                       style={[styles.face, checked && styles.picked]}
@@ -216,18 +218,17 @@ function Dishes(props: {
       })}
       {extra ? (
         <View style={styles.sum}>
-          <Text style={[styles.small, styles.dishName]}>Tax and extras</Text>
+          <Text style={[styles.small, styles.dishName]}>{t.bill.taxAndExtras}</Text>
           <Price currency={bill.currency} cents={extra} />
         </View>
       ) : null}
       <View style={styles.sum}>
-        <Text style={[styles.total, styles.dishName]}>Total</Text>
+        <Text style={[styles.total, styles.dishName]}>{t.bill.total}</Text>
         <Text style={styles.total}>{money(bill.totalCents, bill.currency)}</Text>
       </View>
     </View>
   );
 }
-const countOf = (count: number) => (count === 1 ? '1 person' : `${count} people`);
 const Price = ({ currency, cents }: { readonly currency: Currency; readonly cents: number }) => (
   <Text style={styles.price}>
     {cents < 0 ? '-' : ''}
@@ -246,11 +247,11 @@ function SeatRow(props: {
   const { isYou, state, name } = seat;
   const isDone = state === 'paid' || state === 'cash';
   const canOpen = !isYou && (state === 'seated' || state === 'asked');
-  const line = isYou ? 'Your part' : seatLine(seat);
+  const line = isYou ? t.table.yourPart : seatLine(t, seat);
   return (
     <Pressable
       accessibilityRole={canOpen ? 'button' : 'text'}
-      accessibilityLabel={`${isYou ? 'You' : name}. ${share}. ${line}`}
+      accessibilityLabel={`${isYou ? t.you : name}. ${share}. ${line}`}
       disabled={!canOpen}
       onPress={props.onPress}
       onLayout={({ nativeEvent: { layout } }) => {
@@ -271,7 +272,7 @@ function SeatRow(props: {
       </View>
       <View style={styles.dishName}>
         <Text style={styles.name} numberOfLines={1} maxFontSizeMultiplier={1.3}>
-          {isYou ? 'You' : name}
+          {isYou ? t.you : name}
         </Text>
         <Text
           style={[styles.line, state === 'paid' && styles.onLava]}

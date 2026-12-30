@@ -5,13 +5,8 @@ export type Currency = Bill['currency'];
 export type Line = Bill['items'][number];
 
 /** The parts of a bill that are not somebody's food or drink. A discount takes away. */
-export const EXTRAS = {
-  taxCents: 'Tax',
-  tipCents: 'Tip',
-  feesCents: 'Fees',
-  discountCents: 'Discount',
-} as const;
-export type Extra = keyof typeof EXTRAS;
+export const EXTRAS = ['taxCents', 'tipCents', 'feesCents', 'discountCents'] as const;
+export type Extra = (typeof EXTRAS)[number];
 
 export const extrasOf = ({ taxCents, tipCents, feesCents, discountCents }: Pick<Bill, Extra>) =>
   taxCents + tipCents + feesCents - discountCents;
@@ -42,10 +37,10 @@ export function judge(receipt: Receipt | null, home: Home): Reading {
 }
 
 /** A bill nobody photographed. It has one line, so it can be shared equally or taken by one person. */
-export const typedBill = (title: string, cents: number, currency: Currency): Bill => ({
-  title: title.trim() || null,
+export const typedBill = (name: string, cents: number, currency: Currency): Bill => ({
+  title: null,
   currency,
-  items: [{ id: 'all', name: title.trim() || 'Everything', quantity: 1, cents }],
+  items: [{ id: 'all', name, quantity: 1, cents }],
   taxCents: 0,
   tipCents: 0,
   feesCents: 0,

@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { Account } from './account';
 import { type Api, ApiError, createApi, type Overview, parseOrigin } from './api';
 import { Connect, Shell } from './connect';
 import { HistoryScreen } from './history';
@@ -12,6 +13,7 @@ import { LavaRoom } from './lava/room';
 import { Nearby } from './nearby';
 import { OpenSplits, SplitScreen, useSplit } from './split';
 import { Button, color } from './ui';
+import { t } from './words/spoken';
 
 const origin = parseOrigin(process.env.EXPO_PUBLIC_PASILLO_ORIGIN);
 const api = origin ? createApi(origin) : null;
@@ -55,15 +57,11 @@ function Wallet({ onTuning }: { readonly onTuning?: () => void }) {
     );
   switch (session.at) {
     case 'loading':
-      return <Shell title="Opening your wallet" line="One moment." onTuning={onTuning} />;
+      return <Shell title={t.connect.opening} line={t.oneMoment} onTuning={onTuning} />;
     case 'unreachable':
       return (
-        <Shell
-          title="We could not reach Pasillo"
-          line="Check your connection and try again."
-          onTuning={onTuning}
-        >
-          <Button label="Try again" onPress={() => void load()} />
+        <Shell title={t.connect.unreachable} line={t.checkConnection} onTuning={onTuning}>
+          <Button label={t.tryAgain} onPress={() => void load()} />
         </Shell>
       );
     case 'out':
@@ -82,6 +80,7 @@ function Wallet({ onTuning }: { readonly onTuning?: () => void }) {
             api={api}
             overview={session.overview}
             onSignedOut={onSignedOut}
+            onSignOut={() => setSession({ at: 'out', expired: false })}
             onPaid={() => void load()}
             onTuning={onTuning}
           />
@@ -93,24 +92,27 @@ function Wallet({ onTuning }: { readonly onTuning?: () => void }) {
 function SignedIn(props: {
   readonly api: Api;
   readonly overview: Overview;
+  /** The server ended the session. */
   readonly onSignedOut: () => void;
+  /** The person did. */
+  readonly onSignOut: () => void;
   readonly onPaid: () => void;
   readonly onTuning?: () => void;
 }) {
   const { api, onSignedOut, onPaid } = props;
   const split = useSplit(api, onSignedOut);
   const isSplitting = split.state.at !== 'home';
-  const [isReading, setIsReading] = useState(false);
+  const [page, setPage] = useState<'home' | 'history' | 'account'>('home');
   const { run } = split.state;
   useEffect(() => {
     if (!isSplitting && run > 0) onPaid();
     // Only leaving a bill can have changed the balance.
   }, [isSplitting, run]);
   if (isSplitting) return <SplitScreen flow={split} />;
-  return isReading ? (
+  return page === 'history' ? (
     <HistoryScreen
       api={api}
-      onClose={() => setIsReading(false)}
+      onClose={() => setPage('home')}
       onSignedOut={onSignedOut}
       onSplit={(splitId) => split.send({ type: 'resume', splitId })}
     />
@@ -119,9 +121,13 @@ function SignedIn(props: {
       {...props}
       onSplit={() => split.send({ type: 'scan' })}
       onTables={split.sense}
-      onHistory={() => setIsReading(true)}
+      onHistory={() => setPage('history')}
+      onAccount={() => setPage('account')}
     >
       <OpenSplits api={api} send={split.send} onSignedOut={onSignedOut} />
+      {page === 'account' ? (
+        <Account api={api} onClose={() => setPage('home')} onSignedOut={props.onSignOut} />
+      ) : null}
     </Nearby>
   );
 }

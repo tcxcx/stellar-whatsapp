@@ -1,8 +1,8 @@
 /** The small decisions of whoever paid, on top of the table or the list. */
 import { useState } from 'react';
 import { Alert, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { money } from '../dots';
 import { Button, color, font, Sheet } from '../ui';
+import { money, t } from '../words/spoken';
 import type { Event, Hosting } from './machine';
 import { type HostSeat, phoneFrom } from './people';
 import { Code } from './qr';
@@ -53,19 +53,16 @@ function Invite(props: {
   readonly onPhone: () => void;
   readonly onClose: () => void;
 }) {
-  const text = `${props.title ? `Join me for ${props.title}. ` : ''}Open this in WhatsApp to sit at my table: ${props.url}`;
+  const text = t.table.invitation(props.title, props.url);
+  const [title, line] = t.table.invite;
   return (
-    <Sheet
-      title="Invite someone"
-      line="Point any camera at this code. It opens WhatsApp and seats them."
-      onClose={props.onClose}
-    >
-      <Code text={props.url} label="Code that opens WhatsApp" />
+    <Sheet title={title} line={line} onClose={props.onClose}>
+      <Code text={props.url} label={t.table.codeOpens} />
       <Button
-        label="Send the link on WhatsApp"
+        label={t.table.sendLink}
         onPress={() => openLink(`https://wa.me/?text=${encodeURIComponent(text)}`)}
       />
-      <Button kind="quiet" label="Add by phone number" onPress={props.onPhone} />
+      <Button kind="quiet" label={t.table.addPerson[0]} onPress={props.onPhone} />
     </Sheet>
   );
 }
@@ -78,14 +75,10 @@ function AddByPhone(props: {
   const [typed, setTyped] = useState('');
   const phone = phoneFrom(typed);
   return (
-    <Sheet
-      title="Add by phone number"
-      line="Start with the country code. They get their share on WhatsApp."
-      onClose={props.onClose}
-    >
+    <Sheet title={t.table.addPerson[0]} line={t.table.addPerson[1]} onClose={props.onClose}>
       <TextInput
-        accessibilityLabel="Their name"
-        placeholder="Their name"
+        accessibilityLabel={t.table.theirName}
+        placeholder={t.table.theirName}
         placeholderTextColor="#a49ab9"
         value={name}
         onChangeText={setName}
@@ -95,7 +88,7 @@ function AddByPhone(props: {
         style={styles.input}
       />
       <TextInput
-        accessibilityLabel="Their phone number"
+        accessibilityLabel={t.table.theirPhone}
         placeholder="+1 512 555 0100"
         placeholderTextColor="#a49ab9"
         value={typed}
@@ -104,7 +97,7 @@ function AddByPhone(props: {
         style={styles.input}
       />
       <Button
-        label="Add to the table"
+        label={t.table.add}
         disabled={!name.trim() || !phone}
         onPress={() => {
           props.send({ type: 'add', name: name.trim(), phone: phone! });
@@ -125,10 +118,10 @@ function Seat(props: {
   const { seatId, name, phoneEnding, state, shareCents, messageUrl } = seat;
   const share = money(shareCents ?? 0, currency);
   const cash = () =>
-    Alert.alert(`Did ${name} pay you in cash?`, `Pasillo stops asking for ${share}.`, [
-      { text: 'Not yet', style: 'cancel' },
+    Alert.alert(...t.table.reallyCash(name, share), [
+      { text: t.table.notYet, style: 'cancel' },
       {
-        text: 'Yes, in cash',
+        text: t.table.yesCash,
         onPress: () => {
           send({ type: 'cash', seatId });
           onClose();
@@ -139,8 +132,8 @@ function Seat(props: {
     <Sheet
       title={name}
       line={[
-        state === 'seated' ? null : `Asked for ${share}.`,
-        phoneEnding && `Their number ends in ${phoneEnding}.`,
+        state === 'seated' ? null : t.table.askedFor(share),
+        phoneEnding && t.table.numberEnds(phoneEnding),
       ]
         .filter(Boolean)
         .join(' ')}
@@ -149,7 +142,7 @@ function Seat(props: {
       {state === 'seated' ? (
         <Button
           kind="quiet"
-          label="Remove from the table"
+          label={t.table.removePerson}
           onPress={() => {
             send({ type: 'remove', seatId });
             onClose();
@@ -158,9 +151,9 @@ function Seat(props: {
       ) : (
         <>
           {messageUrl ? (
-            <Button label="Send it on WhatsApp" onPress={() => openLink(messageUrl)} />
+            <Button label={t.table.sendIt} onPress={() => openLink(messageUrl)} />
           ) : null}
-          <Button kind="quiet" label="They paid me in cash" onPress={cash} />
+          <Button kind="quiet" label={t.table.paidCash} onPress={cash} />
         </>
       )}
     </Sheet>
@@ -180,7 +173,7 @@ function Item(props: {
   const had = state.picks[itemId] ?? [];
   return (
     <Sheet
-      title={`Who had ${item.name}?`}
+      title={t.table.whoHad(item.name)}
       line={money(item.cents, bill.currency)}
       onClose={onClose}
     >
@@ -191,13 +184,13 @@ function Item(props: {
             <Pressable
               key={seatId}
               accessibilityRole="checkbox"
-              accessibilityLabel={isYou ? 'You' : name}
+              accessibilityLabel={isYou ? t.you : name}
               accessibilityState={{ checked }}
               onPress={() => send({ type: 'toggle', itemId, seatId })}
               style={[styles.person, checked && styles.picked]}
             >
               <Text style={styles.personName} numberOfLines={1}>
-                {isYou ? 'You' : name}
+                {isYou ? t.you : name}
               </Text>
             </Pressable>
           );
@@ -205,7 +198,7 @@ function Item(props: {
       </View>
       <Button
         kind="quiet"
-        label={had.length === seats.length ? 'Nobody had it' : 'Everyone had it'}
+        label={had.length === seats.length ? t.table.nobodyHadIt : t.table.everyoneHadIt}
         onPress={() => send({ type: 'shared', itemId })}
       />
     </Sheet>

@@ -11,6 +11,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { type Api, ApiError } from './api';
 import { Button, color, Copy, font, Title } from './ui';
+import { language, t } from './words/spoken';
 
 export function Shell(props: {
   readonly title: string;
@@ -49,11 +50,9 @@ export function Shell(props: {
   );
 }
 
-const PROBLEMS = {
-  code: 'That code did not work. Ask for a new one in WhatsApp.',
-  network: 'We could not reach Pasillo. Check your connection and try again.',
-  whatsapp: 'We could not open WhatsApp. Send "Pasillo login en" to Pasillo there.',
-} as const;
+/** Pasillo answers this message with a code, in the same language. */
+const ASK = `Pasillo login ${language}`;
+const { problems } = t.connect;
 
 export function Connect(props: {
   readonly api: Api;
@@ -64,7 +63,7 @@ export function Connect(props: {
   const { api, expired, onConnected } = props;
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<keyof typeof PROBLEMS | null>(null);
+  const [problem, setProblem] = useState<keyof typeof problems | null>(null);
   const [number, setNumber] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -90,26 +89,21 @@ export function Connect(props: {
     }
   }
   function openWhatsApp() {
-    Linking.openURL(`https://wa.me/${number}?text=${encodeURIComponent('Pasillo login en')}`).catch(
-      () => setProblem('whatsapp')
+    Linking.openURL(`https://wa.me/${number}?text=${encodeURIComponent(ASK)}`).catch(() =>
+      setProblem('whatsapp')
     );
   }
 
   return (
     <Shell
-      title={expired ? 'Connect again' : 'Connect your wallet'}
-      line="Get a code in WhatsApp and enter it here."
+      title={expired ? t.connect.again : t.connect.title}
+      line={t.connect.line}
       onTuning={props.onTuning}
     >
-      <Button
-        kind="quiet"
-        label="Get a code in WhatsApp"
-        disabled={!number}
-        onPress={openWhatsApp}
-      />
+      <Button kind="quiet" label={t.connect.getCode} disabled={!number} onPress={openWhatsApp} />
       <TextInput
-        accessibilityLabel="Code from WhatsApp"
-        placeholder="Code from WhatsApp"
+        accessibilityLabel={t.connect.code}
+        placeholder={t.connect.code}
         placeholderTextColor="#a49ab9"
         value={code}
         onChangeText={setCode}
@@ -122,11 +116,11 @@ export function Connect(props: {
       />
       {problem ? (
         <Copy style={styles.warning} accessibilityLiveRegion="polite">
-          {PROBLEMS[problem]}
+          {problem === 'whatsapp' ? problems.whatsapp(ASK) : problems[problem]}
         </Copy>
       ) : null}
       <Button
-        label={busy ? 'Connecting' : 'Connect'}
+        label={busy ? t.connect.connecting : t.connect.connect}
         disabled={busy || clean.length !== 16}
         onPress={() => void connect()}
       />

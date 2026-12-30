@@ -11,9 +11,9 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { newKey } from '../approval';
-import { money } from '../dots';
-import { Button, color, Copy, CURRENCIES, font, Tabs, Title } from '../ui';
-import { centsFrom, type Extra, EXTRAS, isComplete, sumOf } from './bill';
+import { Button, color, Copy, font, Tabs, Title } from '../ui';
+import { money, t } from '../words/spoken';
+import { centsFrom, EXTRAS, isComplete, sumOf } from './bill';
 import type { Event } from './machine';
 
 /** What the photo said, for a person to correct. The small drop above it holds the total. */
@@ -34,16 +34,11 @@ export function CheckPage(props: {
   const sum = sumOf(bill);
   const adds = sum === bill.totalCents;
   const [title, line] = !adds
-    ? [
-        'Check the lines',
-        `They add up to ${money(sum, bill.currency)}. The bill says ${money(bill.totalCents, bill.currency)}.`,
-      ]
+    ? t.bill.checkLines(money(sum, bill.currency), money(bill.totalCents, bill.currency))
     : currencyIsKnown
-      ? ['Does this look right?', bill.title ?? 'Compare it with the paper.']
-      : ['Which currency is it?', 'The bill does not say.'];
-  const extras = (Object.keys(EXTRAS) as Extra[]).filter(
-    (key) => key === 'taxCents' || key === 'tipCents' || bill[key] > 0
-  );
+      ? [t.bill.looksRight[0], bill.title ?? t.bill.looksRight[1]]
+      : t.bill.whichCurrency;
+  const extras = EXTRAS.filter((key) => key === 'taxCents' || key === 'tipCents' || bill[key] > 0);
   return (
     <KeyboardAvoidingView behavior="padding" style={[styles.page, { paddingTop: top }]}>
       <ScrollView
@@ -56,7 +51,7 @@ export function CheckPage(props: {
           <Copy>{line}</Copy>
         </View>
         <Tabs
-          options={CURRENCIES}
+          options={t.currencies}
           value={currencyIsKnown ? bill.currency : null}
           onChange={(currency) => change({ currency })}
         />
@@ -64,7 +59,7 @@ export function CheckPage(props: {
           {bill.items.map((item) => (
             <View key={item.id} style={styles.line}>
               <TextInput
-                accessibilityLabel="Name"
+                accessibilityLabel={t.bill.name}
                 value={item.name}
                 maxLength={80}
                 onChangeText={(name) =>
@@ -77,7 +72,7 @@ export function CheckPage(props: {
                 style={[styles.text, styles.name]}
               />
               <Price
-                label={`Price of ${item.name}`}
+                label={t.bill.priceOf(item.name)}
                 cents={item.cents}
                 onChange={(cents) =>
                   change({
@@ -89,7 +84,7 @@ export function CheckPage(props: {
               />
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Remove ${item.name}`}
+                accessibilityLabel={t.bill.remove(item.name)}
                 hitSlop={8}
                 disabled={bill.items.length === 1}
                 onPress={() =>
@@ -109,24 +104,24 @@ export function CheckPage(props: {
               change({
                 items: [
                   ...bill.items,
-                  { id: newKey(), name: 'Something else', quantity: 1, cents: 100 },
+                  { id: newKey(), name: t.bill.somethingElse, quantity: 1, cents: 100 },
                 ],
               })
             }
             style={styles.line}
           >
-            <Text style={styles.add}>Add a line</Text>
+            <Text style={styles.add}>{t.bill.addLine}</Text>
           </Pressable>
           {extras.map((key) => (
             <Fixed
               key={key}
-              label={EXTRAS[key]}
+              label={t.bill.extras[key]}
               cents={bill[key]}
               onChange={(cents) => change({ [key]: cents })}
             />
           ))}
           <Fixed
-            label="Total"
+            label={t.bill.total}
             cents={bill.totalCents}
             onChange={(totalCents) => change({ totalCents })}
           />
@@ -136,16 +131,16 @@ export function CheckPage(props: {
         {!adds && sum > 0 ? (
           <Button
             kind="quiet"
-            label={`The total is ${money(sum, bill.currency)}`}
+            label={t.bill.totalIs(money(sum, bill.currency))}
             onPress={() => change({ totalCents: sum })}
           />
         ) : null}
         <Button
-          label={adds ? 'It is right' : `Split ${money(bill.totalCents, bill.currency)}`}
+          label={adds ? t.bill.right : t.bill.split(money(bill.totalCents, bill.currency))}
           disabled={!currencyIsKnown || !isComplete(bill)}
           onPress={() => send({ type: 'accept' })}
         />
-        <Button kind="quiet" label="Take another photo" onPress={() => send({ type: 'cancel' })} />
+        <Button kind="quiet" label={t.bill.another} onPress={() => send({ type: 'cancel' })} />
       </View>
     </KeyboardAvoidingView>
   );
@@ -173,7 +168,7 @@ function Price(props: {
   return (
     <TextInput
       accessibilityLabel={props.label}
-      value={typed ?? (props.cents / 100).toFixed(2)}
+      value={typed ?? (props.cents / 100).toFixed(2).replace('.', t.decimal)}
       keyboardType="decimal-pad"
       selectTextOnFocus
       onChangeText={(text) => {
