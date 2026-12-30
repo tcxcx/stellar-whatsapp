@@ -1,4 +1,3 @@
-import { type ActivityFilter, activityPage } from '@stellar-whatsapp/activity';
 import {
   type GuestView,
   type HostView,
@@ -9,7 +8,6 @@ import {
   receiptReply,
   type SplitCommand,
   splitReply,
-  splitsReply,
 } from '@stellar-whatsapp/nearby';
 import { z } from 'zod';
 import type { Amount } from './meeting/machine';
@@ -20,21 +18,6 @@ const READING_MS = 30_000;
 const failure = z.looseObject({ code: z.string() });
 const session = z.looseObject({ connected: z.boolean() });
 const publicConfig = z.looseObject({ whatsappNumber: z.string().nullish() });
-const overview = z.looseObject({
-  balances: z
-    .array(
-      z.looseObject({ currency: z.string(), network: z.string(), availableCents: z.number().int() })
-    )
-    .nullable(),
-  capabilities: z.looseObject({
-    sendCurrencies: z.array(z.enum(['USD', 'EUR'])),
-    /** Dollars to try Pasillo with, on the test network only. */
-    testMoney: z
-      .looseObject({ amountCents: z.number().int(), state: z.enum(['offered', 'coming']) })
-      .nullish(),
-  }),
-});
-export type Overview = z.infer<typeof overview>;
 
 /** The server's instants as milliseconds on this phone's clock, which may be minutes off. */
 type Deadline = 'expiresAt' | 'letGoAt';
@@ -112,9 +95,9 @@ export function createApi(
   /** This phone's clock. It is compared with the server's on every reply. */
   clock: () => number = Date.now
 ) {
-  async function reach<T>(
+  async function call<T>(
     path: string,
-    read: (response: Response) => Promise<T>,
+    reply: z.ZodType<T>,
     init: RequestInit = {},
     timeout = TIMEOUT_MS
   ): Promise<T> {
@@ -129,7 +112,7 @@ export function createApi(
         // The API accepts wallet writes only from its own origin. A native request has none.
         headers: { Accept: 'application/json', ...init.headers, Origin: origin },
       });
-      if (response.ok) return await read(response);
+      if (response.ok) return reply.parse(await jsonOf(response));
       const known = failure.safeParse(await jsonOf(response));
       const fallback = response.status === 401 ? 'NOT_CONNECTED' : 'UNAVAILABLE';
       throw new ApiError(
@@ -141,8 +124,6 @@ export function createApi(
       clearTimeout(timer);
     }
   }
-  const call = <T>(path: string, reply: z.ZodType<T>, init?: RequestInit, timeout?: number) =>
-    reach(path, async (response) => reply.parse(await jsonOf(response)), init, timeout);
   const post = (body: unknown, headers: Record<string, string> = {}): RequestInit => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
@@ -175,9 +156,8 @@ export function createApi(
   const stage = command(review);
 
   return {
+    origin,
     connect: (code: string) => call('/v1/wallet/session', session, post({ code })),
-    disconnect: () => call('/v1/wallet/session', session, { method: 'DELETE' }),
-    overview: () => call('/v1/wallet/overview', overview),
     async whatsappNumber() {
       const { whatsappNumber } = await call('/v1/pasillo/config', publicConfig);
       return whatsappNumber && /^\+?[1-9]\d{6,14}$/.test(whatsappNumber)
@@ -193,8 +173,6 @@ export function createApi(
     },
     split: (command: SplitCommand) => splitCall('/v1/wallet/splits', post(command)),
     readSplit: (id: string) => splitCall(`/v1/wallet/splits/${id}`),
-    /** The ones that are still open, for this person's own bills and the ones they were asked for. */
-    splits: () => timed('/v1/wallet/splits', splitsReply).then(({ splits }) => splits),
     /** Sends the photo only to be read. Nothing keeps it. */
     readReceipt: (photo: Uint8Array<ArrayBuffer>) =>
       call(
@@ -203,27 +181,8 @@ export function createApi(
         { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: photo },
         READING_MS
       ).then(({ receipt }) => receipt),
-    /** Something this person was asked for, or a review they left open. */
-    review: ({ kind, id }: { kind: 'pay' | 'approval'; id: string }, key: string) =>
-      stage({ kind: kind === 'pay' ? 'pay_request' : 'retry_approval', id }, key),
-    activity: (filter: ActivityFilter, cursor?: string) =>
-      call(
-        '/v1/wallet/activity?' + new URLSearchParams({ ...filter, ...(cursor ? { cursor } : {}) }),
-        activityPage
-      ),
-    activityFile: (filter: ActivityFilter, timeZone: string, locale: string) =>
-      reach(
-        '/v1/wallet/activity.csv?' + new URLSearchParams({ ...filter, timeZone, locale }),
-        (response) => response.text(),
-        { headers: { Accept: 'text/csv' } }
-      ),
-    /** A page of the wallet, or null when the address belongs to somebody else. */
-    pageOf(path: string) {
-      const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
-      return url?.origin === origin ? url.href : null;
-    },
+    payRequest: (id: string, key: string) => stage({ kind: 'pay_request', id }, key),
     cancelApproval: (id: string, key: string) => act({ kind: 'cancel_approval', id }, key),
-    askForTestMoney: (key: string) => act({ kind: 'test_money' }, key),
     /** Messages carry no trusted data. Each one means "read the meeting again". */
     listen(onChange: () => void) {
       let socket: WebSocket | null = null;

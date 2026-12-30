@@ -7,7 +7,6 @@ import {
   type Event,
   type Guest,
   type Hosting,
-  isWaiting,
   landed,
   radioFor,
   sharesFor,
@@ -264,20 +263,6 @@ test('a share counts as back when the lava reaches its line, and not before', ()
   expect(early.split.seats.map(({ state }) => state)).toEqual(['seated', 'submitted', 'paid']);
   expect(progressOf(early.split)).toEqual({ askedCents: 3900, backCents: 1800, settled: false });
   expect(progressOf(landed(split, early.next!).split).settled).toBe(true);
-});
-
-test('a bill leaves the home screen once nobody is waiting for it', () => {
-  const asked = [ana, seat('leo', { state: 'asked', shareCents: 2100 })];
-  expect(isWaiting(table(asked, { state: 'requested', mode: 'equal' }))).toBe(true);
-  expect(isWaiting(table(asked, { state: 'closed', mode: 'equal' }))).toBe(false);
-  const waits = (state: HostSeat['state']) =>
-    isWaiting(asGuest({ state: 'requested', seat: { ...maya, state } }));
-  expect([waits('asked'), waits('submitted'), waits('paid'), waits('cash')]).toEqual([
-    true,
-    true,
-    false,
-    false,
-  ]);
 });
 
 test('leaving the screen does not call off requests that are out', () => {

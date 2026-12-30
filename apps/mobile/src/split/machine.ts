@@ -168,13 +168,6 @@ export function landed(
   return { split: { ...split, seats }, next: Math.min(...falling) };
 }
 
-/** Whether a bill still waits for somebody. A guest is done with it once their own part is paid. */
-export function isWaiting(split: Split) {
-  if (split.state === 'closed') return false;
-  if (split.role === 'host' || split.state !== 'requested') return true;
-  return split.seat?.state === 'asked' || split.seat?.state === 'submitted';
-}
-
 /** The split whose changes this phone listens for. */
 export const watchedSplit = (state: State): string | null =>
   state.at === 'hosting' || state.at === 'guest'

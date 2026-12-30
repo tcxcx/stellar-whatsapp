@@ -733,7 +733,6 @@ function phone(f: Awaited<ReturnType<typeof setup>>, who: Name, clockOff = 0) {
     return state as Extract<State, { at: A }>;
   };
   return {
-    api,
     send,
     at,
     sheets,
@@ -831,7 +830,11 @@ test('the mobile app reaches the approval page through this server, and cancelli
   using f = await setup();
   const ana = phone(f, 'ana');
   const beto = phone(f, 'beto');
-  expect((await ana.api.overview()).capabilities.sendCurrencies).toContain('USD');
+  const overview = await f.get('ana', 'overview');
+  expect(overview.status).toBe(200);
+  expect(await overview.json()).toMatchObject({
+    capabilities: { sendCurrencies: expect.arrayContaining(['USD']) },
+  });
 
   await beto.send({ type: 'receive' });
   await ana.send({ type: 'send', currency: 'USD' });

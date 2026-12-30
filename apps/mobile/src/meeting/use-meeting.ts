@@ -10,8 +10,8 @@ import { type Effect, type Event, radioFor, START, step, watchedMeeting } from '
 export function useMeeting(
   api: Api,
   onSignedOut: () => void,
-  /** The tables this phone feels while nothing else is going on. */
-  onTables: (heard: Signals, now: number) => void
+  /** Told of the tables this phone feels while nothing else is going on. A bill has its own radio. */
+  onTables: ((heard: Signals, now: number) => void) | null
 ) {
   function perform(effect: Effect, send: (event: Event) => void) {
     const failed = (error: unknown, event: Event) => {
@@ -59,11 +59,11 @@ export function useMeeting(
   const { closeness } = useSense({
     // Nobody is asked for Bluetooth just for opening the app.
     radioFor: (toward) =>
-      state.at === 'home' && !bluetooth.isAllowed() ? null : radioFor(state, toward),
+      state.at === 'home' && !(onTables && bluetooth.isAllowed()) ? null : radioFor(state, toward),
     partner: 'beacon' in state ? state.beacon : null,
     timed: 'expiresAt' in state,
     onSense(heard, now) {
-      if (state.at === 'home') return onTables(heard, now);
+      if (state.at === 'home') return onTables?.(heard, now);
       send({ type: 'near', nearest: nearest(heard, now) });
       send({ type: 'tick', now });
     },
@@ -83,3 +83,4 @@ export function useMeeting(
 
   return { state, send, closeness } as const;
 }
+export type MeetingFlow = ReturnType<typeof useMeeting>;

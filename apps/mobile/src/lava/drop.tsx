@@ -20,7 +20,7 @@ import { bench } from './one-bench';
 import { lava } from './one-lava';
 import { CROSS, ridersOf } from './pour';
 import { nearness, restFor, type Role, stepReach } from './reach';
-import { type Frame, homeOf, LANDED, LET_GO } from './scene';
+import { type Frame, homeOf, LANDED, LET_GO, scaleOf } from './scene';
 import { HOME, type Point } from './shape';
 import { drawStage, makePaints } from './stage';
 
@@ -29,6 +29,7 @@ const DOT_WIDTH = 132;
 const FORGOTTEN = 250;
 /** Seconds. */
 const FILLS_IN = 0.7;
+const DRAINS_IN = 0.3;
 const APPEARS_IN = 0.35;
 const softTick = () => void Haptics.selectionAsync().catch(() => {});
 const heavy = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
@@ -44,6 +45,10 @@ export type DropProps = {
   /** Marks where the money will land while a receiver waits. */
   readonly landing: boolean;
   readonly magnet: Magnet;
+  /** Where on the screen it wells up from. Its own place, unless somebody says otherwise. */
+  readonly from?: Point | null;
+  /** Lets the lava run out, to make room for something else. It wells up again afterwards. */
+  readonly drained?: boolean;
   /**
    * When the money is let go, on this phone's clock. Both phones get the same moment.
    * Set only from a payment the server reports as confirmed.
@@ -59,6 +64,8 @@ export function Drop({
   hold,
   landing,
   magnet,
+  from = null,
+  drained = false,
   letGoAt,
   onArrive,
 }: DropProps) {
@@ -80,6 +87,8 @@ export function Drop({
   const ink = useSharedValue(0);
   const picture = useSharedValue(useMemo(() => createPicture(() => {}), []));
   const density = PixelRatio.get();
+  const unit = scaleOf(height);
+  const source = from && { x: (from.x - width / 2) / unit, y: from.y / unit };
 
   useFrameCallback(({ timeSincePreviousFrame, timestamp }) => {
     'worklet';
@@ -121,6 +130,7 @@ export function Drop({
     }
     if (role === 'receiver') full.value = since.value > LANDED ? 1 : 0;
     else if (since.value > LET_GO) full.value = 0;
+    else if (drained) full.value = Math.max(0, full.value - seconds / DRAINS_IN);
     else full.value = calm ? 1 : Math.min(1, full.value + seconds / FILLS_IN);
     ink.value = text ? Math.min(1, ink.value + seconds / APPEARS_IN) : 0;
     const table = (bench.value ??= makeBench());
@@ -131,6 +141,7 @@ export function Drop({
       reach: reach.value,
       since: since.value,
       full: full.value,
+      from: source,
       calm,
     };
     picture.value = createPicture(

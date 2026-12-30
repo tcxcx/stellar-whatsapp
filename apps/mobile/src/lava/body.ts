@@ -37,6 +37,12 @@ const wells = (full: number) => {
   'worklet';
   return 1 - (1 - full) ** 3;
 };
+const awayFrom = ({ from, full, role }: Frame): Point => {
+  'worklet';
+  if (!from || role === 'receiver') return { x: 0, y: 0 };
+  const left = 1 - wells(full);
+  return { x: from.x * left, y: (from.y - HOME) * left };
+};
 /** White shapes that the blur melts into one body. Everything is in the sender's space. */
 export function shapes(canvas: SkCanvas, paint: SkPaint, frame: Frame, drops: SkPaint) {
   'worklet';
@@ -55,8 +61,13 @@ export function shapes(canvas: SkCanvas, paint: SkPaint, frame: Frame, drops: Sk
     // Linked phones can wait a few seconds for a confirmation. The lava breathes from one to the other.
     const swell = Math.sin(time * 2.3) * mix(0.012, 0.035, near);
     const breath = 1 + swell;
-    if (role === 'sender' || joined(near) > 0)
+    if (role === 'sender' || joined(near) > 0) {
+      const away = awayFrom(frame);
+      canvas.save();
+      canvas.translate(away.x, away.y);
       tube(canvas, paint, reach, near, hold * breath * (role === 'sender' ? wells(full) : 1), lift);
+      canvas.restore();
+    }
     const { x, y } = reach.bead;
     const size = beadRadius(near) * hold * (1 - swell);
     const inward = 0.12 * size * (1 - joined(near));

@@ -1,0 +1,69 @@
+import type { AppMessage, PageMessage } from '@stellar-whatsapp/nearby';
+import { type Ref, useImperativeHandle, useRef, useState } from 'react';
+import { PixelRatio, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { WebView } from 'react-native-webview';
+import { color } from '../ui';
+import { language } from '../words/spoken';
+import { heard } from './rules';
+
+export type Page = { readonly tell: (message: AppMessage) => void };
+const LARGEST_TEXT = 1.3;
+
+export function WalletPage(props: {
+  readonly ref: Ref<Page>;
+  readonly origin: string;
+  readonly onMessage: (message: PageMessage) => void;
+  readonly onUnreachable: () => void;
+  /** The system took the page's memory back, and the page with it. */
+  readonly onGone: () => void;
+}) {
+  const { origin, onMessage, onUnreachable, onGone } = props;
+  const insets = useSafeAreaInsets();
+  const view = useRef<WebView<object>>(null);
+  const [uri] = useState(() => {
+    const { top, bottom } = insets;
+    const about = { lang: language, top: String(top), bottom: String(bottom) };
+    return `${origin}/wallet/phone?${new URLSearchParams(about)}`;
+  });
+  useImperativeHandle(props.ref, () => ({
+    tell: (message) =>
+      view.current?.injectJavaScript(`window.pasilloPage?.(${JSON.stringify(message)});true;`),
+  }));
+  return (
+    <WebView<object>
+      ref={view}
+      source={{ uri }}
+      style={styles.page}
+      // The session was opened by the app, and the page is signed in with it.
+      sharedCookiesEnabled
+      // An address outside this list would be handed to the system, so the next line decides instead.
+      originWhitelist={['*']}
+      onShouldStartLoadWithRequest={({ url }) => url === uri}
+      onMessage={({ nativeEvent: { url, data } }) => {
+        const message = heard(origin, url, data);
+        if (message) onMessage(message);
+      }}
+      onError={onUnreachable}
+      onHttpError={({ nativeEvent }) => nativeEvent.url === uri && onUnreachable()}
+      onContentProcessDidTerminate={onGone}
+      onRenderProcessGone={onGone}
+      setSupportMultipleWindows={false}
+      allowFileAccess={false}
+      mixedContentMode="never"
+      bounces={false}
+      overScrollMode="never"
+      scrollEnabled={false}
+      contentInsetAdjustmentBehavior="never"
+      automaticallyAdjustContentInsets={false}
+      hideKeyboardAccessoryView
+      keyboardDisplayRequiresUserAction={false}
+      allowsLinkPreview={false}
+      dataDetectorTypes="none"
+      textZoom={100 * Math.min(PixelRatio.getFontScale(), LARGEST_TEXT)}
+      webviewDebuggingEnabled={__DEV__}
+    />
+  );
+}
+
+const styles = StyleSheet.create({ page: { flex: 1, backgroundColor: color.night } });

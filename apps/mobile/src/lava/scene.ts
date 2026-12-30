@@ -13,6 +13,8 @@ export type Frame = {
   readonly since: number;
   /** How much lava a sender has on the glass, 0 to 1. It is less than all of it only as it fills. */
   readonly full: number;
+  /** Where it wells up from, in the points of the body. Null is its own place. */
+  readonly from: Point | null;
   /** Reduced motion replaces travel with a fade. */
   readonly calm: boolean;
 };

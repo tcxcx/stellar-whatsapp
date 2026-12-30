@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { type Api, ApiError } from './api';
+import { RestingLava } from './lava/room';
 import { Button, color, Copy, font, Title } from './ui';
 import { language, t } from './words/spoken';
 
@@ -17,11 +18,13 @@ export function Shell(props: {
   readonly title: string;
   readonly line: string;
   readonly onTuning?: () => void;
+  readonly isTyping?: boolean;
   readonly children?: React.ReactNode;
 }) {
   const insets = useSafeAreaInsets();
   return (
     <KeyboardAvoidingView behavior="padding" style={styles.screen}>
+      <RestingLava drained={props.isTyping} />
       <View
         style={[
           styles.page,
@@ -63,6 +66,7 @@ export function Connect(props: {
   const { api, expired, onConnected } = props;
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const [isTyping, setTyping] = useState(false);
   const [problem, setProblem] = useState<keyof typeof problems | null>(null);
   const [number, setNumber] = useState<string | null>(null);
   useEffect(() => {
@@ -99,6 +103,7 @@ export function Connect(props: {
       title={expired ? t.connect.again : t.connect.title}
       line={t.connect.line}
       onTuning={props.onTuning}
+      isTyping={isTyping}
     >
       <Button kind="quiet" label={t.connect.getCode} disabled={!number} onPress={openWhatsApp} />
       <TextInput
@@ -107,6 +112,8 @@ export function Connect(props: {
         placeholderTextColor="#a49ab9"
         value={code}
         onChangeText={setCode}
+        onFocus={() => setTyping(true)}
+        onBlur={() => setTyping(false)}
         autoCapitalize="none"
         autoCorrect={false}
         autoComplete="one-time-code"
@@ -129,7 +136,7 @@ export function Connect(props: {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: color.night },
+  screen: { flex: 1 },
   page: { flex: 1, paddingHorizontal: 24, gap: 12 },
   lockup: { width: 108, height: 45, alignSelf: 'center' },
   space: { flex: 1 },

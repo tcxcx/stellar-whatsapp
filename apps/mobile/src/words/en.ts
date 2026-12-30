@@ -34,6 +34,8 @@ export const en = {
   currencies: { USD: 'US dollars', EUR: 'Euros' },
   deleteKey: 'Delete',
 
+  historyFile: 'Pasillo history',
+
   connect: {
     opening: 'Opening your wallet',
     unreachable: 'We could not reach Pasillo',
@@ -52,25 +54,12 @@ export const en = {
     },
   },
 
-  account: {
-    open: 'Account',
-    title: 'Your wallet',
-    line: 'Signing out leaves your money where it is. You come back with a code from WhatsApp.',
-    privacy: 'Privacy and your data',
-    signOut: 'Sign out',
-    signingOut: 'Signing out',
-  },
-
   home: {
     title: ['Hold two phones together', 'Money passes between them.'] as Pair,
     have: (amounts: readonly string[]) => `You have ${amounts.join(' and ')}.`,
-    noBalance: 'Your balance is not available right now.',
-    getTest: (amount: string) => `Get ${amount} to try it`,
-    testComing: (amount: string) => `${amount} of test money is on its way.`,
     send: 'Send',
     receive: 'Receive',
     split: 'Split a bill',
-    history: 'History',
   },
 
   nearby: {
@@ -334,22 +323,6 @@ export const en = {
     more: (count: number) => `and ${count} more`,
     notNow: 'Not now',
     ownTable: 'Start your own table',
-  },
-
-  history: {
-    tabs: { all: 'All', in: 'In', out: 'Out', split: 'Splits' },
-    notOpened: 'We could not open your history.',
-    empty: 'Nothing here yet.',
-    export: 'Export for a spreadsheet',
-    preparing: 'Preparing the file',
-    file: 'Pasillo history',
-    youGot: 'You got',
-    rate: 'Exchange rate',
-    fee: 'Fee',
-    isBack: (asked: string) => `of ${asked} is back.`,
-    paidAt: (when: string) => `Paid ${when}`,
-    openTable: 'Open the table',
-    openReceipt: 'Open the receipt',
   },
 };
 export type Words = typeof en;

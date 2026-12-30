@@ -28,6 +28,8 @@ export const pt: Words = {
   currencies: { USD: 'Dólares', EUR: 'Euros' },
   deleteKey: 'Apagar',
 
+  historyFile: 'Histórico do Pasillo',
+
   connect: {
     opening: 'Abrindo sua carteira',
     unreachable: 'Não conseguimos falar com o Pasillo',
@@ -46,25 +48,12 @@ export const pt: Words = {
     },
   },
 
-  account: {
-    open: 'Perfil',
-    title: 'Sua carteira',
-    line: 'Ao sair, seu dinheiro fica onde está. Você volta com um código do WhatsApp.',
-    privacy: 'Privacidade e seus dados',
-    signOut: 'Sair',
-    signingOut: 'Saindo',
-  },
-
   home: {
     title: ['Aproxime dois celulares', 'O dinheiro passa de um para o outro.'],
     have: (amounts) => `Você tem ${amounts.join(' e ')}.`,
-    noBalance: 'Seu saldo não está disponível agora.',
-    getTest: (amount) => `Receber ${amount} de teste`,
-    testComing: (amount) => `Seus ${amount} de teste estão a caminho.`,
     send: 'Enviar',
     receive: 'Receber',
     split: 'Dividir conta',
-    history: 'Histórico',
   },
 
   nearby: {
@@ -305,21 +294,5 @@ export const pt: Words = {
     more: (count) => `e mais ${count}`,
     notNow: 'Agora não',
     ownTable: 'Abrir minha própria mesa',
-  },
-
-  history: {
-    tabs: { all: 'Tudo', in: 'Entradas', out: 'Saídas', split: 'Divididas' },
-    notOpened: 'Não conseguimos abrir seu histórico.',
-    empty: 'Ainda não há nada aqui.',
-    export: 'Exportar para uma planilha',
-    preparing: 'Preparando o arquivo',
-    file: 'Histórico do Pasillo',
-    youGot: 'Você recebeu',
-    rate: 'Taxa de câmbio',
-    fee: 'Tarifa',
-    isBack: (asked) => `de ${asked} já voltaram.`,
-    paidAt: (when) => `Pagou em ${when}`,
-    openTable: 'Abrir a mesa',
-    openReceipt: 'Abrir o comprovante',
   },
 };

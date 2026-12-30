@@ -30,6 +30,8 @@ export const es: Words = {
   currencies: { USD: 'Dólares', EUR: 'Euros' },
   deleteKey: 'Borrar',
 
+  historyFile: 'Historial de Pasillo',
+
   connect: {
     opening: 'Abriendo tu billetera',
     unreachable: 'No pudimos conectar con Pasillo',
@@ -47,25 +49,12 @@ export const es: Words = {
     },
   },
 
-  account: {
-    open: 'Perfil',
-    title: 'Tu billetera',
-    line: 'Si cierras sesión, tu dinero se queda donde está. Vuelves con un código de WhatsApp.',
-    privacy: 'Privacidad y tus datos',
-    signOut: 'Cerrar sesión',
-    signingOut: 'Cerrando sesión',
-  },
-
   home: {
     title: ['Junta dos teléfonos', 'El dinero pasa de uno a otro.'],
     have: (amounts) => `Tienes ${amounts.join(' y ')}.`,
-    noBalance: 'Tu saldo no está disponible en este momento.',
-    getTest: (amount) => `Recibir ${amount} de prueba`,
-    testComing: (amount) => `Tus ${amount} de prueba van en camino.`,
     send: 'Enviar',
     receive: 'Recibir',
     split: 'Dividir cuenta',
-    history: 'Historial',
   },
 
   nearby: {
@@ -316,21 +305,5 @@ export const es: Words = {
     more: (count) => `y ${count} más`,
     notNow: 'Ahora no',
     ownTable: 'Abrir mi propia mesa',
-  },
-
-  history: {
-    tabs: { all: 'Todo', in: 'Entradas', out: 'Salidas', split: 'Divididas' },
-    notOpened: 'No pudimos abrir tu historial.',
-    empty: 'Todavía no hay nada aquí.',
-    export: 'Exportar a una hoja de cálculo',
-    preparing: 'Preparando el archivo',
-    file: 'Historial de Pasillo',
-    youGot: 'Recibiste',
-    rate: 'Tipo de cambio',
-    fee: 'Comisión',
-    isBack: (asked) => `de ${asked} ya volvieron.`,
-    paidAt: (when) => `Pagó el ${when}`,
-    openTable: 'Abrir la mesa',
-    openReceipt: 'Abrir el comprobante',
   },
 };

@@ -1,7 +1,9 @@
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
+import { useSharedValue } from 'react-native-reanimated';
 import { color } from '../ui';
 import { Drop, type DropProps } from './drop';
+import { useMagnet } from './magnet';
 
 const Place = createContext<(drop: DropProps | null) => void>(() => {});
 
@@ -24,6 +26,23 @@ export function Lava(props: DropProps) {
   useLayoutEffect(() => place(props));
   useLayoutEffect(() => () => place(null), [place]);
   return null;
+}
+
+export function RestingLava({ drained }: { readonly drained?: boolean }) {
+  const closeness = useSharedValue(0);
+  const { reading, nudge } = useMagnet(false);
+  return (
+    <Lava
+      role="sender"
+      amount={null}
+      closeness={closeness}
+      hold={0}
+      landing={false}
+      magnet={{ reading, nudge }}
+      drained={drained}
+      letGoAt={null}
+    />
+  );
 }
 
 const styles = StyleSheet.create({ room: { flex: 1, backgroundColor: color.night } });

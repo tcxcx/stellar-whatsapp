@@ -5,14 +5,11 @@ import { StatusBar } from 'expo-status-bar';
 import { Component, type ReactNode, useCallback, useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { Account } from './account';
-import { type Api, ApiError, createApi, type Overview, parseOrigin } from './api';
+import { type Api, createApi, parseOrigin } from './api';
 import { Connect, Shell } from './connect';
 import { clearExports, clearPhotos } from './files';
-import { HistoryScreen } from './history';
 import { LavaRoom } from './lava/room';
-import { Nearby } from './nearby';
-import { OpenSplits, SplitScreen, useSplit } from './split';
+import { type PageState, SignedIn } from './signed-in';
 import { Button, color } from './ui';
 import { t } from './words/spoken';
 
@@ -20,112 +17,59 @@ const origin = parseOrigin(process.env.EXPO_PUBLIC_PASILLO_ORIGIN);
 const api = origin ? createApi(origin) : null;
 /** Development builds only. The bundler drops this branch, and the screen with it, from releases. */
 const Tuning = __DEV__ ? (require('./dev/tuning') as typeof import('./dev/tuning')).Tuning : null;
+const OPENING_MS = 20_000;
 
 type Session =
-  | { readonly at: 'loading' | 'unreachable' }
-  | { readonly at: 'out'; readonly expired: boolean }
-  | { readonly at: 'in'; readonly overview: Overview };
+  /** Each visit loads the wallet's page again. It is `in` once the page has a wallet to show. */
+  | { readonly at: 'opening' | 'in'; readonly visit: number }
+  | { readonly at: 'unreachable' }
+  | { readonly at: 'out'; readonly expired: boolean };
 
-function Wallet({ onTuning }: { readonly onTuning?: () => void }) {
-  const [session, setSession] = useState<Session>({ at: 'loading' });
-  const load = useCallback(async () => {
-    try {
-      const overview = await api!.overview();
-      setSession({ at: 'in', overview });
-    } catch (error) {
-      const out = error instanceof ApiError && error.status === 401;
-      setSession((now) =>
-        out
-          ? { at: 'out', expired: now.at === 'in' }
-          : now.at === 'in'
-            ? now
-            : { at: 'unreachable' }
-      );
-    }
-  }, []);
-  useEffect(() => {
-    if (api) void load();
-  }, [load]);
+function Wallet(props: { readonly api: Api; readonly onTuning?: () => void }) {
+  const { api, onTuning } = props;
+  const [session, setSession] = useState<Session>({ at: 'opening', visit: 0 });
+  const open = useCallback(
+    () => setSession((now) => ({ at: 'opening', visit: 'visit' in now ? now.visit + 1 : 0 })),
+    []
+  );
+  const lose = useCallback(() => setSession({ at: 'unreachable' }), []);
   const onSignedOut = useCallback(() => setSession({ at: 'out', expired: true }), []);
+  const onState = useCallback(
+    (state: PageState) =>
+      setSession((now) => {
+        if (state === 'connected') return 'visit' in now ? { ...now, at: 'in' } : now;
+        if (state === 'unavailable') return { at: 'unreachable' };
+        return { at: 'out', expired: state === 'expired' };
+      }),
+    []
+  );
+  useEffect(() => {
+    if (session.at !== 'opening') return;
+    const limit = setTimeout(lose, OPENING_MS);
+    return () => clearTimeout(limit);
+  }, [session, lose]);
 
-  if (!api)
-    return (
-      <Shell
-        title="This build is not set up"
-        line="It has no wallet address. Set EXPO_PUBLIC_PASILLO_ORIGIN to the Pasillo site and build again."
-        onTuning={onTuning}
-      />
-    );
-  switch (session.at) {
-    case 'loading':
-      return <Shell title={t.connect.opening} line={t.oneMoment} onTuning={onTuning} />;
-    case 'unreachable':
-      return (
+  return (
+    <LavaRoom>
+      {session.at === 'unreachable' ? (
         <Shell title={t.connect.unreachable} line={t.checkConnection} onTuning={onTuning}>
-          <Button label={t.tryAgain} onPress={() => void load()} />
+          <Button label={t.tryAgain} onPress={open} />
         </Shell>
-      );
-    case 'out':
-      return (
-        <Connect
+      ) : session.at === 'out' ? (
+        <Connect api={api} expired={session.expired} onConnected={open} onTuning={onTuning} />
+      ) : (
+        <SignedIn
+          key={session.visit}
           api={api}
-          expired={session.expired}
-          onConnected={() => void load()}
+          isOpen={session.at === 'in'}
+          onState={onState}
+          onSignedOut={onSignedOut}
+          onUnreachable={lose}
+          onGone={open}
           onTuning={onTuning}
         />
-      );
-    case 'in':
-      return (
-        <LavaRoom>
-          <SignedIn
-            api={api}
-            overview={session.overview}
-            onSignedOut={onSignedOut}
-            onSignOut={() => setSession({ at: 'out', expired: false })}
-            onChanged={() => void load()}
-            onTuning={onTuning}
-          />
-        </LavaRoom>
-      );
-  }
-}
-
-function SignedIn(props: {
-  readonly api: Api;
-  readonly overview: Overview;
-  /** The server ended the session. */
-  readonly onSignedOut: () => void;
-  /** The person did. */
-  readonly onSignOut: () => void;
-  /** Something may have moved money. */
-  readonly onChanged: () => void;
-  readonly onTuning?: () => void;
-}) {
-  const { api, onSignedOut, onChanged } = props;
-  const split = useSplit(api, onSignedOut);
-  const isSplitting = split.state.at !== 'home';
-  const [page, setPage] = useState<'home' | 'history' | 'account'>('home');
-  if (isSplitting) return <SplitScreen flow={split} />;
-  return page === 'history' ? (
-    <HistoryScreen
-      api={api}
-      onClose={() => setPage('home')}
-      onSignedOut={onSignedOut}
-      onSplit={(splitId) => split.send({ type: 'resume', splitId })}
-    />
-  ) : (
-    <Nearby
-      {...props}
-      onSplit={() => split.send({ type: 'scan' })}
-      onTables={split.sense}
-      onHistory={() => setPage('history')}
-      onAccount={() => setPage('account')}
-    >
-      <OpenSplits api={api} send={split.send} onRead={onChanged} onSignedOut={onSignedOut} />
-      {page === 'account' ? (
-        <Account api={api} onClose={() => setPage('home')} onSignedOut={props.onSignOut} />
-      ) : null}
-    </Nearby>
+      )}
+    </LavaRoom>
   );
 }
 
@@ -149,6 +93,7 @@ class Recover extends Component<{ readonly children: ReactNode }, { readonly bro
 export function App() {
   const [ready, failed] = useFonts({ Manrope_500Medium, Manrope_700Bold });
   const [tuning, setTuning] = useState(false);
+  const onTuning = Tuning ? () => setTuning(true) : undefined;
   useEffect(() => {
     clearExports();
     clearPhotos();
@@ -162,7 +107,15 @@ export function App() {
         <Tuning onClose={() => setTuning(false)} />
       ) : (
         <Recover>
-          <Wallet onTuning={Tuning ? () => setTuning(true) : undefined} />
+          {api ? (
+            <Wallet api={api} onTuning={onTuning} />
+          ) : (
+            <Shell
+              title="This build is not set up"
+              line="It has no wallet address. Set EXPO_PUBLIC_PASILLO_ORIGIN to the Pasillo site and build again."
+              onTuning={onTuning}
+            />
+          )}
         </Recover>
       )}
     </SafeAreaProvider>
