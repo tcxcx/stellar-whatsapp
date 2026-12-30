@@ -60,6 +60,7 @@ export type Screen =
   | { name: 'activity'; pages?: string[]; filter?: HistoryFilter }
   | { name: 'cashHistory'; pages?: string[] }
   | { name: 'receipt'; id: string }
+  | { name: 'splitBill'; id?: string }
   | { name: 'payment'; incoming: Incoming }
   | { name: 'quote'; quote: WalletQuote }
   | { name: 'merchant'; query?: MerchantHistoryQuery; previous?: string[] }
@@ -102,6 +103,14 @@ export interface WalletState {
 }
 export const WalletContext = createContext<WalletState>(null!);
 export const useWallet = () => useContext(WalletContext);
+
+export function useOpenBill() {
+  const { app, go } = useWallet();
+  return (id?: string) => {
+    if (app) app.tell({ type: 'split', splitId: id ?? null });
+    else go({ name: 'splitBill', id });
+  };
+}
 
 export function useWalletPage<Q, T>(read: (query: Q) => Promise<T>, query: Q | undefined) {
   const { view } = useWallet();

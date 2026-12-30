@@ -4,7 +4,7 @@ import { isolateLtr } from '../../../packages/i18n/src/locales';
 import { isWaiting, progressOf } from '../../../packages/nearby/src/open-bill';
 import type { SplitView } from '../../../packages/nearby/src/split';
 import { availableIn } from './dashboard';
-import { Group, Icon, money, Row, useLocale, useWallet } from './ui';
+import { Group, Icon, money, Row, useLocale, useOpenBill, useWallet } from './ui';
 
 function useNearby() {
   const { app, view } = useWallet();
@@ -46,7 +46,8 @@ function Phones() {
 }
 
 function Bills() {
-  const { app, api, view } = useWallet();
+  const { api, view } = useWallet();
+  const openBill = useOpenBill();
   const { lang, t } = useLocale();
   const [bills, show] = useState<SplitView[]>([]);
   useEffect(() => {
@@ -74,7 +75,7 @@ function Bills() {
       key={bill.splitId}
       type="button"
       className="glass w-bill"
-      onClick={() => app!.tell({ type: 'split', splitId: bill.splitId })}
+      onClick={() => openBill(bill.splitId)}
     >
       <span>
         <bdi>{bill.title ?? t('sharedBill')}</bdi>
@@ -89,18 +90,16 @@ export function Together({ privateMode }: { privateMode: boolean }) {
   const { app } = useWallet();
   const { t } = useLocale();
   const nearby = useNearby();
-  if (!app) return null;
+  const openBill = useOpenBill();
   return (
     <div className="w-together">
-      <button type="button" className="glass" onClick={() => nearby(null)}>
-        <Phones />
-        <span>{t('together')}</span>
-      </button>
-      <button
-        type="button"
-        className="glass"
-        onClick={() => app.tell({ type: 'split', splitId: null })}
-      >
+      {app && (
+        <button type="button" className="glass" onClick={() => nearby(null)}>
+          <Phones />
+          <span>{t('together')}</span>
+        </button>
+      )}
+      <button type="button" className="glass w-split" onClick={() => openBill()}>
         <span>{t('splitBill')}</span>
         <Icon name="receipt" />
       </button>

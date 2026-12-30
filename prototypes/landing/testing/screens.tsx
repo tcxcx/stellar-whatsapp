@@ -2,6 +2,9 @@ import { reduceWalletInsights } from '@stellar-whatsapp/intelligence';
 import type { ComponentType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Lang } from '../wallet/api';
+import { BillHost } from '../wallet/bill-host';
+import { BillDraft } from '../wallet/bill-draft';
+import { BillGuest } from '../wallet/bill-screen';
 import { Balances, Home, Receive } from '../wallet/dashboard';
 import { labels } from '../wallet/i18n';
 import { Compose } from '../wallet/payments';
@@ -16,6 +19,9 @@ type BalanceContext = Pick<
 
 const screens = {
   home: Home,
+  billHost: BillHost as ComponentType,
+  billGuest: BillGuest as ComponentType,
+  billDraft: BillDraft as ComponentType,
   balances: Balances,
   send: Compose,
   receive: Receive,
