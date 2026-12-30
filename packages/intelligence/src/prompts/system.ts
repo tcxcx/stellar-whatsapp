@@ -17,7 +17,7 @@ export const STATIC_SYSTEM_PROMPT_PREFIX = [
   '- wallet.create_merchant_charge, wallet.get_merchant_charge, wallet.cancel_or_refund_charge, wallet.merchant_sales_report for sales or view delivery for the WhatsApp report schedule. wallet.manage_merchant_automation report_status opens report settings and open_settings opens webhook settings. Only the owner can change delivery in the wallet. Never request URLs or keys.',
   '- wallet.discover_anchors view configured for availability. wallet.start_moneygram_ramp for deposit or withdrawal. Login precedes provider session. Never call login a payment. Withdrawal pending_user_transfer_complete means ready, completed means collected. Open private wallet for pickup. Never ask for or repeat a pickup reference.',
   '- wallet.get_transfer_status view activity or cash. Page via nextCursor. Use anchorSessionId for one session. For an earlier payment, use its referenceCode as wallet.get_receipt receiptId. Never guess the latest or share a reversed receipt.',
-  '- wallet.treasury_read for limits, routes, quotes and tracking. wallet.stage_treasury for passkey transfer, policy or kill switch.',
+  '- wallet.treasury_read for balances, limits, routes, quotes and tracking. wallet.stage_treasury for passkey transfer, policy or kill switch.',
   '- codemode_search for saved beneficiaries (records only), receipts, Didit KYC, SEP-24 anchors, session delegations, risk, approvals and memory.',
   'WHATSAPP:',
   '- Use WhatsApp *single asterisk bold* for amounts, contacts, rates and codes. Dash bullets. No tables or markdown links.',

@@ -11,6 +11,7 @@ import {
   TREASURY_CHAIN_REGISTRY,
   type TreasuryBridgeRail,
   type TreasuryChainId,
+  treasuryPlace,
   type TreasuryTransferMode,
   type TreasuryTransferStatus,
 } from '@stellar-whatsapp/wallet-core';
@@ -45,6 +46,14 @@ export interface TreasuryRailReadinessView {
   readonly rail: TreasuryBridgeRail;
   readonly ready: boolean;
   readonly reason?: string;
+}
+
+/** What the treasury holds in one place. */
+export interface TreasuryHoldingView {
+  readonly network: string;
+  readonly asset: 'USDC' | 'ITS_TOKEN';
+  /** Null when the network did not answer, which is not the same as holding nothing. */
+  readonly usdCents: number | null;
 }
 
 export interface TreasuryStatusPolicyView {
@@ -91,6 +100,7 @@ export interface TreasuryTransferSummaryView {
 }
 
 export interface BuildTreasuryStatusUiSpecInput {
+  readonly holdings?: readonly TreasuryHoldingView[];
   readonly policy: TreasuryStatusPolicyView | null;
   readonly usage?: TreasuryUsageView | null;
   readonly railReadiness: readonly TreasuryRailReadinessView[];
@@ -150,14 +160,7 @@ export interface BuildTreasuryTrackUiSpecInput {
 }
 
 export type FormatTreasuryWhatsAppCardInput =
-  | {
-      readonly kind: 'status';
-      readonly policy: TreasuryStatusPolicyView | null;
-      readonly usage?: TreasuryUsageView | null;
-      readonly railReadiness: readonly TreasuryRailReadinessView[];
-      readonly recentTransfers?: readonly TreasuryTransferSummaryView[];
-      readonly environment?: 'testnet' | 'mainnet';
-    }
+  | ({ readonly kind: 'status' } & BuildTreasuryStatusUiSpecInput)
   | {
       readonly kind: 'quote';
       readonly quote: BuildTreasuryQuoteUiSpecInput;
@@ -296,9 +299,26 @@ function resolveTransferAmountDisplay(transfer: TreasuryTransferSummaryView): st
   return `${minor} ${formatTreasuryAssetLabel(transfer.asset)}`;
 }
 
+const holdingLabel = ({ network, asset }: TreasuryHoldingView) =>
+  treasuryPlace(network) + (asset === 'USDC' ? '' : `, ${formatTreasuryAssetLabel(asset)}`);
+
+const holdingAmount = ({ usdCents }: TreasuryHoldingView) =>
+  usdCents === null ? 'Could not be read right now' : formatUsdCents(usdCents);
+
 export function buildTreasuryStatusUiSpec(input: BuildTreasuryStatusUiSpecInput): TreasuryUiSpec {
   const blocks: TreasuryUiBlock[] = [];
   const environment = input.policy?.environment ?? input.environment ?? 'testnet';
+
+  if (input.holdings?.length)
+    blocks.push({
+      type: 'MetricGrid',
+      title: 'Where the money is',
+      items: input.holdings.map((holding) => ({
+        label: holdingLabel(holding),
+        value: holdingAmount(holding),
+        tone: holding.usdCents === null ? 'warning' : 'neutral',
+      })),
+    });
 
   if (!input.policy) {
     blocks.push({
@@ -763,6 +783,13 @@ const transferStatusCopy = {
   expired: 'Expired',
 } satisfies Record<TreasuryTransferStatus, string>;
 
+function transferStatusLabel({ status, submissionUncertain }: TreasuryTransferSummaryView) {
+  if (submissionUncertain) return 'Being checked';
+  return Object.hasOwn(transferStatusCopy, status)
+    ? transferStatusCopy[status as TreasuryTransferStatus]
+    : 'Unverified';
+}
+
 function treasuryAmount(cents: number | null | undefined) {
   return typeof cents === 'number' && Number.isSafeInteger(cents) && cents >= 0
     ? formatUsdCents(cents)
@@ -773,8 +800,13 @@ export function formatTreasuryWhatsAppCard(input: FormatTreasuryWhatsAppCardInpu
   const lines: string[] = [];
   switch (input.kind) {
     case 'status': {
-      const { policy, usage, railReadiness, recentTransfers } = input;
+      const { holdings = [], policy, usage, railReadiness, recentTransfers = [] } = input;
       lines.push(waBold('Treasury Status'));
+      for (const holding of holdings)
+        lines.push(`- ${holdingLabel(holding)}: ${waBold(holdingAmount(holding))}`);
+      const known = holdings.flatMap(({ usdCents }) => usdCents ?? []);
+      if (known.length > 1 && known.length === holdings.length)
+        lines.push('- Total: ' + waBold(formatUsdCents(known.reduce((sum, cents) => sum + cents))));
       if (policy) {
         lines.push(
           '- Transfers: ' +
@@ -784,12 +816,12 @@ export function formatTreasuryWhatsAppCard(input: FormatTreasuryWhatsAppCardInpu
           '- Remaining this week: ' + waBold(treasuryAmount(usage?.weeklyRemainingUsdCents))
         );
       } else lines.push('- Set up a spending policy before requesting a transfer.');
-      if (railReadiness.length)
+      if (policy?.enabled && !policy.killSwitchEngaged && !railReadiness.some((r) => r.ready))
+        lines.push('- ' + (railReadiness[0]?.reason ?? 'Nothing can be moved right now.'));
+      for (const transfer of recentTransfers.slice(0, 3))
         lines.push(
-          '- Configured services: ' + waBold(String(railReadiness.filter((r) => r.ready).length))
+          `- ${treasuryAmount(transfer.amountUsdCents)}, ${treasuryPlace(transfer.sourceChain)} → ${treasuryPlace(transfer.destinationChain)}: ${waBold(transferStatusLabel(transfer))}`
         );
-      if (recentTransfers?.length)
-        lines.push('- Recent transfers: ' + waBold(String(recentTransfers.length)));
       if ((policy?.environment ?? input.environment) === 'testnet') lines.push('- Test account');
       break;
     }
@@ -804,7 +836,9 @@ export function formatTreasuryWhatsAppCard(input: FormatTreasuryWhatsAppCardInpu
       if (quote.estimatedSeconds != null && quote.estimatedSeconds > 0)
         lines.push('- Estimated delivery: ' + waBold(formatEtaSeconds(quote.estimatedSeconds)));
       if (quote.executionAvailable === false || !quote.policyDecision)
-        lines.push('- Estimate only. This transfer cannot be sent yet.');
+        lines.push(
+          '- ' + (quote.warnings?.join(' ') || 'Estimate only. This transfer cannot be sent yet.')
+        );
       else
         lines.push(
           '- Spending policy: ' + waBold(quote.policyDecision.allowed ? 'Allowed' : 'Blocked')
@@ -813,14 +847,11 @@ export function formatTreasuryWhatsAppCard(input: FormatTreasuryWhatsAppCardInpu
     }
     case 'track': {
       const { transfer } = input;
-      const status = Object.hasOwn(transferStatusCopy, transfer.status)
-        ? transferStatusCopy[transfer.status as TreasuryTransferStatus]
-        : 'Unverified';
       lines.push(
         waBold('Treasury Transfer Status'),
         '- Reference: ' + waBold(resolveTransferId(transfer)),
         '- Amount: ' + waBold(treasuryAmount(transfer.amountUsdCents)),
-        '- Status: ' + waBold(transfer.submissionUncertain ? 'Being checked' : status)
+        '- Status: ' + waBold(transferStatusLabel(transfer))
       );
       const notice = trackingNotice(transfer);
       if (notice) lines.push(notice);

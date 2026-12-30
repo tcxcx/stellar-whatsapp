@@ -117,6 +117,8 @@ export interface RunAgentTurnInput {
   readonly threadId?: string;
   readonly locale?: string;
   readonly readOnly?: boolean;
+  /** Set by a channel that knows who wrote the message. See `requireTreasuryOperator`. */
+  readonly ownWords?: boolean;
   readonly trace?: TraceContext;
   readonly modelConfig?: ModelConfig;
   readonly codemodeBackend?: Partial<CodeModeToolsBackend>;

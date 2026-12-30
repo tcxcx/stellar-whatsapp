@@ -163,6 +163,12 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
       'Confirmar rebalanceamento de tesouraria',
       'تأكيد إعادة موازنة الخزينة'
     ),
+    treasuryPolicyTitle: local(
+      'Review treasury policy',
+      'Revisa la política de tesorería',
+      'Revise a política de tesouraria',
+      'مراجعة سياسة الخزينة'
+    ),
     treasuryApproved: local(
       'Rebalance approved',
       'Rebalanceo aprobado',

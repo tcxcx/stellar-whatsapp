@@ -154,6 +154,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const wasForwarded = (raw: Record<string, unknown>) =>
+  isRecord(raw.context) && Boolean(raw.context.forwarded || raw.context.frequently_forwarded);
+
+/**
+ * Whether the sender typed, tapped or spoke everything in a message. A forwarded message, a photo, a
+ * file and a contact card hold what somebody else wrote. Text that was copied and pasted cannot be
+ * told apart from typed text.
+ */
+export function isInOwnWords({ raw, attachments }: InboundChannelMessage): boolean {
+  return (
+    isRecord(raw) &&
+    typeof raw.type === 'string' &&
+    ['text', 'interactive', 'audio'].includes(raw.type) &&
+    !wasForwarded(raw) &&
+    attachments.every(({ isVoiceNote }) => isVoiceNote === true)
+  );
+}
+
 export function walletLoginLocale(message: InboundChannelMessage) {
   const raw = message.raw;
   if (
@@ -165,7 +183,7 @@ export function walletLoginLocale(message: InboundChannelMessage) {
     !raw.timestamp ||
     raw.interactive ||
     message.attachments.length ||
-    (isRecord(raw.context) && (raw.context.forwarded || raw.context.frequently_forwarded))
+    wasForwarded(raw)
   )
     return undefined;
   return SUPPORTED_LANGUAGE_CODES.find((locale) => message.text === `Pasillo login ${locale}`);

@@ -1366,6 +1366,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   function buildCanonicalToolContext(params: {
     readonly approvalCards?: Map<string, MintedApprovalIntent>;
     readonly locale?: string;
+    readonly ownWords?: boolean;
     readonly memoryBackend?: TurnMemoryBackend;
     readonly personalWalletStore?: PersonalWalletMemoryStore;
     readonly env: ApiWorkerEnv | undefined;
@@ -1402,6 +1403,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       scope,
       channel,
       readOnly,
+      ownWords: params.ownWords,
       locale: params.locale,
       ...(memoryBackend ? { memoryBackend } : {}),
       ...(personalWalletStore ? { personalWalletStore } : {}),
@@ -2386,6 +2388,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         scope: turnInput.scope ?? 'workspace',
         channel: 'whatsapp',
         readOnly: turnInput.readOnly === true,
+        ownWords: turnInput.ownWords,
         locale: turnInput.locale,
         memoryBackend: turnInput.memoryBackend,
         personalWalletStore: turnInput.personalWalletStore,

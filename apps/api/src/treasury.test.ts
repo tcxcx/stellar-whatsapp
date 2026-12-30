@@ -697,7 +697,7 @@ describe('a treasury that can send', () => {
         warnings: [expect.stringContaining('TREASURY_STELLAR_SECRET')],
       },
     });
-    expect(body.whatsappCard).toContain('cannot be sent yet');
+    expect(body.whatsappCard).toContain('- Quote only. The treasury of workspace ');
     await untouched();
   });
 

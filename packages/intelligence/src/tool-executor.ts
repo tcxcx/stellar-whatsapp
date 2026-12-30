@@ -137,6 +137,7 @@ import {
   formatTreasuryWhatsAppCard,
   TREASURY_PLAN_UI_RESOURCE_URI,
   type TreasuryPolicyChangeRow,
+  type TreasuryHoldingView,
   type TreasuryRailReadinessView,
 } from './treasury-ui';
 import {
@@ -454,6 +455,11 @@ export interface ToolExecutorCapabilities {
   ) => Promise<ToolApprovalElicitationResult>;
   readonly startKycSession?: (input: ToolStartKycInput) => Promise<ToolStartKycResult>;
   readonly buildUiSpec?: (input: ToolUiSpecInput) => unknown;
+  /** The workspace whose treasury this deploy keeps, as its operator set it. */
+  readonly treasuryWorkspaceId?: string;
+  readonly resolveTreasuryHoldings?: (input: {
+    readonly workspaceId: string;
+  }) => Promise<readonly TreasuryHoldingView[]>;
   readonly resolveTreasuryRailReadiness?: (input: {
     readonly workspaceId: string;
     readonly environment: 'testnet' | 'mainnet';
@@ -489,6 +495,8 @@ export interface ToolExecutorContext {
   readonly scope: HarnessScope;
   readonly channel: string;
   readonly readOnly: boolean;
+  /** Whether the person wrote or spoke all of this message. Only WhatsApp knows, and it says so. */
+  readonly ownWords?: boolean;
   readonly locale?: string;
   readonly currency?: string;
   readonly memoryBackend?: TurnMemoryBackend;
@@ -1282,21 +1290,29 @@ function buildTreasuryPolicyChangeRows(
   return rows;
 }
 
+/**
+ * The treasury is a company's money, so the server decides who may ask about it and the conversation
+ * never does. On WhatsApp every customer is alone in a workspace of their own. Only the one whose
+ * workspace the operator named for the treasury gets in, with the number that Meta signed. What
+ * somebody else wrote does not count there, because the model reads it like the owner's own words.
+ */
 async function requireTreasuryOperator(ctx: ToolExecutorContext): Promise<void> {
-  if (ctx.scope !== 'workspace') {
-    throw new ToolExecutionError(
-      'Cross-chain treasury tools require workspace scope.',
-      403,
-      'FORBIDDEN'
-    );
-  }
-  if (!(await canManageTreasury(ctx.store, ctx.workspaceId, ctx.actorId))) {
+  const { store, workspaceId, actorId, scope, ownWords, capabilities } = ctx;
+  const signedIn =
+    scope === 'workspace' ||
+    (ownWords !== undefined && capabilities?.treasuryWorkspaceId === workspaceId);
+  if (!signedIn || !(await canManageTreasury(store, workspaceId, actorId)))
     throw new ToolExecutionError(
       'Treasury access requires a workspace owner or administrator.',
       403,
       'FORBIDDEN'
     );
-  }
+  if (ownWords === false)
+    throw new ToolExecutionError(
+      'The treasury only follows what its owner writes. A forwarded message, a photo or a file cannot ask for it.',
+      403,
+      'NOT_OWN_WORDS'
+    );
 }
 
 const fiatAmount = {
@@ -1940,36 +1956,27 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
           : 0,
       };
 
-      const railReadiness = await treasuryRailReadiness(ctx, environment);
+      const { workspaceId } = ctx;
+      const [railReadiness, holdings = []] = await Promise.all([
+        treasuryRailReadiness(ctx, environment),
+        ctx.capabilities?.resolveTreasuryHoldings?.({ workspaceId }),
+      ]);
 
-      const policyView = policy ? formatTreasuryPolicyResponse(policy) : null;
-      const recentTransfers = transfers.map(formatTreasuryTransferSummary);
-      const uiSpec = buildTreasuryStatusUiSpec({
-        policy: policyView,
+      const status = {
+        environment,
+        holdings,
+        policy: policy ? formatTreasuryPolicyResponse(policy) : null,
         usage,
         railReadiness,
-        recentTransfers,
-        environment,
-      });
-      const whatsappCard = formatTreasuryWhatsAppCard({
-        kind: 'status',
-        policy: policyView,
-        usage,
-        railReadiness,
-        recentTransfers,
-        environment,
-      });
+        recentTransfers: transfers.map(formatTreasuryTransferSummary),
+      };
 
       return {
         action: 'status',
         configured: policy !== null,
-        environment,
-        policy: policyView,
-        usage,
-        railReadiness,
-        recentTransfers,
-        uiSpec,
-        whatsappCard,
+        ...status,
+        uiSpec: buildTreasuryStatusUiSpec(status),
+        whatsappCard: formatTreasuryWhatsAppCard({ kind: 'status', ...status }),
         _meta: {
           ui: {
             resourceUri: TREASURY_PLAN_UI_RESOURCE_URI,
@@ -2084,7 +2091,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         );
       }
 
-      const locale = asOptionalString(args['locale']);
+      const locale = asOptionalString(args['locale']) ?? ctx.locale;
       if (ctx.capabilities?.stageTreasuryPolicy) {
         const delegated = await ctx.capabilities.stageTreasuryPolicy({
           workspaceId: ctx.workspaceId,
@@ -2341,7 +2348,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       actorId: ctx.actorId,
       idempotencyKey: asRequiredString(args['idempotencyKey'], 'idempotencyKey'),
       ...parseTreasuryRouteArgs(args),
-      locale: asOptionalString(args['locale']),
+      locale: asOptionalString(args['locale']) ?? ctx.locale,
     });
     if (isPendingApprovalCandidate(staged['approval'])) ctx.onApprovalStaged?.(staged['approval']);
     return { ...staged, action: 'transfer' };

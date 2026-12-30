@@ -21,6 +21,7 @@ import {
 } from '@stellar-whatsapp/intelligence';
 import {
   extractWhatsAppMessageId,
+  isInOwnWords,
   sendWhatsAppCloudReply,
   type SendWhatsAppCloudReplyOptions,
   sendWhatsAppReaction,
@@ -1055,6 +1056,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       channel: message.channel,
       sessionId: `${message.channel}:${message.threadId}`,
       threadId: message.threadId,
+      ownWords: isInOwnWords(message),
       history,
     });
 
