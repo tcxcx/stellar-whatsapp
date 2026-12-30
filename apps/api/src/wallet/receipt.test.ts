@@ -158,7 +158,7 @@ test('photos sent on WhatsApp count against the same limit', async () => {
   const turns: string[] = [];
   using f = await tableFixture({
     async runTurn(input) {
-      turns.push(input.message);
+      turns.push(input.attachedText!);
       return { text: 'ok' } as never;
     },
   });

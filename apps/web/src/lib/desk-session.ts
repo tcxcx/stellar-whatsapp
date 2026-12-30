@@ -115,15 +115,16 @@ export async function changeDeskSession(request: Request) {
     })
   );
   if (!response.ok) return response.status === 401 ? invalidSession() : unavailable();
-  const cookie = walletCookie(response.headers.get('set-cookie'));
-  if (!cookie) return unavailable();
+  const issued = response.headers.get('set-cookie');
+  const cookie = walletCookie(issued);
+  const maxAge = /;\s*Max-Age=(\d+)/i.exec(issued ?? '')?.[1];
+  if (!cookie || !maxAge) return unavailable();
   const session = await operator(origin, secret, cookie);
   if (session instanceof Response) {
     headers.set('cookie', cookie);
     await worker(new Request(origin + '/v1/wallet/session', { method: 'DELETE', headers }));
     return session;
   }
-  const maxAge = Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000);
   return Response.json(
     { connected: true, expiresAt: session.expiresAt },
     {

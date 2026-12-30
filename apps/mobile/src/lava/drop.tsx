@@ -11,7 +11,8 @@ import {
   useSharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
-import { layoutDots, money } from '../dots';
+import { layoutDots } from '../dots';
+import { money } from '../words/spoken';
 import { fuse, nextTick, type Nudge, type Tick } from './feel';
 import { makeBench } from './bench';
 import type { Magnet } from './magnet';

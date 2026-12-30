@@ -748,6 +748,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         : defaultCallerLocale;
     const { unread } = getMessages(inboundLocale, 'es').whatsapp.bot;
 
+    let attachedText = message.sharedContacts && sharedContactsText(message.sharedContacts);
     let scannedBill: RunAgentTurnInput['scannedBill'];
     const visionAttachment = message.attachments.find((att) => att.kind !== 'audio');
     const hasVisionProvider = Boolean(
@@ -769,7 +770,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         : undefined;
       if (vision?.ok) {
         scannedBill = vision.extraction.receipt;
-        inboundText = formatVisionExtractionContext(vision.extraction, inboundText);
+        attachedText = formatVisionExtractionContext(vision.extraction);
       } else if (inboundText.trim()) inboundText += '\n\n[The attached file could not be read]';
       else if (vision?.reason === 'too_large')
         return answerWithoutTurn(unread.tooLarge, inboundLocale);
@@ -782,7 +783,6 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         );
     }
 
-    const attachedText = message.sharedContacts && sharedContactsText(message.sharedContacts);
     if (!inboundText.trim() && !attachedText)
       return answerWithoutTurn(unread[message.unreadable ?? 'other'], inboundLocale, 'clarify');
     const parsedAction = parsePasilloInteractiveAction(message.interactiveActionId);

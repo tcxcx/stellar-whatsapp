@@ -17,6 +17,7 @@ import {
 } from '../cashflow';
 import { activeNetwork } from '../chain-config';
 import { centsToAmountMinor } from '../deposits';
+import { type PaymentCheckBindings, watchPayment } from './payment-checks';
 
 interface ClaimReceipt extends WalletTransferRemoval {
   readonly innerHash?: string | null;
@@ -314,7 +315,7 @@ export async function reverseClaim(store: HarnessStore, removal: WalletTransferR
 
 interface PayoutContext {
   store: HarnessStore;
-  env: StellarClaimEscrowEnv & { readonly STELLAR_NETWORK?: string; readonly ENVIRONMENT?: string };
+  env: StellarClaimEscrowEnv & PaymentCheckBindings & { readonly STELLAR_NETWORK?: string };
   now: () => Date;
   fetchImpl?: typeof fetch;
 }
@@ -413,6 +414,7 @@ async function payEscrow(
           escrowAddress,
         },
         async beforeBroadcast(claimTxHash) {
+          await watchPayment(env, { kind: 'claim', id: link.id });
           const updatedAt = now().toISOString();
           const held =
             inWindow() &&

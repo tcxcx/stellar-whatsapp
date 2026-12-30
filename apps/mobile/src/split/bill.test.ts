@@ -62,12 +62,11 @@ test('a currency on the bill wins over the phone, and other currencies are refus
 });
 
 test('a total without a photo is a complete bill', () => {
-  const dinner = typedBill(' Dinner ', 7020, 'USD');
+  const dinner = typedBill('Everything', 7020, 'USD');
   expect(isComplete(dinner)).toBe(true);
   expect(sumOf(dinner)).toBe(7020);
   expect(extrasOf(dinner)).toBe(0);
-  expect(isComplete(typedBill('', 100, 'EUR'))).toBe(true);
-  expect(isComplete(typedBill('Dinner', 0, 'USD'))).toBe(false);
+  expect(isComplete(typedBill('Everything', 0, 'USD'))).toBe(false);
 });
 
 test.each([

@@ -1,6 +1,7 @@
 import { WALLET_SECTIONS } from '@stellar-whatsapp/harness';
 import { scrubPii } from './telemetry/posthog';
 import { walletActivity } from './activity';
+import { paysInDollars } from './pays-in-dollars';
 import {
   ownsAnchorSession,
   walletCashPage,
@@ -413,6 +414,10 @@ export interface ToolExecutorCapabilities {
   readonly paymentContacts?: (
     wallet: CustomerWalletRecord
   ) => Promise<readonly { id?: string; name: string; phone: string }[]>;
+  readonly savePaymentContact?: (
+    wallet: CustomerWalletRecord,
+    contact: { name: string; phone: string }
+  ) => Promise<void>;
   readonly resolveFxAlerts?: (
     wallet: CustomerWalletRecord
   ) => Promise<{ pairs: AlertPair[]; manageUrl: string } | null>;
@@ -1462,6 +1467,23 @@ async function paymentContacts(ctx: ToolExecutorContext) {
   return ctx.capabilities.paymentContacts(wallet);
 }
 
+async function savePaymentContact(ctx: ToolExecutorContext, name: string, written: string) {
+  const phone = normalizePaymentPhone(written);
+  if (!phone)
+    throw new ToolExecutionError(
+      'Ask for the WhatsApp number with country code.',
+      400,
+      'INVALID_PHONE'
+    );
+  const wallet = await connectedOwner(ctx);
+  if (phone === normalizePaymentPhone(wallet.whatsappUserId ?? undefined))
+    throw new ToolExecutionError('This is the number of the owner.', 400, 'SELF_PAYMENT');
+  if (!ctx.capabilities?.savePaymentContact)
+    throw new ToolExecutionError('Contacts are unavailable.', 503, 'CONTACTS_UNAVAILABLE');
+  await ctx.capabilities.savePaymentContact(wallet, { name, phone });
+  return { name: scrubPii(name), last4: phone.slice(-4) };
+}
+
 export type PaymentContactChoice = {
   readonly contactId: string;
   readonly name: string;
@@ -1682,12 +1704,6 @@ async function stageWalletAction(
   return presentApproval(ctx, approval, sessionKind);
 }
 
-/**
- * Many countries print "$" for their own money. A bill that does not name its currency is taken as
- * dollars only for a number from the United States, El Salvador, Panama or Ecuador, as on the phone.
- */
-const PAYS_IN_DOLLARS = /^(?:1|503|507|593)/;
-
 /** A model never gives a photographed bill its total. It can only repeat what the photo says. */
 function billToSplit(
   ctx: ToolExecutorContext,
@@ -1725,7 +1741,7 @@ function billToSplit(
       409,
       'AMOUNT_MISMATCH'
     );
-  const named = lines.currency ?? currency ?? (PAYS_IN_DOLLARS.test(ownPhone) ? 'USD' : null);
+  const named = lines.currency ?? currency ?? (paysInDollars(ownPhone) ? 'USD' : null);
   if (!named)
     throw new ToolExecutionError(
       'Ask whether the bill is in US dollars or euros.',
@@ -3628,6 +3644,13 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
   async 'wallet.save_beneficiary'(ctx, args) {
     const customerId = getCustomerId(ctx);
     const fullName = asRequiredString(args['fullName'], 'fullName');
+    const alias = asOptionalString(args['alias']);
+    const phoneNumber = asOptionalString(args['phoneNumber']);
+    const contact =
+      ctx.scope === 'personal' && phoneNumber
+        ? await savePaymentContact(ctx, (alias ?? fullName).slice(0, 80).trim(), phoneNumber)
+        : undefined;
+    if (contact && !asOptionalString(args['payoutMethod'])) return { contact };
     const countryCode = asRequiredString(args['countryCode'], 'countryCode').toUpperCase();
     if (!/^[A-Z]{2}$/.test(countryCode)) {
       throw new ToolExecutionError(
@@ -3639,12 +3662,10 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     const payoutMethod = asRequiredString(args['payoutMethod'], 'payoutMethod');
     const deliveryRail: BeneficiaryDeliveryRail = mapPayoutMethodToDeliveryRail(payoutMethod);
     const beneficiaryId = asOptionalString(args['beneficiaryId']);
-    const alias = asOptionalString(args['alias']);
     const bankName = asOptionalString(args['bankName']);
     const accountType = asOptionalString(args['accountType']);
     const accountNumber = asOptionalString(args['accountNumber']);
     const documentId = asOptionalString(args['documentId']);
-    const phoneNumber = asOptionalString(args['phoneNumber']);
     const city = asOptionalString(args['city']);
     const stellarAddress = asOptionalString(args['stellarAddress']);
 
@@ -3724,7 +3745,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       metadata: { countryCode, deliveryRail, channel: ctx.channel },
     });
 
-    return { beneficiary: projectBeneficiary(saved) };
+    return { beneficiary: projectBeneficiary(saved), ...(contact ? { contact } : {}) };
   },
 
   async 'wallet.get_kyc_status'(ctx) {

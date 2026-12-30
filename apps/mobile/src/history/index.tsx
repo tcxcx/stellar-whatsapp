@@ -31,9 +31,10 @@ import { type Api, ApiError, isRefusal } from '../api';
 import { newKey, openApproval } from '../approval';
 import { Bar, Button, color, Copy, font, Tabs } from '../ui';
 import { useWatch } from '../watch';
-import { byDay, FILTERS, merge, type Tab, TABS } from './lines';
+import { language, t } from '../words/spoken';
+import { byDay, FILTERS, merge, type Tab } from './lines';
 
-const text = activityText.en;
+const text = activityText[language];
 const MARGIN = 20;
 type Loaded = { readonly entries: readonly ActivityEntry[]; readonly older: string | null };
 
@@ -78,10 +79,10 @@ function useHistory(api: Api, tab: Tab, onSignedOut: () => void) {
 }
 
 /** It leaves the phone only through the share sheet, and is gone when this screen is. */
-const exported = () => new File(Paths.cache, 'Pasillo history.csv');
+const exported = () => new File(Paths.cache, `${t.history.file}.csv`);
 async function exportHistory(api: Api, tab: Tab) {
   const timeZone = getCalendars()[0]?.timeZone ?? 'UTC';
-  const table = await api.activityFile(FILTERS[tab], timeZone);
+  const table = await api.activityFile(FILTERS[tab], timeZone, language);
   const file = exported();
   file.create({ overwrite: true });
   // Excel needs the mark at the start to read accents, and reading the answer can drop it.
@@ -89,7 +90,7 @@ async function exportHistory(api: Api, tab: Tab) {
   await Sharing.shareAsync(file.uri, {
     mimeType: 'text/csv',
     UTI: 'public.comma-separated-values-text',
-    dialogTitle: 'Your history',
+    dialogTitle: t.history.file,
   });
 }
 
@@ -103,7 +104,7 @@ export function HistoryScreen(props: {
   const insets = useSafeAreaInsets();
   const [tab, setTab] = useState<Tab>('all');
   const { loaded, failed, loadOlder, retry } = useHistory(api, tab, onSignedOut);
-  const days = useMemo(() => byDay(loaded?.entries ?? []), [loaded]);
+  const days = useMemo(() => byDay(language, loaded?.entries ?? []), [loaded]);
   const [openId, setOpenId] = useState<string | null>(null);
   const open = loaded?.entries.find(({ id }) => id === openId);
   const [file, setFile] = useState<'ready' | 'busy' | 'failed'>('ready');
@@ -123,7 +124,7 @@ export function HistoryScreen(props: {
   }, []);
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
-      <Bar title={open ? text.kinds[open.kind] : 'History'} onClose={back} />
+      <Bar title={open ? text.kinds[open.kind] : t.home.history} onClose={back} />
       <View style={styles.grow}>
         <View
           style={styles.grow}
@@ -136,18 +137,14 @@ export function HistoryScreen(props: {
             stickySectionHeadersEnabled={false}
             contentContainerStyle={styles.list}
             onEndReached={() => void loadOlder()}
-            ListHeaderComponent={<Tabs options={TABS} value={tab} onChange={setTab} />}
+            ListHeaderComponent={<Tabs options={t.history.tabs} value={tab} onChange={setTab} />}
             ListEmptyComponent={
               <View style={styles.empty}>
                 <Copy>
-                  {failed && !loaded
-                    ? 'We could not open your history.'
-                    : loaded
-                      ? 'Nothing here yet.'
-                      : 'One moment.'}
+                  {failed && !loaded ? t.history.notOpened : loaded ? t.history.empty : t.oneMoment}
                 </Copy>
                 {failed && !loaded ? (
-                  <Button kind="quiet" label="Try again" onPress={retry} />
+                  <Button kind="quiet" label={t.tryAgain} onPress={retry} />
                 ) : null}
               </View>
             }
@@ -159,12 +156,10 @@ export function HistoryScreen(props: {
             renderItem={({ item }) => <Line entry={item} onPress={() => setOpenId(item.id)} />}
           />
           <View style={[styles.foot, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-            {file === 'failed' ? (
-              <Copy style={styles.warning}>That did not work. Check your connection.</Copy>
-            ) : null}
+            {file === 'failed' ? <Copy style={styles.warning}>{t.failed}</Copy> : null}
             <Button
               kind="quiet"
-              label={file === 'busy' ? 'Preparing the file' : 'Export for a spreadsheet'}
+              label={file === 'busy' ? t.history.preparing : t.history.export}
               disabled={file === 'busy' || !days.length}
               onPress={() => {
                 setFile('busy');
@@ -191,15 +186,17 @@ export function HistoryScreen(props: {
   );
 }
 
+/** Some places write "$-20,00", which looks wrong next to "+$20,00". */
 const signed = ({ flow, amountCents: cents, currency }: ActivityLine) =>
   cents === null
     ? currency
-    : (flow === 'in' && cents > 0 ? '+' : '') + formatLocaleMoney(cents, currency, 'en');
+    : (cents < 0 ? '-' : flow === 'in' && cents > 0 ? '+' : '') +
+      formatLocaleMoney(Math.abs(cents), currency, language);
 
 function Line({ entry, onPress }: { readonly entry: ActivityEntry; readonly onPress: () => void }) {
-  const { words, status } = lineCaption('en', entry);
+  const { words, status } = lineCaption(language, entry);
   const { flow, received } = entry;
-  const title = lineTitle('en', entry);
+  const title = lineTitle(language, entry);
   const caption = [words, status].filter(Boolean).join(' · ');
   const amount = [styles.amount, flow === 'in' && styles.in, !hasMoved(entry) && styles.still];
   return (
@@ -222,7 +219,7 @@ function Line({ entry, onPress }: { readonly entry: ActivityEntry; readonly onPr
         <Text style={amount}>{signed(entry)}</Text>
         {received ? (
           <Text style={[amount, hasMoved(entry) && styles.in]}>
-            +{formatLocaleMoney(received.amountCents, received.currency, 'en')}
+            +{formatLocaleMoney(received.amountCents, received.currency, language)}
           </Text>
         ) : null}
       </View>
@@ -248,7 +245,7 @@ function Mark({ entry: { people, flow, status } }: { readonly entry: ActivityEnt
 }
 
 const when = (at: string) =>
-  new Date(at).toLocaleString('en', { dateStyle: 'medium', timeStyle: 'short' });
+  new Date(at).toLocaleString(language, { dateStyle: 'medium', timeStyle: 'short' });
 
 function Record(props: {
   readonly api: Api;
@@ -278,12 +275,15 @@ function Record(props: {
   const asked = people?.reduce((sum, { amountCents }) => sum + (amountCents ?? 0), 0);
   const receipt = entry.receiptUrl && api.pageOf(entry.receiptUrl);
   const facts: readonly (readonly [string, string | null | undefined | false])[] = [
-    [text.columns.status, statusText('en', entry)],
+    [text.columns.status, statusText(language, entry)],
     [text.columns.party, party],
     [text.columns.date, when(entry.at)],
-    ['You got', received && formatLocaleMoney(received.amountCents, received.currency, 'en')],
-    ['Exchange rate', rate && received && `1 ${currency} = ${rate} ${received.currency}`],
-    ['Fee', !!feeCents && formatLocaleMoney(feeCents, currency, 'en')],
+    [
+      t.history.youGot,
+      received && formatLocaleMoney(received.amountCents, received.currency, language),
+    ],
+    [t.history.rate, rate && received && `1 ${currency} = ${rate} ${received.currency}`],
+    [t.history.fee, !!feeCents && formatLocaleMoney(feeCents, currency, language)],
     [text.columns.note, note],
     [text.columns.reference, entry.reference],
   ];
@@ -295,23 +295,23 @@ function Record(props: {
         </Text>
         <Copy>
           {asked && hasMoved(entry)
-            ? `of ${formatLocaleMoney(asked, currency, 'en')} is back. ${lineTitle('en', entry)}`
-            : lineTitle('en', entry)}
+            ? `${t.history.isBack(formatLocaleMoney(asked, currency, language))} ${lineTitle(language, entry)}`
+            : lineTitle(language, entry)}
         </Copy>
         {people?.map((person) => (
           <View key={person.id} style={[styles.person, isSettled(person) && styles.paid]}>
             <View style={styles.grow}>
               <Text style={styles.title} numberOfLines={1}>
-                {person.party ?? lineTitle('en', person)}
+                {person.party ?? lineTitle(language, person)}
               </Text>
               <Text style={[styles.caption, isSettled(person) && styles.onLava]}>
                 {person.status === 'completed'
-                  ? `Paid ${when(person.at)}`
-                  : statusText('en', person)}
+                  ? t.history.paidAt(when(person.at))
+                  : statusText(language, person)}
               </Text>
             </View>
             <Text style={styles.amount}>
-              {formatLocaleMoney(Math.abs(person.amountCents ?? 0), currency, 'en')}
+              {formatLocaleMoney(Math.abs(person.amountCents ?? 0), currency, language)}
             </Text>
           </View>
         ))}
@@ -327,14 +327,12 @@ function Record(props: {
         </View>
       </ScrollView>
       <View style={[styles.foot, { paddingBottom: Math.max(bottom, 20) }]}>
-        {state === 'failed' ? (
-          <Copy style={styles.warning}>That did not work. Nothing was sent. Try again.</Copy>
-        ) : null}
+        {state === 'failed' ? <Copy style={styles.warning}>{t.nothingSent}</Copy> : null}
         {group && next?.kind !== 'approval' && entry.status === 'waiting' ? (
-          <Button label="Open the table" onPress={() => onSplit(group.id)} />
+          <Button label={t.history.openTable} onPress={() => onSplit(group.id)} />
         ) : next?.kind === 'pay' || next?.kind === 'approval' ? (
           <Button
-            label="Review and approve"
+            label={t.approve}
             disabled={state === 'busy'}
             onPress={() => void review({ kind: next.kind as 'pay' | 'approval', id: next.id })}
           />
@@ -342,7 +340,7 @@ function Record(props: {
         {receipt ? (
           <Button
             kind="quiet"
-            label="Open the receipt"
+            label={t.history.openReceipt}
             onPress={() => void openBrowserAsync(receipt).catch(() => {})}
           />
         ) : null}

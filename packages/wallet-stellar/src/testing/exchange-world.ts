@@ -12,6 +12,7 @@ import {
 import { ALLOWED_SAC_ASSETS, STELLAR_EXCHANGE_ROUTERS } from '../constants';
 import type { ChannelsClientLike } from '../relayer-proxy';
 import { bytesToHex } from '../submission';
+import { archivalSettings } from './archival-settings';
 
 type Asset = 'USDC' | 'EURC';
 type Money = Record<Asset, bigint>;
@@ -81,18 +82,23 @@ const instance = {
 const routerKey = xdr.LedgerKey.contractData(new xdr.LedgerKeyContractData(instance)).toXdr(
   'base64'
 );
-const routerEntry = xdr.LedgerEntryData.contractData(
-  new xdr.ContractDataEntry({
-    ...instance,
-    ext: xdr.ExtensionPoint.v0(),
-    val: xdr.ScVal.scvContractInstance(
-      new xdr.ScContractInstance({
-        executable: xdr.ContractExecutable.contractExecutableWasm(new Uint8Array(32).fill(9)),
-        storage: null,
-      })
-    ),
-  })
-).toXdr('base64');
+const stored = ({ contract, key, durability }: xdr.LedgerKeyContractData, val: xdr.ScVal) =>
+  xdr.LedgerEntryData.contractData(
+    new xdr.ContractDataEntry({ ext: xdr.ExtensionPoint.v0(), contract, key, durability, val })
+  ).toXdr('base64');
+const routerEntry = stored(
+  new xdr.LedgerKeyContractData(instance),
+  xdr.ScVal.scvContractInstance(
+    new xdr.ScContractInstance({
+      executable: xdr.ContractExecutable.contractExecutableWasm(new Uint8Array(32).fill(9)),
+      storage: null,
+    })
+  )
+);
+const nonces = (entries: readonly xdr.SorobanAuthorizationEntry[]) =>
+  entries.flatMap(({ credentials }) =>
+    credentials.type === 'sorobanCredentialsAddress' ? [credentials.address.nonce.toString()] : []
+  );
 
 /** The Stellar test network with nothing on it but two currencies and the pools that trade them. */
 export function exchangeWorld(
@@ -120,11 +126,15 @@ export function exchangeWorld(
     confirms: true,
     /** While true the relay sends a call and its answer never arrives. */
     losesAnswers: false,
+    /** While true the relay says that it sent a call, and no ledger ever takes it in. */
+    drops: false,
     ledger: 6_000_000,
     resourceFee: '900000',
     /** Runs after the customer signed and before the network executes. */
     beforeExecution: () => {},
     sent: new Map<string, { ledger: number; movements: Movement[]; envelope: string }>(),
+    /** The approvals that were used. The network takes none of them a second time. */
+    used: new Set<string>(),
     /** The contract methods that were read, in order. */
     reads: [] as string[],
     /** Every host that was asked for anything. */
@@ -260,6 +270,17 @@ export function exchangeWorld(
     return exchange ? xdr.ScVal.scvVoid() : read(call);
   }
 
+  function ledgerEntry(key: string) {
+    if (key === routerKey) return [{ key, xdr: routerEntry }];
+    const named = xdr.LedgerKey.fromXdr(key, 'base64');
+    if (named.type === 'configSetting') return [{ key, xdr: archivalSettings() }];
+    return named.type === 'contractData' &&
+      named.contractData.key.type === 'scvLedgerKeyNonce' &&
+      world.used.has(named.contractData.key.nonceKey.nonce.toString())
+      ? [{ key, xdr: stored(named.contractData, xdr.ScVal.scvVoid()) }]
+      : [];
+  }
+
   const fetchImpl = Object.assign(
     async (url: RequestInfo | URL, init?: RequestInit) => {
       world.hosts.add(new URL(url instanceof Request ? url.url : url).host);
@@ -275,7 +296,7 @@ export function exchangeWorld(
       const reply = (result: object) => Response.json({ jsonrpc: '2.0', id, result });
       if (method === 'getLatestLedger') return reply({ sequence: world.ledger });
       if (method === 'getLedgerEntries')
-        return reply({ entries: params.keys.includes(routerKey) ? [{ xdr: routerEntry }] : [] });
+        return reply({ latestLedger: world.ledger, entries: params.keys.flatMap(ledgerEntry) });
       if (method === 'getTransaction') {
         const found = world.confirms && world.sent.get(params.hash);
         if (!found) return reply({ status: 'NOT_FOUND', txHash: params.hash });
@@ -294,6 +315,7 @@ export function exchangeWorld(
           status: 'SUCCESS',
           txHash: params.hash,
           ledger: found.ledger,
+          envelopeXdr: found.envelope,
           resultMetaXdr: xdr.TransactionMeta.v4(meta).toXdr('base64'),
         });
       }
@@ -327,7 +349,11 @@ export function exchangeWorld(
         .setTimeout(0)
         .build();
       const txHash = bytesToHex(transaction.hash());
-      if (world.sent.has(txHash)) throw new Error('Error(Auth, ExistingValue)');
+      const answer = { hash: txHash, latestLedger: world.ledger, transactionId: 'exchange' };
+      if (world.drops) return { ...answer, status: 'pending' };
+      const approvals = nonces(entries);
+      if (approvals.some((nonce) => world.used.has(nonce)))
+        throw new Error('Error(Auth, ExistingValue)');
       let movements: Movement[] = [];
       if (hostFunction.type === 'hostFunctionTypeInvokeContract') {
         const call = hostFunction.invokeContract;
@@ -343,15 +369,11 @@ export function exchangeWorld(
         if (payer) payer[asset as Asset] -= units;
         if (payee) payee[asset as Asset] += units;
       }
+      for (const nonce of approvals) world.used.add(nonce);
       world.ledger += 1;
       world.sent.set(txHash, { ledger: world.ledger, movements, envelope: transaction.toXDR() });
       if (world.losesAnswers) throw new DOMException('Lost answer', 'TimeoutError');
-      return {
-        hash: txHash,
-        latestLedger: world.ledger,
-        status: world.confirms ? 'CONFIRMED' : 'pending',
-        transactionId: 'exchange',
-      };
+      return { ...answer, status: world.confirms ? 'CONFIRMED' : 'pending' };
     },
   };
 

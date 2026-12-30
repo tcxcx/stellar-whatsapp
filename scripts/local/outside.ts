@@ -1,4 +1,6 @@
 declare const LOCAL_WHATSAPP: string;
+/** Empty unless whoever started this gave a key. */
+declare const LOCAL_AI_HOSTS: readonly string[];
 
 const TEST_NETWORK = new Set(['horizon-testnet.stellar.org', 'soroban-testnet.stellar.org']);
 const network = globalThis.fetch;
@@ -28,6 +30,7 @@ globalThis.fetch = Object.assign(
       return network(new Request(LOCAL_WHATSAPP + url.pathname + url.search, request));
     if (url.protocol === 'https:' && TEST_NETWORK.has(url.hostname))
       return testNetwork(request, url.hostname);
+    if (url.protocol === 'https:' && LOCAL_AI_HOSTS.includes(url.hostname)) return network(request);
     console.warn('[local] refused a call to ' + url.hostname);
     throw new TypeError('Local Pasillo only reaches the Stellar test network.');
   },

@@ -323,6 +323,21 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
     }
   });
 
+  test('a fourth email code within ten minutes is refused, whichever server is asked', async () => {
+    const store = createMemoryHarnessStore();
+    let now = new Date('2026-06-15T14:00:00.000Z');
+    const start = () =>
+      new ChannelOnboardingCore({ store, now: () => now }).startEmailOtp({
+        channel: 'whatsapp',
+        externalUserId: '15559876543',
+        email: 'ana@example.com',
+      });
+    for (let i = 0; i < 3; i++) expect((await start()).ok).toBe(true);
+    expect(await start()).toEqual({ ok: false, reason: 'rate_limited' });
+    now = new Date('2026-06-15T14:10:01.000Z');
+    expect((await start()).ok).toBe(true);
+  });
+
   test('end-to-end WhatsApp webhook delivers a staged passkey CTA exactly once without another challenge', async () => {
     const store = createMemoryHarnessStore();
     const { user, workspace } = await store.seedDemoWorkspace();

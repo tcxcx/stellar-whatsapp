@@ -563,6 +563,7 @@ const permissions = z.object({
     })
   ),
 });
+const savedContact = z.object({ name: z.string(), last4: z.string().length(4) });
 const savedPerson = z.object({
   id,
   fullName: z.string(),
@@ -632,6 +633,11 @@ function permissionsCard(b: Builder, tool: string, data: Record<string, unknown>
 
 function savedCard(b: Builder, tool: string, data: Record<string, unknown>) {
   const { t, table, notice, finish } = b;
+  if (data.contact && !data.beneficiary) {
+    const { name, last4 } = savedContact.parse(data.contact);
+    table('contacts', ['recipient', 'phone'], [{ id: 'contact', cells: [name, '•••• ' + last4] }]);
+    return finish('contacts');
+  }
   const entries =
     tool === 'wallet.save_beneficiary'
       ? [savedPerson.parse(data.beneficiary)]

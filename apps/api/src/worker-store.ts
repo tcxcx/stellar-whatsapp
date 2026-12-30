@@ -17,10 +17,11 @@ export async function workerStore(db: D1DatabaseLike | undefined) {
       CROSS JOIN fx_principal_quotes
       CROSS JOIN stellar_receipt_bindings INDEXED BY idx_stellar_receipt_inner
       CROSS JOIN merchant_webhooks INDEXED BY idx_merchant_hook_destination
-      WHERE referred_customer_id IS NOT NULL AND merchant_webhooks.merchant_customer_id IS NOT NULL AND merchant_webhooks.revoked_at IS NULL LIMIT 0`)
+      CROSS JOIN wallet_browser_sessions
+      WHERE wallet_browser_sessions.idle_seconds>0 AND referred_customer_id IS NOT NULL AND merchant_webhooks.merchant_customer_id IS NOT NULL AND merchant_webhooks.revoked_at IS NULL LIMIT 0`)
       .all();
-  } catch {
-    throw new HTTPException(503, { message: 'Storage unavailable' });
+  } catch (cause) {
+    throw new HTTPException(503, { message: 'Storage unavailable', cause });
   }
   const store = createD1HarnessStore(db);
   ready.set(db, store);

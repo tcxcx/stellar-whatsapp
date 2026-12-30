@@ -30,9 +30,10 @@ passkey ceremonies have separate lifetimes.
 
 | Method and path                                                      | Result                                                      |
 | -------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `GET /v1/wallet/session`                                             | Current connection state                                    |
+| `GET /v1/wallet/session`                                             | Connection state and when it ends, without extending it     |
 | `POST /v1/wallet/session`                                            | Redeems the single-use WhatsApp login code                  |
 | `DELETE /v1/wallet/session`                                          | Ends the browser session                                    |
+| `DELETE /v1/wallet/sessions`                                         | Ends every session of the customer, on every device         |
 | `GET /v1/wallet/overview`                                            | Owner snapshot, availability and requests to pay            |
 | `GET /v1/wallet/activity` and `GET /v1/wallet/activity.csv`          | Filtered history, one page or as a spreadsheet file         |
 | `GET /v1/wallet/charges` and `GET /v1/wallet/reports`                | Authorized checkout details, filters and merchant reports   |
@@ -47,6 +48,10 @@ passkey ceremonies have separate lifetimes.
 | `GET /v1/wallet/splits` and `POST /v1/wallet/splits`                 | The bills someone shares with others, or a change to one    |
 | `GET /v1/wallet/splits/:id`                                          | One shared bill, readable only by the people at its table   |
 | `GET /v1/wallet/events`                                              | An authenticated WebSocket upgrade for owner changes        |
+
+A customer who lost their phone sends `Pasillo logout` on WhatsApp. It ends the
+same sessions as `DELETE /v1/wallet/sessions`. Both also cancel sign-in codes
+that were not used yet.
 
 The [activity schema](../../packages/activity/src/index.ts) defines the history
 lines, the filters and the spreadsheet. The

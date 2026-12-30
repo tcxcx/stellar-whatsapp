@@ -79,6 +79,8 @@ export type Event =
   | { readonly type: 'type_total'; readonly currency: Currency }
   | { readonly type: 'total'; readonly cents: number; readonly currency: Currency }
   | { readonly type: 'fix'; readonly bill: Bill; readonly currencyIsKnown: boolean }
+  /** The total is typed. `name` is what its one line is called. */
+  | { readonly type: 'typed'; readonly name: string }
   | { readonly type: 'accept' }
   /** Looks for a friend's table instead of opening one. */
   | { readonly type: 'search' }
@@ -460,9 +462,11 @@ export function step(state: State, event: Event): Step {
       return state.at === 'checking'
         ? stay({ ...state, bill: event.bill, currencyIsKnown: event.currencyIsKnown })
         : stay(state);
+    case 'typed':
+      return state.at === 'typing' && state.cents > 0
+        ? open(run + 1, typedBill(event.name, state.cents, state.currency))
+        : stay(state);
     case 'accept': {
-      if (state.at === 'typing' && state.cents > 0)
-        return open(run + 1, typedBill('', state.cents, state.currency));
       if (state.at === 'opening' && state.failed) return open(run + 1, state.bill);
       return state.at === 'checking' && state.currencyIsKnown && isComplete(state.bill)
         ? open(run + 1, state.bill)

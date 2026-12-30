@@ -10,9 +10,11 @@ export type DotText = {
   readonly radius: number;
 };
 
-export function money(cents: number, currency: 'USD' | 'EUR') {
+export function money(cents: number, currency: 'USD' | 'EUR', decimal: '.' | ',' = '.') {
   const [whole, part] = (cents / 100).toFixed(2).split('.');
-  return `${currency === 'USD' ? '$' : '€'}${whole!.replace(/\B(?=(\d{3})+$)/g, ',')}.${part}`;
+  const group = decimal === ',' ? '.' : ',';
+  const grouped = whole!.replace(/\B(?=(\d{3})+$)/g, group);
+  return `${currency === 'USD' ? '$' : '€'}${grouped}${decimal}${part}`;
 }
 
 /** Dot centres around (0, 0), at the largest size that fits `maxWidth`. */

@@ -20,8 +20,8 @@ import type {
 export const OTP_HASH_SALT = 'harness:channel-otp:v1';
 export const MAX_OTP_TTL_SECONDS = 600;
 export const DEFAULT_OTP_MAX_ATTEMPTS = 5;
-export const DEFAULT_OTP_START_LIMIT = 3;
-export const DEFAULT_OTP_START_WINDOW_MS = 10 * 60 * 1000;
+const OTP_START_LIMIT = 3;
+const OTP_START_WINDOW_MS = 10 * 60 * 1000;
 export const DEFAULT_APPROVAL_INTENT_TTL_SECONDS = 300;
 
 export interface OtpDeliveryPayload {
@@ -37,8 +37,6 @@ export interface ChannelOnboardingOptions {
   readonly appBaseUrl?: string;
   readonly otpTtlSeconds?: number;
   readonly maxOtpAttempts?: number;
-  readonly otpStartRateLimit?: number;
-  readonly otpStartWindowMs?: number;
   readonly now?: () => Date;
   readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
 }
@@ -86,11 +84,8 @@ export class ChannelOnboardingCore {
   private readonly appBaseUrl: string;
   private readonly otpTtlSeconds: number;
   private readonly maxOtpAttempts: number;
-  private readonly otpStartRateLimit: number;
-  private readonly otpStartWindowMs: number;
   private readonly now: () => Date;
   private readonly deliverOtp?: (payload: OtpDeliveryPayload) => Promise<void> | void;
-  private readonly otpRequestTimestamps = new Map<string, number[]>();
 
   constructor(options: ChannelOnboardingOptions) {
     this.store = options.store;
@@ -100,27 +95,8 @@ export class ChannelOnboardingCore {
       MAX_OTP_TTL_SECONDS
     );
     this.maxOtpAttempts = options.maxOtpAttempts ?? DEFAULT_OTP_MAX_ATTEMPTS;
-    this.otpStartRateLimit = options.otpStartRateLimit ?? DEFAULT_OTP_START_LIMIT;
-    this.otpStartWindowMs = options.otpStartWindowMs ?? DEFAULT_OTP_START_WINDOW_MS;
     this.now = options.now ?? (() => new Date());
     this.deliverOtp = options.deliverOtp;
-  }
-
-  private checkOtpStartRateLimit(
-    channel: ChannelType,
-    externalUserId: string,
-    nowMs: number
-  ): boolean {
-    const key = `${channel}:${externalUserId}`;
-    const cutoff = nowMs - this.otpStartWindowMs;
-    const recent = (this.otpRequestTimestamps.get(key) ?? []).filter((ts) => ts > cutoff);
-    if (recent.length >= this.otpStartRateLimit) {
-      this.otpRequestTimestamps.set(key, recent);
-      return false;
-    }
-    recent.push(nowMs);
-    this.otpRequestTimestamps.set(key, recent);
-    return true;
   }
 
   async startEmailOtp(input: {
@@ -136,21 +112,21 @@ export class ChannelOnboardingCore {
       return { ok: false, reason: 'invalid_email' };
     }
     const nowDate = this.now();
-    if (!this.checkOtpStartRateLimit(input.channel, input.externalUserId, nowDate.getTime())) {
-      return { ok: false, reason: 'rate_limited' };
-    }
-
     const code = generateSixDigitOtp();
     const codeHash = await hashSecretToken(code, OTP_HASH_SALT);
     const expiresAt = new Date(nowDate.getTime() + this.otpTtlSeconds * 1000).toISOString();
 
-    await this.store.createChannelOtp({
+    const created = await this.store.createChannelOtp({
       channel: input.channel,
       externalUserId: input.externalUserId,
       email,
       codeHash,
       expiresAt,
+      createdAt: nowDate.toISOString(),
+      limit: OTP_START_LIMIT,
+      since: new Date(nowDate.getTime() - OTP_START_WINDOW_MS).toISOString(),
     });
+    if (!created) return { ok: false, reason: 'rate_limited' };
 
     if (this.deliverOtp) {
       await this.deliverOtp({

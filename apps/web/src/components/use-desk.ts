@@ -59,11 +59,7 @@ export function useDesk(initial: DeskSnapshot) {
       }
       const next = deskSnapshot.parse(await response.json());
       if (controller.signal.aborted) return;
-      if (
-        next.actorId !== initial.actorId ||
-        next.workspace.id !== initial.workspace.id ||
-        next.expiresAt !== initial.expiresAt
-      ) {
+      if (next.actorId !== initial.actorId || next.workspace.id !== initial.workspace.id) {
         window.location.reload();
         return;
       }
@@ -71,14 +67,19 @@ export function useDesk(initial: DeskSnapshot) {
     } catch {
       if (!controller.signal.aborted) setOffline(true);
     }
-  }, [initial.actorId, initial.workspace.id, initial.expiresAt, locked, request]);
+  }, [initial.actorId, initial.workspace.id, locked, request]);
 
   useEffect(() => {
     if (locked) return;
     const expiry = window.setTimeout(
       () => setAccess('signed-out'),
-      Math.max(0, Date.parse(initial.expiresAt) - Date.now())
+      Math.max(0, Date.parse(snapshot.expiresAt) - Date.now())
     );
+    return () => window.clearTimeout(expiry);
+  }, [snapshot.expiresAt, locked]);
+
+  useEffect(() => {
+    if (locked) return;
     let events: EventSource | undefined;
     const disconnect = () => {
       events?.close();
@@ -116,12 +117,11 @@ export function useDesk(initial: DeskSnapshot) {
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('pagehide', disconnect);
     return () => {
-      window.clearTimeout(expiry);
       document.removeEventListener('visibilitychange', visible);
       window.removeEventListener('pagehide', disconnect);
       disconnect();
     };
-  }, [initial.expiresAt, locked, refresh]);
+  }, [locked, refresh]);
 
   const logout = useCallback(async () => {
     setAccess('signing-out');

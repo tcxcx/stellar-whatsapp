@@ -99,6 +99,68 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
   const stores = await createStoreMatrix();
 
   for (const { label, create } of stores) {
+    test(`${label}: only payments without a result and links that never came back count as open`, async () => {
+      const store = await create();
+      try {
+        const early = '2026-12-24T21:00:00.000Z';
+        const late = '2026-12-24T21:30:00.000Z';
+        const approve = (status: string | null, consumedAt: string | null = early) =>
+          store.saveWalletApprovalSession({
+            intentId: crypto.randomUUID(),
+            approvalId: null,
+            workspaceId: 'ws',
+            customerId: 'ana',
+            sessionKind: 'transfer',
+            tokenHash: 'hash',
+            channelThreadId: null,
+            recipientDisplayName: 'Beto',
+            bankDisplayName: 'Pasillo',
+            destinationCity: '',
+            prepared: {},
+            simulation: {},
+            steps: [],
+            executionResult: status ? { status } : null,
+            expiresAt: late,
+            consumedAt,
+          });
+        for (const status of ['approved', 'completed', 'failed', 'rejected', 'reversed'])
+          await approve(status);
+        await approve(null, null);
+        expect(await store.countOpenPayments(late)).toBe(0);
+        await approve('submitted');
+        await approve('broadcast_uncertain');
+        await approve('unverified');
+        await approve('submitted', late);
+        const link = (
+          id: string,
+          status: 'funded' | 'redeeming' | 'returned',
+          updatedAt: string,
+          expiresAt = late
+        ) =>
+          store.saveClaimablePaymentLink({
+            id,
+            senderCustomerId: 'ana',
+            workspaceId: 'ws',
+            claimCodeHash: id,
+            amountCents: 100,
+            currency: 'USD',
+            assetCode: 'USDC',
+            status,
+            expiresAt,
+            updatedAt,
+          });
+        await link('waiting', 'funded', early);
+        await link('came-back', 'returned', early, early);
+        await link('paying-out', 'redeeming', early);
+        await link('just-now', 'redeeming', late);
+        expect(await store.countOpenPayments(late)).toBe(4);
+        await link('never-came-back', 'funded', early, early);
+        expect(await store.countOpenPayments(late)).toBe(5);
+      } finally {
+        store.close?.();
+      }
+    });
+
     test(`${label}: a relay job joins only verified receipts for its own invocation and ledger`, async () => {
       const store = await create();
       try {
@@ -191,13 +253,24 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
 
         const codeHash = await hashSecretToken('123456', 'otp');
         const now = new Date();
-        await store.createChannelOtp({
+        const otp = {
           channel: 'whatsapp',
           externalUserId: 'wa_user_1',
           email: user.email,
           codeHash,
           expiresAt: new Date(now.getTime() + 60_000).toISOString(),
-        });
+          createdAt: now.toISOString(),
+          limit: 1,
+          since: new Date(now.getTime() - 60_000).toISOString(),
+        } as const;
+        const starts = await Promise.all([
+          store.createChannelOtp(otp),
+          store.createChannelOtp(otp),
+        ]);
+        expect(starts.filter(Boolean)).toHaveLength(1);
+        const elsewhere = { ...otp, externalUserId: 'wa_user_2' };
+        expect(await store.createChannelOtp(elsewhere)).toBe(true);
+        expect(await store.createChannelOtp({ ...elsewhere, since: otp.createdAt })).toBe(true);
 
         const bad = await store.verifyAndConsumeChannelOtp({
           channel: 'whatsapp',
@@ -6441,3 +6514,32 @@ function referralPayment(customerId: string, settlementId: string) {
     referenceCode: 'PAY-' + settlementId,
   };
 }
+
+test('counting open payments reads only small indexes, because anyone can open the health page', async () => {
+  const { d1, sqlite, close } = createSqliteBackedD1Shim();
+  try {
+    await ensureD1Schema(d1);
+    const queries: string[] = [];
+    const store = createD1HarnessStore({
+      ...d1,
+      prepare(query: string) {
+        queries.push(query);
+        return d1.prepare(query);
+      },
+    });
+    await store.countOpenPayments('2026-12-24T21:00:00.000Z');
+    const plan = sqlite.query('EXPLAIN QUERY PLAN ' + queries.at(-1)).all('', '', '') as {
+      detail: string;
+    }[];
+    const reads = plan
+      .map((step) => step.detail)
+      .filter((detail) => /SEARCH|SCAN [a-z]/.test(detail));
+    expect(reads).toEqual([
+      expect.stringContaining('USING INDEX idx_approval_open'),
+      expect.stringContaining('USING INDEX idx_claim_open'),
+      expect.stringContaining('USING COVERING INDEX idx_claim_due'),
+    ]);
+  } finally {
+    close();
+  }
+});

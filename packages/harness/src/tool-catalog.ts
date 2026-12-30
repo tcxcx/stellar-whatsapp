@@ -680,7 +680,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
     description:
-      'List saved remittance beneficiaries and payout destinations (bank accounts, cash pickup, mobile wallets) for the customer.',
+      'List saved bank, cash and mobile wallet details. People to pay by name are in whatsapp.get_wallet view contacts.',
     readOnly: true,
     destructive: false,
     inputSchema: {
@@ -720,7 +720,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     uiResourceUri: 'ui://pasillo/app',
     toolset: 'wallet',
     description:
-      'Save or update a remittance beneficiary with bank account, cash pickup, or mobile wallet payout details.',
+      'Save a person. A name and phoneNumber make a wallet contact who can be paid, asked or split with by name. Bank or cash details also need countryCode and payoutMethod.',
     readOnly: false,
     destructive: false,
     inputSchema: {
@@ -730,8 +730,12 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
           type: 'string',
           description: 'Optional existing beneficiary ID to update.',
         },
-        fullName: { type: 'string', description: 'Beneficiary legal full name.' },
-        alias: { type: 'string', description: 'Optional short nickname (e.g. Mom, Tia Rosa).' },
+        fullName: { type: 'string', description: 'Name of the person.' },
+        alias: {
+          type: 'string',
+          description:
+            'What the owner calls this person (e.g. Mom, Tia Rosa). A contact gets this name.',
+        },
         countryCode: {
           type: 'string',
           description: '2-letter ISO destination country code (e.g. EC, MX, CO).',
@@ -752,17 +756,20 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
           type: 'string',
           description: 'Optional national ID, cedula, RUC, CURP, or CPF.',
         },
-        phoneNumber: { type: 'string', description: 'Optional beneficiary E.164 phone number.' },
+        phoneNumber: { type: 'string', description: 'WhatsApp number with country code.' },
         city: { type: 'string', description: 'Optional destination city.' },
         stellarAddress: { type: 'string', description: 'Optional Stellar G/C address.' },
       },
-      required: ['fullName', 'countryCode', 'payoutMethod'],
+      required: ['fullName'],
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.save_beneficiary(args: { beneficiaryId?: string; fullName: string; alias?: string; countryCode: string; payoutMethod: "bank_deposit" | "cash_pickup" | "mobile_wallet" | "stellar_wallet"; bankName?: string; accountType?: "savings" | "checking" | "clabe" | "wallet"; accountNumber?: string; documentId?: string; phoneNumber?: string; city?: string; stellarAddress?: string }): Promise<{ beneficiary: { id: string; fullName: string; alias?: string; countryCode: string; payoutMethod: string; bankName?: string; accountLast4?: string } }>',
+      'wallet.save_beneficiary(args: { beneficiaryId?: string; fullName: string; alias?: string; countryCode?: string; payoutMethod?: "bank_deposit" | "cash_pickup" | "mobile_wallet" | "stellar_wallet"; bankName?: string; accountType?: "savings" | "checking" | "clabe" | "wallet"; accountNumber?: string; documentId?: string; phoneNumber?: string; city?: string; stellarAddress?: string }): Promise<{ contact?: { name: string; last4: string }; beneficiary?: { id: string; fullName: string; alias?: string; countryCode: string; payoutMethod: string; bankName?: string; accountLast4?: string } }>',
     intentTags: [
       'save beneficiary',
+      'save contact',
+      'guardar contacto',
+      'salvar contato',
       'add recipient',
       'guardar beneficiario',
       'agregar destinatario',

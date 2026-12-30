@@ -1853,13 +1853,17 @@ export interface HarnessStore {
     externalUserId: string,
     workspaceId: string
   ): Promise<boolean>;
+  /** False when this person already has `limit` codes newer than `since`. */
   createChannelOtp(input: {
     channel: ChannelKind;
     externalUserId: string;
     email: string;
     codeHash: string;
     expiresAt: string;
-  }): Promise<ChannelOtpRecord>;
+    createdAt: string;
+    limit: number;
+    since: string;
+  }): Promise<boolean>;
   verifyAndConsumeChannelOtp(input: {
     channel: ChannelKind;
     externalUserId: string;
@@ -1977,6 +1981,8 @@ export interface HarnessStore {
   ): Promise<WalletApprovalSessionRecord>;
   hasConsumedWalletNonce(customerId: string, nonce: string): Promise<boolean>;
   walletSpendSince(customerId: string, sinceIso: string): Promise<number | null>;
+  /** Counts payments and claims without a result, and unopened links not returned, since `before`. */
+  countOpenPayments(before: string): Promise<number>;
   getWalletApprovalSession(intentId: string): Promise<WalletApprovalSessionRecord | null>;
   getWalletApprovalForRequest(
     customerId: string,

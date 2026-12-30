@@ -1,6 +1,7 @@
 export * from './constants';
 export * from './soroban-xdr';
 export * from './relayer-proxy';
+export * from './outcome';
 export * from './adapter';
 export * from './deposits';
 export * from './native-stellar';

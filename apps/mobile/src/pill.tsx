@@ -9,6 +9,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { homeOf } from './lava/scene';
 import { color, font } from './ui';
+import { t } from './words/spoken';
 
 const WIDTH = 250;
 const HEIGHT = 124;
@@ -51,11 +52,9 @@ export function NumberPill(props: {
     <Animated.View style={[styles.pill, style]} pointerEvents="none">
       <Text
         style={styles.number}
-        accessibilityLabel={
-          matched
-            ? `Same number on both phones, ${[...String(number)].join(' ')}`
-            : `Your number is ${[...String(number)].join(' ')}`
-        }
+        accessibilityLabel={(matched ? t.nearby.sameNumber : t.nearby.yourNumber)(
+          [...String(number)].join(' ')
+        )}
       >
         {number}
       </Text>

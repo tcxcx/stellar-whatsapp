@@ -24,17 +24,31 @@ import {
 } from './network';
 import { phoneNumberId, sendFormId, startWhatsApp } from './whatsapp';
 
-const usage = `bun run local [--port 8443] [--origin https://your-tunnel] [--fresh]
+const usage = `bun run local [--port 8443] [--origin https://your-tunnel] [--ai] [--fresh]
 
   --port    where Pasillo listens on this Mac. The WhatsApp page uses the next port.
   --origin  the public https address in front of that port. Passkeys belong to this address.
+  --ai      let a real model answer messages and read photos. It takes GOOGLE_GENERATIVE_AI_API_KEY
+            or OPENAI_API_KEY from this shell, and that company then sees what you write.
   --fresh   first delete the wallets, messages and keys this command made for the address.
 
 To test with two real phones, start a tunnel first and pass the address it prints.
   cloudflared tunnel --url https://localhost:8443 --no-tls-verify
   bun run local --origin https://the-address-it-printed`;
 
-// Nothing from the shell or from any .env or .dev.vars file reaches the Worker.
+const AI_HOSTS = {
+  GOOGLE_GENERATIVE_AI_API_KEY: 'generativelanguage.googleapis.com',
+  OPENAI_API_KEY: 'api.openai.com',
+} as const;
+type AiKeys = { readonly [name in keyof typeof AI_HOSTS]?: string };
+function aiKeysOf(env: AiKeys): AiKeys {
+  const names = Object.keys(AI_HOSTS) as (keyof AiKeys)[];
+  const found = names.flatMap((name) => (env[name]?.trim() ? [[name, env[name].trim()]] : []));
+  if (!found.length) throw new Error(`--ai needs ${names.join(' or ')} in this shell.`);
+  return Object.fromEntries(found);
+}
+
+// Nothing else from the shell, and nothing from any .env or .dev.vars file, reaches the Worker.
 function isolated(home: Home) {
   const { PATH = '', TMPDIR = '/tmp' } = process.env;
   return {
@@ -51,7 +65,13 @@ function isolated(home: Home) {
 
 const address = (secret: string) => Keypair.fromSecret(secret).publicKey();
 
-export function configure(home: Home, keys: Keys, origin: string, whatsapp: string) {
+export function configure(
+  home: Home,
+  keys: Keys,
+  origin: string,
+  whatsapp: string,
+  ai: AiKeys = {}
+) {
   const accounts = [address(keys.accounts.feePayer), address(keys.accounts.escrow)];
   const [database] = api.d1_databases;
   writePrivate(
@@ -60,7 +80,12 @@ export function configure(home: Home, keys: Keys, origin: string, whatsapp: stri
       {
         name: 'pasillo-local',
         main: join(root, 'scripts/local/worker.ts'),
-        define: { LOCAL_WHATSAPP: JSON.stringify(whatsapp) },
+        define: {
+          LOCAL_WHATSAPP: JSON.stringify(whatsapp),
+          LOCAL_AI_HOSTS: JSON.stringify(
+            Object.keys(ai).map((name) => AI_HOSTS[name as keyof AiKeys])
+          ),
+        },
         compatibility_date: api.compatibility_date,
         compatibility_flags: api.compatibility_flags,
         images: api.images,
@@ -97,6 +122,7 @@ export function configure(home: Home, keys: Keys, origin: string, whatsapp: stri
     )
   );
   const secrets = {
+    ...ai,
     ...keys.secrets,
     STELLAR_SPONSOR_SECRET: keys.accounts.feePayer,
     STELLAR_CLAIM_ESCROW_SECRET: keys.accounts.escrow,
@@ -162,10 +188,12 @@ export interface Local {
 export async function startLocal(options: {
   readonly port: number;
   readonly origin?: string;
+  readonly ai?: boolean;
   readonly fresh?: boolean;
   readonly print?: (line: string) => void;
 }): Promise<Local> {
   const { port, fresh, print = () => {} } = options;
+  const ai = options.ai ? aiKeysOf(process.env) : {};
   if (!Number.isInteger(port) || port < 1024 || port > 65_534)
     throw new Error('Choose a port from 1024 to 65534.');
   const listen = 'https://localhost:' + port;
@@ -180,7 +208,7 @@ export async function startLocal(options: {
   const keys = loadKeys(home);
   const newAuthority = ensureCertificate();
   const whatsapp = 'http://127.0.0.1:' + (port + 1);
-  const accounts = configure(home, keys, origin, whatsapp);
+  const accounts = configure(home, keys, origin, whatsapp, ai);
   const wrangler = (...command: string[]) => [
     join(root, 'node_modules/.bin/wrangler'),
     ...command,
@@ -282,6 +310,7 @@ async function main() {
     options: {
       port: { type: 'string', default: '8443' },
       origin: { type: 'string' },
+      ai: { type: 'boolean', default: false },
       fresh: { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
     },
@@ -292,6 +321,7 @@ async function main() {
   const local = await startLocal({
     port: Number(values.port),
     origin: values.origin,
+    ai: values.ai,
     fresh: values.fresh,
     print: console.log,
   });

@@ -67,8 +67,62 @@ jobs:
       - name: Verify Cloudflare Workers bundles (dry-run)
         run: bun run cf:dry-run
 
-      - name: Build Next.js web desk
+  workers:
+    name: Web Worker build, database migrations & start
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build and bundle the web Worker
         env:
           NEXT_PUBLIC_APP_URL: http://localhost:3000
           NEXT_PUBLIC_MCP_URL: http://localhost:8787/mcp
-        run: bun --filter @stellar-whatsapp/web build
+        run: bun run cf:dry-run:web
+
+      - name: Apply every migration to Cloudflare's local database
+        run: bun run cf:d1:migrate:local
+
+      - name: Start each Worker and ask it for a page
+        run: |
+          ask() {
+            bunx wrangler dev --local --port "$2" --config "apps/$1/wrangler.jsonc" > "$RUNNER_TEMP/$1.log" 2>&1 &
+            curl --silent --show-error --fail --retry 30 --retry-delay 1 --retry-connrefused "http://localhost:$2$3" |
+              grep --only-matching "$4" || { cat "$RUNNER_TEMP/$1.log"; exit 1; }
+          }
+          ask memory 8781 /health '"ok":true'
+          ask api 8782 /health '"stuckPayments":0'
+          ask web 8783 / '<title>.*</title>'
+
+      - name: Look up a customer with the erase command
+        run: bun run customer:erase 15550100001
+
+  phone:
+    name: Phone app bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Bundle the phone app for iOS and Android
+        run: bun --filter @stellar-whatsapp/mobile bundle

@@ -201,9 +201,9 @@ export function createApi(
         '/v1/wallet/activity?' + new URLSearchParams({ ...filter, ...(cursor ? { cursor } : {}) }),
         activityPage
       ),
-    activityFile: (filter: ActivityFilter, timeZone: string) =>
+    activityFile: (filter: ActivityFilter, timeZone: string, locale: string) =>
       reach(
-        '/v1/wallet/activity.csv?' + new URLSearchParams({ ...filter, timeZone, locale: 'en' }),
+        '/v1/wallet/activity.csv?' + new URLSearchParams({ ...filter, timeZone, locale }),
         (response) => response.text(),
         { headers: { Accept: 'text/csv' } }
       ),

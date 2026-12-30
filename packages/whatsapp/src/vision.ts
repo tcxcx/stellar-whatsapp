@@ -557,26 +557,8 @@ export async function extractWhatsAppMediaVision(
   });
 }
 
-export function formatVisionExtractionContext(
-  extraction: WhatsAppVisionExtraction,
-  caption?: string
-): string {
-  const details: string[] = [`kind=${extraction.kind}`, `summary=${extraction.summary}`];
-  if (extraction.bankName) details.push(`bank=${extraction.bankName}`);
-  if (extraction.accountNumber) details.push(`account=${extraction.accountNumber}`);
-  if (extraction.holderName) details.push(`holder=${extraction.holderName}`);
-  if (extraction.documentId) details.push(`documentId=${extraction.documentId}`);
-  if (extraction.billerName) details.push(`biller=${extraction.billerName}`);
-  if (extraction.referenceNumber) details.push(`reference=${extraction.referenceNumber}`);
-  if (extraction.amount) {
-    details.push(
-      `amount=${extraction.amount}${extraction.currency ? ` ${extraction.currency}` : ''}`
-    );
-  } else if (extraction.currency) {
-    details.push(`currency=${extraction.currency}`);
-  }
-
-  const ocrBlock = `[Attached document OCR: ${details.join(' | ')}]`;
-  const trimmedCaption = caption?.trim();
-  return trimmedCaption ? `${trimmedCaption}\n\n${ocrBlock}` : ocrBlock;
+/** One line of JSON, so nothing written in a photo can look as if it came from outside the photo. */
+export function formatVisionExtractionContext(extraction: WhatsAppVisionExtraction) {
+  const read = { ...extraction, receipt: undefined };
+  return `Read from the attached photo or document: ${JSON.stringify(read)}`;
 }

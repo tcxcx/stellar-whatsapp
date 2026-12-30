@@ -30,7 +30,7 @@ import {
   stellarRpcOptions,
 } from './chain-config';
 import { publicOrigin } from './public-origin';
-import { readPaymentContacts } from './wallet/contacts';
+import { editContact, readPaymentContacts } from './wallet/contacts';
 import { readSavings } from './savings';
 import { walletSwapRuntime } from './wallet/swap';
 import { walletNetwork } from './wallet/context';
@@ -42,6 +42,7 @@ import { joinByMessage, tableGreeting, type TableChat } from './wallet/split-cha
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
 import { d1WhatsAppReplay, d1WhatsAppUsage } from './whatsapp-replay';
+import { overRequestLimit, requestLimits, type RequestLimiter } from './request-limits';
 import { requiresServiceAccess, serviceRequestPayload, signServiceRequest } from './service-auth';
 import {
   createMemoryHarnessStore,
@@ -129,6 +130,8 @@ import {
   type WalletApprovalEnv,
 } from './approval/routes';
 import { finalityMessage } from './approval/finality';
+import { STUCK_AFTER_MS, type WatchedPayment } from './approval/payment-checks';
+import { reportFailedRequest, reportFailure } from './failures';
 import { isStellarTransactionRow, readStellarReceipt } from './stellar-receipts';
 import { parseLiveRpcFlag, resolveLiveCustomerBalances } from './balances';
 import {
@@ -181,6 +184,7 @@ import {
   authenticateWalletSessionCookie,
   generateRandomTokenHex,
   handleWalletSession,
+  receiveLogout,
   walletLoginIssuer,
   walletSessionConfig,
 } from './wallet-session';
@@ -227,6 +231,7 @@ export interface ApiWorkerEnv
   readonly DB?: D1DatabaseLike;
   readonly WALLET_EVENTS?: WalletEventRooms;
   readonly IMAGES?: AvatarImages;
+  readonly REQUEST_LIMITS?: RequestLimiter;
   readonly [walletChanges]?: WalletChanges;
   readonly [internalRequest]?: Request;
   readonly AI?: WorkersAiRunner;
@@ -1169,6 +1174,19 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           return [];
         return readPaymentContacts({ db: env.DB, wallet });
       },
+      savePaymentContact: async (wallet, contact) => {
+        if (!env?.DB || wallet.customerId !== actorId || wallet.workspaceId !== workspaceId)
+          throw new ToolExecutionError('Contacts are unavailable.', 503, 'CONTACTS_UNAVAILABLE');
+        await editContact(
+          {
+            db: env.DB,
+            wallet,
+            now: nowFn(),
+            changed: (id = actorId) => env[walletChanges]?.customer(id),
+          },
+          { kind: 'save_contact', ...contact }
+        );
+      },
       walletSettings: async (wallet) => {
         const policy = await resolveEffectiveWalletPolicy({
           store,
@@ -1507,6 +1525,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     } finally {
       await changes?.publish();
     }
+    await reportFailedRequest(c, trace.traceId);
     if (c.res.status === 101) return;
     c.header('traceparent', trace.traceparent);
     c.header('x-trace-id', trace.traceId);
@@ -1555,6 +1574,23 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       );
     return next();
   });
+
+  for (const [group, { paths }] of Object.entries(requestLimits))
+    for (const path of paths)
+      app.use(path, async (c, next) => {
+        if (
+          c.env?.[internalRequest] === c.req.raw ||
+          !(await overRequestLimit(c, group as keyof typeof requestLimits))
+        )
+          return next();
+        c.header('retry-after', '60');
+        // There is no `code`. The phone app takes one as the final answer and forgets the key that
+        // makes it safe to send the same payment request again.
+        return c.json(
+          { ok: false, error: 'Too many requests. Please wait a minute and try again.' },
+          429
+        );
+      });
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) {
@@ -1771,11 +1807,25 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     (c) => publicSite(c.req.raw, c.env)
   );
 
+  async function countStuckPayments(env: ApiWorkerEnv | undefined) {
+    try {
+      const store = await resolveStore(env);
+      return await store.countOpenPayments(
+        new Date(nowFn().getTime() - STUCK_AFTER_MS).toISOString()
+      );
+    } catch (error) {
+      reportFailure('stuck_payments_unknown', {}, error);
+      return null;
+    }
+  }
+
   app.get('/health', async (c) => {
     const mcpHealth = getMcpHealthPayload();
     const approvalHealth = getApprovalHealthPayload();
+    const stuckPayments = await countStuckPayments(c.env);
     return c.json({
       ok: true,
+      stuckPayments,
       service: 'stellar-whatsapp-api',
       channel: 'whatsapp',
       runtime: 'hono-v5',
@@ -2442,18 +2492,16 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       privateWebhookAck: !deps || c.env?.ENVIRONMENT === 'production',
       appBaseUrl: resolveAppBaseUrl(c.env),
       adapterConfig,
-      receiveNoticeCommand: async (message) => {
-        const notice = await receiveNoticeCommand(
-          {
-            store,
-            env: c.env,
-            now: nowFn(),
-            changed: (id) => c.env?.[walletChanges]?.customer(id),
-          },
-          message
-        );
+      async receiveNoticeCommand(message) {
+        const changed = (id: string) => c.env?.[walletChanges]?.customer(id);
+        const input = { store, env: c.env, now: nowFn(), changed };
         const chat = tableChat(store, c.env);
-        return notice ?? (chat ? joinByMessage(chat, message) : null);
+        return (
+          (await receiveNoticeCommand(input, message)) ??
+          (walletConfig &&
+            (await receiveLogout({ config: walletConfig, store, changed }, message))) ??
+          (chat ? joinByMessage(chat, message) : null)
+        );
       },
       handleAvatar: (message) =>
         handleWalletAvatar(
@@ -2564,10 +2612,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     } catch (error) {
       if (error instanceof WalletFailure)
         return c.json({ ok: false, code: error.code }, error.status);
-      console.error(
-        'WALLET_OPERATION_UNAVAILABLE',
-        error instanceof Error ? error.name : 'unknown'
-      );
+      c.error = error as Error;
       return c.json({ ok: false, code: 'WALLET_UNAVAILABLE' }, 503);
     }
   });
@@ -2621,7 +2666,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     return subscribeToChanges(
       c.env.WALLET_EVENTS,
       `customer:${auth.wallet.customerId}`,
-      Date.parse(auth.expiresAt)
+      Date.parse(auth.endsAt)
     );
   });
 
@@ -2642,7 +2687,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     handleDesk(c, await resolveStore(c.env), nowFn)
   );
 
-  app.on(['GET', 'POST', 'DELETE'], '/v1/wallet/session', async (c) => {
+  const sessionHandler = defineApiHandler(async (c) => {
     const config = walletSessionConfig(c.env);
     if (!config) return c.json({ connected: false }, 503);
     try {
@@ -2652,11 +2697,15 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         stellarAdapter: deps?.stellarAdapter,
         fetchImpl: deps?.fetchImpl,
         now: nowFn,
+        changed: (id) => c.env?.[walletChanges]?.customer(id),
       });
-    } catch {
+    } catch (error) {
+      c.error = error as Error;
       return c.json({ connected: false }, 503);
     }
   });
+  app.on(['GET', 'POST', 'DELETE'], '/v1/wallet/session', sessionHandler);
+  app.delete('/v1/wallet/sessions', sessionHandler);
 
   app.get('/v1/wallet/insights', async (c) => {
     const walletCfg = walletSessionConfig(c.env);
@@ -3892,7 +3941,19 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     return c.json(partner ? { ok: true } : result, 200);
   });
 
-  return app;
+  return Object.assign(app, {
+    async runPaymentCheck(payment: WatchedPayment, armedAt: number, env: ApiWorkerEnv) {
+      const changes = env.WALLET_EVENTS && new WalletChanges(env.WALLET_EVENTS);
+      try {
+        return await approvalRoutes.checkPayment(payment, armedAt, {
+          ...env,
+          [walletChanges]: changes,
+        } as ApiWorkerEnv);
+      } finally {
+        await changes?.publish();
+      }
+    },
+  });
 }
 
 export type ApiAppType = ReturnType<typeof createApiApp>;

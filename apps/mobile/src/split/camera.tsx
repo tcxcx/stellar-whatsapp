@@ -4,6 +4,7 @@ import { type RefObject, useEffect } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Bar, Button, color, Copy, font } from '../ui';
+import { t } from '../words/spoken';
 import type { Event, ScanProblem } from './machine';
 import { home } from './use-split';
 import { scanProblem } from './words';
@@ -35,14 +36,10 @@ export function CameraPage(props: {
   const { permission, problem, send } = props;
   const insets = useSafeAreaInsets();
   const isBlocked = !!permission && !permission.granted && !permission.canAskAgain;
-  const words = problem
-    ? scanProblem(problem)
-    : isBlocked
-      ? 'Pasillo cannot use the camera. Choose a photo, or type the total.'
-      : null;
+  const words = problem ? scanProblem(t, problem) : isBlocked ? t.bill.noCamera : null;
   return (
     <View style={[styles.page, { paddingTop: insets.top, paddingBottom: insets.bottom + 12 }]}>
-      <Bar title="Scan the bill" onClose={() => send({ type: 'cancel' })} />
+      <Bar title={t.bill.scan} onClose={() => send({ type: 'cancel' })} />
       <View style={styles.frame} pointerEvents="none">
         {CORNERS.map((corner, i) => (
           <View key={i} style={[styles.corner, corner]} />
@@ -58,7 +55,7 @@ export function CameraPage(props: {
             style={({ pressed }) => [styles.join, pressed && styles.pressed]}
           >
             <Text style={styles.sideLabel} maxFontSizeMultiplier={1.3}>
-              Join a friend's table
+              {t.bill.joinFriend}
             </Text>
           </Pressable>
         )}
@@ -67,16 +64,20 @@ export function CameraPage(props: {
         <View style={styles.settings}>
           <Button
             kind="quiet"
-            label="Open Settings"
+            label={t.openSettings}
             onPress={() => void Linking.openSettings().catch(() => {})}
           />
         </View>
       ) : null}
       <View style={styles.controls}>
-        <Side label="Photos" onPress={() => void choose(send).catch(() => {})} />
+        <Side
+          label={t.bill.photos}
+          hint={t.bill.choosePhoto}
+          onPress={() => void choose(send).catch(() => {})}
+        />
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Take the photo"
+          accessibilityLabel={t.bill.takePhoto}
           accessibilityState={{ disabled: !permission?.granted }}
           disabled={!permission?.granted}
           onPress={() => send({ type: 'shoot', from: null })}
@@ -89,17 +90,27 @@ export function CameraPage(props: {
           <View style={styles.button} />
         </Pressable>
         <Side
-          label="Type it"
+          label={t.bill.type}
+          hint={t.bill.typeTotal}
           onPress={() => send({ type: 'type_total', currency: home.currency })}
         />
       </View>
     </View>
   );
 }
-const Side = ({ label, onPress }: { readonly label: string; readonly onPress: () => void }) => (
+/** `hint` is what a screen reader says instead of the short label. */
+const Side = ({
+  label,
+  hint,
+  onPress,
+}: {
+  readonly label: string;
+  readonly hint: string;
+  readonly onPress: () => void;
+}) => (
   <Pressable
     accessibilityRole="button"
-    accessibilityLabel={label === 'Photos' ? 'Choose a photo' : 'Type the total'}
+    accessibilityLabel={hint}
     hitSlop={8}
     onPress={onPress}
     style={({ pressed }) => [styles.side, pressed && styles.pressed]}

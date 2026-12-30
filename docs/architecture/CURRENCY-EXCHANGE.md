@@ -44,7 +44,10 @@ and takes the best one.
 3. The Worker sends it once. When the network refuses it, nothing moved. The
    approval ends and the customer asks for a new rate.
 4. When the answer is late or lost, the exchange stays pending until the
-   [network event](PASILLO-EVENTS.md#stellar-transaction-evidence) arrives. It is
+   [network event](PASILLO-EVENTS.md#stellar-transaction-evidence) arrives or the
+   [payment check](../../apps/api/src/approval/payment-checks.ts) finds the
+   result. The check is set before anything is sent. When no ledger can include
+   the exchange any more, it ends as failed and the money never left. It is
    never sent again.
 5. The receipt shows what the network paid. Activity records both sides as one
    exchange, not as spending or income.

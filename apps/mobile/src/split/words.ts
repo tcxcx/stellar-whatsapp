@@ -1,124 +1,72 @@
 import type { Bill } from '@stellar-whatsapp/nearby';
-import type { GuestSplit } from '../api';
 import { money } from '../dots';
-import type { RadioProblem } from '../radio';
-import type { ScanProblem, State, StopReason } from './machine';
+import type { Pair, Words } from '../words';
+import type { ScanProblem, State } from './machine';
 import type { HostSeat } from './people';
 
-export function scanProblem(problem: ScanProblem): string {
+export function scanProblem({ bill }: Words, problem: ScanProblem): string {
   switch (problem.kind) {
     case 'nothing':
-      return 'We could not find any prices. Move closer, with more light.';
+      return bill.noPrices;
     case 'failed':
-      return 'We could not read that photo. Take another, or type the total.';
+      return bill.unreadable;
     case 'foreign':
-      return `That bill is in ${problem.currency}. Pasillo splits dollars and euros.`;
+      return bill.foreign(problem.currency);
   }
 }
 
-/** Without Bluetooth, people still join with the code, the link or their phone number. */
-export const radioNote: Record<RadioProblem, string> = {
-  off: 'Bluetooth is off. Turn it on, or show them the code.',
-  denied: 'Pasillo cannot use Bluetooth. Show them the code instead.',
-  location_off: 'Location is off, so phones cannot be felt. Show them the code.',
-  unsupported: 'This phone cannot feel others nearby. Show them the code.',
-  cannot_receive: 'This phone cannot call others over. Show them the code.',
-  failed: 'Phones cannot be felt right now. Show them the code.',
-};
-
-/** The same, for someone who is looking for a table. */
-export const searchNote: Record<RadioProblem, string> = {
-  off: 'Bluetooth is off. Turn it on, or ask them for the link.',
-  denied: 'Pasillo cannot use Bluetooth. Ask them for the link instead.',
-  location_off: 'Location is off, so phones cannot be felt. Ask them for the link.',
-  unsupported: 'This phone cannot feel others nearby. Ask them for the link.',
-  cannot_receive: 'This phone cannot feel others nearby. Ask them for the link.',
-  failed: 'Phones cannot be felt right now. Ask them for the link.',
-};
-
-const REFUSED: Readonly<Record<string, string>> = {
-  SPLIT_CHANGED: 'Something changed at the table. Look at the list and ask again.',
-  ITEMS_OPEN: 'Some of it still needs a person.',
-  NOBODY_SEATED: 'Nobody else is at the table yet.',
-  TABLE_FULL: 'The table is full.',
-  SPLIT_IN_PAYMENT: 'They are paying right now, so this has to wait.',
-  WALLET_NOT_LINKED: 'Open your own wallet first.',
-  INVALID_REQUEST: 'That phone number does not look right.',
-};
-export const refusal = (code: string | null) =>
-  code && (REFUSED[code] ?? 'That did not work. Check your connection and try again.');
+export function refusal({ table: { refused }, failed }: Words, code: string | null) {
+  if (code === null) return null;
+  return Object.hasOwn(refused, code) ? refused[code as keyof typeof refused] : failed;
+}
 
 /** What a person's row says under their name. */
-export function seatLine({ state, via, isNew, messageUrl }: HostSeat): string {
+export function seatLine({ table: { seat } }: Words, person: HostSeat): string {
+  const { state, via, isNew, messageUrl } = person;
   switch (state) {
     case 'seated':
-      return isNew
-        ? 'New to Pasillo'
-        : via === 'contact'
-          ? 'Added by phone number'
-          : 'At the table';
+      return isNew ? seat.new : via === 'contact' ? seat.byNumber : seat.seated;
     case 'asked':
       // Someone who joined nearby has the app open. Everyone else hears of it only on WhatsApp.
-      return messageUrl && via !== 'nearby' ? 'Tap to send it on WhatsApp' : 'Asked';
-    case 'submitted':
-      return 'On its way';
+      return messageUrl && via !== 'nearby' ? seat.tapToSend : seat.asked;
     case 'paid':
-      return isNew ? 'Paid. New to Pasillo' : 'Paid';
+      return isNew ? seat.paidNew : seat.paid;
+    case 'submitted':
     case 'cash':
-      return 'Paid you in cash';
     case 'stopped':
-      return 'Did not pay';
+      return seat[state];
   }
 }
 
-const stopped: Record<StopReason, readonly [string, string]> = {
-  number_mismatch: [
-    'Not the same number',
-    'Ask them for their code, or to add you by phone number.',
-  ],
-  gone: ['This table is closed', 'Ask them to open it again.'],
-  failed: ['We could not join', 'Check your connection and try again.'],
-};
-/** What a list calls a bill that nobody named. */
-export const titleOf = ({ title }: Pick<Bill, 'title'>) => title ?? 'Shared bill';
-const owed = ({ seat, currency }: GuestSplit) => money(seat?.shareCents ?? 0, currency);
+export const titleOf = ({ bill }: Words, { title }: Pick<Bill, 'title'>) => title ?? bill.unnamed;
 /** The title and the line under it, on the phone of someone who was asked for a share. */
-export function guestWords(state: State): readonly [string, string] {
-  if (state.at === 'stopped') return stopped[state.why];
-  if (state.at === 'searching')
-    return ['Hold your phone to theirs', 'Top edge to top edge, while they show the table.'];
-  if (state.at !== 'guest') return ['Found a table', 'Keep the phones close.'];
+export function guestWords({ guest: t, nearby, oneMoment, decimal }: Words, state: State): Pair {
+  if (state.at === 'stopped') return t.stopped[state.why];
+  if (state.at === 'searching') return t.searching;
+  if (state.at !== 'guest') return t.found;
   const { split, answer, payment } = state;
-  const { host, seat, title } = split;
+  const { seat, title, currency } = split;
+  const host = split.host.name;
   if (split.state === 'matching')
-    return answer?.number != null
-      ? ['Checking the number', 'One moment.']
-      : [`Join ${host.name}'s table?`, `Which number is on ${host.name}'s phone?`];
+    return answer?.number != null ? [t.checking, oneMoment] : t.join(host);
+  const share = money(seat?.shareCents ?? 0, currency, decimal);
   switch (seat?.state) {
     case 'asked':
       return payment.kind === 'failed'
-        ? ['Not ready yet', 'We could not open the review. Nothing was sent. Try again.']
+        ? nearby.notReady
         : payment.kind === 'approving'
-          ? ['Waiting for your approval', `${owed(split)} goes to ${host.name} once you approve.`]
-          : [
-              `Your share is ${owed(split)}`,
-              `${title ? title + '. ' : ''}${host.name} paid the bill.`,
-            ];
+          ? t.approving(share, host)
+          : [t.share(share), (title ? title + '. ' : '') + t.paidBy(host)];
     case 'submitted':
-      return ['On its way', `${owed(split)} is on its way to ${host.name}.`];
+      return t.onItsWay(share, host);
     case 'paid':
-      return ["You're settled", `${owed(split)} went to ${host.name}.`];
+      return t.settled(share, host);
     case 'cash':
-      return ["You're settled", `${host.name} says you paid in cash.`];
+      return t.settledCash(host);
     case 'stopped':
-      return ['Nothing to pay', `${host.name} is not asking for this any more.`];
+      return t.notAsked(host);
     default:
-      return split.state === 'closed'
-        ? ['Nothing to pay', `${host.name} closed the table.`]
-        : [
-            `You're at ${host.name}'s table`,
-            `Your share${title ? ' of ' + title : ''} comes here.`,
-          ];
+      return split.state === 'closed' ? t.closed(host) : t.seated(host, title);
   }
 }
 /** How strongly the lava reaches for the other phone. The money leaves from a drop that is linked. */

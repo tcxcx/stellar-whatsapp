@@ -185,6 +185,10 @@ function seatState(seat: SeatRow, now: Date): Seat['state'] {
     : 'stopped';
 }
 
+/** Someone who was asked and has not heard it from Pasillo. */
+const isUntold = (seat: SeatRow, now: Date) =>
+  seat.told_at === null && seatState(seat, now) === 'asked';
+
 function describe(ctx: TableContext, { row, bill, seats, mine }: Table): SplitView {
   const { now, origin, wallet } = ctx;
   const picks = JSON.parse(row.picks_json) as Picks;
@@ -234,8 +238,7 @@ function describe(ctx: TableContext, { row, bill, seats, mine }: Table): SplitVi
       picks,
       seats: seated.map((seat) => ({
         ...seatView(seat),
-        messageUrl:
-          seatState(seat, now) === 'asked' && seat.told_at === null ? messageUrl(seat) : null,
+        messageUrl: isUntold(seat, now) ? messageUrl(seat) : null,
       })),
       table:
         gathering && seated.length < MAX_SEATS
@@ -719,24 +722,23 @@ async function tellGuests(ctx: TableContext, id: string) {
     at - dayMs,
     toldADay
   ).all()) as Results<{ id: string; customer_id: string | null; locale: string | null }>;
-  const told = await Promise.all(
+  await Promise.all(
     results.map(async ({ id: seatId, customer_id, locale }) => {
       const mine = table.seats.find((seat) => seat.id === seatId)!;
+      if (!isUntold(mine, now)) return;
       const view = describe(ctx, { ...table, mine }) as GuestView;
       const language = locale ?? ctx.wallet.locale;
       const card = shareCard(view, mine.phone, language, customer_id !== null, origin);
-      return card && (await send(card).catch(() => false)) ? [seatId] : [];
+      if (card && (await send(card).catch(() => false)))
+        await walletStatement(db, 'UPDATE split_seats SET told_at=? WHERE id=?', at, seatId).run();
     })
   );
-  await walletStatement(
-    db,
-    'UPDATE split_seats SET told_at=? WHERE id IN (SELECT value FROM json_each(?))',
-    at,
-    JSON.stringify(told.flat())
-  ).run();
 }
 
-/** Opens the table of a split its host approved in a chat, and asks everyone at once. */
+/**
+ * Opens the table of a split its host approved in a chat, and asks everyone at once. An approval
+ * that a server left halfway is finished again, so a second run only adds what is missing.
+ */
 export async function openPrepared(ctx: HostContext, split: PreparedSplit) {
   const { db, wallet, now } = ctx;
   const { id, bill, hostSeatId, guests } = split;
@@ -748,11 +750,11 @@ export async function openPrepared(ctx: HostContext, split: PreparedSplit) {
   ];
   const at = now.getTime();
   const { number, choices } = drawNumbers();
-  await change(ctx, id, [
+  await db.batch([
     walletStatement(
       db,
       `INSERT INTO splits(id,host_customer_id,bill_json,beacon,invite_code,number,choices_json,state,mode,table_ends_at,created_at)
-       VALUES(?,?,?,?,?,?,?,'requested','equal',?,?) RETURNING id`,
+       VALUES(?,?,?,?,?,?,?,'requested','equal',?,?) ON CONFLICT(id) DO NOTHING`,
       id,
       wallet.customerId,
       JSON.stringify(bill),
@@ -767,13 +769,15 @@ export async function openPrepared(ctx: HostContext, split: PreparedSplit) {
       db,
       `INSERT INTO split_seats(id,split_id,position,phone,name,via,state,joined_at)
        SELECT json_extract(value,'$.id'),?,key,json_extract(value,'$.phone'),
-         json_extract(value,'$.name'),json_extract(value,'$.via'),'seated',? FROM json_each(?)`,
+         json_extract(value,'$.name'),json_extract(value,'$.via'),'seated',? FROM json_each(?)
+       WHERE true ON CONFLICT(id) DO NOTHING`,
       id,
       at,
       JSON.stringify(seats)
     ),
     ...(await askEveryone(ctx, id, bill, seats, partsOf(split).shares)),
   ]);
+  await wake(ctx, [id]);
   await tellGuests(ctx, id);
 }
 
@@ -785,7 +789,8 @@ export async function answerHost<Notice extends { receipt: { ok: boolean } }>(
 ) {
   const { locale, whatsappUserId } = ctx.wallet;
   const { seats } = describe(ctx, await findTable(ctx, id)) as HostView;
-  const asked = seats.filter(({ state }) => state === 'asked');
+  // Someone may have paid before this answer leaves, and was asked all the same.
+  const asked = seats.filter(({ state }) => state !== 'seated');
   const notice = await answer(askedWords(asked, locale));
   if (notice?.receipt.ok)
     await Promise.all(

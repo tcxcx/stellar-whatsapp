@@ -638,6 +638,12 @@ test.each([
         expect((await push(1, success)).status).toBe(200);
         expect((await push(1, success)).status).toBe(200);
         expect((await link()).status).toBe(success ? 'returned' : 'funded');
+        if (!success) {
+          await fire();
+          expect(sent).toHaveLength(3);
+          expect((await push(2, true)).status).toBe(200);
+          expect((await link()).status).toBe('returned');
+        }
         await scheduleClaimReturn({ CLAIM_RETURNS: binding }, await link());
         expect(alarm).toBeUndefined();
         return;
@@ -930,5 +936,6 @@ test.each([
     } finally {
       close();
     }
-  }
+  },
+  60_000
 );

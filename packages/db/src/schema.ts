@@ -1047,6 +1047,25 @@ export const treasuryTransfers = sqliteTable(
   ]
 );
 
+/** An approved payment in one of these states has not reached its end. */
+export const OPEN_APPROVAL_STATUSES = [
+  'executing',
+  'broadcast_uncertain',
+  'submitted',
+  'applying',
+  'retry_projection',
+  'deploying',
+  'awaiting_conversion',
+  'unverified',
+] as const;
+export const OPEN_CLAIM_STATUSES = ['redeeming', 'returning', 'review_required'] as const;
+const oneOf = (values: readonly string[]) => `IN (${values.map((v) => `'${v}'`).join(', ')})`;
+/** SQLite uses a partial index only for a query that repeats its condition word for word. */
+export const OPEN_APPROVAL_SQL = `json_extract(execution_result_json, '$.status') ${oneOf(OPEN_APPROVAL_STATUSES)}`;
+export const OPEN_CLAIM_SQL = `status ${oneOf(OPEN_CLAIM_STATUSES)}`;
+/** A link that holds money. Once it expires, the money belongs back with the sender. */
+export const FUNDED_CLAIM_SQL = `status = 'funded'`;
+
 export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -1289,7 +1308,9 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     binding_hash TEXT NOT NULL,
     credential_hash TEXT UNIQUE NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('code', 'session', 'revoked')),
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL,
+    ends_at INTEGER,
+    idle_seconds INTEGER NOT NULL DEFAULT 0
   );`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_browser_sessions_expires ON wallet_browser_sessions (expires_at);`,
   `CREATE TABLE IF NOT EXISTS wallet_approval_sessions (
@@ -1405,6 +1426,9 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_approval_spend ON wallet_approval_sessions (customer_id,consumed_at);`,
   `CREATE INDEX IF NOT EXISTS idx_approval_nonce ON wallet_approval_sessions (customer_id,json_extract(prepared_json,'$.intent.nonce')) WHERE consumed_at IS NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS idx_approval_transaction ON wallet_approval_sessions (json_extract(execution_result_json, '$.network'), lower(json_extract(execution_result_json, '$.txHash')));`,
+  `CREATE INDEX IF NOT EXISTS idx_approval_open ON wallet_approval_sessions (consumed_at) WHERE ${OPEN_APPROVAL_SQL};`,
+  `CREATE INDEX IF NOT EXISTS idx_claim_open ON claimable_payment_links (updated_at) WHERE ${OPEN_CLAIM_SQL};`,
+  `CREATE INDEX IF NOT EXISTS idx_claim_due ON claimable_payment_links (expires_at) WHERE ${FUNDED_CLAIM_SQL};`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_claim_funding ON claimable_payment_links (lower(tx_hash));`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_claim_payout ON claimable_payment_links (lower(claim_tx_hash));`,
   `CREATE INDEX IF NOT EXISTS idx_link_addressed ON claimable_payment_links (recipient_hint) WHERE recipient_hint IS NOT NULL;`,
@@ -1888,6 +1912,8 @@ export const SCHEMA_MIGRATION_ALTER_STATEMENTS: readonly string[] = [
   `ALTER TABLE customer_wallets ADD COLUMN locale TEXT;`,
   `ALTER TABLE customer_wallets ADD COLUMN onchain_policy_json TEXT NOT NULL DEFAULT '{}';`,
   `ALTER TABLE wallet_approval_sessions ADD COLUMN locale TEXT;`,
+  `ALTER TABLE wallet_browser_sessions ADD COLUMN ends_at INTEGER;`,
+  `ALTER TABLE wallet_browser_sessions ADD COLUMN idle_seconds INTEGER NOT NULL DEFAULT 0;`,
   `ALTER TABLE nearby_meetings ADD COLUMN let_go_at INTEGER;`,
   `ALTER TABLE claimable_payment_links ADD COLUMN note TEXT;`,
 ];

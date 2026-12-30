@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import type { BeaconErrorCode } from '../modules/nearby-beacon';
 import { type RadioProblem, radioProblem } from './radio-problem';
 import { wordsFor } from './meeting/words';
+import { WORDS } from './words';
 
 const sending: Record<BeaconErrorCode, RadioProblem | null> = {
   ERR_BEACON_BAD_UUID: 'failed',
@@ -23,6 +24,6 @@ test('every Bluetooth error has its own answer, and our own stop is not an error
 test('a phone that cannot broadcast is told it can still send', () => {
   const problem = radioProblem({ code: 'ERR_BEACON_UNSUPPORTED' }, true)!;
   expect(problem).toBe('cannot_receive');
-  const words = wordsFor({ at: 'radio_blocked', run: 1, problem, retry: null });
+  const words = wordsFor(WORDS.en, { at: 'radio_blocked', run: 1, problem, retry: null });
   expect(words.join(' ')).toContain('can still send');
 });

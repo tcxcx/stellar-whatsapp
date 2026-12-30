@@ -3,8 +3,8 @@ import { useEffect, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Api, Split } from '../api';
 import { useAwake } from '../awake';
-import { money } from '../dots';
 import { color, font } from '../ui';
+import { money, t } from '../words/spoken';
 import { useWatch } from '../watch';
 import { GuestScreen } from './guest';
 import { Host } from './host';
@@ -82,20 +82,18 @@ export function OpenSplits(props: {
     });
 }
 function cardWords(split: Split): readonly [string, string] {
-  const title = titleOf(split);
+  const title = titleOf(t, split);
   if (split.role === 'host') {
     if (split.state === 'gathering')
-      return [title, `${money(split.totalCents, split.currency)} to split`];
+      return [title, t.table.toSplit(money(split.totalCents, split.currency))];
     const { backCents, askedCents } = progressOf(split);
-    return [
-      title,
-      `${money(backCents, split.currency)} of ${money(askedCents, split.currency)} is back`,
-    ];
+    const back = money(backCents, split.currency);
+    return [title, t.table.isBack(money(askedCents, split.currency)).join(back)];
   }
   const share = split.seat?.shareCents;
   return share
-    ? [title, `Your share is ${money(share, split.currency)}`]
-    : [title, `You're at ${split.host.name}'s table`];
+    ? [title, t.guest.share(money(share, split.currency))]
+    : [title, t.guest.seated(split.host.name, null)[0]];
 }
 
 const styles = StyleSheet.create({

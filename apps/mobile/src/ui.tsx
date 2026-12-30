@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { t } from './words/spoken';
 
 export const color = {
   night: '#05030d',
@@ -96,7 +97,7 @@ export function Bar({ title, onClose }: { readonly title?: string; readonly onCl
     <View style={styles.bar}>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="Close"
+        accessibilityLabel={t.close}
         hitSlop={8}
         onPress={onClose}
         style={({ pressed }) => [styles.close, pressed && styles.pressed]}
@@ -156,7 +157,7 @@ export function Sheet(props: {
   return (
     <Modal transparent animationType="fade" statusBarTranslucent onRequestClose={props.onClose}>
       <Pressable
-        accessibilityLabel="Close"
+        accessibilityLabel={t.close}
         style={[StyleSheet.absoluteFill, styles.scrim]}
         onPress={props.onClose}
       />
@@ -167,14 +168,13 @@ export function Sheet(props: {
             {props.line ? <Copy>{props.line}</Copy> : null}
           </View>
           {props.children}
-          <Button kind="quiet" label="Close" onPress={props.onClose} />
+          <Button kind="quiet" label={t.close} onPress={props.onClose} />
         </View>
       </KeyboardAvoidingView>
     </Modal>
   );
 }
 
-export const CURRENCIES = { USD: 'US dollars', EUR: 'Euros' } as const;
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', 'delete'] as const;
 const LARGEST_CENTS = 999_999;
 /** Types cents from the right, the way a card terminal does. */
@@ -194,7 +194,7 @@ export function Keypad(props: {
         <Pressable
           key={key}
           accessibilityRole="button"
-          accessibilityLabel={key === 'delete' ? 'Delete' : key}
+          accessibilityLabel={key === 'delete' ? t.deleteKey : key}
           onPress={() => props.onChange(pressKey(props.cents, key))}
           style={({ pressed }) => [
             styles.key,
@@ -203,7 +203,7 @@ export function Keypad(props: {
           ]}
         >
           <NativeText style={key === 'delete' ? styles.deleteLabel : styles.keyLabel}>
-            {key === 'delete' ? 'Delete' : key}
+            {key === 'delete' ? t.deleteKey : key}
           </NativeText>
         </Pressable>
       ))}
@@ -230,7 +230,7 @@ const styles = StyleSheet.create({
   button: {
     minHeight: 56,
     borderRadius: 28,
-    paddingHorizontal: 24,
+    paddingHorizontal: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -244,7 +244,7 @@ const styles = StyleSheet.create({
   },
   pressed: { transform: [{ scale: 0.966 }] },
   disabled: { opacity: 0.4 },
-  label: { color: '#ffffff', fontFamily: font.strong, fontSize: 17 },
+  label: { color: '#ffffff', fontFamily: font.strong, fontSize: 17, textAlign: 'center' },
   choiceLabel: { fontSize: 27, letterSpacing: 1, fontVariant: ['tabular-nums'] },
   panel: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 24, gap: 12 },
   words: { gap: 8, paddingBottom: 12 },

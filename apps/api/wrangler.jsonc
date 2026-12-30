@@ -35,6 +35,13 @@
     "APPROVAL_PUBLIC_URL": "https://stellar-whatsapp-api.tomas-cordero-esp.workers.dev",
     "NEXT_PUBLIC_APP_URL": "https://stellar-whatsapp-api.tomas-cordero-esp.workers.dev",
   },
+  "ratelimits": [
+    {
+      "name": "REQUEST_LIMITS",
+      "namespace_id": "7281",
+      "simple": { "limit": 3000, "period": 60 },
+    },
+  ],
   "durable_objects": {
     "bindings": [
       { "name": "WALLET_EVENTS", "class_name": "WalletEvents" },
@@ -42,6 +49,7 @@
       { "name": "MERCHANT_REPORTS", "class_name": "MerchantReports" },
       { "name": "CLAIM_RETURNS", "class_name": "ClaimReturns" },
       { "name": "CCTP_TRANSFERS", "class_name": "CctpTransfers" },
+      { "name": "PAYMENT_CHECKS", "class_name": "PaymentChecks" },
     ],
   },
   "migrations": [
@@ -50,6 +58,7 @@
     { "tag": "claim-returns-v1", "new_sqlite_classes": ["ClaimReturns"] },
     { "tag": "merchant-callbacks-v1", "new_sqlite_classes": ["MerchantCallbacks"] },
     { "tag": "cctp-transfers-v1", "new_sqlite_classes": ["CctpTransfers"] },
+    { "tag": "payment-checks-v1", "new_sqlite_classes": ["PaymentChecks"] },
   ],
   "d1_databases": [
     {
