@@ -2848,7 +2848,10 @@ export function mountApprovalRoutes<
           { ok: true, status: 'processing', intentId: record.intentId },
           { status: 202 }
         );
-      const retry = !stepSubmissions?.length && (await reopenApproval(store, session, nowFn()));
+      // The price that this exchange was approved for is gone, so it needs a new quote.
+      const priceGone = code === 'SIMULATION_FAILED' && record.sessionKind === 'cctp_convert';
+      const retry =
+        !priceGone && !stepSubmissions?.length && (await reopenApproval(store, session, nowFn()));
       reportFailure('approval_not_sent', { intentId: record.intentId, code });
       return Response.json(
         { ok: false, code, retry },

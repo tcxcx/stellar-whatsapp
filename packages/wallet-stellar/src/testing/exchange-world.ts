@@ -5,12 +5,14 @@ import {
   Networks,
   Operation,
   scValToNative,
+  SorobanDataBuilder,
   StrKey,
+  type Transaction,
   TransactionBuilder,
   xdr,
 } from '@stellar/stellar-sdk';
 import { ALLOWED_SAC_ASSETS, STELLAR_EXCHANGE_ROUTERS } from '../constants';
-import type { ChannelsClientLike } from '../relayer-proxy';
+import type { ChannelsClientLike, SorobanRpcRelayerProxyConfig } from '../relayer-proxy';
 import { bytesToHex } from '../submission';
 import { archivalSettings } from './archival-settings';
 
@@ -335,45 +337,90 @@ export function exchangeWorld(
     { preconnect: () => {} }
   );
 
+  /** Takes one signed envelope into a ledger. */
+  function include(transaction: Transaction) {
+    const [operation] = transaction.operations;
+    if (operation?.type !== 'invokeHostFunction') throw new Error('Missing invocation.');
+    const { func, auth = [] } = operation;
+    const approvals = nonces(auth);
+    if (approvals.some((nonce) => world.used.has(nonce)))
+      throw new Error('Error(Auth, ExistingValue)');
+    let movements: Movement[] = [];
+    if (func.type === 'hostFunctionTypeInvokeContract') {
+      const call = func.invokeContract;
+      const run = call.functionName.toString() === 'swap_chained' ? swap : pay;
+      const outcome = run(call, auth);
+      outcome.settle();
+      movements = outcome.movements;
+    }
+    for (const { token, from, to, amount: units } of movements) {
+      const { asset } = assets.find(({ contractId }) => contractId === token)!;
+      const payer = holdings.get(from);
+      const payee = holdings.get(to);
+      if (payer) payer[asset as Asset] -= units;
+      if (payee) payee[asset as Asset] += units;
+    }
+    for (const nonce of approvals) world.used.add(nonce);
+    world.ledger += 1;
+    const hash = bytesToHex(transaction.hash());
+    world.sent.set(hash, { ledger: world.ledger, movements, envelope: transaction.toXDR() });
+  }
+
   /** What OpenZeppelin Channels does with a signed call, down to the shape of its answer. */
   const channels: ChannelsClientLike = {
     async submitSorobanTransaction({ func, auth }) {
       world.beforeExecution();
-      const hostFunction = xdr.HostFunction.fromXdr(func, 'base64');
-      const entries = auth.map((entry) => xdr.SorobanAuthorizationEntry.fromXdr(entry, 'base64'));
       const transaction = new TransactionBuilder(new Account(sponsor, '0'), {
         networkPassphrase: Networks.TESTNET,
         fee: '100',
       })
-        .addOperation(Operation.invokeHostFunction({ func: hostFunction, auth: entries }))
+        .addOperation(
+          Operation.invokeHostFunction({
+            func: xdr.HostFunction.fromXdr(func, 'base64'),
+            auth: auth.map((entry) => xdr.SorobanAuthorizationEntry.fromXdr(entry, 'base64')),
+          })
+        )
         .setTimeout(0)
         .build();
-      const txHash = bytesToHex(transaction.hash());
-      const answer = { hash: txHash, latestLedger: world.ledger, transactionId: 'exchange' };
+      const answer = {
+        hash: bytesToHex(transaction.hash()),
+        latestLedger: world.ledger,
+        transactionId: 'exchange',
+      };
       if (world.drops) return { ...answer, status: 'pending' };
-      const approvals = nonces(entries);
-      if (approvals.some((nonce) => world.used.has(nonce)))
-        throw new Error('Error(Auth, ExistingValue)');
-      let movements: Movement[] = [];
-      if (hostFunction.type === 'hostFunctionTypeInvokeContract') {
-        const call = hostFunction.invokeContract;
-        const run = call.functionName.toString() === 'swap_chained' ? swap : pay;
-        const outcome = run(call, entries);
-        outcome.settle();
-        movements = outcome.movements;
-      }
-      for (const { token, from, to, amount: units } of movements) {
-        const { asset } = assets.find(({ contractId }) => contractId === token)!;
-        const payer = holdings.get(from);
-        const payee = holdings.get(to);
-        if (payer) payer[asset as Asset] -= units;
-        if (payee) payee[asset as Asset] += units;
-      }
-      for (const nonce of approvals) world.used.add(nonce);
-      world.ledger += 1;
-      world.sent.set(txHash, { ledger: world.ledger, movements, envelope: transaction.toXDR() });
+      include(transaction);
       if (world.losesAnswers) throw new DOMException('Lost answer', 'TimeoutError');
       return { ...answer, status: world.confirms ? 'CONFIRMED' : 'pending' };
+    },
+  };
+
+  /** The node that Pasillo sends through when it pays the network with a key of its own. */
+  const rpcServer: NonNullable<SorobanRpcRelayerProxyConfig['rpcServer']> = {
+    getAccount: async (id) => new Account(id, '0'),
+    async simulateTransaction(transaction) {
+      const common = { id: '1', _parsed: true, latestLedger: world.ledger, events: [] };
+      try {
+        const retval = simulate(transaction.toXDR(), true);
+        return {
+          ...common,
+          minResourceFee: world.resourceFee,
+          transactionData: new SorobanDataBuilder().setResourceFee(world.resourceFee),
+          result: { auth: [], retval },
+        };
+      } catch (error) {
+        if (!(error instanceof Refused)) throw error;
+        return { ...common, error: 'HostError: ' + error.message };
+      }
+    },
+    async sendTransaction(transaction) {
+      world.beforeExecution();
+      include(transaction as Transaction);
+      return {
+        status: 'PENDING',
+        hash: bytesToHex(transaction.hash()),
+        latestLedger: world.ledger,
+        latestLedgerCloseTime: 0,
+      };
     },
   };
 
@@ -396,5 +443,5 @@ export function exchangeWorld(
     );
   }
 
-  return Object.assign(world, { fetchImpl, channels, pushed });
+  return Object.assign(world, { fetchImpl, channels, rpcServer, pushed });
 }

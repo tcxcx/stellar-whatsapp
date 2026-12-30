@@ -29,6 +29,7 @@ import {
 import { savingsRpc } from './testing/savings-rpc';
 import {
   createOpenZeppelinChannelsRelayerProxy,
+  createSorobanRpcRelayerProxy,
   createStellarWalletAdapter,
   STELLAR_EXCHANGE_ROUTERS,
   STELLAR_YIELD_VAULTS,
@@ -3786,7 +3787,10 @@ test('an amount from a stale button requires a new choice and expires before a d
 });
 
 type ExchangeCustomer = Awaited<ReturnType<typeof exchangeCustomer>>;
-async function exchangeCustomer(deps: CreateApiAppDeps = {}) {
+async function exchangeCustomer(
+  deps: CreateApiAppDeps = {},
+  payer: 'relay' | 'sponsor key' = 'relay'
+) {
   const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
   const toB64 = (value: Uint8Array) => Buffer.from(value).toString('base64url');
   const credentialId = toB64(crypto.getRandomValues(new Uint8Array(32)));
@@ -3813,7 +3817,13 @@ async function exchangeCustomer(deps: CreateApiAppDeps = {}) {
       stellarAdapter: createStellarWalletAdapter({
         now: () => today,
         fetchImpl: world.fetchImpl,
-        relayerProxy: createOpenZeppelinChannelsRelayerProxy({ channelsClient: world.channels }),
+        relayerProxy:
+          payer === 'relay'
+            ? createOpenZeppelinChannelsRelayerProxy({ channelsClient: world.channels })
+            : createSorobanRpcRelayerProxy({
+                feePayerSecret: Keypair.random().secret(),
+                rpcServer: world.rpcServer,
+              }),
       }),
       ...deps,
     },
@@ -4145,30 +4155,33 @@ test('an exchange the network confirms later finishes once, with one message, an
   }
 });
 
-test('an exchange that no event reports is finished by the check that was set before it was sent', async () => {
-  using f = await exchangeCustomer();
-  const { owner, world, receipts, armed } = f;
-  world.confirms = false;
-  const out = await f.exchange('USD', 'EUR', 2000);
-  expect((await out.authorize()).status).toBe(202);
-  expect(armed).toEqual([{ payment: { kind: 'approval', id: out.intentId }, sent: 0 }]);
-  expect(await f.check()).not.toBeNull();
-  expect((await f.read()).activity).toMatchObject([{ kind: 'exchange', status: 'waiting' }]);
-  expect(receipts).toEqual([]);
+test.each(['relay', 'sponsor key'] as const)(
+  'an exchange sent with a %s that no event reports is finished by the check that was set before it was sent',
+  async (payer) => {
+    using f = await exchangeCustomer({}, payer);
+    const { owner, world, receipts, armed } = f;
+    world.confirms = false;
+    const out = await f.exchange('USD', 'EUR', 2000);
+    expect((await out.authorize()).status).toBe(202);
+    expect(armed).toEqual([{ payment: { kind: 'approval', id: out.intentId }, sent: 0 }]);
+    expect(await f.check()).not.toBeNull();
+    expect((await f.read()).activity).toMatchObject([{ kind: 'exchange', status: 'waiting' }]);
+    expect(receipts).toEqual([]);
 
-  world.confirms = true;
-  expect(await f.check()).toBeNull();
-  const [txHash] = world.sent.keys();
-  for (const event of world.pushed(txHash!, owner.stellarAddress))
-    expect(await f.push(event)).toMatchObject({ notified: 0 });
-  expect(await f.check()).toBeNull();
-  expect((await f.read()).activity).toMatchObject([
-    { kind: 'exchange', status: 'completed', received: { amountCents: 1698, currency: 'EUR' } },
-  ]);
-  expect(receipts).toHaveLength(1);
-  expect(receipts[0]).toMatch(/\*\$20,00 USD\* → \*€16,98 EUR\*/);
-  expect(world.sent.size).toBe(1);
-});
+    world.confirms = true;
+    expect(await f.check()).toBeNull();
+    const [txHash] = world.sent.keys();
+    for (const event of world.pushed(txHash!, owner.stellarAddress))
+      expect(await f.push(event)).toMatchObject({ notified: 0 });
+    expect(await f.check()).toBeNull();
+    expect((await f.read()).activity).toMatchObject([
+      { kind: 'exchange', status: 'completed', received: { amountCents: 1698, currency: 'EUR' } },
+    ]);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatch(/\*\$20,00 USD\* → \*€16,98 EUR\*/);
+    expect(world.sent.size).toBe(1);
+  }
+);
 
 test('an exchange that no ledger took in ends as failed, and the money never left', async () => {
   using f = await exchangeCustomer();
@@ -4261,6 +4274,13 @@ test('an exchange moves nothing when the price passes the minimum the customer a
   expect(world.sent.size).toBe(0);
   expect(world.holdings.get(owner.stellarAddress)).toEqual({ USDC: 500_000_000n, EURC: 0n });
   expect(receipts).toEqual([]);
+  // That price is gone, so the wallet does not offer the same exchange again.
+  const { activity } = await f.read();
+  expect(activity).toMatchObject([{ kind: 'exchange', status: 'failed' }]);
+  expect(activity[0]).not.toHaveProperty('next');
+  const closed = await f.app.request(out.approvalUrl, {}, f.env);
+  expect(closed.status).toBe(409);
+  expect(await closed.text()).not.toContain('approve-btn');
 
   const again = await f.exchange('USD', 'EUR', 2000);
   expect(again.quote.receiveCents).toBeLessThan(out.quote.receiveCents);
