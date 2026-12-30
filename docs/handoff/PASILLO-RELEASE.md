@@ -278,10 +278,10 @@ bunx wrangler d1 time-travel restore DB --bookmark=<bookmark> --config apps/api/
 bunx wrangler d1 execute DB --remote --command "DELETE FROM wallet_browser_sessions" --config apps/api/wrangler.jsonc
 ```
 
-5. Wait until the point is a day old. A request can stay open that long, and one
-   that was approved after the point looks open again. Then put the key back,
-   remove the setting and deploy again. Links that expired meanwhile return by
-   themselves.
+5. Wait until the point is three days old. A payment request stays open for 72
+   hours, and one that was paid after the point looks open again and could be
+   paid twice. Then put the key back, remove the setting and deploy again. Links
+   that expired meanwhile return by themselves.
 
 ## When something fails
 
