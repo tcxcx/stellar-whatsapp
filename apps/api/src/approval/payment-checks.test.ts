@@ -137,6 +137,22 @@ test('a request is freed even when the server stopped between the failure and th
   expect(f.watcher.next()).toBeNull();
 });
 
+test('an approval that takes almost two minutes to send still pays', async () => {
+  const f = await request();
+  const slow = Promise.withResolvers<void>();
+  f.node.slow = slow.promise;
+  const approval = f.approve();
+  while (f.watcher.next() === null || (await f.status()).request !== 'paying') await Bun.sleep(1);
+  const takenAt = Date.now();
+  while (Date.now() + f.watcher.next()! - takenAt < 2 * minutes) await f.watcher.fire();
+
+  slow.resolve();
+  expect((await approval).status).toBe(202);
+  f.node.include(f.lastSent());
+  while (f.watcher.next() !== null) await f.watcher.fire();
+  expect(await f.status()).toEqual(paid);
+});
+
 test('an approval that was taken up but never sent fails, and cannot be sent later', async () => {
   const f = await request();
   const slow = Promise.withResolvers<void>();
