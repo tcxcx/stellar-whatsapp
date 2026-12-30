@@ -1298,6 +1298,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   function buildCanonicalToolContext(params: {
     readonly approvalCards?: Map<string, MintedApprovalIntent>;
     readonly locale?: string;
+    readonly ownWords?: boolean;
     readonly memoryBackend?: TurnMemoryBackend;
     readonly personalWalletStore?: PersonalWalletMemoryStore;
     readonly scannedBill?: Receipt;
@@ -1335,6 +1336,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       scope,
       channel,
       readOnly,
+      ownWords: params.ownWords,
       locale: params.locale,
       ...(memoryBackend ? { memoryBackend } : {}),
       ...(personalWalletStore ? { personalWalletStore } : {}),
@@ -2379,6 +2381,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         scope: turnInput.scope ?? 'workspace',
         channel: 'whatsapp',
         readOnly: turnInput.readOnly === true,
+        ownWords: turnInput.ownWords,
         locale: turnInput.locale,
         memoryBackend: turnInput.memoryBackend,
         personalWalletStore: turnInput.personalWalletStore,
@@ -2410,6 +2413,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       const codemodeBackend = turnInput.codemodeBackend ?? turnBackend(context);
       const result = await baseRunner({
         ...turnInput,
+        // The treasury follows only what its owner writes, so nothing else may linger here.
+        ...(context.capabilities.treasuryWorkspaceId === turnInput.workspaceId && {
+          history: turnInput.history?.filter(({ ownWords }) => ownWords !== false),
+        }),
         codemodeBackend,
         walletPortfolioProvider:
           turnInput.walletPortfolioProvider ?? pasillo.walletPortfolioProvider,

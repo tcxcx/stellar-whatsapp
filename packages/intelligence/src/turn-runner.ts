@@ -122,6 +122,8 @@ export interface RunAgentTurnInput {
   readonly threadId?: string;
   readonly locale?: string;
   readonly readOnly?: boolean;
+  /** Set by a channel that knows who wrote the message. See `requireTreasuryOperator`. */
+  readonly ownWords?: boolean;
   readonly trace?: TraceContext;
   readonly modelConfig?: ModelConfig;
   readonly codemodeBackend?: Partial<CodeModeToolsBackend>;
@@ -141,6 +143,8 @@ export interface RunAgentTurnInput {
   readonly history?: ReadonlyArray<{
     readonly role: 'user' | 'assistant';
     readonly content: string;
+    /** False when the turn answered something the customer did not write themselves. */
+    readonly ownWords?: boolean;
   }>;
   readonly posthog?: {
     readonly projectToken?: string;

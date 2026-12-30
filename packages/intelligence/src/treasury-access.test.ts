@@ -65,9 +65,14 @@ test('the workspace owner can review treasury status but personal wallets cannot
   };
   const result = await executeCanonicalTool(context, 'wallet.treasury_read');
   expect(result).toMatchObject({ action: 'status', policy: null, recentTransfers: [] });
-  await expect(
-    executeCanonicalTool({ ...context, scope: 'personal' }, 'wallet.treasury_read')
-  ).rejects.toMatchObject({ status: 403 });
+  const personal: ToolExecutorContext = {
+    ...context,
+    scope: 'personal',
+    capabilities: { treasuryWorkspaceId: workspace.id },
+  };
+  await expect(executeCanonicalTool(personal, 'wallet.treasury_read')).rejects.toMatchObject({
+    status: 403,
+  });
   await expect(
     executeCanonicalTool({ ...context, actorId: 'other' }, 'wallet.treasury_read')
   ).rejects.toMatchObject({ status: 403 });

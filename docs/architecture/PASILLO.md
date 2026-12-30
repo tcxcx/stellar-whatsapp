@@ -113,7 +113,7 @@ before sending. Merchant callbacks use a separate signed delivery channel.
 | Deposit or withdraw cash | [Anchor configuration](../../apps/api/src/ramp/provider.ts) determines support, including MoneyGram. A partner session, funding transfer and completed pickup are separate facts. A country flag alone offers no payout route.                   |
 | Verify identity          | [Didit](../../apps/api/src/didit) supplies the verification session. Its authenticated result updates the associated customer.                                                                                                                   |
 | Move savings             | [Vault checks](../../apps/api/src/savings.ts) require the configured network and underlying asset.                                                                                                                                               |
-| Rebalance operator funds | [Treasury runs](../../apps/api/src/treasury-run.ts) sign only for the workspace that holds the treasury keys, and only what its owner approved with a passkey. [Circle](../../apps/api/src/cctp.ts) or [Axelar](../../apps/api/src/axelar.ts) carries the money. A customer account cannot be the source. |
+| Rebalance operator funds | [Treasury runs](../../apps/api/src/treasury-run.ts) sign only for the workspace that holds the treasury keys, and only what its owner approved with a passkey. [Circle](../../apps/api/src/cctp.ts) or [Axelar](../../apps/api/src/axelar.ts) carries the money. A customer account cannot be the source. On WhatsApp only that owner can ask for it. |
 
 The [event contracts](PASILLO-EVENTS.md) define proof, replay, removal and
 notification behavior. The [release checks](../handoff/PASILLO-RELEASE.md)

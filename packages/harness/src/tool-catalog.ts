@@ -1575,7 +1575,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     name: 'wallet.treasury_read',
     toolset: 'wallet',
     description:
-      'Read the cross-chain treasury without side effects: its spending policy, what remains today and this week, which routes can send now, a live price for a rebalance, or where one stands. Circle (cctp) carries USDC between Stellar, Arc and the other networks. Axelar goes only from Stellar to Ethereum, and what arrives is its own version of the dollar. LayerZero has no route on the test networks.',
+      'Read the cross-chain treasury without side effects: what it holds in each place, its spending policy, what remains today and this week, which routes can send now, a live price for a rebalance, or where one stands. Circle (cctp) carries USDC between Stellar, Arc and the other networks. Axelar goes only from Stellar to Ethereum, and what arrives is its own version of the dollar. LayerZero has no route on the test networks.',
     readOnly: true,
     destructive: false,
     uiResourceUri: 'ui://pasillo/treasury-plan',

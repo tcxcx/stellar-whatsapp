@@ -137,8 +137,17 @@ and underlying USDC have been verified. The mainnet choices are
 a test token for the wallet's USDC. Test both deposit and withdrawal.
 
 **Operator treasury.** One workspace can hold a treasury that moves its own
-USDC between networks. Set `TREASURY_WORKSPACE_ID` to that workspace. Set
-`TREASURY_STELLAR_SECRET` to the secret key of its Stellar account and
+USDC between networks. Set `TREASURY_WORKSPACE_ID` to that workspace. The owner
+can use the treasury from WhatsApp only if it is the workspace of their own
+Pasillo wallet. After the owner has created that wallet, look the workspace up
+by their number, in digits with the country code:
+
+```bash
+bunx wrangler d1 execute stellar-whatsapp-db --remote --config apps/api/wrangler.jsonc \
+  --command "SELECT workspace_id FROM customer_wallets WHERE whatsapp_user_id IN ('15551234567', '+15551234567')"
+```
+
+Set `TREASURY_STELLAR_SECRET` to the secret key of its Stellar account and
 `TREASURY_EVM_PRIVATE_KEY` to the private key of its account on Arc and the
 other networks. Create both accounts for the treasury alone, because an account
 that also belongs to a customer wallet is refused. Keep the `CCTP_TRANSFERS`
@@ -154,11 +163,19 @@ Prepare the accounts and the policy:
    rebalance is offered only while the receiving account can pay for that. It
    must hold 0.10 USDC on Arc, 0.01 AVAX on Avalanche, 0.002 ETH on Ethereum, or
    0.0002 ETH on Base or Arbitrum.
-2. Save a spending policy with `PUT /v1/treasury/policy` and approve it with the
-   owner's passkey. A new policy allows no network and no amount, so name the
-   networks, the two accounts and the limits.
+2. Save a spending policy with `PUT /v1/treasury/policy`, or ask for it on
+   WhatsApp, and approve it with the owner's passkey. A new policy allows no
+   network and no amount, so name the networks and the limits.
 3. Read `GET /v1/treasury/policy`. `railReadiness` says what can send and what
    is still missing.
+
+On WhatsApp the owner can ask what each network holds, what the policy still
+allows and what a move would cost. They can also ask for a rebalance, for other
+limits or for a freeze. A rebalance or a looser limit answers with an approval
+link and waits for the passkey. A freeze or a tighter limit applies at once.
+Every other customer is refused. The owner is refused too when the message was
+forwarded, or is a photo, a file or a contact card, because somebody else may
+have written what it says.
 
 Then move a small amount in each direction before you raise the limits.
 `POST /v1/treasury/transfers` or the `wallet.stage_treasury` tool prices the

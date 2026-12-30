@@ -956,13 +956,7 @@ function resolveSessionHeading(
   const words = ceremonyCopy(bundle.language);
   switch (kind) {
     case 'policy_update':
-      if (session.treasuryPolicy)
-        return {
-          en: 'Review treasury policy',
-          es: 'Revisa la política de tesorería',
-          pt: 'Revise a política de tesouraria',
-          ar: 'مراجعة سياسة الخزينة',
-        }[bundle.language];
+      if (session.treasuryPolicy) return words.treasuryPolicyTitle;
       break;
     case 'payment_request':
       if (session.actionMetadata?.['split']) return words.splitTitle;

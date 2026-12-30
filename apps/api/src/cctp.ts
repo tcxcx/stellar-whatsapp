@@ -539,11 +539,18 @@ export async function signWhenAllowed(
 ): Promise<Step | null> {
   const { terms } = transfer;
   if (now > progress.before) return failed(progress.priceRose ? 'fee_rose' : 'too_late');
-  const allowed = await maySign(transfer);
-  if (allowed !== 'yes') return allowed === 'no' ? failed('refused') : null;
+  const allowed = async () => {
+    const answer = await maySign(transfer);
+    return answer === 'yes' || (answer === 'no' ? failed('refused') : null);
+  };
+  const before = await allowed();
+  if (before !== true) return before;
   const { key, address } = signerOf(env, terms.purpose, terms.from);
   if (!key || address !== terms.sender) throw new Error('CCTP_SENDER_MISMATCH');
   const signed = await sign(key);
+  // Pricing and signing ask the network several times, and the owner may freeze everything meanwhile.
+  const after = await allowed();
+  if (after !== true) return after;
   // Nobody delivers an underpaid transfer, so it stays here until the price is right again.
   if (signed === 'cost_too_high') return { progress: { ...progress, priceRose: true } };
   if (signed === 'balance_too_low') return failed(signed);

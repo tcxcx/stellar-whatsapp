@@ -704,7 +704,7 @@ describe('a treasury that can send', () => {
         warnings: [expect.stringContaining('TREASURY_STELLAR_SECRET')],
       },
     });
-    expect(body.whatsappCard).toContain('cannot be sent yet');
+    expect(body.whatsappCard).toContain('- Quote only. The treasury of workspace ');
     await untouched();
   });
 
@@ -785,6 +785,26 @@ describe('a treasury that can send', () => {
         },
       ],
     });
+    await untouched();
+  });
+
+  test('carries dollars only, whatever else the policy allows', async () => {
+    const ethereum = 'ethereum-sepolia';
+    await lab.setPolicy({
+      allowedRails: ['cctp', 'axelar'],
+      allowedChains: ['stellar-testnet', 'arc-testnet', ethereum],
+      allowedAssets: ['USDC', 'XLM', 'EURC'],
+      allowedAxelarItsTokenIds: [TREASURY_CHAIN_REGISTRY[ethereum].axelar!.usdc.tokenId],
+    });
+    for (const asset of ['XLM', 'EURC'])
+      for (const change of [
+        { destinationChain: ethereum, preferredRail: 'axelar' },
+        { destinationChain: ethereum },
+        {},
+      ]) {
+        const response = await lab.ask({ ...change, asset });
+        expect([400, 403], JSON.stringify({ asset, ...change })).toContain(response.status);
+      }
     await untouched();
   });
 

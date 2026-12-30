@@ -21,6 +21,7 @@ import {
 } from '@stellar-whatsapp/intelligence';
 import {
   extractWhatsAppMessageId,
+  isInOwnWords,
   sendWhatsAppCloudReply,
   type SendWhatsAppCloudReplyOptions,
   sendWhatsAppReaction,
@@ -555,10 +556,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
 
   async function persistTurnPairBestEffort(params: {
     readonly workspaceId: string;
-    readonly threadId: string;
+    readonly message: InboundChannelMessage;
     readonly userContent: string;
     readonly assistantContent: string;
-    readonly externalMessageId: string;
     readonly interactiveActionId?: string;
   }): Promise<void> {
     const userText = params.userContent.trim();
@@ -567,13 +567,14 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     try {
       const timestampIso = nowFn().toISOString();
       const baseMeta: Record<string, unknown> = {
-        externalMessageId: params.externalMessageId,
+        externalMessageId: params.message.externalMessageId,
         ...(params.interactiveActionId ? { interactiveActionId: params.interactiveActionId } : {}),
+        ...(isInOwnWords(params.message) ? {} : { ownWords: false }),
       };
       if (userText) {
         await deps.store.appendWhatsAppTurn({
           workspaceId: params.workspaceId,
-          channelThreadId: params.threadId,
+          channelThreadId: params.message.threadId,
           role: 'user',
           content: userText,
           metadata: baseMeta,
@@ -583,7 +584,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       if (assistantText) {
         await deps.store.appendWhatsAppTurn({
           workspaceId: params.workspaceId,
-          channelThreadId: params.threadId,
+          channelThreadId: params.message.threadId,
           role: 'assistant',
           content: assistantText,
           metadata: baseMeta,
@@ -886,10 +887,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
           };
           await persistTurnPairBestEffort({
             workspaceId: caller.workspaceId,
-            threadId: message.threadId,
+            message,
             userContent: 'WhatsApp contactId=' + recipient.contactId,
             assistantContent: reply.text,
-            externalMessageId: message.externalMessageId,
             interactiveActionId: buildPaymentContactActionId(recipient.contactId),
           });
           return { reply, rendered: adapter.renderReply(reply) };
@@ -920,10 +920,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
         };
         await persistTurnPairBestEffort({
           workspaceId: caller.workspaceId,
-          threadId: message.threadId,
+          message,
           userContent: felixCopy.beneficiariesNewTitle,
           assistantContent: reply.text,
-          externalMessageId: message.externalMessageId,
           interactiveActionId: message.interactiveActionId,
         });
         return { reply, rendered: adapter.renderReply(reply) };
@@ -995,10 +994,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       };
       await persistTurnPairBestEffort({
         workspaceId: caller.workspaceId,
-        threadId: message.threadId,
+        message,
         userContent: inboundText || felixCopy.welcomeRequestButton,
         assistantContent: reply.text,
-        externalMessageId: message.externalMessageId,
         interactiveActionId: message.interactiveActionId,
       });
       return { reply, rendered: adapter.renderReply(reply) };
@@ -1020,10 +1018,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       };
       await persistTurnPairBestEffort({
         workspaceId: caller.workspaceId,
-        threadId: message.threadId,
+        message,
         userContent: inboundText || felixCopy.welcomeReferralButton,
         assistantContent: reply.text,
-        externalMessageId: message.externalMessageId,
         interactiveActionId: message.interactiveActionId,
       });
       return { reply, rendered: adapter.renderReply(reply) };
@@ -1046,10 +1043,9 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       };
       await persistTurnPairBestEffort({
         workspaceId: caller.workspaceId,
-        threadId: message.threadId,
+        message,
         userContent: inboundText || `Edit quote ${parsedAction.quoteId}`,
         assistantContent: reply.text,
-        externalMessageId: message.externalMessageId,
         interactiveActionId: message.interactiveActionId,
       });
       return { reply, rendered: adapter.renderReply(reply) };
@@ -1083,6 +1079,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       : priorTurns.map((turnRecord) => ({
           role: turnRecord.role,
           content: turnRecord.content,
+          ...(turnRecord.metadata['ownWords'] === false ? { ownWords: false } : {}),
         }));
 
     const limited = walletDraft ? null : await answerAtLimit('message', message, inboundLocale);
@@ -1102,6 +1099,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
       channel: message.channel,
       sessionId: `${message.channel}:${message.threadId}`,
       threadId: message.threadId,
+      ownWords: isInOwnWords(message),
       history,
     });
 
@@ -1212,12 +1210,11 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
 
     await persistTurnPairBestEffort({
       workspaceId: caller.workspaceId,
-      threadId: message.threadId,
+      message,
       userContent: parsedAction
         ? effectiveMessageText
         : [inboundText.trim() || effectiveMessageText, attachedText].filter(Boolean).join('\n\n'),
       assistantContent: replyText,
-      externalMessageId: message.externalMessageId,
       interactiveActionId: message.interactiveActionId,
     });
 

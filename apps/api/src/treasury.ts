@@ -23,6 +23,13 @@ import {
 } from '@stellar-whatsapp/harness';
 import { formatMoneyWithCode } from '@stellar-whatsapp/i18n';
 import {
+  formatQuoteAmount,
+  getMessages,
+  isolateLtr,
+  resolveLanguageCode,
+  type SupportedLanguageCode,
+} from '@stellar-whatsapp/i18n';
+import {
   buildTreasuryApprovalUiSpec,
   buildTreasuryQuoteUiSpec,
   buildTreasuryStatusUiSpec,
@@ -33,6 +40,7 @@ import {
   ToolExecutionError,
   type ToolExecutorCapabilities,
   TREASURY_PLAN_UI_RESOURCE_URI,
+  type TreasuryHoldingView,
   type TreasuryPolicyChangeRow,
   type TreasuryRailReadinessView,
   type TreasuryTransferRequest,
@@ -68,8 +76,15 @@ import {
 import { type Context, Hono } from 'hono';
 import type { BlankSchema, Schema } from 'hono/types';
 import { z } from 'zod';
+import { ceremonyCopy } from './approval/ceremony';
 import { assertFiatCustomerCopy, type ParsedApprovalSession } from './approval/pages';
-import { axelarRoute, axelarSeconds, type AxelarTerms, quoteAxelar } from './axelar';
+import {
+  axelarRoute,
+  axelarSeconds,
+  type AxelarTerms,
+  quoteAxelar,
+  readAxelarBalance,
+} from './axelar';
 import {
   cctpDeliveryCost,
   cctpSeconds,
@@ -480,10 +495,11 @@ function isOpenRoute(rail: TreasuryBridgeRail, from: TreasuryChainId, to: Treasu
 
 /** Why this workspace cannot rebalance this way yet, or null when it can. */
 async function railObstacle(
-  { store, env }: TreasuryCoreDeps,
+  deps: TreasuryCoreDeps,
   policy: TreasuryPolicyStoreRecord | null,
   rail: 'cctp' | 'axelar'
 ): Promise<string | null> {
+  const { store, env } = deps;
   if (!policy?.enabled || policy.killSwitchEngaged) return 'Treasury transfers are disabled.';
   const owner = await store.getCustomerWallet(policy.customerId);
   if (!hasOwnerPasskey(owner, policy)) return 'The owner of this policy needs a passkey first.';
@@ -498,7 +514,7 @@ async function railObstacle(
   const missing = routes
     .map((route) => missingTreasurySettings(env, policy.workspaceId, route))
     .reduce((fewest, names) => (names.length < fewest.length ? names : fewest));
-  return missing.length ? notConfigured(policy.workspaceId, missing).message : null;
+  return missing.length ? notConfigured(deps, policy.workspaceId, missing).message : null;
 }
 
 function hasOwnerPasskey(
@@ -512,12 +528,51 @@ function hasOwnerPasskey(
   );
 }
 
-/** Every customer owns a workspace, so the message has to say which one the keys are for. */
-function notConfigured(workspaceId: string, missing: readonly string[]) {
+/** What the treasury holds in each place its policy allows, or in its two main ones without a policy. */
+async function readTreasuryHoldings(
+  { store, env }: TreasuryCoreDeps,
+  workspaceId: string
+): Promise<readonly TreasuryHoldingView[]> {
+  const policy = await store.getTreasuryPolicy(workspaceId);
+  const environment = resolveDefaultEnvironment(env);
+  const allowed = policy?.allowedChains.filter(isTreasuryChainId) ?? [];
+  const places: readonly TreasuryChainId[] = allowed.length
+    ? allowed
+    : [`stellar-${environment}`, `arc-${environment}`];
+  const cents = (micros: string) => Number(BigInt(micros) / 10_000n);
+  const read = async (network: TreasuryChainId): Promise<TreasuryHoldingView[]> => {
+    const account = treasuryAccount(env, workspaceId, network);
+    if (!account) return [];
+    const [circle, axelar] = await Promise.all([
+      readCctpBalances(env, network, account).then(
+        ({ usdc }) => cents(usdc),
+        () => null
+      ),
+      readAxelarBalance(env, network, account).then(
+        (held) => (held === null ? 0 : cents(held)),
+        () => null
+      ),
+    ]);
+    return [
+      { network, asset: 'USDC', usdCents: circle },
+      ...(axelar === 0 ? [] : [{ network, asset: 'ITS_TOKEN', usdCents: axelar } as const]),
+    ];
+  };
+  return (await Promise.all(places.map(read))).flat();
+}
+
+/** Every customer owns a workspace, so an operator has to read which one the keys are for. */
+function notConfigured(
+  { channel }: TreasuryCoreDeps,
+  workspaceId: string,
+  missing: readonly string[]
+) {
   return new ProviderNotConfiguredError(
     'TREASURY',
     missing,
-    `The treasury of workspace ${workspaceId} cannot send yet. This deploy still needs ${missing.join(', ')}.`
+    channel === 'whatsapp'
+      ? 'The treasury cannot move money yet. Whoever runs Pasillo still has to finish its setup.'
+      : `The treasury of workspace ${workspaceId} cannot send yet. This deploy still needs ${missing.join(', ')}.`
   );
 }
 
@@ -893,6 +948,7 @@ interface TreasuryCoreDeps {
   readonly store: HarnessStore;
   readonly env?: TreasuryWorkerEnv;
   readonly approvalPublicUrl?: string;
+  readonly channel: string;
   readonly now: () => Date;
 }
 
@@ -1020,7 +1076,7 @@ async function priceTreasuryRequest(
       preferredRail,
       policy: rules,
     });
-  if (rail && rail.ok && !isOpenRoute(rail.rail, from, to))
+  if (rail && rail.ok && (!isOpenRoute(rail.rail, from, to) || asset !== railAsset(rail.rail)))
     throw new ToolExecutionError(
       `This is not available between ${treasuryPlace(from)} and ${treasuryPlace(to)}.`,
       400,
@@ -1029,7 +1085,7 @@ async function priceTreasuryRequest(
   const asked = evaluate(0, '0');
   if (!asked.allowed && (destination || asked.code !== 'DENY_DESTINATION_NOT_ALLOWLISTED'))
     throw refusal(asked);
-  if (!asked.allowed || !destination || !policy) throw notConfigured(workspaceId, missing);
+  if (!asked.allowed || !destination || !policy) throw notConfigured(deps, workspaceId, missing);
 
   const amount = (BigInt(amountUsdCents) * 10_000n).toString();
   const { selectedRail, selectedMode } = asked;
@@ -1064,7 +1120,7 @@ async function priceTreasuryRequest(
   const accountThere = treasuryAccount(env, workspaceId, to);
   const problem =
     missing.length || !account || !accountThere
-      ? notConfigured(workspaceId, missing)
+      ? notConfigured(deps, workspaceId, missing)
       : await accountProblem(deps, {
           from,
           to,
@@ -1218,7 +1274,12 @@ async function createTreasuryApprovalSession(input: {
   readonly sourceAddress: string;
   readonly destinationAddress: string;
   readonly actionMetadata: Record<string, unknown>;
-  readonly channel: string;
+  /** What the chat says above the link, in the words of the page behind it. */
+  readonly card: (language: SupportedLanguageCode) => {
+    readonly title: string;
+    readonly about: readonly string[];
+    readonly fields: readonly { readonly label: string; readonly value: string }[];
+  };
   readonly locale?: string;
 }): Promise<{
   readonly intentId: string;
@@ -1282,6 +1343,11 @@ async function createTreasuryApprovalSession(input: {
     sponsorMode: 'none',
   };
   const simulation = { kind: 'authorization_only' };
+  const locale = input.locale ?? wallet?.locale ?? 'en';
+  const language = resolveLanguageCode(locale, 'en');
+  const { title, about, fields } = input.card(language);
+  const { fallbackCardBody } = getMessages(language).whatsapp.approvalCards;
+  const cardCopy = { title, body: [...about, fallbackCardBody].join('\n'), fields };
 
   const secret =
     deps.env?.APPROVAL_CONTINUATION_SECRET?.trim() || deps.env?.AUTH_SESSION_SECRET?.trim();
@@ -1303,13 +1369,14 @@ async function createTreasuryApprovalSession(input: {
       prepared: {
         ...prepared,
         ...(wrappedToken ? { wrappedToken } : {}),
+        cardCopy,
         actionMetadata: input.actionMetadata,
         riskLevel: 'low',
       },
       simulation,
       steps: [],
       executionResult: null,
-      locale: input.locale ?? wallet?.locale ?? 'en',
+      locale,
       expiresAt: sessionExpiresAt,
       consumedAt: null,
       createdAt: nowIso,
@@ -1319,7 +1386,7 @@ async function createTreasuryApprovalSession(input: {
       workspaceId: approval.workspaceId,
       userId: input.customerId,
       tokenHash: intentTokenHash,
-      channel: input.channel,
+      channel: deps.channel,
       ttlSeconds: 900,
     }),
   ]);
@@ -1338,7 +1405,6 @@ async function stageTreasuryTransferCore(
     readonly actorId: string;
     readonly idempotencyKey: string;
     readonly locale?: string;
-    readonly channel: string;
   }
 ): Promise<{
   readonly idempotentReplay: boolean;
@@ -1352,8 +1418,8 @@ async function stageTreasuryTransferCore(
     readonly intentId: string;
   };
 }> {
-  const { store, env } = deps;
-  const { actorId, idempotencyKey, channel, locale, ...request } = input;
+  const { store, env, channel } = deps;
+  const { actorId, idempotencyKey, locale, ...request } = input;
   const { workspaceId } = request;
   const requestHash = await sha256Hex(canonicalizeJsonValue(request));
   const existing = await store.getTreasuryTransferByIdempotencyKey(workspaceId, idempotencyKey);
@@ -1436,6 +1502,8 @@ async function stageTreasuryTransferCore(
     sourceChannel: channel,
   });
 
+  const minimumReceived = minorUnitsToDecimal((BigInt(carried.amount) - fee).toString(), 6);
+  const maximumTransferFee = minorUnitsToDecimal(fee.toString(), 6);
   const session = await createTreasuryApprovalSession({
     deps,
     approval,
@@ -1457,8 +1525,8 @@ async function stageTreasuryTransferCore(
       destinationChain: quote.destinationChain,
       asset: quote.asset,
       amountUsdCents: quote.amountUsdCents,
-      minimumReceived: minorUnitsToDecimal((BigInt(carried.amount) - fee).toString(), 6),
-      maximumTransferFee: minorUnitsToDecimal(fee.toString(), 6),
+      minimumReceived,
+      maximumTransferFee,
       maximumNetworkFee: minorUnitsToDecimal(
         quote.nativeGasFeeStroopsOrWei,
         source.nativeGasDecimals
@@ -1474,7 +1542,27 @@ async function stageTreasuryTransferCore(
           }
         : {}),
     },
-    channel,
+    card(language) {
+      const words = ceremonyCopy(language);
+      const usd = (amount: string) => `$${formatQuoteAmount(amount, language)} USD`;
+      return {
+        title: words.treasuryTitle,
+        about: [
+          isolateLtr(route, language),
+          ...(quote.selectedRail === 'axelar'
+            ? [words.axelarArrival.replace('{place}', treasuryPlace(quote.destinationChain))]
+            : []),
+        ],
+        fields: [
+          {
+            label: getMessages(language).whatsapp.approvalCards.fieldAmount,
+            value: usd(minorUnitsToDecimal(carried.amount, 6)),
+          },
+          { label: words.arrives, value: usd(minimumReceived) },
+          { label: words.fee, value: usd(maximumTransferFee) },
+        ],
+      };
+    },
     locale,
   });
 
@@ -1535,7 +1623,6 @@ async function applyOrStageTreasuryPolicyCore(
     readonly actorId: string;
     readonly customerId?: string;
     readonly patch: z.infer<typeof PutTreasuryPolicyBodySchema>;
-    readonly channel: string;
   }
 ): Promise<
   | {
@@ -1598,7 +1685,7 @@ async function applyOrStageTreasuryPolicyCore(
       action: 'treasury.kill_switch_engaged',
       targetType: 'treasury_policy',
       targetId: input.workspaceId,
-      metadata: { policyVersion: policy.policyVersion, channel: input.channel },
+      metadata: { policyVersion: policy.policyVersion, channel: deps.channel },
     });
     return { ok: true, status: 200, mode: 'kill_switch_engaged', policy };
   }
@@ -1747,7 +1834,7 @@ async function applyOrStageTreasuryPolicyCore(
     amountCents: proposedCore.maxDailyVolumeUsdCents,
     currency: 'USD',
     payload: { ...terms, isLooseningChange: loosening, requiresPasskey: true },
-    sourceChannel: input.channel,
+    sourceChannel: deps.channel,
   });
 
   const session = await createTreasuryApprovalSession({
@@ -1765,7 +1852,23 @@ async function applyOrStageTreasuryPolicyCore(
     sourceAddress: 'TREASURY_POLICY',
     destinationAddress: 'TREASURY_POLICY',
     actionMetadata: terms,
-    channel: input.channel,
+    card(language) {
+      const { treasuryPolicyTitle, perPayment, dailyLimit } = ceremonyCopy(language);
+      const limits = [
+        [perPayment, 'maxSingleTransferUsdCents'],
+        [dailyLimit, 'maxDailyVolumeUsdCents'],
+      ] as const;
+      return {
+        title: treasuryPolicyTitle,
+        about: [],
+        fields: limits
+          .filter(([, limit]) => proposedCore[limit] !== currentCore?.[limit])
+          .map(([label, limit]) => ({
+            label,
+            value: formatMoneyWithCode(proposedCore[limit], 'USD', language),
+          })),
+      };
+    },
     locale: patch.locale,
   });
 
@@ -1781,7 +1884,7 @@ async function applyOrStageTreasuryPolicyCore(
       environment: proposedCore.environment,
       maxDailyVolumeUsdCents: proposedCore.maxDailyVolumeUsdCents,
       approvalIntentId: session.intentId,
-      channel: input.channel,
+      channel: deps.channel,
     },
   });
 
@@ -1811,6 +1914,8 @@ export function createTreasuryCapabilities(input: {
   readonly now?: () => Date;
 }): Pick<
   ToolExecutorCapabilities,
+  | 'treasuryWorkspaceId'
+  | 'resolveTreasuryHoldings'
   | 'resolveTreasuryRailReadiness'
   | 'quoteTreasuryTransfer'
   | 'trackTreasuryTransfer'
@@ -1821,11 +1926,15 @@ export function createTreasuryCapabilities(input: {
     store: input.store,
     env: input.env,
     approvalPublicUrl: input.approvalPublicUrl,
+    channel: input.channel ?? 'mcp',
     now: input.now ?? (() => new Date()),
   };
-  const channel = input.channel ?? 'mcp';
 
   return {
+    treasuryWorkspaceId: input.env?.TREASURY_WORKSPACE_ID?.trim(),
+
+    resolveTreasuryHoldings: ({ workspaceId }) => readTreasuryHoldings(deps, workspaceId),
+
     async resolveTreasuryRailReadiness({ workspaceId }) {
       return buildRailReadiness(deps, await deps.store.getTreasuryPolicy(workspaceId));
     },
@@ -1872,7 +1981,7 @@ export function createTreasuryCapabilities(input: {
     },
 
     async stageTreasuryTransfer(args) {
-      const staged = await stageTreasuryTransferCore(deps, { ...args, channel });
+      const staged = await stageTreasuryTransferCore(deps, args);
       const transferView = formatTreasuryTransferView(staged.transfer);
       const amountDisplay = `$${(staged.transfer.amountUsdCents / 100).toFixed(2)} USD`;
       return {
@@ -1928,7 +2037,6 @@ export function createTreasuryCapabilities(input: {
         workspaceId: args.workspaceId,
         actorId: args.actorId,
         patch: parsed.data,
-        channel,
       });
       if (!outcome.ok) {
         throw new ToolExecutionError(
@@ -2013,6 +2121,7 @@ export function mountTreasuryRoutes<
       store,
       env,
       approvalPublicUrl: options.approvalPublicUrl,
+      channel: 'api',
       now: nowFn,
     };
   }
@@ -2124,7 +2233,6 @@ export function mountTreasuryRoutes<
       workspaceId: authRes.auth.workspaceId,
       actorId: authRes.auth.actorId,
       patch: parsed.data,
-      channel: 'api',
     });
 
     if (!outcome.ok) {
@@ -2276,7 +2384,6 @@ export function mountTreasuryRoutes<
         ...parsed.data,
         workspaceId: authRes.auth.workspaceId,
         actorId: authRes.auth.actorId,
-        channel: 'api',
       });
       return c.json(
         {

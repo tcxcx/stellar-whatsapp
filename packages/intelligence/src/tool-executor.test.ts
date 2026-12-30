@@ -1549,6 +1549,10 @@ describe('canonical tool-executor', () => {
     const cards = [
       formatTreasuryWhatsAppCard({
         kind: 'status',
+        holdings: [
+          { network: 'stellar-testnet', asset: 'USDC', usdCents: 8_000 },
+          { network: 'base-sepolia', asset: 'USDC', usdCents: null },
+        ],
         policy: samplePolicy,
         usage: {
           dailySpentUsdCents: 5_000,
@@ -1594,12 +1598,18 @@ describe('canonical tool-executor', () => {
       }),
     ];
 
+    expect(cards[0]).toContain('- Stellar: *$80.00 USD*');
+    expect(cards[0]).toContain('- Base Sepolia: *Could not be read right now*');
+    expect(cards[0]).toContain('- $50.00 USD, Stellar → Base Sepolia: *Waiting for delivery*');
+    expect(cards[0]).not.toContain('Total');
     expect(cards[1]).toContain('$50.00 USD');
     expect(cards[2]).toContain('Waiting for delivery');
     expect(cards[3]).toContain('passkey');
+    for (const card of cards.slice(1))
+      expect(card).not.toMatch(/\b(?:Stellar|Base|Sepolia|Axelar)\b/i);
     for (const card of cards) {
       expect(card).not.toMatch(
-        /\b(?:Stellar|Base|Sepolia|USDC|CCTP|Axelar|LayerZero|WebAuthn|testnet|mainnet)\b|0x[0-9a-f]{12}|attesting_or_verifying/i
+        /\b(?:USDC|CCTP|LayerZero|WebAuthn|testnet|mainnet)\b|0x[0-9a-f]{12}|attesting_or_verifying/i
       );
       expect(card).toContain('*');
       expect(card).not.toContain('**');

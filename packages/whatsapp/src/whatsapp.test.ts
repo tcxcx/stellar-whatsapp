@@ -1745,6 +1745,7 @@ describe('Multi-turn WhatsApp history persistence and forwarding', () => {
         threadId: '593990001122',
         text: `Turno ${i}`,
         attachments: [],
+        raw: { type: 'text' },
         timestamp: new Date(tick).toISOString(),
       });
     }, Promise.resolve());
