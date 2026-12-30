@@ -2,7 +2,7 @@ import { Manrope_500Medium } from '@expo-google-fonts/manrope/500Medium';
 import { Manrope_700Bold } from '@expo-google-fonts/manrope/700Bold';
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useState } from 'react';
+import { Component, type ReactNode, useCallback, useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Account } from './account';
@@ -132,6 +132,23 @@ function SignedIn(props: {
   );
 }
 
+/** A screen that fails must not leave an empty phone. What was approved goes on at the server. */
+class Recover extends Component<{ readonly children: ReactNode }, { readonly broken: boolean }> {
+  override state = { broken: false };
+  static getDerivedStateFromError() {
+    return { broken: true };
+  }
+  override render() {
+    return this.state.broken ? (
+      <Shell title={t.broken[0]} line={t.broken[1]}>
+        <Button label={t.tryAgain} onPress={() => this.setState({ broken: false })} />
+      </Shell>
+    ) : (
+      this.props.children
+    );
+  }
+}
+
 export function App() {
   const [ready, failed] = useFonts({ Manrope_500Medium, Manrope_700Bold });
   const [tuning, setTuning] = useState(false);
@@ -143,7 +160,9 @@ export function App() {
       ) : Tuning && tuning ? (
         <Tuning onClose={() => setTuning(false)} />
       ) : (
-        <Wallet onTuning={Tuning ? () => setTuning(true) : undefined} />
+        <Recover>
+          <Wallet onTuning={Tuning ? () => setTuning(true) : undefined} />
+        </Recover>
       )}
     </SafeAreaProvider>
   );

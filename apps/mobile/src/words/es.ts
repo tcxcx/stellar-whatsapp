@@ -14,6 +14,7 @@ export const es: Words = {
   tryAgain: 'Intentar de nuevo',
   checkConnection: 'Revisa tu conexión e inténtalo de nuevo.',
   failed: 'No funcionó. Revisa tu conexión e inténtalo de nuevo.',
+  broken: ['Algo salió mal', 'Mira tu historial antes de enviar otra vez.'],
   nothingSent: 'No funcionó. No se envió nada. Inténtalo de nuevo.',
   close: 'Cerrar',
   cancel: 'Cancelar',

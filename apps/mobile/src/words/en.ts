@@ -18,6 +18,7 @@ export const en = {
   tryAgain: 'Try again',
   checkConnection: 'Check your connection and try again.',
   failed: 'That did not work. Check your connection and try again.',
+  broken: ['Something went wrong', 'Look at your history before you send again.'] as Pair,
   nothingSent: 'That did not work. Nothing was sent. Try again.',
   close: 'Close',
   cancel: 'Cancel',

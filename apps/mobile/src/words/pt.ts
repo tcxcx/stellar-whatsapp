@@ -12,6 +12,7 @@ export const pt: Words = {
   tryAgain: 'Tentar de novo',
   checkConnection: 'Verifique sua conexão e tente de novo.',
   failed: 'Não deu certo. Verifique sua conexão e tente de novo.',
+  broken: ['Algo deu errado', 'Veja seu histórico antes de enviar de novo.'],
   nothingSent: 'Não deu certo. Nada foi enviado. Tente de novo.',
   close: 'Fechar',
   cancel: 'Cancelar',
