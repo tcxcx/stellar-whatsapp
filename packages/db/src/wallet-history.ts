@@ -150,7 +150,7 @@ export async function readWalletHistory(
         covered: sql<number>`EXISTS (SELECT 1 FROM ${link} WHERE ${and(
           sql`${link.id} IN (json_extract(${approval.executionResultJson}, '$.claimableLink.id'), json_extract(${approval.preparedJson}, '$.actionMetadata.requestId'))`,
           myLink
-        )})`,
+        )}) OR EXISTS (SELECT 1 FROM splits WHERE id = json_extract(${approval.preparedJson}, '$.actionMetadata.split.id'))`,
       })
       .from(approval)
       .leftJoin(conversion, sql`${conversion.idempotencyKey} = 'conv_' || ${approval.intentId}`)

@@ -233,6 +233,24 @@ test('a total in words does the same, and approving it twice asks everyone once'
   expect(f.messages).toHaveLength(3);
 });
 
+test('a split waits in the history under its own name, and is one line once it is approved', async () => {
+  using f = await chat();
+  reader(f, { [google]: dinnerPhoto });
+  f.model.says = { people: ['Maya', 'Leo'] };
+  const review = said(await f.photo('ana', 'Split this with Maya and Leo'));
+  const link = linkOf(review.url);
+  const history = async () => (await (await f.get('ana', 'activity')).json()).activity;
+  const line = { kind: 'split', title: 'Mango & Mint', amountCents: 4680, status: 'waiting' };
+  expect(await history()).toMatchObject([
+    { ...line, party: 'Maya, Leo', next: { kind: 'approval', id: link.intentId } },
+  ]);
+  expect((await f.approve('ana', link)).status).toBe(200);
+  const [split, ...others] = await history();
+  expect(split).toMatchObject({ ...line, party: null });
+  expect(split.people).toHaveLength(2);
+  expect(others).toEqual([]);
+});
+
 test('declining, or a database that fails, asks nobody', async () => {
   using f = await chat();
   f.model.says = { people: ['Maya'], amountCents: 5_000 };

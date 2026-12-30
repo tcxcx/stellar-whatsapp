@@ -186,10 +186,12 @@ export function HistoryScreen(props: {
   );
 }
 
+/** Some places write "$-20,00", which looks wrong next to "+$20,00". */
 const signed = ({ flow, amountCents: cents, currency }: ActivityLine) =>
   cents === null
     ? currency
-    : (flow === 'in' && cents > 0 ? '+' : '') + formatLocaleMoney(cents, currency, language);
+    : (cents < 0 ? '-' : flow === 'in' && cents > 0 ? '+' : '') +
+      formatLocaleMoney(Math.abs(cents), currency, language);
 
 function Line({ entry, onPress }: { readonly entry: ActivityEntry; readonly onPress: () => void }) {
   const { words, status } = lineCaption(language, entry);

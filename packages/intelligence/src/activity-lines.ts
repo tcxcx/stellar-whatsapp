@@ -100,6 +100,7 @@ const approvalSchema = z.object({
       nearbyCustomerId: z.string().optional(),
       merchantChargeId: z.string().optional(),
       merchantRefundChargeId: z.string().optional(),
+      split: z.object({ bill: z.object({ title: z.string().nullable() }) }).optional(),
     })
     .catch({})
     .default({}),
@@ -192,10 +193,11 @@ function approvalLine(
         : {
             ...base,
             feeCents: undefined,
-            kind: 'request',
             flow: 'in',
             amountCents: amount,
-            party: phoneNumber(terms.recipientHint),
+            ...(terms.split
+              ? { kind: 'split', title: terms.split.bill.title, party: label || null }
+              : { kind: 'request', party: phoneNumber(terms.recipientHint) }),
           };
     case 'claimable_link':
       return {
