@@ -43,8 +43,7 @@ export const pt: Words = {
     problems: {
       code: 'Esse código não funcionou. Peça outro no WhatsApp.',
       network: 'Não conseguimos falar com o Pasillo. Verifique sua conexão e tente de novo.',
-      whatsapp: (message) =>
-        `Não conseguimos abrir o WhatsApp. Envie "${message}" para o Pasillo por lá.`,
+      whatsapp: 'Envie esta mensagem para o Pasillo no WhatsApp e digite o código aqui.',
     },
   },
 
