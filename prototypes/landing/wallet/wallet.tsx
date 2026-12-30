@@ -1,3 +1,4 @@
+import { BillScreen } from './bill-screen';
 import { Webhooks } from './webhooks';
 import { Permissions, PermissionDetails, NewPermission } from './permissions';
 import { Reports } from './reports';
@@ -42,6 +43,7 @@ import {
 
 const tabs = ['home', 'activity', 'merchant', 'cash', 'more'] as const;
 const routes: Record<string, Screen['name']> = {
+  split: 'splitBill',
   send: 'send',
   swap: 'swap',
   merchant: 'merchant',
@@ -113,6 +115,8 @@ function Panel({ screen }: { screen: Screen }) {
   switch (screen.name) {
     case 'home':
       return <Home />;
+    case 'splitBill':
+      return <BillScreen key={screen.id} id={screen.id} />;
     case 'balances':
       return <Balances />;
     case 'addresses':

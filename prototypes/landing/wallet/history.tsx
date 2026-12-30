@@ -19,6 +19,7 @@ import {
   useLocale,
   useWallet,
   useWalletPage,
+  useOpenBill,
   Action,
   Avatar,
   Banknote,
@@ -361,17 +362,14 @@ function payRequest(go: (screen: Screen) => void, { next }: ActivityLine) {
 }
 
 function Next({ line }: { line: ActivityLine }) {
-  const { app, view, go } = useWallet();
+  const { view, go } = useWallet();
+  const openBill = useOpenBill();
   const { t } = useLocale();
   const { next, group, status } = line;
   const link = next?.kind === 'link' && view.links.find((row) => row.id === next.id);
   if (link) return <LinkActions link={link} />;
-  if (app && group && next?.kind !== 'approval' && status === 'waiting')
-    return (
-      <Action onClick={() => app.tell({ type: 'split', splitId: group.id })}>
-        {t('openTable')}
-      </Action>
-    );
+  if (group && next?.kind !== 'approval' && status === 'waiting')
+    return <Action onClick={() => openBill(group.id)}>{t('openTable')}</Action>;
   switch (next?.kind) {
     case 'pay':
       return <Action onClick={() => payRequest(go, line)}>{t('pay')}</Action>;

@@ -68,18 +68,19 @@ export function Connect(props: {
   const [busy, setBusy] = useState(false);
   const [isTyping, setTyping] = useState(false);
   const [problem, setProblem] = useState<keyof typeof problems | null>(null);
-  const [number, setNumber] = useState<string | null>(null);
+  const [number, setNumber] = useState<string | null>();
   useEffect(() => {
     let live = true;
     api.whatsappNumber().then(
       (found) => live && setNumber(found),
-      () => {}
+      () => live && setNumber(null)
     );
     return () => {
       live = false;
     };
   }, [api]);
 
+  const manual = number === null || problem === 'whatsapp';
   const clean = code.toLowerCase().replace(/[^0-9a-f]/g, '');
   async function connect() {
     setBusy(true);
@@ -101,11 +102,17 @@ export function Connect(props: {
   return (
     <Shell
       title={expired ? t.connect.again : t.connect.title}
-      line={t.connect.line}
+      line={manual ? problems.whatsapp : t.connect.line}
       onTuning={props.onTuning}
       isTyping={isTyping}
     >
-      <Button kind="quiet" label={t.connect.getCode} disabled={!number} onPress={openWhatsApp} />
+      {manual ? (
+        <Copy selectable accessibilityLiveRegion="polite">
+          {ASK}
+        </Copy>
+      ) : (
+        <Button kind="quiet" label={t.connect.getCode} disabled={!number} onPress={openWhatsApp} />
+      )}
       <TextInput
         accessibilityLabel={t.connect.code}
         placeholder={t.connect.code}
@@ -121,9 +128,9 @@ export function Connect(props: {
         maxLength={24}
         style={styles.input}
       />
-      {problem ? (
+      {problem && problem !== 'whatsapp' ? (
         <Copy style={styles.warning} accessibilityLiveRegion="polite">
-          {problem === 'whatsapp' ? problems.whatsapp(ASK) : problems[problem]}
+          {problems[problem]}
         </Copy>
       ) : null}
       <Button

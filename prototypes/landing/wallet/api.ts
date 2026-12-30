@@ -9,7 +9,14 @@ import type {
   ActivityPage,
 } from '../../../packages/activity/src';
 import { activityText } from '../../../packages/activity/src/text';
-import { splitsReply } from '../../../packages/nearby/src/split';
+import {
+  receiptReply,
+  splitCommand,
+  splitId,
+  splitReply,
+  splitsReply,
+  type SplitCommand,
+} from '../../../packages/nearby/src/split';
 
 import type { moneyGramTerms } from '../../../apps/api/src/ramp/estimate';
 export type CashTerms = Awaited<ReturnType<typeof moneyGramTerms>>;
@@ -348,7 +355,13 @@ export function walletApi(
   const live = new Map<string, Promise<CommandResult>>();
   const logins = new WeakMap<CashLogin, ReturnType<typeof signLogin>>();
   let owner = '';
-  async function request<T>(url: string, method = 'GET', body?: string, key?: string) {
+  async function request<T>(
+    url: string,
+    method = 'GET',
+    body?: string | Blob,
+    key?: string,
+    signal?: AbortSignal
+  ) {
     const controller = new AbortController();
     const cancel = () => controller.abort();
     const leaving = method === 'DELETE';
@@ -363,11 +376,13 @@ export function walletApi(
         credentials: 'same-origin',
         redirect: 'error',
         cache: 'no-store',
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
         keepalive: leaving,
         headers: {
           Accept: 'application/json',
-          ...(body ? { 'Content-Type': 'application/json' } : {}),
+          ...(body
+            ? { 'Content-Type': typeof body === 'string' ? 'application/json' : body.type }
+            : {}),
           ...(key ? { 'Idempotency-Key': key } : {}),
         },
         body,
@@ -389,6 +404,17 @@ export function walletApi(
     }
   }
   const url = '/v1/wallet/';
+  async function table(path: string, id?: string, command?: SplitCommand) {
+    const { data } = await request<unknown>(
+      path,
+      command ? 'POST' : 'GET',
+      JSON.stringify(command)
+    );
+    const reply = splitReply.safeParse(data);
+    if (!reply.success || (id && reply.data.split.splitId !== id))
+      throw new WalletError('UNEXPECTED_RESPONSE');
+    return reply.data.split;
+  }
   function submit(
     action: WalletAction,
     login?: CashLogin,
@@ -482,6 +508,28 @@ export function walletApi(
       if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/csv')
         throw new WalletError('UNEXPECTED_RESPONSE');
       return response.text();
+    },
+    async readReceipt(photo: Blob, signal?: AbortSignal) {
+      if (
+        !photo.size ||
+        photo.size > 2 * 1024 * 1024 ||
+        !['image/jpeg', 'image/png', 'image/webp'].includes(photo.type)
+      )
+        throw new WalletError('PHOTO_UNSUPPORTED', 415);
+      const { data } = await request<unknown>(url + 'receipts', 'POST', photo, undefined, signal);
+      const reply = receiptReply.safeParse(data);
+      if (!reply.success) throw new WalletError('UNEXPECTED_RESPONSE');
+      return reply.data.receipt;
+    },
+    async readSplit(id: string) {
+      if (!splitId.safeParse(id).success) throw new WalletError('INVALID_REQUEST', 400);
+      return table(url + 'splits/' + id, id);
+    },
+    async split(command: SplitCommand) {
+      const checked = splitCommand.safeParse(command);
+      if (!checked.success) throw new WalletError('INVALID_REQUEST', 400);
+      const id = 'splitId' in checked.data ? checked.data.splitId : undefined;
+      return table(url + 'splits', id, checked.data);
     },
     async splits() {
       const { data } = await request<unknown>(url + 'splits');

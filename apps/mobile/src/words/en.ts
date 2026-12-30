@@ -49,8 +49,7 @@ export const en = {
     problems: {
       code: 'That code did not work. Ask for a new one in WhatsApp.',
       network: 'We could not reach Pasillo. Check your connection and try again.',
-      whatsapp: (message: string) =>
-        `We could not open WhatsApp. Send "${message}" to Pasillo there.`,
+      whatsapp: 'Send this message to Pasillo in WhatsApp, then enter the code here.',
     },
   },
 

@@ -369,6 +369,53 @@
   background:
     radial-gradient(ellipse 66% 120% at 22% 122%, #a56bff, #6420ec8c 52%, transparent), #1b0d43b3;
 }
+.w-home .w-together .w-split:first-child {
+  grid-column: 1 / -1;
+  min-height: 17cqw;
+  padding-inline: 5cqw;
+  justify-content: space-between;
+}
+.w-split-table:not([hidden]) {
+  display: contents;
+}
+.w-draft-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(88px, 0.7fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.w-form .w-draft-line label {
+  min-width: 0;
+  padding-inline: 10px;
+}
+.w-draft-line button {
+  width: 40px;
+  height: 44px;
+}
+.w-draft-actions,
+.w-host-picks {
+  display: flex;
+  gap: 6px;
+}
+.w-draft-actions > button {
+  flex: 1;
+  min-width: 0;
+}
+.w-host-picks {
+  flex-wrap: wrap;
+  padding: 0 12px 14px;
+}
+.w-host-picks button {
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 24px;
+  border: var(--outline);
+  overflow-wrap: anywhere;
+}
+.w-host-picks button[aria-pressed='true'] {
+  background: #b893ff34;
+  border-color: #d9bfff;
+}
 .w-home .w-together .w-bill {
   grid-column: 1 / -1;
   min-height: 17cqw;

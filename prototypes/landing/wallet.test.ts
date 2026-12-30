@@ -1,3 +1,4 @@
+import type { Bill, HostView } from '../../packages/nearby/src/split';
 import { expect, test } from 'bun:test';
 import {
   alertPrefill,
@@ -246,7 +247,7 @@ test('an expired login while reading a payment closes the private view', async (
   expect(expired).toBeTrue();
 });
 
-test('only a complete list of bills reaches the phone dashboard', async () => {
+test('only a complete list of bills reaches the wallet dashboard', async () => {
   const now = '2026-12-29T20:00:00.000Z';
   const list = (reply: object) => walletApi('en', async () => Response.json(reply)).splits();
   expect(await list({ ok: true, now, splits: [] })).toEqual([]);
@@ -255,6 +256,74 @@ test('only a complete list of bills reaches the phone dashboard', async () => {
   await expect(list({ ok: true, now, splits: [incomplete] })).rejects.toThrow(
     'UNEXPECTED_RESPONSE'
   );
+});
+
+test('photo review is separate from opening a bill, and split reads stay on the requested table', async () => {
+  const now = '2026-12-29T20:00:00.000Z';
+  const splitId = 'sp_00000000-0000-0000-0000-000000000001';
+  const bill = {
+    title: 'Lunch',
+    currency: 'USD',
+    items: [{ id: 'a', name: 'Soup', quantity: 1, cents: 625 }],
+    totalCents: 625,
+    taxCents: 0,
+    feesCents: 0,
+    tipCents: 0,
+    discountCents: 0,
+  } satisfies Bill;
+  const receipt = { ...bill, balanced: true };
+  const split: HostView = {
+    splitId,
+    title: 'Lunch',
+    totalCents: 625,
+    currency: 'USD',
+    createdAt: now,
+    role: 'host',
+    state: 'gathering',
+    bill,
+    table: null,
+    mode: null,
+    picks: {},
+    seats: [
+      {
+        seatId: 'st_00000000-0000-0000-0000-000000000001',
+        name: 'Sam',
+        phoneEnding: null,
+        via: 'host',
+        isYou: true,
+        isNew: false,
+        state: 'seated',
+        shareCents: null,
+        letGoAt: null,
+        messageUrl: null,
+      },
+    ],
+  };
+  const photo = new Blob(['photo'], { type: 'image/jpeg' });
+  const calls: string[] = [];
+  const api = walletApi('en', async (path, init) => {
+    calls.push(init.method + ' ' + path);
+    expect(init.credentials).toBe('same-origin');
+    expect(init.redirect).toBe('error');
+    if (path.endsWith('/receipts')) {
+      expect(init.body).toBe(photo);
+      expect(new Headers(init.headers).get('content-type')).toBe('image/jpeg');
+      return Response.json({ ok: true, receipt });
+    }
+    if (init.method === 'POST') expect(JSON.parse(String(init.body))).toEqual({ op: 'open', bill });
+    return Response.json({ ok: true, now, split });
+  });
+  expect(await api.readReceipt(photo)).toEqual(receipt);
+  expect(calls).toEqual(['POST /v1/wallet/receipts']);
+  expect(await api.split({ op: 'open', bill })).toEqual(split);
+  expect(await api.readSplit(splitId)).toEqual(split);
+  expect(calls.slice(1)).toEqual(['POST /v1/wallet/splits', 'GET /v1/wallet/splits/' + splitId]);
+  await expect(api.readSplit('../actions')).rejects.toThrow('INVALID_REQUEST');
+  expect(calls).toHaveLength(3);
+  await expect(api.readSplit(splitId.slice(0, -1) + '2')).rejects.toThrow('UNEXPECTED_RESPONSE');
+  const invalid = walletApi('en', async () => Response.json({ ok: true }));
+  await expect(invalid.readSplit(splitId)).rejects.toThrow('UNEXPECTED_RESPONSE');
+  await expect(invalid.readReceipt(photo)).rejects.toThrow('UNEXPECTED_RESPONSE');
 });
 
 test('a phone shares only the filtered CSV and closes an expired wallet instead of exporting it', async () => {

@@ -26,13 +26,15 @@ const app = {
   },
 };
 
-test('only the app offers nearby payments and a new split', () => {
+test('the same wallet offers bill splitting on web and mobile, and only the app offers nearby payments', () => {
   const view = walletView();
   for (const screen of ['home', 'send', 'receive'] as const) {
     const mobile = show(screen, view, 'en', {}, null, app);
     expect(mobile).toContain('Hold two phones together');
     expect(mobile.includes('Split a bill')).toBe(screen === 'home');
-    expect(show(screen, view)).not.toMatch(/Hold two phones together|Split a bill/);
+    const web = show(screen, view);
+    expect(web).not.toContain('Hold two phones together');
+    expect(web.includes('Split a bill')).toBe(screen === 'home');
   }
   expect(show('home', view, 'es', {}, null, app)).toContain('Dividir cuenta');
 });
@@ -239,4 +241,36 @@ test('the receive screen says which money arrives before it shows the address', 
     'This is a test account. Never send real money to it, because it would be lost.'
   );
   expect(show('receive', walletView({}, { accounts: [] }))).not.toContain('USDC');
+});
+
+test('a guest can review the itemized amount and only an unpaid request offers approval', () => {
+  const split = {
+    role: 'guest',
+    state: 'requested',
+    title: 'Lunch',
+    currency: 'USD',
+    totalCents: 2200,
+    requestId: 'pr_lunch',
+    host: { name: 'Sam', phoneEnding: '14' },
+    items: [{ name: 'Soup', cents: 1000 }],
+  };
+  const screen = (state: string, requestId: string | null = split.requestId) =>
+    show('billGuest', walletView(), 'en', {
+      split: { ...split, requestId, seat: { state, shareCents: 1100 } },
+    });
+  const asked = screen('asked');
+  for (const text of [
+    'Lunch',
+    'Soup',
+    'Sam',
+    'Tax, tips and adjustments',
+    '11.00',
+    'Review and approve',
+  ])
+    expect(asked).toContain(text);
+  expect(screen('asked', null)).not.toContain('Review and approve');
+  for (const state of ['submitted', 'paid', 'cash', 'stopped'])
+    expect(screen(state)).not.toContain('Review and approve');
+  expect(screen('cash')).toContain('Paid in cash');
+  expect(screen('paid')).toContain('Split a bill');
 });
