@@ -326,6 +326,17 @@ describe('the owner of the treasury on WhatsApp', () => {
     });
   });
 
+  test('sees a limit above the link only when that limit changes', async () => {
+    const chat = await openChat();
+    const { card } = await chat.say('Also allow Ethereum', 'wallet.stage_treasury', {
+      action: 'policy',
+      allowedChains: ['stellar-testnet', 'arc-testnet', 'ethereum-sepolia'],
+      maxDailyVolumeUsdCents: 12_000,
+    });
+    expect(card?.body.text).toMatch(/Daily limit: \*\$120/);
+    expect(card?.body.text).not.toContain('Per payment');
+  });
+
   test('reads in plain words that the setup is not finished', async () => {
     const chat = await openChat({ TREASURY_EVM_PRIVATE_KEY: undefined });
     const answers = [

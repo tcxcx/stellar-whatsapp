@@ -1853,13 +1853,16 @@ async function applyOrStageTreasuryPolicyCore(
     actionMetadata: terms,
     card(language) {
       const { treasuryPolicyTitle, perPayment, dailyLimit } = ceremonyCopy(language);
+      const limits = [
+        [perPayment, 'maxSingleTransferUsdCents'],
+        [dailyLimit, 'maxDailyVolumeUsdCents'],
+      ] as const;
       return {
         title: treasuryPolicyTitle,
         about: [],
-        fields: [
-          { label: perPayment, value: formatCents(proposedCore.maxSingleTransferUsdCents, 'USD') },
-          { label: dailyLimit, value: formatCents(proposedCore.maxDailyVolumeUsdCents, 'USD') },
-        ],
+        fields: limits
+          .filter(([, limit]) => proposedCore[limit] !== currentCore?.[limit])
+          .map(([label, limit]) => ({ label, value: formatCents(proposedCore[limit], 'USD') })),
       };
     },
     locale: patch.locale,
