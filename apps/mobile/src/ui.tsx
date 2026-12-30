@@ -230,7 +230,7 @@ const styles = StyleSheet.create({
   button: {
     minHeight: 56,
     borderRadius: 28,
-    paddingHorizontal: 24,
+    paddingHorizontal: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -244,7 +244,7 @@ const styles = StyleSheet.create({
   },
   pressed: { transform: [{ scale: 0.966 }] },
   disabled: { opacity: 0.4 },
-  label: { color: '#ffffff', fontFamily: font.strong, fontSize: 17 },
+  label: { color: '#ffffff', fontFamily: font.strong, fontSize: 17, textAlign: 'center' },
   choiceLabel: { fontSize: 27, letterSpacing: 1, fontVariant: ['tabular-nums'] },
   panel: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 24, gap: 12 },
   words: { gap: 8, paddingBottom: 12 },

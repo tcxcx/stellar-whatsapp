@@ -189,7 +189,7 @@ export const es: Words = {
     hold: 'Acerca su teléfono al tuyo. Ahí se elige este número.',
     closed: ['La mesa está cerrada', 'Nadie más puede unirse. Todavía puedes dividir la cuenta.'],
     showCode: 'Ver código',
-    addByNumber: 'Con su número',
+    addByNumber: 'Por número',
     splitBetween: (count) => `Dividir entre ${count}`,
     waiting: 'Esperando a alguien',
     later: ['¿Terminar después?', 'Puedes abrirla otra vez desde la primera pantalla.'],
