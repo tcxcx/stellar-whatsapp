@@ -790,7 +790,7 @@ export async function answerHost<Notice extends { receipt: { ok: boolean } }>(
   const { locale, whatsappUserId } = ctx.wallet;
   const { seats } = describe(ctx, await findTable(ctx, id)) as HostView;
   // Someone may have paid before this answer leaves, and was asked all the same.
-  const asked = seats.filter(({ via, shareCents }) => via !== 'host' && shareCents);
+  const asked = seats.filter(({ state }) => state !== 'seated');
   const notice = await answer(askedWords(asked, locale));
   if (notice?.receipt.ok)
     await Promise.all(

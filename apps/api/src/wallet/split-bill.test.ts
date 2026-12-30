@@ -262,11 +262,11 @@ test('declining, or a database that fails, asks nobody', async () => {
 
 test('a split whose server stopped halfway is finished by a second run, which tells only who has not heard', async () => {
   using f = await chat();
-  await f.speaks({ maya: 'es', leo: 'es' });
-  f.model.says = { people: ['Maya', 'Leo'], amountCents: 6_000 };
-  const link = linkOf(said(await f.text('ana', 'Split 60 with Maya and Leo')).url);
+  await f.speaks({ maya: 'es', leo: 'es', zoe: 'es' });
+  f.model.says = { people: ['Maya', 'Leo', '+' + phones.zoe], amountCents: 6_000 };
+  const link = linkOf(said(await f.text('ana', 'Split 60 with all of them')).url);
   f.messages.length = 0;
-  f.whatsAppTakes((message) => !message.includes(phones.maya));
+  f.whatsAppTakes((message) => message.includes(phones.leo));
   f.before('INSERT INTO split_seats', () =>
     f.before('update "wallet_approval_sessions"', () => {
       throw new Error('The server stopped');
@@ -287,7 +287,7 @@ test('a split whose server stopped halfway is finished by a second run, which te
       },
       split
     );
-    return { heard, woken: woken.sort() };
+    return { heard, woken };
   }
   const rows = () =>
     ['splits', 'split_seats', 'claimable_payment_links'].map((name) =>
@@ -296,9 +296,13 @@ test('a split whose server stopped halfway is finished by a second run, which te
         told_at: null,
       }))
     );
+  // Zoe found the split in the app before anyone told her.
+  expect((await f.pay('zoe', split.id)).status).toBe(200);
   const before = rows();
-  const everyone = (['ana', 'leo', 'maya'] as const).map((who) => f.owners[who].customerId).sort();
-  expect(await runAgain()).toEqual({ heard: [phones.maya], woken: everyone });
+  const everyone = (['ana', 'leo', 'maya', 'zoe'] as const).map((who) => f.owners[who].customerId);
+  const second = await runAgain();
+  expect(second.heard).toEqual([phones.maya]);
+  expect(second.woken.sort()).toEqual(everyone.sort());
   expect((await runAgain()).heard).toEqual([]);
   expect(rows()).toEqual(before);
 });
