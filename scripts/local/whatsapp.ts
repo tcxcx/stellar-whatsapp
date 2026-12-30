@@ -85,7 +85,7 @@ export async function say(origin: string, keys: Keys, said: Said) {
   });
   if (response.status === 503)
     throw new Error(
-      'Pasillo could not answer. Free wording needs an AI model, and none runs here. Write "menu" instead.'
+      'Pasillo could not answer. Free wording needs an AI model. Start with --ai, or write "menu" instead.'
     );
   if (!response.ok)
     throw new Error(`Pasillo answered ${response.status}. ${await response.text()}`);

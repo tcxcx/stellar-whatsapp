@@ -60,7 +60,7 @@ test('the local settings follow the address in use and hold no live service', ()
 test('local Pasillo reaches the Stellar test network and its own WhatsApp, and nothing else', async () => {
   const original = globalThis.fetch;
   const reached: string[] = [];
-  const scope = globalThis as { LOCAL_WHATSAPP?: string };
+  const scope = globalThis as { LOCAL_WHATSAPP?: string; LOCAL_AI_HOSTS?: readonly string[] };
   globalThis.fetch = Object.assign(
     async (input: RequestInfo | URL) => {
       reached.push(new Request(input).url);
@@ -69,6 +69,7 @@ test('local Pasillo reaches the Stellar test network and its own WhatsApp, and n
     { preconnect() {} }
   );
   scope.LOCAL_WHATSAPP = 'http://127.0.0.1:1';
+  scope.LOCAL_AI_HOSTS = [];
   try {
     await import('./outside');
     await fetch('https://graph.facebook.com/v25.0/id/messages', { method: 'POST', body: '{}' });

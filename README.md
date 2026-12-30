@@ -119,6 +119,10 @@ It reads no `.env` or `.dev.vars` file. WhatsApp messages stay on your Mac at
 prints how to trust its certificate on a simulated iPhone, open a wallet, add test
 dollars and sign in. `bun run local --help` explains a test with two real phones.
 
+Free wording such as "split $40 with Leo and Maya" and photos of bills need an AI model.
+`bun run local --ai` uses the `GOOGLE_GENERATIVE_AI_API_KEY` or `OPENAI_API_KEY` of your
+shell. What you write then goes to that company.
+
 `bun run local:prove` starts a separate copy and proves the whole path in about a
 minute. Two new people open wallets with passkeys in Google Chrome, pay each other
 from WhatsApp, with a payment link and with their phones side by side, and see it in
