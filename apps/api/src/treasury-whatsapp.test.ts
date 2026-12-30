@@ -9,7 +9,7 @@ import {
 } from '@stellar-whatsapp/whatsapp';
 import { createApiApp } from './app';
 import { APPROVAL_ORIGIN, AUTH_SECRET, openTreasury, ownerWallet } from './testing/treasury';
-import { connectWalletOwner, walletIdentity } from './wallet/identity';
+import { walletIdentity } from './wallet/identity';
 
 const APP_SECRET = 'treasury-test-meta-app-secret-01234567';
 const customerPhone = '15550101999';
@@ -141,10 +141,9 @@ async function openChat(extra: object = {}) {
   async function addCustomer(phone = customerPhone) {
     const identity = await walletIdentity(phone);
     const { passkey } = treasury;
+    const owner = { ...identity, whatsappUserId: phone, displayName: 'Maya' };
     await store.upsertCustomerWallet({
-      ...identity,
-      whatsappUserId: phone,
-      displayName: 'Maya',
+      ...owner,
       locale: 'en',
       stellarNetwork: 'stellar-testnet',
       stellarAddress: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
@@ -158,8 +157,7 @@ async function openChat(extra: object = {}) {
       passkeyCounter: 0,
       holdings: [],
     });
-    const wallet = await store.getCustomerWallet(identity.customerId);
-    await connectWalletOwner(store, wallet!);
+    await store.ensurePersonalWorkspace(owner);
     return identity;
   }
 
