@@ -1844,6 +1844,8 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       const { DB: db, [walletChanges]: changes } = (env ?? {}) as ApiWorkerEnv;
       if (db) await walletOpened({ db, changed: (id) => changes?.customer(id) }, wallet);
     },
+    onTransaction: (transaction, env) =>
+      recordTransfers(transaction, 'stellar', env as ApiWorkerEnv | undefined),
     async tableOf(wallet, env) {
       const chat = tableChat(await resolveStore(env as ApiWorkerEnv), env as ApiWorkerEnv);
       return chat && { ...chat, wallet };
@@ -3617,6 +3619,61 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     };
   }
 
+  /** Files the transfers of a push, or of a transaction that this server looked up by itself. */
+  async function recordTransfers(
+    payload: unknown,
+    provider: 'goldsky' | 'stellar',
+    env: ApiWorkerEnv | undefined
+  ) {
+    const store = await resolveStore(env);
+    let summary: Awaited<ReturnType<typeof processExternalDepositBatch>> | undefined;
+    const processBatch =
+      provider === 'stellar'
+        ? processStellarSacCashflowWebhookBatch
+        : processGoldskyCashflowWebhookBatch;
+    const cashflow = await processBatch({
+      payload,
+      defaultNetwork: configuredStellarNetwork(env),
+      acceptsNetwork: (network) => activeNetwork(env, network),
+      store,
+      now: nowFn,
+      ...receiptHandlers(env),
+      async onSurvivingReceipt(event) {
+        await approvalRoutes.onTransactionFinality(
+          { ...event, status: 'confirmed', projectionOnly: true },
+          env
+        );
+      },
+      async onDeposits(events) {
+        const active = await filterActiveDepositNotifications(store, events);
+        summary = await processExternalDepositBatch(active, store, env);
+        for (const { reason, delivery } of summary.results) {
+          const retry =
+            delivery &&
+            !delivery.ok &&
+            (delivery.classification?.retryable ??
+              (delivery.status === 0 ||
+                delivery.status === 408 ||
+                delivery.status === 429 ||
+                delivery.status >= 500));
+          const code =
+            reason === 'fx_submission_pending'
+              ? 'FX_SUBMISSION_PENDING'
+              : retry
+                ? 'DEPOSIT_DELIVERY_RETRY'
+                : null;
+          if (code)
+            throw new HTTPException(503, {
+              message: code,
+              res: Response.json({ ok: false, code }, { status: 503 }),
+            });
+        }
+      },
+    });
+    if (!summary) throw new HTTPException(503, { message: 'Deposit processing unavailable' });
+    return { summary, cashflow };
+  }
+
   function chainWebhook(provider: 'goldsky' | 'stellar') {
     return defineApiHandler(async (c) => {
       const rawBody = await c.req.text();
@@ -3637,9 +3694,6 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         return c.json({ ok: false, error: 'Expected a webhook event or batch.' }, 400);
       const store = await resolveStore(c.env);
       const stellar = provider === 'stellar';
-      const processBatch = stellar
-        ? processStellarSacCashflowWebhookBatch
-        : processGoldskyCashflowWebhookBatch;
       const defaultNetwork = configuredStellarNetwork(c.env);
       if (Array.isArray(payload) && payload.some(isStellarTransactionRow))
         return c.json({ ok: false, code: 'EXPECTED_SINGLE_STELLAR_RECEIPT' }, 400);
@@ -3661,43 +3715,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         const { network, txHash, blockHash, blockOrLedger } = push.location;
         payload = { network, txHash, ledgerHash: blockHash, ledger: blockOrLedger, removed: true };
       }
-      let summary: Awaited<ReturnType<typeof processExternalDepositBatch>> | undefined;
-      const cashflow = await processBatch({
-        payload,
-        defaultNetwork,
-        acceptsNetwork: (network) => activeNetwork(c.env, network),
-        store,
-        now: nowFn,
-        ...receiptHandlers(c.env),
-        async onSurvivingReceipt(event) {
-          await approvalRoutes.onTransactionFinality(
-            { ...event, status: 'confirmed', projectionOnly: true },
-            c.env
-          );
-        },
-        async onDeposits(events) {
-          const active = await filterActiveDepositNotifications(store, events);
-          summary = await processExternalDepositBatch(active, store, c.env);
-          for (const { reason, delivery } of summary.results) {
-            const retry =
-              delivery &&
-              !delivery.ok &&
-              (delivery.classification?.retryable ??
-                (delivery.status === 0 ||
-                  delivery.status === 408 ||
-                  delivery.status === 429 ||
-                  delivery.status >= 500));
-            const code =
-              reason === 'fx_submission_pending'
-                ? 'FX_SUBMISSION_PENDING'
-                : retry
-                  ? 'DEPOSIT_DELIVERY_RETRY'
-                  : null;
-            if (code) throw new HTTPException(503, { res: c.json({ ok: false, code }, 503) });
-          }
-        },
-      });
-      if (!summary) throw new HTTPException(503, { message: 'Deposit processing unavailable' });
+      const { summary, cashflow } = await recordTransfers(payload, provider, c.env);
       const results = summary.results.map(({ deposit, notified, duplicate, reason }) => ({
         notified,
         duplicate,

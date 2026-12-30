@@ -7,6 +7,7 @@ import { startLocal } from './start';
 import type { Message, Said } from './whatsapp';
 
 const PORT = 8643;
+const feed = !Bun.argv.includes('--no-feed');
 const WIDTH = 54;
 
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
@@ -21,9 +22,10 @@ const inWallet = (cents: number) => dollars(cents).replace('.', ',') + ' $';
 const row = (time: string, what: string, result = '') =>
   console.log(`${time.padStart(7)}  ${what.padEnd(WIDTH)}  ${result}`.trimEnd());
 
-console.log('Two people open wallets and pay each other on the Stellar test network.\n');
+console.log('Two people open wallets and pay each other on the Stellar test network.');
+console.log(feed ? '' : 'Nothing outside Pasillo tells it what happens there.\n');
 row('Time', 'Step', 'Transaction');
-const local = await startLocal({ port: PORT });
+const local = await startLocal({ port: PORT, feed });
 const chrome = await openChrome();
 row(seconds(began), 'Pasillo and Chrome start');
 
@@ -191,8 +193,10 @@ try {
   await prove('Ana receives 25 test dollars', async () => {
     const { txHash } = await whatsapp('/fund', { phone: ana.phone, dollars: 25 });
     ana.cents = 2500;
-    await ana.page.see(inWallet(2500));
-    await ana.hears('+' + inWords(2500));
+    if (feed) {
+      await ana.page.see(inWallet(2500));
+      await ana.hears('+' + inWords(2500));
+    } else await ana.opensWallet();
     return [txHash];
   });
 

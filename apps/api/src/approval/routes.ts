@@ -14,6 +14,7 @@ import {
   type PaymentCheckBindings,
   readOutcome,
   type SentPayment,
+  settledApproval,
   STALLED_AFTER_MS,
   type WatchedPayment,
   watchPayment,
@@ -832,6 +833,11 @@ export interface CreateWalletApprovalAppOptions {
     wallet: CustomerWalletRecord,
     env?: WalletApprovalEnv
   ) => Promise<void>;
+  /** Files what a confirmed transaction moved, like a push that reports it. */
+  readonly onTransaction?: (
+    transaction: Extract<StellarOutcome, { kind: 'included' }>['transaction'],
+    env?: WalletApprovalEnv
+  ) => Promise<unknown>;
   /** Where someone who approved a split hosts its table. */
   readonly tableOf?: (
     wallet: CustomerWalletRecord,
@@ -4212,13 +4218,16 @@ export function mountApprovalRoutes<
     await restoreStellarReceipts(store, event, env);
   }
 
-  /** Files a result that this server asked for exactly like one that an event reported. */
+  /**
+   * Files a result that this server asked for exactly like one that an event reported. Whoever was
+   * paid hears about it from the transfers in the transaction.
+   */
   async function fileOutcome(
     sent: SentPayment,
     outcome: Extract<StellarOutcome, { kind: 'included' }>,
     env?: WalletApprovalEnv
   ) {
-    const { status, ledger: blockOrLedger } = outcome;
+    const { status, ledger: blockOrLedger, transaction } = outcome;
     const { network, txHash, relayTransactionId } = sent;
     await onTransactionFinality(
       status === 'failed' && txHash
@@ -4233,6 +4242,15 @@ export function mountApprovalRoutes<
           },
       env
     );
+    if (status === 'confirmed') await options.onTransaction?.(transaction, env);
+  }
+
+  /** A payment can be over before its transfers are filed, or before a message could go out. */
+  async function checkSettled(sent: SentPayment, env?: WalletApprovalEnv) {
+    const outcome = await readOutcome(sent, env, options.fetchImpl);
+    if (outcome.kind !== 'included') return sent.broadcast.startedAt;
+    await fileOutcome(sent, outcome, env);
+    return null;
   }
 
   async function accountExists(
@@ -4256,7 +4274,10 @@ export function mountApprovalRoutes<
     const session = onboarding ? null : parseStoredApprovalSession(record);
     if (session && state?.['status'] === 'failed') await releaseReservation(store, session, env);
     const open = openApproval(record);
-    if (!open || (session && session.prepared.intent.family !== 'stellar')) return null;
+    if (session && session.prepared.intent.family !== 'stellar') return null;
+    const settled = settledApproval(record);
+    if (settled) return checkSettled(settled, env);
+    if (!open) return null;
 
     const abandon = async (code: 'NOT_SENT' | 'NOT_INCLUDED') => {
       if (session) await failApproval(store, session, { ...state, code, sealed: undefined }, env);
@@ -4287,13 +4308,11 @@ export function mountApprovalRoutes<
     const link = await store.getClaimablePaymentLink(id);
     if (link?.status === 'funded') return;
     const network = link && (await store.getCustomerWallet(link.senderCustomerId))?.stellarNetwork;
-    if (
-      !link?.claimTxHash ||
-      (link.status !== 'redeeming' && link.status !== 'returning') ||
-      (network !== 'stellar-testnet' && network !== 'stellar-mainnet')
-    )
+    if (!link?.claimTxHash || (network !== 'stellar-testnet' && network !== 'stellar-mainnet'))
       return null;
     const { claimTxHash: txHash, updatedAt: startedAt } = link;
+    if (link.status !== 'redeeming' && link.status !== 'returning')
+      return checkSettled({ network, txHash, broadcast: { startedAt } }, env);
     const maxTime = Math.floor(Date.parse(startedAt) / 1000) + STELLAR_ENVELOPE_SECONDS;
     const sent: SentPayment = { network, txHash, broadcast: { startedAt, maxTime } };
     const outcome = await readOutcome(sent, env, options.fetchImpl);

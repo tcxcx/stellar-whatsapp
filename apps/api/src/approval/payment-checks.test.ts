@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from 
 import { createSqliteBackedD1Shim } from '../../../../packages/db/src/d1-test-shim';
 import { signServiceRequest } from '../service-auth';
 import { testPasskey } from '../testing/passkey';
+import { enableReceipts } from '../testing/receipts';
 import { address, hashOf, minutes, network, origin, pasillo, request } from '../testing/payment';
 import { stellarNode } from '../testing/stellar-node';
 import { bundledWorker } from '../testing/worker';
@@ -46,6 +47,94 @@ test('a payment reaches its end when no outside event reports it', async () => {
     await f.store.findRemittanceSettlement({ workspaceId: 'ws_ana', customerId: 'ana', txHash })
   ).toMatchObject({ status: 'paid', sendAmountCents: 2_500 });
 });
+
+/** Ana's payment to Beto, who asked for a message about each payment. */
+async function betoListens() {
+  const phone = { reachable: true, messages: [] as string[] };
+  const f = await request({
+    async whatsapp({ to, body }) {
+      expect(to).toEndWith('15550100002');
+      if (!phone.reachable) return { ok: false, status: 503, error: 'Unavailable' };
+      phone.messages.push(body);
+      return { ok: true, status: 200, messageId: 'test', responseBody: {} };
+    },
+  });
+  await enableReceipts(f.store, 'beto');
+  expect((await f.approve()).status).toBe(202);
+  const txHash = f.node.include(f.lastSent());
+  return { ...f, phone, txHash };
+}
+const received = [expect.stringContaining('25.00')];
+
+test('whoever was paid hears about it when no outside event reports it', async () => {
+  const { watcher, phone, status } = await betoListens();
+  await watcher.fire();
+  expect(await status()).toEqual(paid);
+  expect(phone.messages).toEqual(received);
+  expect(watcher.next()).toBeNull();
+});
+
+test('a message that cannot go out yet is tried again although the payment is over', async () => {
+  const { watcher, phone, status } = await betoListens();
+  phone.reachable = false;
+  await watcher.fire();
+  await watcher.fire();
+  expect(await status()).toEqual(paid);
+  expect(phone.messages).toEqual([]);
+
+  phone.reachable = true;
+  await watcher.fire();
+  expect(phone.messages).toEqual(received);
+  expect(watcher.next()).toBeNull();
+});
+
+test.each(['push first', 'check first'])(
+  'a push and a check that report the same transfer tell and count it once, %s',
+  async (order) => {
+    const { app, env, store, watcher, phone, txHash } = await betoListens();
+    const ledger = 6_500_000;
+    const push = async () => {
+      const row = {
+        network,
+        id: `${ledger}-${txHash}-op-0-event-0`,
+        contract_id: STELLAR_PINNED_CONTRACTS.testnet.usdcSac,
+        transaction_hash: txHash,
+        transaction_successful: true,
+        in_successful_contract_call: true,
+        ledger_sequence: ledger,
+        ledger_hash: 'c'.repeat(64),
+        ledger_closed_at: new Date().toISOString(),
+        topics: JSON.stringify([
+          { symbol: 'transfer' },
+          { address: address(1) },
+          { address: address(2) },
+        ]),
+        data: JSON.stringify({ i128: '250000000' }),
+        _gs_op: 'i',
+      };
+      const response = await app.request(
+        '/v1/webhooks/stellar-events',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-webhook-secret': 'local-events' },
+          body: JSON.stringify([row]),
+        },
+        { ...env, STELLAR_WEBHOOK_SECRET: 'local-events' }
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+    };
+    const reports = [push, () => watcher.fire()];
+    if (order === 'check first') reports.reverse();
+    for (const report of reports) await report();
+    expect(phone.messages).toEqual(received);
+    const legs = await store.listWalletCashflowByTransaction({ network, txHash });
+    expect(legs.map(({ customerId, direction }) => [customerId, direction]).sort()).toEqual([
+      ['ana', 'outflow'],
+      ['beto', 'inflow'],
+    ]);
+    expect(watcher.next()).toBeNull();
+  }
+);
 
 test('a payment that no ledger can include any more fails and frees the request', async () => {
   const f = await request();

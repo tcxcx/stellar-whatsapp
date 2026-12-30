@@ -266,6 +266,7 @@ export const customerWallets = sqliteTable(
       .on(table.whatsappUserId)
       .where(sql`${table.whatsappUserId} IS NOT NULL`),
     index('idx_customer_wallets_ws').on(table.workspaceId),
+    index('idx_customer_wallets_stellar').on(table.stellarAddress),
   ]
 );
 
@@ -1347,6 +1348,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
 );`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_wallets_whatsapp_user ON customer_wallets (whatsapp_user_id) WHERE whatsapp_user_id IS NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS idx_customer_wallets_ws ON customer_wallets (workspace_id);`,
+  `CREATE INDEX IF NOT EXISTS idx_customer_wallets_stellar ON customer_wallets (stellar_address);`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_customer ON wallet_approval_sessions (customer_id, created_at DESC);`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_approval ON wallet_approval_sessions (approval_id);`,
   `CREATE INDEX IF NOT EXISTS idx_fx_conversions_updated ON fx_conversions (updated_at DESC);`,

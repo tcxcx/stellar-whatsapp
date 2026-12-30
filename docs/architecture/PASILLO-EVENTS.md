@@ -120,11 +120,14 @@ stuck. A new step of the same approval starts the short waits again.
 
 A check reads the recorded hash with `getTransaction`. When a relay accepted a
 job without naming its transaction, the check asks the relay for the hash of
-that job first. It never sends a transaction.
+that job first. It never sends a transaction. A payment that a push already
+settled is read once as well. The check goes on while a message to the person
+who was paid can still go out.
 
 | What the check finds                                      | What it does                                                                                                       |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | The transaction is in a ledger, successful or failed      | Files the result through `onTransactionFinality`, like a push. A second report of the same result changes nothing. |
+| The transaction moved money                               | Files each transfer like a push, so whoever was paid gets the message and sees it in an open wallet.               |
 | The transaction can no longer be included                 | Marks the payment as failed and releases what it reserved.                                                         |
 | The approval was taken up 2 minutes ago and never sent    | Marks the payment as failed. The journal then refuses a late broadcast.                                            |
 | The payment failed and still holds a request or a charge  | Releases it again. The release is safe to repeat.                                                                  |

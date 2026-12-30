@@ -20,6 +20,33 @@ const LEDGER_MS = 5_000;
 const FIRST_LEDGER = 6_500_000;
 const hashOf = (tx: Transaction | FeeBumpTransaction) => Buffer.from(tx.hash()).toString('hex');
 
+/** The events that token contracts leave behind when a transaction moves money. */
+function transferEvents({ operations }: Transaction) {
+  return operations.map((operation) => {
+    if (
+      operation.type !== 'invokeHostFunction' ||
+      operation.func.type !== 'hostFunctionTypeInvokeContract'
+    )
+      return [];
+    const { contractAddress, functionName, args } = operation.func.invokeContract;
+    const [from, to, amount] = args;
+    if (String(functionName) !== 'transfer' || contractAddress.type !== 'scAddressTypeContract')
+      return [];
+    const event = new xdr.ContractEvent({
+      ext: xdr.ExtensionPoint.v0(),
+      contractId: contractAddress.contractId,
+      type: xdr.ContractEventType.contract,
+      body: xdr.ContractEventBody.v0(
+        new xdr.ContractEventV0({
+          topics: [xdr.ScVal.scvSymbol('transfer'), from!, to!],
+          data: amount!,
+        })
+      ),
+    });
+    return [event.toXdr('base64')];
+  });
+}
+
 function invocation(func: xdr.HostFunction, auth: xdr.SorobanAuthorizationEntry[]) {
   return new TransactionBuilder(new Account(Keypair.random().publicKey(), '3'), {
     fee: '100',
@@ -36,7 +63,13 @@ export function stellarNode({ minTemporaryTtl = 720 } = {}) {
   const sent: Transaction[] = [];
   const included = new Map<
     string,
-    { status: 'SUCCESS' | 'FAILED'; ledger: number; envelopeXdr: string }
+    {
+      status: 'SUCCESS' | 'FAILED';
+      ledger: number;
+      createdAt: string;
+      envelopeXdr: string;
+      events: { contractEventsXdr: string[][] };
+    }
   >();
   const jobs = new Map<string, { hash: string | null; status: string; tx: Transaction }>();
   const usedNonces = new Map<string, number>();
@@ -72,9 +105,16 @@ export function stellarNode({ minTemporaryTtl = 720 } = {}) {
       usedNonces.set(nonce.toString(), latestLedger());
     },
     include(tx: Transaction | FeeBumpTransaction, status: 'SUCCESS' | 'FAILED' = 'SUCCESS') {
-      const entry = { status, ledger: latestLedger(), envelopeXdr: tx.toXdr() };
+      const inner = tx instanceof FeeBumpTransaction ? tx.innerTransaction : tx;
+      const entry = {
+        status,
+        ledger: latestLedger(),
+        createdAt: String(closedAt()),
+        envelopeXdr: tx.toXdr(),
+        events: { contractEventsXdr: status === 'SUCCESS' ? transferEvents(inner) : [] },
+      };
       included.set(hashOf(tx), entry);
-      if (tx instanceof FeeBumpTransaction) included.set(hashOf(tx.innerTransaction), entry);
+      included.set(hashOf(inner), entry);
       return hashOf(tx);
     },
     rpcServer: {

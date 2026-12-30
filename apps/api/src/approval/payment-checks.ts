@@ -65,6 +65,21 @@ export function openApproval(record: WalletApprovalSessionRecord): OpenApproval 
   };
 }
 
+/** An approval that is over, with the transaction that paid. */
+export function settledApproval(record: WalletApprovalSessionRecord): SentPayment | null {
+  const { consumedAt, executionResult: state } = record;
+  const { status, network } = state ?? {};
+  const txHash = text(state?.['txHash']);
+  if (
+    !consumedAt ||
+    !txHash ||
+    (status !== 'approved' && status !== 'awaiting_conversion') ||
+    (network !== 'stellar-testnet' && network !== 'stellar-mainnet')
+  )
+    return null;
+  return { network, txHash, broadcast: { startedAt: consumedAt } };
+}
+
 export async function readOutcome(
   sent: SentPayment,
   env:
@@ -147,8 +162,8 @@ export async function watchPayment(
 }
 
 /**
- * Returns the moment the broadcast that is still open began, or null once the payment has reached
- * its end.
+ * Returns when the payment began while something is left to do, or null once it is over and everyone
+ * it paid could be told.
  */
 export type PaymentCheck<Env> = (
   payment: WatchedPayment,

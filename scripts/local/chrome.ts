@@ -194,7 +194,11 @@ export async function openChrome() {
     return {
       run,
       until,
-      open: (url: string) => page('Page.navigate', { url }),
+      async open(url: string) {
+        const { loaderId } = await page('Page.navigate', { url });
+        // Without a loader the browser only moved inside the page that was already open.
+        if (!loaderId) await page('Page.reload');
+      },
       /** Waits until all of these words are on the screen. */
       see: (...words: string[]) =>
         until(words.join(' and '), async () => {

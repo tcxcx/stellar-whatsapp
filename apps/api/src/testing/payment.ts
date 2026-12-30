@@ -12,6 +12,7 @@ import {
   STELLAR_PINNED_CONTRACTS,
 } from '@stellar-whatsapp/wallet-stellar';
 import { expect, setSystemTime } from 'bun:test';
+import type { CreateApiAppDeps } from '../app';
 import { ClaimReturns, type ClaimReturnBindings } from '../approval/claim-expiry';
 import { PaymentWatcher } from '../approval/payment-checks';
 import { testPasskey } from './passkey';
@@ -79,6 +80,7 @@ interface Setup {
   /** With a database, links come back by themselves at their deadline. */
   DB?: D1DatabaseLike;
   store?: HarnessStore;
+  whatsapp?: CreateApiAppDeps['sendWhatsAppReceiptImpl'];
 }
 
 export async function pasillo({
@@ -86,6 +88,7 @@ export async function pasillo({
   node = stellarNode(),
   DB,
   store = DB ? createD1HarnessStore(DB) : createMemoryHarnessStore(),
+  whatsapp,
 }: Setup = {}) {
   const passkey = await testPasskey(Buffer.from('ana-key').toString('base64url'));
   const adapter = createStellarWalletAdapter({
@@ -101,6 +104,7 @@ export async function pasillo({
     fetchImpl: node.fetchImpl,
     liveRpc: false,
     approvalPublicUrl: origin,
+    sendWhatsAppReceiptImpl: whatsapp,
   });
   const escrow = Keypair.random();
   const bindings = {

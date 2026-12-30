@@ -190,9 +190,11 @@ export async function startLocal(options: {
   readonly origin?: string;
   readonly ai?: boolean;
   readonly fresh?: boolean;
+  /** Whether something outside reports what happens on the network, as Goldsky does when it is live. */
+  readonly feed?: boolean;
   readonly print?: (line: string) => void;
 }): Promise<Local> {
-  const { port, fresh, print = () => {} } = options;
+  const { port, fresh, feed = true, print = () => {} } = options;
   const ai = options.ai ? aiKeysOf(process.env) : {};
   if (!Number.isInteger(port) || port < 1024 || port > 65_534)
     throw new Error('Choose a port from 1024 to 65534.');
@@ -288,7 +290,9 @@ export async function startLocal(options: {
     await stopWorker();
     throw error;
   }
-  const unfollow = followNetwork({ origin: listen, home, keys, accounts, print });
+  const unfollow = feed
+    ? followNetwork({ origin: listen, home, keys, accounts, print })
+    : undefined;
   return {
     origin,
     listen,
@@ -298,7 +302,7 @@ export async function startLocal(options: {
     newAuthority,
     exited: worker.exited,
     stop() {
-      unfollow();
+      unfollow?.();
       return stopWorker();
     },
   };

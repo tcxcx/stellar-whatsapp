@@ -20,6 +20,8 @@ export type StellarOutcome =
       readonly txHash: string;
       readonly ledger: number;
       readonly envelopeXdr: string;
+      /** The node's whole answer, which holds what the transaction moved. */
+      readonly transaction: Readonly<Record<string, unknown>>;
     }
   | { readonly kind: 'impossible' }
   | { readonly kind: 'unknown' };
@@ -80,12 +82,14 @@ export async function readStellarOutcome(input: {
       ];
       if (!hashes.some((tx) => bytesToHex(tx.hash()) === txHash) || !(ledger > 0))
         throw new Error('The Stellar node returned another transaction.');
+      const canonicalHash = bytesToHex(envelope.hash());
       return {
         kind: 'included',
         status: read.status === 'SUCCESS' ? 'confirmed' : 'failed',
-        txHash: bytesToHex(envelope.hash()),
+        txHash: canonicalHash,
         ledger,
         envelopeXdr,
+        transaction: { ...read, network, txHash: canonicalHash },
       };
     }
     const validFrom = Date.parse(broadcast.startedAt) / 1000 - CLOCK_MARGIN_SECONDS;

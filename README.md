@@ -129,6 +129,9 @@ from WhatsApp, with a payment link and with their phones side by side, and see i
 their balance, history and messages. It also tries a used approval, an expired one,
 someone else's passkey and too large an amount. It prints the time and the public
 transaction of each step. Run it after a change to wallets, approvals or messages.
+With `--no-feed` nothing outside Pasillo reports what happens on the network. Payments
+between customers must still confirm and reach everyone. Only money from outside then
+waits until its owner opens the wallet.
 
 ## Verification
 
