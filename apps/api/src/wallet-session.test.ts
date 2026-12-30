@@ -18,8 +18,13 @@ import {
 import { permissionHash } from '@stellar-whatsapp/intelligence';
 import { Keypair } from '@stellar/stellar-sdk';
 import { signDiditWebhookV2 } from './didit';
-import { expect, test } from 'bun:test';
-import { createD1HarnessStore, ensureD1Schema, hashSecretToken } from '@stellar-whatsapp/db';
+import { expect, spyOn, test } from 'bun:test';
+import {
+  createD1HarnessStore,
+  type D1DatabaseLike,
+  ensureD1Schema,
+  hashSecretToken,
+} from '@stellar-whatsapp/db';
 import { savingsRpc } from './testing/savings-rpc';
 import {
   createStellarWalletAdapter,
@@ -32,6 +37,7 @@ import {
 } from '@stellar-whatsapp/whatsapp';
 import { createSqliteBackedD1Shim } from '../../../packages/db/src/d1-test-shim';
 import { createApiApp, type CreateApiAppDeps } from './app';
+import { sessionLimits } from './wallet-session';
 
 const origin = 'https://wallet.example';
 const path = '/v1/wallet/session';
@@ -214,6 +220,9 @@ test('wallet update subscriptions follow the logged in customer and never forwar
   expect(names[0]).not.toContain(sender);
   expect(forwarded[0]?.headers.get('cookie')).toBeNull();
   expect(forwarded[0]?.url).not.toContain(sender);
+  expect(Number(forwarded[0]?.headers.get('x-room-expiry'))).toBe(
+    Date.parse('2026-12-20T00:00:00Z') + sessionLimits.browser.longest * 1000
+  );
   f.advance(31 * 60 * 1000);
   expect((await open(cookie)).status).toBe(401);
   expect(names).toHaveLength(1);
@@ -268,7 +277,7 @@ test('only one browser can redeem the code. It can read balances until logout', 
   const signedIn = attempts.find((r) => r.status === 200)!;
   expect(await signedIn.json()).toEqual({ connected: true });
   const setCookie = signedIn.headers.get('set-cookie')!;
-  for (const property of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/', 'Max-Age=1800'])
+  for (const property of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/'])
     expect(setCookie).toContain(property);
   const cookie = setCookie.split(';')[0]!;
   expect(cookie).toMatch(/^__Host-pasillo-wallet=[0-9a-f]{64}$/);
@@ -288,6 +297,194 @@ test('only one browser can redeem the code. It can read balances until logout', 
   expect((await f.session(cookie, 'DELETE')).headers.get('set-cookie')).toContain('Max-Age=0');
   expect((await f.session(cookie)).status).toBe(401);
   expect((await f.redeem(code)).status).toBe(401);
+});
+
+const clients = [
+  {
+    name: 'a browser',
+    kind: 'browser',
+    agent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+  },
+  { name: 'a client that does not say what it is', kind: 'browser', agent: '' },
+  { name: 'the iPhone app', kind: 'phone', agent: 'Pasillo/1 CFNetwork/3896.300.71 Darwin/27.3.0' },
+  { name: 'the Android app', kind: 'phone', agent: 'okhttp/4.9.2' },
+  { name: 'the Android app without Expo networking', kind: 'phone', agent: 'Pasillo/1.0.0' },
+] as const;
+
+async function signIn(f: Awaited<ReturnType<typeof setup>>, id: string, agent = '', from = sender) {
+  await f.webhook([{ id, from }]);
+  const code = f.sent.at(-1)!.text!.body.match(/[A-F0-9]{16}/)![0]!;
+  const response = await f.app.request(
+    path,
+    {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json', 'user-agent': agent },
+      body: JSON.stringify({ code }),
+    },
+    f.env
+  );
+  expect(response.status).toBe(200);
+  const setCookie = response.headers.get('set-cookie')!;
+  const cookie = setCookie.split(';')[0]!;
+  return {
+    setCookie,
+    cookie,
+    use: (env: object = f.env) =>
+      f.app.request(origin + '/v1/wallet/overview', { headers: { cookie } }, env),
+  };
+}
+
+test.each(clients)(
+  '$name stays signed in while it is used, signs out when it is not, and never outlives the limit',
+  async ({ kind, agent }) => {
+    using f = await setup();
+    const { idle, longest } = sessionLimits[kind];
+    const forgotten = await signIn(f, 'forgotten', agent);
+    f.advance(idle * 1000);
+    expect((await forgotten.use()).status).toBe(401);
+
+    const session = await signIn(f, 'used', agent);
+    expect(session.setCookie).toContain('Max-Age=' + longest + ';');
+    const pause = idle * 0.9;
+    let age = 0;
+    for (; age + pause < longest; age += pause) {
+      f.advance(pause * 1000);
+      expect((await session.use()).status).toBe(200);
+    }
+    f.advance((longest - age) * 1000);
+    expect((await session.use()).status).toBe(401);
+  }
+);
+
+test('asking when a session ends does not keep it open', async () => {
+  using f = await setup();
+  const { cookie } = await signIn(f, 'asked');
+  f.advance(20 * 60 * 1000);
+  expect(await (await f.session(cookie)).json()).toMatchObject({
+    connected: true,
+    expiresAt: '2026-12-20T00:30:00.000Z',
+  });
+  f.advance(10 * 60 * 1000);
+  expect((await f.session(cookie)).status).toBe(401);
+});
+
+test('a session is not renewed after its owner signs out', async () => {
+  using f = await setup();
+  const { cookie, use } = await signIn(f, 'leaving');
+  f.advance(20 * 60 * 1000);
+  await Promise.all([use(), f.session(cookie, 'DELETE'), use()]);
+  expect((await use()).status).toBe(401);
+});
+
+const neighbour = {
+  ...wallet,
+  customerId: 'wa_15550100002',
+  whatsappUserId: '15550100002',
+  stellarAddress: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+  passkeyCredentialId: 'cred-2',
+};
+const signOutEverywhere = (
+  f: Awaited<ReturnType<typeof setup>>,
+  headers: Record<string, string>,
+  env: object = f.env
+) => f.app.request('/v1/wallet/sessions', { method: 'DELETE', headers }, env);
+
+test.each(['the wallet page', 'WhatsApp'])(
+  'signing out everywhere from %s ends every session of that customer and of nobody else',
+  async (from) => {
+    using f = await setup();
+    await f.store.upsertCustomerWallet(neighbour);
+    const laptop = await signIn(f, 'laptop');
+    const phone = await signIn(f, 'phone', 'okhttp/4.9.2');
+    const other = await signIn(f, 'neighbour', '', neighbour.whatsappUserId);
+    await f.webhook([{ id: 'unused code' }]);
+    const code = f.sent.at(-1)!.text!.body.match(/[A-F0-9]{16}/)![0]!;
+    const changes: string[] = [];
+    Object.assign(f.env, { WALLET_EVENTS: recordChanges(changes) });
+    if (from === 'WhatsApp') await f.webhook([{ id: 'lost', text: { body: 'Pasillo logout es' } }]);
+    else {
+      const response = await signOutEverywhere(f, { origin, cookie: laptop.cookie });
+      expect(await response.json()).toEqual({ connected: false });
+      expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+    }
+    for (const session of [laptop, phone]) expect((await session.use()).status).toBe(401);
+    expect((await f.redeem(code)).status).toBe(401);
+    expect((await other.use()).status).toBe(200);
+    expect(changes).toHaveLength(1);
+    expect((await (await signIn(f, 'again')).use()).status).toBe(200);
+  }
+);
+
+test('signing out everywhere needs a session and the page it belongs to', async () => {
+  using f = await setup();
+  const { cookie, use } = await signIn(f, 'kept');
+  expect((await signOutEverywhere(f, { cookie })).status).toBe(403);
+  expect((await signOutEverywhere(f, { cookie, origin: 'https://evil.example' })).status).toBe(403);
+  const stranger = await signOutEverywhere(f, { origin });
+  expect(stranger.status).toBe(401);
+  expect(await stranger.json()).toEqual({ connected: false, code: 'NOT_CONNECTED' });
+  expect((await use()).status).toBe(200);
+});
+
+test('a lost phone is signed out with one message, in the language of the customer', async () => {
+  using f = await setup();
+  const answers = {
+    en: 'You are signed out on every device',
+    es: 'Cerramos tu sesión en todos tus dispositivos',
+    pt: 'Encerramos sua sessão em todos os seus dispositivos',
+    ar: 'سجّلنا خروجك من جميع أجهزتك',
+  };
+  for (const [locale, answer] of Object.entries(answers)) {
+    await f.store.upsertCustomerWallet({ ...wallet, locale });
+    for (const body of ['Pasillo logout ' + locale, ' pasillo logout ']) {
+      const { use } = await signIn(f, 'sign in: ' + locale + body);
+      await f.webhook([{ id: 'sign out: ' + locale + body, text: { body } }]);
+      expect(f.sent.at(-1)).toMatchObject({ to: sender });
+      expect(f.sent.at(-1)!.text!.body).toContain(answer);
+      expect((await use()).status).toBe(401);
+    }
+  }
+  expect(f.turns).toEqual([]);
+});
+
+test('a question about signing out is answered and ends nothing', async () => {
+  using f = await setup();
+  const { use } = await signIn(f, 'curious');
+  const body = 'What does Pasillo logout do?';
+  await f.webhook([{ id: 'question', text: { body } }]);
+  expect(f.turns).toEqual([body]);
+  expect((await use()).status).toBe(200);
+});
+
+test('a session that began before the limits keeps the end it was given', async () => {
+  using f = await setup();
+  const { use } = await signIn(f, 'older');
+  f.sqlite.query('UPDATE wallet_browser_sessions SET ends_at=NULL,idle_seconds=0').run();
+  f.advance(29 * 60 * 1000);
+  expect(await (await use()).json()).toMatchObject({ expiresAt: '2026-12-20T00:30:00.000Z' });
+  f.advance(60 * 1000);
+  expect((await use()).status).toBe(401);
+});
+
+test('a customer is not turned away because a session could not be renewed', async () => {
+  using f = await setup();
+  const { use } = await signIn(f, 'busy');
+  f.advance(20 * 60 * 1000);
+  const DB: D1DatabaseLike = {
+    ...f.env.DB,
+    prepare(sql) {
+      if (sql.startsWith('UPDATE wallet_browser_sessions')) throw new Error('D1_ERROR: busy');
+      return f.env.DB.prepare(sql);
+    },
+  };
+  const logged = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect((await use({ ...f.env, DB })).status).toBe(200);
+    expect(logged.mock.calls.join()).toContain('session_not_renewed');
+  } finally {
+    logged.mockRestore();
+  }
 });
 
 test('batch and failed delivery responses never contain a sign-in code', async () => {

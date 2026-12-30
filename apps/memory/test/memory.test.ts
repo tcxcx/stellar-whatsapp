@@ -4,12 +4,15 @@ import {
   createLocalMemoryRuntime,
   MemoryBrainDO,
   MemoryVaultDO,
-  SIGNATURE_HEADER_NAME,
   signMemoryRequest,
   WasmMemoryBridge,
   type MemoryWorkerEnv,
   type WasmDispatchResponse,
 } from '../shim.mjs';
+import {
+  createRustMemoryClient,
+  type RustScopeKey,
+} from '../../../packages/intelligence/src/rust-memory-client';
 
 const TEST_ENV: MemoryWorkerEnv = {
   MEMORY_API_KEY: 'test-memory-api-key',
@@ -43,7 +46,7 @@ async function signedRequest(
   );
   const headers = new Headers({
     authorization: `Bearer ${opts?.apiKey ?? TEST_ENV.MEMORY_API_KEY ?? ''}`,
-    [SIGNATURE_HEADER_NAME]: sig,
+    'X-Memory-Signature': sig,
   });
   if (rawBody.length > 0) {
     headers.set('content-type', 'application/json');
@@ -56,6 +59,33 @@ async function signedRequest(
   const res = await runtime.fetch(req, opts?.env ?? TEST_ENV);
   const json = (await res.json()) as WasmDispatchResponse<Record<string, unknown>>;
   return { status: res.status, json };
+}
+
+async function startWorker() {
+  const { Miniflare, convertV4MiniflareOptions } = await import(
+    Bun.resolveSync('miniflare', Bun.resolveSync('wrangler', import.meta.dir))
+  );
+  const file = (path: string) => Bun.file(new URL('../' + path, import.meta.url));
+  return new Miniflare(
+    convertV4MiniflareOptions({
+      modules: [
+        { type: 'ESModule', path: 'shim.mjs', contents: await file('shim.mjs').text() },
+        {
+          type: 'CompiledWasm',
+          path: 'wasm/memory_core.wasm',
+          contents: await file('wasm/memory_core.wasm').bytes(),
+        },
+      ],
+      cf: false,
+      compatibilityDate: '2026-04-01',
+      compatibilityFlags: ['nodejs_compat'],
+      bindings: TEST_ENV,
+      durableObjects: {
+        MEMORY_BRAIN: { className: 'MemoryBrainDO', useSQLite: true },
+        MEMORY_VAULT: { className: 'MemoryVaultDO', useSQLite: true },
+      },
+    })
+  );
 }
 
 function createSqliteDoCtx(db: Database) {
@@ -82,11 +112,29 @@ function createSqliteDoCtx(db: Database) {
           return { toArray: () => [] };
         },
       },
+      async deleteAll() {
+        const tables = db
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%~_fts~_%' ESCAPE '~'"
+          )
+          .all();
+        for (const { name } of tables) db.exec(`DROP TABLE ${name}`);
+      },
     },
   };
 }
 
 describe('memory-core compiled WASM and Cloudflare Worker host', () => {
+  test('the Worker starts in the Workers runtime', async () => {
+    const worker = await startWorker();
+    try {
+      const health = await fetch(new URL('/health', await worker.ready));
+      expect(health.status).toBe(200);
+    } finally {
+      await worker.dispose();
+    }
+  }, 30_000);
+
   test('compiled wasm binary initializes, serves /health, and schema DDL runs on real SQLite with immutability triggers', async () => {
     const runtime = createLocalMemoryRuntime({ nowSecs: () => BASE_TS });
     const healthRes = await runtime.fetch(new Request('https://memory.local/health'), TEST_ENV);
@@ -662,5 +710,84 @@ describe('memory-core compiled WASM and Cloudflare Worker host', () => {
     expect(metaJson.ok).toBe(true);
     expect((metaJson.data.metadata as { provider: string }).provider).toBe('billing');
     vaultDb.close();
+  });
+
+  test('erasing a person removes everything remembered about them, and nothing about anyone else', async () => {
+    const worker = await startWorker();
+    try {
+      const baseUrl = String(await worker.ready);
+      const memory = createRustMemoryClient({
+        baseUrl,
+        apiKey: TEST_ENV.MEMORY_API_KEY!,
+        hmacSecret: TEST_ENV.MEMORY_HMAC_SECRET!,
+      });
+      const ana: RustScopeKey = { kind: 'personal', user_id: 'wa_ana' };
+      const home: RustScopeKey = { kind: 'workspace', workspace_id: 'ws_ana' };
+      const beto: RustScopeKey = { kind: 'personal', user_id: 'wa_beto' };
+      const recall = async (scope: RustScopeKey) => {
+        const viewer = {
+          user_id: scope.kind === 'personal' ? scope.user_id : 'wa_ana',
+          workspace_id: 'ws_ana',
+        };
+        const hits = await memory.queryMemories({ viewer, scope, query: 'rent' });
+        return hits.map((hit) => hit.memory.content);
+      };
+      const rent = 'Pays the rent to Carla on the first.';
+      await memory.storeMemory({ scope: ana, content: rent });
+      await memory.storeMemory({ scope: home, content: rent });
+      await memory.storeMemory({ scope: beto, content: rent });
+
+      const unsigned = await fetch(new URL('/v1/memories/erase', baseUrl), {
+        method: 'POST',
+        body: JSON.stringify({ scope: ana }),
+      });
+      expect(unsigned.status).toBe(401);
+      expect(await recall(ana)).toEqual([rent]);
+
+      await memory.eraseMemories(ana);
+      expect(await recall(ana)).toEqual([]);
+      expect(await recall(home)).toEqual([rent]);
+      await memory.eraseMemories(home);
+      expect(await recall(home)).toEqual([]);
+      expect(await recall(beto)).toEqual([rent]);
+
+      await memory.eraseMemories(ana);
+      await memory.storeMemory({ scope: ana, content: 'Came back and asked about rent.' });
+      expect(await recall(ana)).toEqual(['Came back and asked about rent.']);
+      await expect(memory.eraseMemories({} as RustScopeKey)).rejects.toThrow('scope');
+    } finally {
+      await worker.dispose();
+    }
+  }, 30_000);
+
+  test('a message that arrives during the erase does not bring the old memories back', async () => {
+    const db = new Database(':memory:');
+    const brain = new MemoryBrainDO(createSqliteDoCtx(db), TEST_ENV);
+    const scope = { kind: 'personal', user_id: 'wa_ana' };
+    const send = async (path: string, body: object = {}) => {
+      const response = await brain.fetch(
+        new Request('https://memory.internal/dispatch', {
+          method: 'POST',
+          body: JSON.stringify({
+            method: 'POST',
+            path,
+            body: { scope, ...body },
+            now_secs: BASE_TS,
+          }),
+        })
+      );
+      expect(response.status).toBe(200);
+    };
+    const saved = () => JSON.stringify(db.query('SELECT * FROM _wasm_engine_state').all());
+    await send('/v1/memories/store', { content: 'Lives in Quito.' });
+    expect(saved()).toContain('Quito');
+    await Promise.all([
+      send('/v1/memories/store', { content: 'Works at the market.' }),
+      send('/v1/memories/erase'),
+      send('/v1/memories/store', { content: 'Likes the colour green.' }),
+    ]);
+    expect(saved()).not.toContain('Quito');
+    expect(saved()).toContain('green');
+    db.close();
   });
 });

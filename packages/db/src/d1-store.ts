@@ -97,6 +97,9 @@ import {
   pendingApprovals,
   referrals,
   remittanceSettlements,
+  FUNDED_CLAIM_SQL,
+  OPEN_APPROVAL_SQL,
+  OPEN_CLAIM_SQL,
   SCHEMA_DDL_STATEMENTS,
   SCHEMA_MIGRATION_ALTER_STATEMENTS,
   sessionDelegations,
@@ -656,21 +659,14 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
     },
 
     async createChannelOtp(input) {
-      const [row] = await db
-        .insert(channelOtps)
-        .values({
-          id: `otp_${crypto.randomUUID().slice(0, 12)}`,
-          channel: input.channel,
-          externalUserId: input.externalUserId,
-          email: input.email.trim().toLowerCase(),
-          codeHash: input.codeHash,
-          attempts: 0,
-          expiresAt: input.expiresAt,
-          consumedAt: null,
-          createdAt: new Date().toISOString(),
-        })
-        .returning();
-      return row!;
+      const created = await db.all(sql`INSERT INTO channel_otps
+        (id,channel,external_user_id,email,code_hash,attempts,expires_at,created_at)
+        SELECT ${'otp_' + crypto.randomUUID().slice(0, 12)},${input.channel},${input.externalUserId},
+          ${input.email.trim().toLowerCase()},${input.codeHash},0,${input.expiresAt},${input.createdAt}
+        WHERE (SELECT count(*) FROM channel_otps WHERE channel=${input.channel}
+          AND external_user_id=${input.externalUserId} AND created_at>${input.since})<${input.limit}
+        RETURNING id`);
+      return created.length > 0;
     },
 
     async verifyAndConsumeChannelOtp(input) {
@@ -1267,6 +1263,16 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
       const [row] = await db.all<{ total: number | null }>(
         sql`SELECT ${walletSpendSince(customerId, since)} AS total`
       );
+      return row!.total;
+    },
+    async countOpenPayments(before) {
+      const [row] = await db.all<{ total: number }>(sql`SELECT
+        (SELECT COUNT(*) FROM wallet_approval_sessions
+          WHERE consumed_at < ${before} AND ${sql.raw(OPEN_APPROVAL_SQL)})
+        + (SELECT COUNT(*) FROM claimable_payment_links
+          WHERE updated_at < ${before} AND ${sql.raw(OPEN_CLAIM_SQL)})
+        + (SELECT COUNT(*) FROM claimable_payment_links
+          WHERE expires_at < ${before} AND ${sql.raw(FUNDED_CLAIM_SQL)}) AS total`);
       return row!.total;
     },
     async hasConsumedWalletNonce(customerId, nonce) {

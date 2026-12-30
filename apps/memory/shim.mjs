@@ -3,9 +3,9 @@ import wasmAsset from './wasm/memory_core.wasm';
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 
-export const MEMORY_AUTH_DOMAIN = 'memory:brain:v1';
-export const SIGNATURE_HEADER_NAME = 'X-Memory-Signature';
-export const DEFAULT_MAX_AUTH_SKEW_SECS = 300;
+const MEMORY_AUTH_DOMAIN = 'memory:brain:v1';
+const SIGNATURE_HEADER_NAME = 'X-Memory-Signature';
+const DEFAULT_MAX_AUTH_SKEW_SECS = 300;
 
 const SNAPSHOT_TABLE_SQL = `
 CREATE TABLE IF NOT EXISTS _wasm_engine_state (
@@ -26,6 +26,9 @@ const MUTATING_PATHS = new Set([
   '/v1/vault/credentials/revoke',
   '/v1/jobs/sequences/advance',
 ]);
+
+const ERASE_PATH = '/v1/memories/erase';
+const NO_SCOPE = 'brain:default';
 
 let cachedWasmModulePromise = null;
 
@@ -226,60 +229,53 @@ function extractPartitionKey(path, parsedBody) {
   if (scope?.kind === 'personal' && typeof scope.user_id === 'string') {
     return `usr:${scope.user_id}`;
   }
-  return 'brain:default';
+  return NO_SCOPE;
 }
+
+const erased = () => jsonResponse({ status: 200, ok: true, data: { erased: true } });
 
 class BaseMemoryDurableObject {
   constructor(ctx, env, mode) {
     this.ctx = ctx;
     this.env = env;
     this.mode = mode;
-    this.bridgePromise = null;
-    this.hydrated = false;
+    this.bridge = null;
   }
 
-  async ensureBridge() {
-    if (!this.bridgePromise) {
-      this.bridgePromise = WasmMemoryBridge.create(this.env?.MEMORY_WASM);
-    }
-    const bridge = await this.bridgePromise;
-    if (!this.hydrated) {
-      this.hydrated = true;
-      const sql = this.ctx?.storage?.sql;
-      if (sql && typeof sql.exec === 'function') {
-        const schemaResp = bridge.dispatch({
-          method: 'GET',
-          path: '/v1/schema',
-          body: null,
+  async load() {
+    const bridge = await WasmMemoryBridge.create(this.env?.MEMORY_WASM);
+    const sql = this.ctx?.storage?.sql;
+    if (sql && typeof sql.exec === 'function') {
+      const schemaResp = bridge.dispatch({
+        method: 'GET',
+        path: '/v1/schema',
+        body: null,
+        now_secs: Math.floor(Date.now() / 1000),
+      });
+      const ddl = this.mode === 'vault' ? schemaResp.data?.vault_sql : schemaResp.data?.brain_sql;
+      if (typeof ddl === 'string' && ddl.length > 0) {
+        sql.exec(ddl);
+      }
+      sql.exec(SNAPSHOT_TABLE_SQL);
+      const rows = sql.exec('SELECT snapshot_json FROM _wasm_engine_state WHERE id = 1').toArray();
+      if (rows.length > 0 && typeof rows[0]?.snapshot_json === 'string') {
+        bridge.dispatch({
+          method: 'POST',
+          path: '/_internal/restore',
+          body: JSON.parse(rows[0].snapshot_json),
           now_secs: Math.floor(Date.now() / 1000),
         });
-        const ddl = this.mode === 'vault' ? schemaResp.data?.vault_sql : schemaResp.data?.brain_sql;
-        if (typeof ddl === 'string' && ddl.length > 0) {
-          sql.exec(ddl);
-        }
-        sql.exec(SNAPSHOT_TABLE_SQL);
-        const rows = sql
-          .exec('SELECT snapshot_json FROM _wasm_engine_state WHERE id = 1')
-          .toArray();
-        if (rows.length > 0 && typeof rows[0]?.snapshot_json === 'string') {
-          bridge.dispatch({
-            method: 'POST',
-            path: '/_internal/restore',
-            body: JSON.parse(rows[0].snapshot_json),
-            now_secs: Math.floor(Date.now() / 1000),
-          });
-        }
       }
     }
-    return bridge;
+    this.bridge = bridge;
   }
 
-  persistSnapshot(bridge, nowSecs) {
+  persistSnapshot(nowSecs) {
     const sql = this.ctx?.storage?.sql;
     if (!sql || typeof sql.exec !== 'function') {
       return;
     }
-    const snap = bridge.dispatch({
+    const snap = this.bridge.dispatch({
       method: 'POST',
       path: '/_internal/snapshot',
       body: null,
@@ -295,13 +291,20 @@ class BaseMemoryDurableObject {
   }
 
   async fetch(request) {
-    const bridge = await this.ensureBridge();
     const payload = await request.json();
-    const response = bridge.dispatch(payload);
+    if (payload.path === ERASE_PATH) {
+      this.bridge = null;
+      await this.ctx.storage.deleteAll();
+      return erased();
+    }
+    while (!this.bridge) await this.load();
+    // Nothing may wait from here to the save. An erase could come in between, and the save would
+    // write back what it removed.
+    const response = this.bridge.dispatch(payload);
     const reinforcesMemory =
       payload.path === '/v1/memories/query' && payload.body?.reinforce !== false;
     if (response.ok && (reinforcesMemory || MUTATING_PATHS.has(payload.path))) {
-      this.persistSnapshot(bridge, payload.now_secs ?? Math.floor(Date.now() / 1000));
+      this.persistSnapshot(payload.now_secs ?? Math.floor(Date.now() / 1000));
     }
     return jsonResponse(response, response.status ?? 200);
   }
@@ -413,6 +416,9 @@ export function createLocalMemoryRuntime(options = {}) {
     };
 
     const partitionKey = extractPartitionKey(path, parsedBody);
+    if (path === ERASE_PATH && partitionKey === NO_SCOPE) {
+      return jsonResponse({ status: 400, ok: false, data: null, error: 'scope is required' }, 400);
+    }
     const isVault = path.startsWith('/v1/vault/');
     const namespace = isVault ? env.MEMORY_VAULT : env.MEMORY_BRAIN;
 
@@ -426,6 +432,10 @@ export function createLocalMemoryRuntime(options = {}) {
       });
     }
 
+    if (path === ERASE_PATH) {
+      bridges.delete(partitionKey);
+      return erased();
+    }
     const bridge = await getBridge(partitionKey);
     const res = bridge.dispatch(envelope);
     return jsonResponse(res, res.status ?? 200);

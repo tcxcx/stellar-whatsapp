@@ -1,7 +1,3 @@
-export const MEMORY_AUTH_DOMAIN: string;
-export const SIGNATURE_HEADER_NAME: string;
-export const DEFAULT_MAX_AUTH_SKEW_SECS: number;
-
 export interface WasmDispatchResponse<T = unknown> {
   status: number;
   ok: boolean;

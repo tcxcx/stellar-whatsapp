@@ -94,7 +94,7 @@ export function Tools() {
 }
 
 export function Security() {
-  const { view, go, logout, submit, busy } = useWallet();
+  const { view, go, logout, logoutEverywhere, submit, busy } = useWallet();
   const { t, auth } = useLocale();
   const { profile, capabilities, verification } = view;
   const expired = useExpired(verification.expiresAt);
@@ -174,6 +174,9 @@ export function Security() {
       </Group>
       <Action subtle onClick={logout}>
         {auth.logout}
+      </Action>
+      <Action subtle onClick={logoutEverywhere}>
+        {auth.logoutEverywhere}
       </Action>
     </>
   );

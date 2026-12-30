@@ -96,9 +96,22 @@ export function stellarSubmissionReceipt(input: RelayerSubmissionResult): Stella
   };
 }
 
+/** What puts an end to a signed broadcast that no ledger has included. */
+export interface StellarBroadcastLimit {
+  /** Only ledgers that close by this time, in unix seconds, can include the envelope. */
+  readonly maxTime?: number;
+  /** The signed approval inside the envelope. It works once, and never after its ledger. */
+  readonly authorization?: {
+    readonly address: string;
+    readonly nonce: string;
+    readonly expirationLedger: number;
+  };
+}
+
 export type BeforeStellarBroadcast = (
   invocationHash: string,
-  expectedHash?: string
+  expectedHash?: string,
+  limit?: StellarBroadcastLimit
 ) => Promise<void>;
 
 export function stellarInvocationHash(input: {

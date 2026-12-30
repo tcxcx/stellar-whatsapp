@@ -46,9 +46,12 @@ app. Tool calls cannot sign money movements.
 
 [Browser sessions](../../apps/api/src/wallet-session.ts) link a single-use
 WhatsApp code to a customer and the wallet origin. The session lets the
-customer inspect their account. Signing still requires the customer's
-registered credential. A disconnected wallet displays connection steps.
-A failed balance read shows an unavailable state.
+customer inspect their account and prepare a payment. Signing still requires
+the customer's registered credential. Using a session keeps it open. It ends
+after a time without use, and at a fixed maximum however much it is used. The
+phone app has longer limits than a browser. Both are in one table,
+`sessionLimits`. A disconnected wallet displays connection steps. A failed
+balance read shows an unavailable state.
 
 A customer record can contain a Stellar smart account address and an Arc
 address. Pasillo tracks deployment separately for each. A derived Arc

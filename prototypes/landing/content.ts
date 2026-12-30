@@ -160,6 +160,7 @@ export const content = Object.fromEntries(
       menu: draft(links.menu.text),
       send: draft(links.send.text),
       login: draft('Pasillo login ' + language),
+      logout: draft('Pasillo logout ' + language),
       swap: draft(drafts[language].swap),
       merchant: draft(drafts[language].merchant),
       moneygram: draft(drafts[language].moneygram),

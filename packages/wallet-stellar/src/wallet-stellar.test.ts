@@ -2040,7 +2040,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     }
     const addrCreds = parsedAuth.credentials.address;
     expect(Address.fromScAddress(addrCreds.address).toString()).toBe(deployer.publicKey());
-    expect(addrCreds.signatureExpirationLedger).toBe(6_400_720);
+    expect(addrCreds.signatureExpirationLedger).toBe(6_400_360);
     expect(addrCreds.signature.type).not.toBe('scvVoid');
     expect(parsedAuth.rootInvocation.function.type).toBe(
       'sorobanAuthorizedFunctionTypeCreateContractV2HostFn'

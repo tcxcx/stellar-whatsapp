@@ -234,6 +234,29 @@ test('an expired login while reading a payment closes the private view', async (
   expect(expired).toBeTrue();
 });
 
+test('signing out everywhere asks for every session, and an ended session returns to sign-in', async () => {
+  const calls: string[] = [];
+  let expired = false;
+  let connected = true;
+  const api = walletApi(
+    'es',
+    async (url, init) => {
+      calls.push(init.method + ' ' + url);
+      return connected
+        ? Response.json({ connected: false })
+        : Response.json({ connected: false, code: 'NOT_CONNECTED' }, { status: 401 });
+    },
+    { expire: () => (expired = true) }
+  );
+  await api.session();
+  await api.session(undefined, true);
+  expect(calls).toEqual(['DELETE /v1/wallet/session', 'DELETE /v1/wallet/sessions']);
+  expect(expired).toBeFalse();
+  connected = false;
+  await expect(api.session(undefined, true)).rejects.toThrow('NOT_CONNECTED');
+  expect(expired).toBeTrue();
+});
+
 test('merchant date filters use UTC date strings and refuse contradictory totals', async () => {
   const calls: string[] = [];
   const api = walletApi('es', async (url) => {

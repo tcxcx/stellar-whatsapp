@@ -12,6 +12,7 @@ import {
 import {
   ALLOWED_SAC_ASSETS,
   getStellarNetworkContracts,
+  STELLAR_ENVELOPE_SECONDS,
   STELLAR_PINNED_CONTRACTS,
   type StellarNetwork,
 } from './constants';
@@ -210,7 +211,7 @@ export async function submitStellarClaimPayout(
       fee: BASE_FEE,
     })
       .addOperation(Operation.invokeHostFunction({ func, auth: [auth] }))
-      .setTimeout(60)
+      .setTimeout(STELLAR_ENVELOPE_SECONDS)
       .build();
 
   // The wallet page gives this request 30 seconds. 18 of them may pass while others are paid.

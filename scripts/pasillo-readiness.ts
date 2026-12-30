@@ -39,6 +39,7 @@ type Config = {
   services?: { binding: string }[];
   assets?: { binding?: string };
   images?: { binding?: string };
+  ratelimits?: { name: string }[];
 };
 type Deployment = Record<Service, Config>;
 type Names = Record<Service, ReadonlySet<string>>;
@@ -267,6 +268,7 @@ export function evaluateRelease(
   const objects = profile.api.durable_objects?.bindings ?? [];
   for (const [name, kind] of Object.entries({
     WALLET_EVENTS: 'WalletEvents',
+    PAYMENT_CHECKS: 'PaymentChecks',
     MERCHANT_REPORTS: 'MerchantReports',
     MERCHANT_CALLBACKS: 'MerchantCallbacks',
     CLAIM_RETURNS: 'ClaimReturns',
@@ -277,6 +279,8 @@ export function evaluateRelease(
   if (!profile.api.d1_databases?.some((db) => db.binding === 'DB')) events.push('DB');
   if (profile.api.assets?.binding !== 'ASSETS') events.push('ASSETS');
   if (profile.api.images?.binding !== 'IMAGES') events.push('IMAGES');
+  if (!profile.api.ratelimits?.some((limit) => limit.name === 'REQUEST_LIMITS'))
+    events.push('REQUEST_LIMITS');
   required('Payment events', [
     'GOLDSKY_WEBHOOK_SECRET',
     'STELLAR_WEBHOOK_SECRET',

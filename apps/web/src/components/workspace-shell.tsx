@@ -452,13 +452,14 @@ export function WorkspaceShell({
           return;
         }
         setMintedIntents((prev) => ({ ...prev, [approvalId]: payload }));
+        void refreshWorkspace();
       } catch {
         setApprovalNotice(localeBundle.messages.approval.errorGeneric);
       } finally {
         setBusyApproval(null);
       }
     },
-    [activeLocale, request, localeBundle.messages.approval.errorGeneric]
+    [activeLocale, refreshWorkspace, request, localeBundle.messages.approval.errorGeneric]
   );
 
   const toggleToolset = (toolset: KnownToolset) => {

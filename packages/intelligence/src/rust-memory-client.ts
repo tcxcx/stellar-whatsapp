@@ -210,6 +210,8 @@ export interface RustMemoryClient {
   deleteMemory(
     req: RustDeleteMemoryRequest
   ): Promise<{ readonly deleted: boolean; readonly memory_id: string }>;
+  /** Removes everything remembered in one scope. */
+  eraseMemories(scope: RustScopeKey): Promise<void>;
   buildContextPacket(req: RustContextPacketRequest): Promise<RustContextPacket>;
   traverseGraph(req: RustGraphTraverseRequest): Promise<RustGraphTraverseResponse>;
   runDreamcycle(req: {
@@ -358,6 +360,10 @@ export function createRustMemoryClient(config: RustMemoryClientConfig): RustMemo
         '/v1/memories/delete',
         req
       );
+    },
+
+    async eraseMemories(scope) {
+      await callMemory('POST', '/v1/memories/erase', { scope });
     },
 
     buildContextPacket(req) {

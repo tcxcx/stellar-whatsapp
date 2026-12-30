@@ -1,10 +1,15 @@
 export { MerchantCallbacks } from './merchant/callbacks';
-import { createApiApp, evaluateActiveFxRateAlerts } from './app';
+import { type ApiWorkerEnv, createApiApp, evaluateActiveFxRateAlerts } from './app';
 export { ClaimReturns } from './approval/claim-expiry';
+import { PaymentWatcher } from './approval/payment-checks';
 export { WalletEvents } from './wallet-events';
 export { MerchantReports } from './merchant/reports';
 
 const app = createApiApp();
+
+export class PaymentChecks extends PaymentWatcher<ApiWorkerEnv> {
+  protected readonly check = app.runPaymentCheck;
+}
 
 export { app, createApiApp, evaluateActiveFxRateAlerts };
 export type {

@@ -4,7 +4,7 @@ import {
   DEFAULT_MERCHANT_EVENTS,
   stellarReceiptBinding,
 } from './store';
-import { receiptStatusOrder } from './schema';
+import { OPEN_APPROVAL_STATUSES, OPEN_CLAIM_STATUSES, receiptStatusOrder } from './schema';
 import { draftPeriod, editedTerms } from './preparation';
 import { auditFields } from './privacy';
 import { matchesMerchantRefund } from './merchant-refunds';
@@ -791,20 +791,22 @@ export function createMemoryHarnessStore(): HarnessStore {
       return found;
     },
 
-    async createChannelOtp(input) {
-      const otp: ChannelOtpRecord = {
+    async createChannelOtp({ limit, since, ...input }) {
+      const recent = channelOtps.filter(
+        (otp) =>
+          otp.channel === input.channel &&
+          otp.externalUserId === input.externalUserId &&
+          otp.createdAt > since
+      );
+      if (recent.length >= limit) return false;
+      channelOtps.push({
+        ...input,
         id: `otp_${crypto.randomUUID().slice(0, 12)}`,
-        channel: input.channel,
-        externalUserId: input.externalUserId,
         email: input.email.trim().toLowerCase(),
-        codeHash: input.codeHash,
         attempts: 0,
-        expiresAt: input.expiresAt,
         consumedAt: null,
-        createdAt: new Date().toISOString(),
-      };
-      channelOtps.push(otp);
-      return otp;
+      });
+      return true;
     },
 
     async verifyAndConsumeChannelOtp(input) {
@@ -1201,6 +1203,20 @@ export function createMemoryHarnessStore(): HarnessStore {
         .map(cloneInboundDeposit);
     },
 
+    async countOpenPayments(before) {
+      const open = (status: unknown, statuses: readonly unknown[], since: string | null) =>
+        since !== null && since < before && statuses.includes(status);
+      return (
+        [...walletApprovalSessions.values()].filter((row) =>
+          open(row.executionResult?.['status'], OPEN_APPROVAL_STATUSES, row.consumedAt)
+        ).length +
+        [...claimablePaymentLinks.values()].filter(
+          (row) =>
+            open(row.status, OPEN_CLAIM_STATUSES, row.updatedAt) ||
+            open(row.status, ['funded'], row.expiresAt)
+        ).length
+      );
+    },
     async hasConsumedWalletNonce(customerId, nonce) {
       return nonceConsumed(customerId, nonce);
     },

@@ -305,6 +305,44 @@ describe('Deuna-style Merchant POS HTTP APIs and Checkout', () => {
     expect(notFoundRes.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
   });
 
+  test('a guessed payment code tells a stranger nothing about any sale', async () => {
+    const store = createMemoryHarnessStore();
+    let now = new Date('2026-06-15T16:00:00.000Z');
+    const app = createMerchantApp({ store, ...defaults, now: () => now });
+    const sell = async (concept: string) => {
+      const res = await app.request('/v1/merchant/charges', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'payment_code',
+          amountCents: 4_275,
+          currency: 'USD',
+          concept,
+          merchantCustomerId: 'merch_clinic',
+        }),
+      });
+      return (await res.json()) as { charge: MerchantChargeRecord; paymentCode: string };
+    };
+    const earlier = await sell('Consulta privada');
+    now = new Date('2026-06-15T17:00:00.000Z');
+    const current = await sell('Vacuna');
+    const unused = ['000000', '000001', '000002'].find(
+      (code) => code !== earlier.paymentCode && code !== current.paymentCode
+    );
+    const guess = async (code: string | undefined) => {
+      const res = await app.request('/v1/merchant/charges/code/' + code);
+      return [res.status, await res.text()];
+    };
+    const nothing = await guess(unused);
+    expect(nothing[0]).toBe(404);
+    expect(await guess(earlier.paymentCode)).toEqual(nothing);
+    expect(await guess(current.paymentCode)).toEqual(nothing);
+
+    const checkout = await app.request('/pay/m/' + current.charge.id);
+    expect(checkout.status).toBe(200);
+    expect(await checkout.text()).toContain('Vacuna');
+  });
+
   test('enforces 6-digit payment_code 180s expiry (410), amount immutability (400), and single-use concurrent atomicity (200 + 409)', async () => {
     const store = createMemoryHarnessStore();
     let nowMs = Date.parse('2026-06-15T16:00:00.000Z');
@@ -338,9 +376,7 @@ describe('Deuna-style Merchant POS HTTP APIs and Checkout', () => {
     expect(expCreated.paymentCode).toMatch(/^\d{6}$/);
     expect(Date.parse(expCreated.paymentCodeExpiresAt) - nowMs).toBe(180_000);
 
-    const codeStatusBeforeRes = await app.request(
-      `/v1/merchant/charges/code/${expCreated.paymentCode}`
-    );
+    const codeStatusBeforeRes = await app.request(`/v1/merchant/charges/${expCreated.charge.id}`);
     expect(codeStatusBeforeRes.status).toBe(200);
     expect(await codeStatusBeforeRes.json()).toMatchObject({
       ok: true,
@@ -378,9 +414,7 @@ describe('Deuna-style Merchant POS HTTP APIs and Checkout', () => {
     expect(await badAmountRes.json()).toMatchObject({ ok: false, code: 'AMOUNT_IMMUTABLE' });
 
     nowMs += 180_000;
-    const expiredStatusRes = await app.request(
-      `/v1/merchant/charges/code/${expCreated.paymentCode}`
-    );
+    const expiredStatusRes = await app.request(`/v1/merchant/charges/${expCreated.charge.id}`);
     expect(expiredStatusRes.status).toBe(200);
     expect(await expiredStatusRes.json()).toMatchObject({
       ok: true,

@@ -91,6 +91,7 @@ export interface WalletState {
   busy: boolean;
   task: (run: () => Promise<void>) => Promise<void>;
   logout: () => void;
+  logoutEverywhere: () => void;
   alert: (message: string) => void;
   remember: (id: string) => void;
 }

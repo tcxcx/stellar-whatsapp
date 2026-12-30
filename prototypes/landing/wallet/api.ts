@@ -450,15 +450,20 @@ export function walletApi(
     return result;
   }
   return {
-    async session(code?: string) {
+    async session(code?: string, everywhere = false) {
       const { data } = await request<{ connected: boolean }>(
-        '/v1/wallet/session',
+        '/v1/wallet/session' + (everywhere ? 's' : ''),
         code ? 'POST' : 'DELETE',
         code ? JSON.stringify({ code }) : undefined
       );
       if (data.connected !== Boolean(code)) throw new WalletError('UNEXPECTED_RESPONSE');
       if (!code) retire(store);
       attempts.clear();
+    },
+    /** When this session ends. Asking does not keep it open. */
+    async sessionEnd() {
+      const { data } = await request<{ expiresAt: string }>('/v1/wallet/session');
+      return data.expiresAt;
     },
     async overview() {
       const params = new URLSearchParams({

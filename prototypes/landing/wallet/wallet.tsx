@@ -239,6 +239,7 @@ type WalletProps = {
   refresh: () => Promise<void>;
   reconnect: () => void;
   logout: () => void;
+  logoutEverywhere: () => void;
   close: () => void;
   stale: boolean;
   disconnected: boolean;
@@ -250,6 +251,7 @@ export function Wallet({
   refresh,
   reconnect,
   logout,
+  logoutEverywhere,
   close,
   stale,
   disconnected,
@@ -401,6 +403,7 @@ export function Wallet({
     busy,
     task,
     logout,
+    logoutEverywhere,
     alert,
     remember,
   };
