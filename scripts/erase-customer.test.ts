@@ -3,16 +3,23 @@ import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { request } from '../apps/api/src/testing/payment';
+import { savingsRpc } from '../apps/api/src/testing/savings-rpc';
 import { walletIdentity } from '../apps/api/src/wallet/identity';
 import { createD1HarnessStore, ensureD1Schema } from '../packages/db/src';
 import { createSqliteBackedD1Shim } from '../packages/db/src/d1-test-shim';
+import { EVM_PINNED_CONTRACTS } from '../packages/wallet-evm/src';
 import {
   type CustomerDatabase,
-  eraseCustomer,
+  eraseCustomer as erase,
   findCustomer,
   plan,
   readArguments,
+  readMoney,
 } from './erase-customer';
+
+type Erase = Parameters<typeof erase>[0];
+const eraseCustomer = (input: Omit<Erase, 'money'> & Partial<Erase>) =>
+  erase({ money: async () => [], ...input });
 
 const now = new Date('2026-10-12T12:00:00.000Z');
 const later = '2026-10-12T13:00:00.000Z';
@@ -514,6 +521,80 @@ test.each(wait)('nothing is erased while %s', async (_, change) => {
   expect((await findCustomer(db, ana.phone)).waiting).toHaveLength(1);
   await expect(eraseCustomer({ db, phone: ana.phone })).rejects.toThrow('still on its way');
   expect(dump(sqlite)).toBe(before);
+});
+
+test.each([
+  ['an account still holds money', async () => ['3.00 EURC'], '3.00 EURC'],
+  [
+    'a balance cannot be read',
+    async () => {
+      throw new Error('the node is down');
+    },
+    'could not be read',
+  ],
+])('nothing is erased while %s, on any network', async (_, second, reason) => {
+  const { sqlite, db } = migrated();
+  const ana = await person('ana', '15550100001');
+  fill(sqlite, ana, await person('beto', '15550100002'));
+  const before = dump(sqlite);
+  const asked: string[] = [];
+  const forgotten: unknown[] = [];
+  await expect(
+    eraseCustomer({
+      db,
+      phone: ana.phone,
+      forget: async (scope) => forgotten.push(scope),
+      async money({ network, address }) {
+        asked.push(address);
+        return network.includes('arc') ? second() : [];
+      },
+    })
+  ).rejects.toThrow(reason);
+  expect(asked).toEqual(['CANA', 'mark-of-ana-customer_wallets-arc_address']);
+  expect(forgotten).toEqual([]);
+  expect(dump(sqlite)).toBe(before);
+});
+
+const smartAccount = 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S';
+test('money counts wherever it is, apart from what is too little to send', async () => {
+  const stellar = { network: 'stellar-testnet', address: smartAccount };
+  const read = (liquid: bigint, shares: bigint) =>
+    readMoney(stellar, savingsRpc({ liquid, shares }));
+  expect(await read(123_000_000n, 50_000_000n)).toEqual(['12.30 USDC', '5.00 USDC in DeFindex']);
+  expect(await read(99_999n, 99_999n)).toEqual([]);
+  const down = Object.assign(async () => new Response(null, { status: 503 }), {
+    preconnect() {},
+  });
+  await expect(readMoney(stellar, down)).rejects.toThrow();
+  const otherSavings = savingsRpc({ shares: 0n, assetContract: smartAccount });
+  await expect(readMoney(stellar, otherSavings)).rejects.toThrow('DeFindex');
+});
+
+test('money on the second network counts too', async () => {
+  const arc = { network: 'arc-testnet', address: '0x' + '12'.repeat(20) };
+  const node = (answer: (token: string) => string) =>
+    Object.assign(
+      async (_: RequestInfo | URL, init?: RequestInit) => {
+        const { method, params } = JSON.parse(String(init?.body));
+        const result = method === 'eth_chainId' ? '0x4cef52' : answer(params[0].to.toLowerCase());
+        return Response.json({ jsonrpc: '2.0', id: 1, result });
+      },
+      { preconnect() {} }
+    );
+  const word = (amount: number) => '0x' + amount.toString(16).padStart(64, '0');
+  const usdc = EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress.toLowerCase();
+  const holding = (amount: number) => node((token) => word(token === usdc ? amount : 0));
+  expect(await readMoney(arc, holding(2_500_000))).toEqual(['2.50 USDC']);
+  expect(await readMoney(arc, holding(9_999))).toEqual([]);
+  await expect(
+    readMoney(
+      arc,
+      node((token) => (token === usdc ? word(0) : '0x'))
+    )
+  ).rejects.toThrow();
+  await expect(readMoney({ ...arc, network: 'somewhere' }, holding(0))).rejects.toThrow(
+    'somewhere'
+  );
 });
 
 test('a cash session that nobody used does not hold up a deletion', async () => {

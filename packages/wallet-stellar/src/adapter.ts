@@ -936,7 +936,8 @@ export function createStellarWalletAdapter(
         );
         if (input.includeXlm) {
           const xlm = await simulateSacBalance(network, tokens.XLM.contractId, address);
-          if (xlm !== null && xlm > 0n) balances.push(stellarBalance('XLM', xlm));
+          if (xlm === null) throw new Error('Incomplete Stellar balance result.');
+          if (xlm > 0n) balances.push(stellarBalance('XLM', xlm));
         }
         return balances;
       }

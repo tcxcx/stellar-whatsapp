@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { addressedPhone } from '../apps/api/src/approval/claims';
+import { stellarRpcOptions } from '../apps/api/src/chain-config';
+import { getCanonicalArcRegistry, isStableFxAsset } from '../apps/api/src/fx/stablefx/registry';
 import { walletIdentity } from '../apps/api/src/wallet/identity';
 import { OPEN_APPROVAL_SQL, OPEN_CLAIM_SQL } from '../packages/db/src/schema';
 import {
@@ -9,6 +11,14 @@ import {
   createRustMemoryClient,
   type RustScopeKey,
 } from '../packages/intelligence/src/rust-memory-client';
+import type { WalletAccountRecord } from '../packages/wallet-core/src';
+import { readArcMulticurrencyBalances } from '../packages/wallet-evm/src';
+import {
+  createStellarWalletAdapter,
+  getStellarNetworkContracts,
+  listStellarYieldVaults,
+  readStellarVaultBalance,
+} from '../packages/wallet-stellar/src';
 
 type Row = Record<string, unknown>;
 
@@ -19,6 +29,11 @@ export interface CustomerDatabase {
   write(statements: readonly string[]): Promise<void>;
 }
 
+interface Account {
+  readonly network: string;
+  readonly address: string;
+}
+
 interface Customer {
   readonly customerId: string;
   readonly people: readonly string[];
@@ -27,7 +42,7 @@ interface Customer {
   readonly phone: string;
   readonly emails: readonly string[];
   readonly names: readonly string[];
-  readonly wallets: readonly { network: string; address: string }[];
+  readonly wallets: readonly Account[];
   readonly identityChecks: readonly string[];
 }
 
@@ -490,13 +505,66 @@ export async function findCustomer(db: CustomerDatabase, phone: string): Promise
   return (await inspect(db, await identify(db, phone))).found;
 }
 
+function amount(asset: string, raw: string, decimals: number) {
+  // Less than a cent counts as nothing, because a customer cannot send it.
+  const cents = Number(BigInt(raw) / 10n ** BigInt(decimals - 2));
+  return cents > 0 ? [`${(cents / 100).toFixed(2)} ${asset}`] : [];
+}
+
+/** Lists what an account holds, savings included. It throws when it cannot tell. */
+export async function readMoney(
+  { network, address }: Account,
+  fetchImpl?: typeof fetch
+): Promise<readonly string[]> {
+  if (network === 'arc-testnet' || network === 'arc-mainnet') {
+    const { assetList } = getCanonicalArcRegistry(network === 'arc-mainnet' ? 5042 : 5042002);
+    const assets = assetList.filter(({ symbol }) => isStableFxAsset(symbol));
+    const balances = await readArcMulticurrencyBalances({
+      network,
+      ownerAddress: address as `0x${string}`,
+      assets,
+      requireBalanceResult: true,
+      rpcUrl: process.env['ARC_RPC_URL'] || undefined,
+      fetchImpl,
+    });
+    if (balances.length !== assets.length) throw new Error('Some currencies are missing.');
+    return balances.flatMap((row) => amount(row.symbol, row.rawAmount, row.decimals));
+  }
+  if (network !== 'stellar-testnet' && network !== 'stellar-mainnet')
+    throw new Error(`Nothing here can read ${network}.`);
+  const sorobanRpcUrl = process.env['STELLAR_SOROBAN_RPC_URL'];
+  const rpc = stellarRpcOptions(network, sorobanRpcUrl);
+  const balances = await createStellarWalletAdapter({ ...rpc, fetchImpl }).getBalances({
+    account: { network, address } as WalletAccountRecord,
+    includeXlm: true,
+  });
+  if (!balances.length) throw new Error('The account was not found.');
+  const { usdcSac } = getStellarNetworkContracts(network);
+  const vaults = listStellarYieldVaults(network).filter((v) => v.assetContractId === usdcSac);
+  const savings = await Promise.all(
+    vaults.map(async ({ name, asset, contractId: vaultAddress }) => {
+      const input = { network, vaultAddress, ownerAddress: address, sorobanRpcUrl, fetchImpl };
+      const read = await readStellarVaultBalance(input);
+      if (!read.ok) throw new Error(`${name}: ${read.reason}`);
+      return amount(`${asset} in ${name}`, read.underlyingRaw, read.decimals);
+    })
+  );
+  return [
+    ...balances.flatMap((row) => amount(row.asset, row.rawAmount, row.decimals)),
+    ...savings.flat(),
+  ];
+}
+
 export async function eraseCustomer({
   db,
   phone,
+  money,
   forget,
 }: {
   db: CustomerDatabase;
   phone: string;
+  /** Lists what an account holds. It must throw when it cannot tell. */
+  money: (account: Account) => Promise<readonly string[]>;
   /** Erases what the assistant remembers. */
   forget?: (scope: RustScopeKey) => Promise<unknown>;
 }): Promise<Found> {
@@ -506,6 +574,16 @@ export async function eraseCustomer({
     throw new Error(
       `Money is still on its way: ${found.waiting.map(({ table, id }) => table + ' ' + id).join(', ')}. Nothing was erased.`
     );
+  for (const account of customer.wallets) {
+    const name = `${account.network} ${account.address}`;
+    const held = await money(account).catch((error: unknown) => {
+      throw new Error(`The balance of ${name} could not be read. Nothing was erased. ${error}`);
+    });
+    if (held.length)
+      throw new Error(
+        `${name} still holds ${held.join(', ')}. Nobody could open it afterwards. Nothing was erased.`
+      );
+  }
   if (forget)
     for (const scope of [
       ...customer.people.map((actorId) =>
@@ -622,7 +700,7 @@ function describe({ customer, tables, waiting }: Found) {
   if (customer.wallets.length)
     lines.push(
       '',
-      'These wallets must be empty, savings included. Nobody can open them afterwards',
+      'Wallets that nobody can open after the erase',
       ...customer.wallets.map(({ network, address }) => `  ${network} ${address}`)
     );
   lines.push(
@@ -665,7 +743,7 @@ async function run() {
     return;
   }
   const forget = remote ? liveMemory().eraseMemories : undefined;
-  console.log(describe(await eraseCustomer({ db, phone, forget })));
+  console.log(describe(await eraseCustomer({ db, phone, money: readMoney, forget })));
   console.log(`\nErased from ${place}${remote ? ' and from the memory of the assistant' : ''}.`);
 }
 
