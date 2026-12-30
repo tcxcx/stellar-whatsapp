@@ -312,8 +312,8 @@ const clients = [
   { name: 'the Android app without Expo networking', kind: 'phone', agent: 'Pasillo/1.0.0' },
 ] as const;
 
-async function signIn(f: Awaited<ReturnType<typeof setup>>, id: string, agent = '') {
-  await f.webhook([{ id }]);
+async function signIn(f: Awaited<ReturnType<typeof setup>>, id: string, agent = '', from = sender) {
+  await f.webhook([{ id, from }]);
   const code = f.sent.at(-1)!.text!.body.match(/[A-F0-9]{16}/)![0]!;
   const response = await f.app.request(
     path,
@@ -375,6 +375,86 @@ test('a session is not renewed after its owner signs out', async () => {
   f.advance(20 * 60 * 1000);
   await Promise.all([use(), f.session(cookie, 'DELETE'), use()]);
   expect((await use()).status).toBe(401);
+});
+
+const neighbour = {
+  ...wallet,
+  customerId: 'wa_15550100002',
+  whatsappUserId: '15550100002',
+  stellarAddress: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+  passkeyCredentialId: 'cred-2',
+};
+const signOutEverywhere = (
+  f: Awaited<ReturnType<typeof setup>>,
+  headers: Record<string, string>,
+  env: object = f.env
+) => f.app.request('/v1/wallet/sessions', { method: 'DELETE', headers }, env);
+
+test.each(['the wallet page', 'WhatsApp'])(
+  'signing out everywhere from %s ends every session of that customer and of nobody else',
+  async (from) => {
+    using f = await setup();
+    await f.store.upsertCustomerWallet(neighbour);
+    const laptop = await signIn(f, 'laptop');
+    const phone = await signIn(f, 'phone', 'okhttp/4.9.2');
+    const other = await signIn(f, 'neighbour', '', neighbour.whatsappUserId);
+    await f.webhook([{ id: 'unused code' }]);
+    const code = f.sent.at(-1)!.text!.body.match(/[A-F0-9]{16}/)![0]!;
+    const changes: string[] = [];
+    Object.assign(f.env, { WALLET_EVENTS: recordChanges(changes) });
+    if (from === 'WhatsApp') await f.webhook([{ id: 'lost', text: { body: 'Pasillo logout es' } }]);
+    else {
+      const response = await signOutEverywhere(f, { origin, cookie: laptop.cookie });
+      expect(await response.json()).toEqual({ connected: false });
+      expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+    }
+    for (const session of [laptop, phone]) expect((await session.use()).status).toBe(401);
+    expect((await f.redeem(code)).status).toBe(401);
+    expect((await other.use()).status).toBe(200);
+    expect(changes).toHaveLength(1);
+    expect((await (await signIn(f, 'again')).use()).status).toBe(200);
+  }
+);
+
+test('signing out everywhere needs a session and the page it belongs to', async () => {
+  using f = await setup();
+  const { cookie, use } = await signIn(f, 'kept');
+  expect((await signOutEverywhere(f, { cookie })).status).toBe(403);
+  expect((await signOutEverywhere(f, { cookie, origin: 'https://evil.example' })).status).toBe(403);
+  const stranger = await signOutEverywhere(f, { origin });
+  expect(stranger.status).toBe(401);
+  expect(await stranger.json()).toEqual({ connected: false, code: 'NOT_CONNECTED' });
+  expect((await use()).status).toBe(200);
+});
+
+test('a lost phone is signed out with one message, in the language of the customer', async () => {
+  using f = await setup();
+  const answers = {
+    en: 'You are signed out on every device',
+    es: 'Cerramos tu sesión en todos tus dispositivos',
+    pt: 'Encerramos sua sessão em todos os seus dispositivos',
+    ar: 'سجّلنا خروجك من جميع أجهزتك',
+  };
+  for (const [locale, answer] of Object.entries(answers)) {
+    await f.store.upsertCustomerWallet({ ...wallet, locale });
+    for (const body of ['Pasillo logout ' + locale, ' pasillo logout ']) {
+      const { use } = await signIn(f, 'sign in: ' + locale + body);
+      await f.webhook([{ id: 'sign out: ' + locale + body, text: { body } }]);
+      expect(f.sent.at(-1)).toMatchObject({ to: sender });
+      expect(f.sent.at(-1)!.text!.body).toContain(answer);
+      expect((await use()).status).toBe(401);
+    }
+  }
+  expect(f.turns).toEqual([]);
+});
+
+test('a question about signing out is answered and ends nothing', async () => {
+  using f = await setup();
+  const { use } = await signIn(f, 'curious');
+  const body = 'What does Pasillo logout do?';
+  await f.webhook([{ id: 'question', text: { body } }]);
+  expect(f.turns).toEqual([body]);
+  expect((await use()).status).toBe(200);
 });
 
 test('a session that began before the limits keeps the end it was given', async () => {

@@ -6,12 +6,14 @@ import {
   type HarnessStore,
   hashSecretToken,
 } from '@stellar-whatsapp/db';
-import type { ChannelBotDeps } from '@stellar-whatsapp/whatsapp';
+import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
+import type { ChannelBotDeps, InboundChannelMessage } from '@stellar-whatsapp/whatsapp';
 import type { Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { resolveLiveCustomerBalances, type ResolveLiveCustomerBalancesInput } from './balances';
 import { reportFailure } from './failures';
+import { findWalletByPhone } from './wallet/payment';
 
 const minute = 60;
 const hour = 60 * minute;
@@ -122,6 +124,36 @@ export function walletLoginIssuer(
   };
 }
 
+/** Codes end too, because one that was just sent could still open a session. */
+async function endSessions(db: D1DatabaseLike, customerId: string) {
+  await walletStatement(
+    db,
+    `UPDATE wallet_browser_sessions SET kind = 'revoked'
+    WHERE customer_id = ? AND kind IN ('session', 'code')`,
+    customerId
+  ).run();
+}
+
+const signedOut = {
+  en: '*You are signed out on every device.* To use Pasillo again, ask for a new sign-in code.',
+  es: '*Cerramos tu sesión en todos tus dispositivos.* Para volver a usar Pasillo, pide un código de acceso nuevo.',
+  pt: '*Encerramos sua sessão em todos os seus dispositivos.* Para voltar a usar o Pasillo, peça um novo código de acesso.',
+  ar: '*سجّلنا خروجك من جميع أجهزتك.* لاستخدام Pasillo من جديد، اطلب رمز دخول جديدًا.',
+};
+
+/** Answers "Pasillo logout", because someone who lost their phone still has WhatsApp. */
+export async function receiveLogout(
+  input: { config: Config; store: HarnessStore; changed: (customerId: string) => void },
+  message: InboundChannelMessage
+) {
+  const command = /^pasillo logout(?: (en|es|pt|ar))?$/.exec(message.text.trim().toLowerCase());
+  const wallet = command && (await findWalletByPhone(input.store, message.externalUserId));
+  if (!wallet) return null;
+  await endSessions(input.config.db, wallet.customerId);
+  input.changed(wallet.customerId);
+  return signedOut[resolveLanguageCode(command[1] ?? wallet.locale, 'es')];
+}
+
 type BalanceOptions = Pick<
   ResolveLiveCustomerBalancesInput,
   'store' | 'liveRpc' | 'stellarAdapter' | 'fetchImpl' | 'now'
@@ -200,7 +232,12 @@ export async function authenticateWalletSessionCookie(
   };
 }
 
-export async function handleWalletSession(c: Context, config: Config, options: BalanceOptions) {
+/** `DELETE /v1/wallet/session` ends this session. `/v1/wallet/sessions` ends them all. */
+export async function handleWalletSession(
+  c: Context,
+  config: Config,
+  options: BalanceOptions & { changed: (customerId: string) => void }
+) {
   const { db, origin } = config;
   const requestOrigin = c.req.header('origin');
   const { method } = c.req;
@@ -216,7 +253,13 @@ export async function handleWalletSession(c: Context, config: Config, options: B
       : null;
 
   if (method === 'DELETE') {
-    if (digest) {
+    if (c.req.path.endsWith('/sessions')) {
+      const auth = await authenticateWalletSessionCookie(c, config, options);
+      if (!auth.ok) return c.json({ connected: false, code: 'NOT_CONNECTED' }, auth.status);
+      const { customerId } = auth.wallet;
+      await endSessions(db, customerId);
+      options.changed(customerId);
+    } else if (digest) {
       await walletStatement(
         db,
         "UPDATE wallet_browser_sessions SET kind = 'revoked' WHERE kind = 'session' AND credential_hash = ?",

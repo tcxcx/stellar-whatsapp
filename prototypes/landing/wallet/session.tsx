@@ -18,7 +18,8 @@ import { Wallet, remember } from './wallet';
 declare const journey: { queue: () => void };
 type Page = { dir: string; openMenu: string; entry: Localized['entries'] };
 type SessionState =
-  | { kind: 'loading' | 'error' | 'unavailable' }
+  | { kind: 'loading' | 'unavailable' }
+  | { kind: 'error'; everywhere: boolean }
   | { kind: 'connect'; expired?: boolean }
   | { kind: 'code'; invalid?: boolean }
   | { kind: 'connected'; view: WalletView };
@@ -145,13 +146,13 @@ function Session({
     (codeInput.current ?? title.current)?.focus({ preventScroll: true });
   }, [dialog, state]);
 
-  async function authorize(code?: string) {
+  async function authorize(code?: string, everywhere = false) {
     if (pending.current) return;
     pending.current = true;
     const id = ++generation.current;
     set({ kind: 'loading' });
     try {
-      await api.session(code);
+      await api.session(code, everywhere);
       if (id !== generation.current) return;
       siblings.current?.postMessage(code ? 'login' : 'logout');
       if (code) await refresh();
@@ -161,7 +162,7 @@ function Session({
       }
     } catch (error) {
       if (id !== generation.current) return;
-      if (!code) set({ kind: 'error' });
+      if (!code) set({ kind: 'error', everywhere });
       else if (error instanceof WalletError && [400, 401, 422].includes(error.status))
         set({ kind: 'code', invalid: true });
       else set({ kind: 'unavailable' });
@@ -180,6 +181,7 @@ function Session({
         refresh={refresh}
         close={close}
         logout={() => void authorize()}
+        logoutEverywhere={() => void authorize(undefined, true)}
         stale={stale}
         disconnected={disconnected}
         reconnect={() => (disconnected ? reconnect((n) => n + 1) : void refresh())}
@@ -235,6 +237,7 @@ function Session({
           <button type="button" onClick={() => set({ kind: 'code' })}>
             {t.existing}
           </button>
+          {chat('logout', t.lostPhone)}
           {contact && <div className="activate">{chat('menu', openMenu)}</div>}
         </>
       )}
@@ -305,10 +308,10 @@ function Session({
           )}
         </>
       )}
-      {state === 'error' && (
+      {session.kind === 'error' && (
         <>
           <p role="alert">{t.failed}</p>
-          <button type="button" onClick={() => void authorize()}>
+          <button type="button" onClick={() => void authorize(undefined, session.everywhere)}>
             {t.retry}
           </button>
         </>

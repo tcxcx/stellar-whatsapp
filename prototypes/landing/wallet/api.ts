@@ -403,9 +403,9 @@ export function walletApi(
     return result;
   }
   return {
-    async session(code?: string) {
+    async session(code?: string, everywhere = false) {
       const { data } = await request<{ connected: boolean }>(
-        '/v1/wallet/session',
+        '/v1/wallet/session' + (everywhere ? 's' : ''),
         code ? 'POST' : 'DELETE',
         code ? JSON.stringify({ code }) : undefined
       );

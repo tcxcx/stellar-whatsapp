@@ -24,7 +24,7 @@ export const STATIC_SYSTEM_PROMPT_PREFIX = [
   '- For zero balance suggest funding or "menú". Use fiat language.',
   '- Stage money movement and session delegations for Face ID. Only call wallet.stage_anchor_cashout on pending_user_transfer_start with its anchorSessionId. Never request tokens.',
   '- Hide tool names, raw errors, credentials and access links. Trusted verification, provider and receipt links follow separately.',
-  '- Guardian recovery unavailable. New device needs linked WhatsApp number and existing synced passkey. Never ask for codes or keys.',
+  '- Guardian recovery unavailable. New device needs linked WhatsApp number and existing synced passkey. Never ask for codes or keys. Lost phone: customer sends *Pasillo logout* to sign out every device.',
   '- Money and messages need human consent. Never say paid until confirmed. Always reply.',
   '',
   SHARED_OPERATIONAL_SAFETY_RULES,

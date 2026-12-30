@@ -181,6 +181,7 @@ import {
   authenticateWalletSessionCookie,
   generateRandomTokenHex,
   handleWalletSession,
+  receiveLogout,
   walletLoginIssuer,
   walletSessionConfig,
 } from './wallet-session';
@@ -2543,16 +2544,13 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       privateWebhookAck: !deps || c.env?.ENVIRONMENT === 'production',
       appBaseUrl: resolveAppBaseUrl(c.env),
       adapterConfig,
-      receiveNoticeCommand: (message) =>
-        receiveNoticeCommand(
-          {
-            store,
-            env: c.env,
-            now: nowFn(),
-            changed: (id) => c.env?.[walletChanges]?.customer(id),
-          },
-          message
-        ),
+      async receiveNoticeCommand(message) {
+        const changed = (id: string) => c.env?.[walletChanges]?.customer(id);
+        const input = { store, env: c.env, now: nowFn(), changed };
+        const reply = await receiveNoticeCommand(input, message);
+        if (reply || !walletConfig) return reply;
+        return receiveLogout({ config: walletConfig, store, changed }, message);
+      },
       handleAvatar: (message) =>
         handleWalletAvatar(
           {
@@ -2722,7 +2720,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     handleDesk(c, await resolveStore(c.env), nowFn)
   );
 
-  app.on(['GET', 'POST', 'DELETE'], '/v1/wallet/session', async (c) => {
+  const sessionHandler = defineApiHandler(async (c) => {
     const config = walletSessionConfig(c.env);
     if (!config) return c.json({ connected: false }, 503);
     try {
@@ -2732,12 +2730,15 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         stellarAdapter: deps?.stellarAdapter,
         fetchImpl: deps?.fetchImpl,
         now: nowFn,
+        changed: (id) => c.env?.[walletChanges]?.customer(id),
       });
     } catch (error) {
       c.error = error as Error;
       return c.json({ connected: false }, 503);
     }
   });
+  app.on(['GET', 'POST', 'DELETE'], '/v1/wallet/session', sessionHandler);
+  app.delete('/v1/wallet/sessions', sessionHandler);
 
   app.get('/v1/wallet/insights', async (c) => {
     const walletCfg = walletSessionConfig(c.env);

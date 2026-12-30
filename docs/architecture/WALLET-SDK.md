@@ -32,6 +32,7 @@ passkey ceremonies have separate lifetimes.
 | `GET /v1/wallet/session`                                             | Connection state and when it ends, without extending it     |
 | `POST /v1/wallet/session`                                            | Redeems the single-use WhatsApp login code                  |
 | `DELETE /v1/wallet/session`                                          | Ends the browser session                                    |
+| `DELETE /v1/wallet/sessions`                                         | Ends every session of the customer, on every device         |
 | `GET /v1/wallet/overview` and `GET /v1/wallet/activity`              | Owner snapshot, availability and recorded activity          |
 | `GET /v1/wallet/charges` and `GET /v1/wallet/reports`                | Authorized checkout details, filters and merchant reports   |
 | `GET /v1/wallet/webhooks` and `POST /v1/wallet/webhooks`             | Owner-scoped callback settings                              |
@@ -42,6 +43,10 @@ passkey ceremonies have separate lifetimes.
 | `POST /v1/wallet/nearby`                                             | Opens, joins, confirms or leaves a meeting of two phones    |
 | `GET /v1/wallet/nearby/:id`                                          | Meeting state, readable only by the two people in it        |
 | `GET /v1/wallet/events`                                              | An authenticated WebSocket upgrade for owner changes        |
+
+A customer who lost their phone sends `Pasillo logout` on WhatsApp. It ends the
+same sessions as `DELETE /v1/wallet/sessions`. Both also cancel sign-in codes
+that were not used yet.
 
 The [action schema](../../apps/api/src/wallet/contract.ts) defines valid
 commands. The [meeting schema](../../packages/nearby/src/index.ts) defines the

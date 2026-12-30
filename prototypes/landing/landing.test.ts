@@ -12,6 +12,7 @@ test('each language sends a separate editable request to the same WhatsApp conve
     expect(contact.pathname).toBe('/' + configured);
     expect(contact.origin).toBe('https://wa.me');
     expect(entry.login.text).toBe('Pasillo login ' + lang);
+    expect(entry.logout.text).toBe('Pasillo logout ' + lang);
     expect(entry.merchant.text).toContain('QR');
     expect(entry.moneygram.text).toContain('MoneyGram');
     const messages = new Set<string>();
