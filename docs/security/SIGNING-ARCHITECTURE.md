@@ -114,11 +114,12 @@ the reservation. A confirmed receipt or a removal follows the
 - A paid merchant charge needs a separate refund authorization and matching
   [receipt](../../apps/api/src/merchant/receipts.ts). An unsuccessful
   refund must leave the original payment visible.
-- The [EVM adapter](../../packages/wallet-evm/src/adapter.ts) checks
-  configured accounts and routes. A missing execution provider fails with
-  `EVM_SUBMITTER_NOT_CONFIGURED`. The [CCTP helpers](../../packages/wallet-evm/src/cctp.ts)
-  validate bridge parameters. A trusted attestation event permits one Iris
-  read. A burn alone proves neither minting nor delivery of a trade.
+- An [exchange](../architecture/CURRENCY-EXCHANGE.md) is one Stellar call. The
+  passkey signs its currencies, its amount and the least that must arrive. The
+  network refuses it when less would arrive.
+- No customer can open, use or pay from an account on Arc. Those requests fail
+  with `EVM_SUBMITTER_NOT_CONFIGURED`, because a key outside the customer's
+  device would control it.
 
 ## Evidence
 

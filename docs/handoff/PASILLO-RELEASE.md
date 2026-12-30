@@ -35,13 +35,13 @@ procedure in the deployment's secret manager.
 
 | Area | What to verify |
 | --- | --- |
-| Network | Pair `stellar-testnet`, `5042002` and `sandbox` or `stellar-mainnet`, `5042` and `production`. Set the corresponding RPC, Horizon, relay and Iris endpoints. Confirm explicit `WALLET_LIMITS` in USD cents. |
+| Network | Pair `stellar-testnet`, `5042002` and `sandbox` or `stellar-mainnet`, `5042` and `production`. Set the corresponding RPC, Horizon and relay endpoints. Confirm explicit `WALLET_LIMITS` in USD cents. |
 | Passkeys | Set the exact HTTPS origin in `PASILLO_WALLET_ORIGIN`, `APPROVAL_PUBLIC_URL` and `APPROVAL_ORIGIN`. Use its hostname as `APPROVAL_RP_ID`. Confirm existing credentials will work before changing origins. |
 | Identity | Configure `AUTH_SESSION_SECRET`, `APPROVAL_CONTINUATION_SECRET` and the service HMAC. Desk and API must share the correct `HARNESS_HMAC_SECRET`. Point Desk at the same API and `/mcp`. |
 | Messaging | Verify `PASILLO_WHATSAPP_NUMBER` is the approved public number ending in 5499. The phone number ID is a separate Meta identifier. Supply the access token, app secret and verify token. Verify webhook GET and signed POST. |
 | AI and memory | Match the selected model to its provider key. Verify the memory binding, API key, signing key and memory encryption key. Check a real authorized conversation and scoped memory access. |
 | Data and assets | Bind `DB`, `ASSETS`, `IMAGES`, `WALLET_EVENTS`, `CLAIM_RETURNS`, `CCTP_TRANSFERS`, `MERCHANT_CALLBACKS` and `MERCHANT_REPORTS`. Keep the Durable Object migration tags. Use a separate store per environment. |
-| Transactions | Configure the Stellar sponsor or Channels relayer. Configure `ARC_SUBMITTER_URL`, `ARC_SUBMITTER_TOKEN` and the Arc sponsor for supported routes. Require sender, nonce and account checks at the submitter. |
+| Transactions | Configure the Stellar sponsor or Channels relayer. It pays the network for every payment, exchange and new account. |
 | Payment links | Provision a dedicated `STELLAR_CLAIM_ESCROW_SECRET`. Match the optional address to its public key. Check trustlines, asset reserves and fees. Test a return as well as a redemption. |
 | Chain delivery | Configure the two distinct Turbo secrets plus `TRANSACTION_RECEIPT_SECRET`. Match `STELLAR_RECEIPT_ACCOUNTS` to the public addresses of escrow, sponsor and any dedicated relay accounts. Render the [network-specific pipeline](../../infra/stellar/setup.md). Exercise both paths, including a failed payment, deployment, deletion and replacement. Confirm [signed relayer delivery](../architecture/PASILLO-EVENTS.md#stellar-transaction-evidence) for any dynamic account pool. |
 | Verification | Supply the Didit API key, workflow ID and webhook secret. Require the correct signed callback for the same customer and session. |
@@ -76,14 +76,16 @@ for testing and `published` only after Meta approval. Retire the old bank
 form. Never reuse its ID for a wallet payment.
 
 Send accepts a phone number, amount and currency. The conversion Flow
-receives `data.destinations` from the current USD quote pairs. Each option
-carries a currency and an asset ID. A Flow response prepares a draft.
+receives `data.destinations`, the currencies that dollars can change into right
+now. A Flow response prepares a draft.
 Recheck the recipient, funds, current quote and limits before authorization.
 Verify expiry, replay and cancellation without sending a second payment.
 
-**FX.** Follow the [provider boundaries](../architecture/STABLEFX-ACCESS-AND-FX-ENGINE.md).
-Agree on the signed transaction, attestation and transfer push contracts before
-enabling `CCTP_LIVE`. For alerts, `FX_RATES_PAIRS` lists directed uppercase
+**FX.** Dollars and euros [change into each other](../architecture/CURRENCY-EXCHANGE.md)
+without a further key. The network needs a pool of Circle's USDC and EURC. On
+the test network [open one](../../infra/stellar/setup.md#open-a-test-pool-for-dollars-and-euros)
+and check that the wallet then offers Convert. Exchange a small amount both ways.
+For alerts, `FX_RATES_PAIRS` lists directed uppercase
 pairs separated by commas. An alert observation contains `baseCurrency`,
 `quoteCurrency`, `rateMicros` and `observedAt`. Use a positive integer rate in
 millionths and an ISO timestamp with offset. Configure a dedicated

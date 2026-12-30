@@ -97,3 +97,57 @@ old block must leave the new inclusion intact. Test both arrival orders with the
 [receipt and reorg tests](../../apps/api/src/cashflow.test.ts). See
 [Pasillo event contracts](../../docs/architecture/PASILLO-EVENTS.md) for
 the separate transaction and provider callbacks.
+
+## Open a test pool for dollars and euros
+
+Customers [exchange](../../docs/architecture/CURRENCY-EXCHANGE.md) through an
+[Aquarius](https://docs.aqua.network/developers/testing-on-testnet.md) pool of
+Circle's USDC and EURC. The wallet hides Convert while the network has none.
+Anyone can open one with the
+[Stellar command line](https://developers.stellar.org/docs/tools/cli/install-cli).
+It needs no deploy and no setting.
+
+Create a test account that can hold both, and print its address.
+
+```sh
+stellar network use testnet
+stellar keys generate pasillo-pool --fund
+stellar tx new change-trust --source pasillo-pool \
+  --line USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5
+stellar tx new change-trust --source pasillo-pool \
+  --line EURC:GB3Q6QDZYTHWT7E5PVS3W7FUT5GVAFC5KSZFFLPU25GO7VTC3NM2ZTVO
+stellar keys public-key pasillo-pool
+```
+
+Ask [Circle's faucet](https://faucet.circle.com) for USDC and for EURC on Stellar
+Testnet for that address. It gives 20 USDC every two hours. The router can
+charge for a new pool in its own test token, so read that price first.
+
+```sh
+router=CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD
+usdc=CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA
+eurc=CCUUDM434BMZMYWYDITHFXHDMIVTGGD6T2I5UKNX5BSLXLW7HVR4MCGZ
+stellar contract invoke --send no --source pasillo-pool --id "$router" -- \
+  get_conc_pool_payment_amount
+stellar contract invoke --source pasillo-pool --id "$router" -- \
+  init_concentrated_pool --user pasillo-pool --tokens "[\"$usdc\",\"$eurc\"]" --fee 10
+```
+
+The last command prints the pool's address, which starts with C. Put it in
+`pool`, then add the money.
+
+```sh
+pool=
+stellar contract invoke --source pasillo-pool --id "$pool" -- \
+  deposit_position --sender pasillo-pool --tick_lower=-2140 --tick_upper=-1120 \
+  --desired_amounts '["200000000","170000000"]' --min_liquidity 1
+```
+
+The first deposit sets the price. 20 dollars and 17 euros make a euro worth 1.18
+dollars, and the pool works between 1.12 and 1.24. With that much money it
+serves exchanges of up to about 15 dollars. A larger one would cost more than
+2%, and Pasillo refuses it. Twice the money serves twice the amount.
+
+Open the wallet and exchange a few dollars both ways. The test network is
+[wiped](https://developers.stellar.org/docs/networks#testnet-and-futurenet-data-reset)
+two to four times a year, and the pool goes with it. Open it again after that.
