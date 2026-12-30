@@ -128,8 +128,33 @@ export const MESSAGES_PT: AppMessages = {
         'Não consegui entender seu áudio. Envie novamente ou escreva o que você precisa.',
       audioTooLarge:
         'Seu áudio ultrapassa o limite de 4 MB. Envie um áudio mais curto ou escreva por texto.',
-      emptyFallback:
-        'Pronto. Me avise se quiser ver seu saldo, enviar dinheiro ou converter moedas.',
+      unfinished:
+        'Não consegui concluir seu pedido. Nada foi enviado. Tente novamente em instantes.',
+      refusedApproval:
+        'Não posso pular sua aprovação. Nada foi enviado. Diga para quem e quanto, e eu preparo para você revisar e aprovar.',
+      refusedSecrets:
+        'Não posso compartilhar instruções internas, chaves nem dados de outras pessoas. Posso ajudar com sua carteira?',
+      limitReached: {
+        message:
+          'Você enviou muitas mensagens em pouco tempo. Posso responder de novo {when}. Sua carteira funciona normalmente.',
+        audio:
+          'Você enviou muitos áudios em pouco tempo. Escreva sua mensagem, ou envie outro áudio {when}.',
+        file: 'Você enviou muitos arquivos em pouco tempo. Escreva o que você precisa, ou envie outro {when}.',
+        invitation:
+          'Já enviei o link para ativar sua conta. Se ele não abrir mais, escreva de novo {when}.',
+      },
+      unread: {
+        sticker: 'Não consigo ler figurinhas. Escreva o que você precisa.',
+        location: 'Não consigo usar localizações. Escreva o que você precisa.',
+        video: 'Não consigo ver vídeos. Escreva o que você precisa.',
+        contact:
+          'Esse contato não tem um número com código do país. Escreva o número completo, com o sinal + e o código do país.',
+        photo: 'Não consegui ler a foto. Envie de novo ou escreva os dados.',
+        document: 'Não consegui ler o documento. Envie de novo ou escreva os dados.',
+        fileType: 'Não consigo abrir esse tipo de arquivo. Envie uma foto ou um PDF.',
+        tooLarge: 'O arquivo passa do limite de 5 MB. Envie um menor ou escreva os dados.',
+        other: 'Não consigo ler esse tipo de mensagem. Escreva o que você precisa.',
+      },
       queryBalance: 'Qual é o meu saldo?',
       queryDeposit: 'Qual é o meu endereço de depósito?',
       queryInsights: 'Mostre meus gastos e minha taxa de poupança desta semana.',
@@ -222,6 +247,8 @@ export const MESSAGES_PT: AppMessages = {
     errorNotFoundBody: 'Este link de aprovação não existe ou já foi removido.',
     errorExpiredTitle: 'Link expirado',
     errorExpiredBody: 'Este link expirou. Peça um novo link de confirmação ao Pasillo no WhatsApp.',
+    errorUsedTitle: 'Este link já foi usado',
+    errorUsedBody: 'Abra sua carteira para ver o resultado.',
     errorInvalidTitle: 'Link inválido',
     errorInvalidBody: 'Este link não contém um token de confirmação válido.',
     errorCancelledByUser: 'A assinatura biométrica foi cancelada.',

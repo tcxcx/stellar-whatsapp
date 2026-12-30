@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { signWhatsAppPayload } from '@stellar-whatsapp/whatsapp';
+import { signWhatsAppPayload, WHATSAPP_REDELIVERY_SECONDS } from '@stellar-whatsapp/whatsapp';
 import { POST as whatsappWebhookPost } from '../app/api/webhook/whatsapp/route';
 
 import { setup } from './desk-test-worker';
@@ -43,13 +43,12 @@ function buildWebhookPayload(messageId: string, timestampSeconds: number): strin
 }
 
 describe('POST /api/webhook/whatsapp INV-08 replay protection', () => {
-  test('blocks replayed signed webhooks across separate requests and rejects stale timestamps', async () => {
+  test('answers a late delivery once and refuses its replay across separate requests', async () => {
     const appSecret = 'wa-web-replay-secret-0123456789';
     using fixture = await setup({
       adapterConfig: {
         whatsappAppSecret: appSecret,
         whatsappVerifyToken: 'verified',
-        replayToleranceSeconds: 300,
       },
       dispatchOutboundWhatsApp: false,
     });
@@ -61,7 +60,7 @@ describe('POST /api/webhook/whatsapp INV-08 replay protection', () => {
     expect((await challenge(new Request(url + 'bad'))).ok).toBe(false);
     const nowSeconds = Math.floor(Date.now() / 1000);
     const uniqueMessageId = `wamid.web_inv08_${crypto.randomUUID().slice(0, 12)}`;
-    const freshBody = buildWebhookPayload(uniqueMessageId, nowSeconds);
+    const freshBody = buildWebhookPayload(uniqueMessageId, nowSeconds - 600);
     const freshSig = await signWhatsAppPayload(freshBody, appSecret);
 
     const firstRes = await whatsappWebhookPost(
@@ -112,7 +111,7 @@ describe('POST /api/webhook/whatsapp INV-08 replay protection', () => {
 
     const staleBody = buildWebhookPayload(
       `wamid.web_stale_${crypto.randomUUID().slice(0, 12)}`,
-      nowSeconds - 600
+      nowSeconds - WHATSAPP_REDELIVERY_SECONDS - 60
     );
     const staleSig = await signWhatsAppPayload(staleBody, appSecret);
     const staleRes = await whatsappWebhookPost(

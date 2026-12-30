@@ -1,11 +1,11 @@
-import type { MeetingCommand, MeetingView, NearbyPerson } from '@stellar-whatsapp/nearby';
-import { forget, hear, nearest, pullOf, type Signals } from './closeness';
-import type { RadioProblem } from './radio-problem';
+import type { MeetingCommand, NearbyPerson } from '@stellar-whatsapp/nearby';
+import type { Meeting } from '../api';
+import type { Radio, RadioProblem } from '../radio';
+import type { Nearest } from './closeness';
 
 export type Currency = 'USD' | 'EUR';
 export type Amount = { readonly cents: number; readonly currency: Currency };
 export type StopReason =
-  | 'moved_apart'
   | 'left'
   | 'cancelled'
   | 'number_mismatch'
@@ -17,10 +17,11 @@ type Attempt = { readonly run: number };
 type Joined = Attempt & {
   readonly amount: Amount;
   readonly beacon: string;
-  readonly signals: Signals;
   readonly meetingId: string;
   readonly expiresAt: number;
 };
+/** The number both people matched. Null when this phone came back to a meeting already matched. */
+type Matched = { readonly number: number | null };
 export type State =
   | { readonly at: 'home'; readonly run: number }
   | { readonly at: 'amount'; readonly run: number; readonly amount: Amount }
@@ -30,23 +31,13 @@ export type State =
       /** What trying again starts. Null means receiving. */
       readonly retry: Amount | null;
     } & Attempt)
-  | ({
-      readonly at: 'looking';
-      readonly amount: Amount;
-      readonly signals: Signals;
-      readonly crowded: boolean;
-    } & Attempt)
-  | ({
-      readonly at: 'joining';
-      readonly amount: Amount;
-      readonly signals: Signals;
-      readonly beacon: string;
-    } & Attempt)
+  | ({ readonly at: 'looking'; readonly amount: Amount; readonly crowded: boolean } & Attempt)
+  | ({ readonly at: 'joining'; readonly amount: Amount; readonly beacon: string } & Attempt)
   | ({
       readonly at: 'choosing';
       readonly person: NearbyPerson;
       readonly choices: readonly number[];
-      readonly answered: boolean;
+      readonly answer: { readonly number: number | null } | null;
     } & Joined)
   | ({
       readonly at: 'review';
@@ -56,7 +47,8 @@ export type State =
         | { readonly kind: 'preparing'; readonly key: string }
         /** The key survives only when the reply was lost. */
         | { readonly kind: 'failed'; readonly key: string | null };
-    } & Joined)
+    } & Joined &
+      Matched)
   | ({
       readonly at: 'approving';
       readonly amount: Amount;
@@ -65,14 +57,22 @@ export type State =
       readonly intentId: string;
       readonly approvalUrl: string;
       readonly sheetOpen: boolean;
-    } & Attempt)
+    } & Attempt &
+      Matched)
   | ({
       readonly at: 'settling';
       readonly amount: Amount;
       readonly person: NearbyPerson;
       readonly meetingId: string;
-    } & Attempt)
-  | ({ readonly at: 'sent'; readonly amount: Amount; readonly person: NearbyPerson } & Attempt)
+    } & Attempt &
+      Matched)
+  | ({
+      readonly at: 'sent';
+      readonly amount: Amount;
+      readonly person: NearbyPerson;
+      readonly letGoAt: number;
+    } & Attempt &
+      Matched)
   | ({ readonly at: 'opening' } & Attempt)
   | ({
       readonly at: 'open';
@@ -83,16 +83,21 @@ export type State =
   | ({
       readonly at: 'showing';
       readonly meetingId: string;
-      readonly number: number | null;
+      readonly beacon: string;
+      /** The other phone picked the same number. */
+      readonly matched: boolean;
       readonly expiresAt: number;
-    } & Attempt)
+    } & Attempt &
+      Matched)
   | ({
       readonly at: 'incoming';
       readonly meetingId: string;
       readonly amount: Amount;
       readonly approved: boolean;
-    } & Attempt)
-  | ({ readonly at: 'received'; readonly amount: Amount } & Attempt)
+    } & Attempt &
+      Matched)
+  | ({ readonly at: 'received'; readonly amount: Amount; readonly letGoAt: number } & Attempt &
+      Matched)
   | ({
       readonly at: 'stopped';
       readonly role: 'sender' | 'receiver';
@@ -105,13 +110,13 @@ export type State =
 
 export type Event =
   | { readonly type: 'send'; readonly currency: Currency }
-  | { readonly type: 'pick'; readonly cents: number }
+  | { readonly type: 'pick'; readonly amount: Amount }
   | { readonly type: 'look' }
   | { readonly type: 'receive' }
-  | { readonly type: 'heard'; readonly beacon: string; readonly rssi: number; readonly now: number }
+  | { readonly type: 'near'; readonly nearest: Nearest }
   | { readonly type: 'tick'; readonly now: number }
   | { readonly type: 'radio'; readonly problem: RadioProblem }
-  | { readonly type: 'view'; readonly run: number; readonly meeting: MeetingView }
+  | { readonly type: 'view'; readonly run: number; readonly meeting: Meeting }
   | { readonly type: 'call_failed'; readonly run: number; readonly code: string }
   | { readonly type: 'answer'; readonly number: number | null }
   | { readonly type: 'approve'; readonly key: string }
@@ -168,39 +173,48 @@ export function roleOf(state: State): 'sender' | 'receiver' | null {
   }
 }
 
-export type Radio =
-  | { readonly mode: 'off' }
-  | { readonly mode: 'scan' }
-  | { readonly mode: 'advertise'; readonly beacon: string };
-/** The radio follows the state, so no exit path can leave it running. */
-export function radioFor(state: State): Radio {
+/**
+ * The radio follows the state, so no exit path can leave it running. `toward` is the nearest phone
+ * heard while looking, and answering it lets that phone feel this one coming before either has joined.
+ * At rest, the phone feels for a friend's table, so holding it there is enough to join.
+ */
+export function radioFor(state: State, toward: string | null): Radio | null {
+  const echo = toward ? ({ kind: 'echo', beacon: toward } as const) : null;
   switch (state.at) {
+    case 'home':
+      return { hear: 'table', say: echo };
     case 'looking':
+      return { hear: 'person', say: echo };
     case 'joining':
     case 'choosing':
     case 'review':
-      return { mode: 'scan' };
+      return { hear: 'person', say: { kind: 'echo', beacon: state.beacon } };
     case 'open':
-      return { mode: 'advertise', beacon: state.beacon };
+    case 'showing':
+      return { hear: 'echo', say: { kind: 'person', beacon: state.beacon } };
     default:
-      return { mode: 'off' };
+      return null;
   }
 }
-/** 0 to 1. A sender feels real distance. A receiver only advertises, so its pull follows the state. */
-export function pullFor(state: State): number {
+/**
+ * The least the lava reaches, 0 to 1, whatever the radio hears. Matching the number is what links two
+ * phones, so from then on they stay linked on screen even if someone lifts one to read it. A confirmed
+ * payment is let go a moment later, and it has to leave from a drop that is still linked.
+ */
+export function holdFor(state: State): number {
   switch (state.at) {
-    case 'looking':
-      return pullOf(state.signals) * 0.8;
     case 'joining':
+      return 0.4;
     case 'choosing':
-    case 'review':
-      return pullOf(state.signals, state.beacon);
-    case 'open':
-      return 0.25;
+      return 0.6;
     case 'showing':
+      return state.matched ? 1 : 0.6;
+    case 'review':
     case 'approving':
     case 'settling':
     case 'incoming':
+    case 'sent':
+    case 'received':
       return 1;
     default:
       return 0;
@@ -231,46 +245,31 @@ function stop(state: State, why: StopReason, effects: readonly Effect[] = []): S
   return [{ at: 'stopped', role, why, amount, leaving, run: state.run + 1 }, effects];
 }
 
-function sense(state: State, signals: Signals, now: number): Step {
-  switch (state.at) {
-    case 'looking': {
-      const found = nearest(signals, now);
-      if (found.kind === 'one')
-        return [
-          { at: 'joining', run: state.run, amount: state.amount, signals, beacon: found.beacon },
-          [{ do: 'command', run: state.run, command: { op: 'join', beacon: found.beacon } }],
-        ];
-      return stay({ ...state, signals, crowded: found.kind === 'crowd' });
-    }
-    case 'joining':
-      return stay({ ...state, signals });
-    case 'choosing':
-    case 'review':
-      return (signals[state.beacon]?.closeSince ?? null) === null
-        ? stop(state, 'moved_apart', [leave(state.run, state.meetingId)])
-        : stay({ ...state, signals });
-    default:
-      return stay(state);
-  }
-}
-
-function incoming(state: State, meeting: Extract<MeetingView, { state: 'paying' }>): Step {
+type Paying = Extract<Meeting, { state: 'paying' }>;
+function incoming(state: State, meeting: Paying): Step {
   const { run } = state;
-  const { meetingId, payment } = meeting;
+  const { meetingId, payment, letGoAt } = meeting;
   const amount = { cents: meeting.amountCents, currency: meeting.currency };
-  if (payment === 'confirmed') return stay({ at: 'received', run, amount });
+  const number = 'number' in state ? state.number : null;
+  if (letGoAt !== null) return stay({ at: 'received', run, amount, number, letGoAt });
   if (payment === 'stopped') return stop(state, 'not_approved');
-  return stay({ at: 'incoming', run, meetingId, amount, approved: payment === 'submitted' });
+  return stay({
+    at: 'incoming',
+    run,
+    meetingId,
+    amount,
+    number,
+    approved: payment === 'submitted',
+  });
 }
 
-function follow(state: State, meeting: MeetingView): Step {
+function follow(state: State, meeting: Meeting): Step {
   if (meeting.role !== roleOf(state)) return stay(state);
   const watched = watchedMeeting(state);
   if (watched && watched !== meeting.meetingId) return stay(state);
   if (!watched && state.at !== 'joining' && state.at !== 'opening') return stay(state);
   const { run } = state;
-  const { meetingId } = meeting;
-  const expiresAt = Date.parse(meeting.expiresAt);
+  const { meetingId, expiresAt } = meeting;
 
   if (meeting.state === 'closed') return stop(state, meeting.reason);
   if (meeting.role === 'receiver') {
@@ -278,9 +277,13 @@ function follow(state: State, meeting: MeetingView): Step {
       case 'open':
         return stay({ at: 'open', run, meetingId, beacon: meeting.beacon, expiresAt });
       case 'matching':
-        return stay({ at: 'showing', run, meetingId, number: meeting.number, expiresAt });
-      case 'ready':
-        return stay({ at: 'showing', run, meetingId, number: null, expiresAt });
+      case 'ready': {
+        if (state.at !== 'open' && state.at !== 'showing') return stay(state);
+        const matched = meeting.state === 'ready';
+        const number = matched ? ('number' in state ? state.number : null) : meeting.number;
+        const { beacon } = state;
+        return stay({ at: 'showing', run, meetingId, beacon, number, matched, expiresAt });
+      }
       case 'paying':
         return incoming(state, meeting);
     }
@@ -288,7 +291,7 @@ function follow(state: State, meeting: MeetingView): Step {
   if (meeting.state === 'choosing') {
     if (state.at === 'choosing') return stay({ ...state, expiresAt });
     if (state.at !== 'joining') return stay(state);
-    const { amount, beacon, signals } = state;
+    const { amount, beacon } = state;
     const { person, choices } = meeting;
     return stay({
       at: 'choosing',
@@ -297,16 +300,15 @@ function follow(state: State, meeting: MeetingView): Step {
       expiresAt,
       amount,
       beacon,
-      signals,
       person,
       choices,
-      answered: false,
+      answer: null,
     });
   }
   if (meeting.state === 'ready') {
     if (state.at === 'review') return stay({ ...state, expiresAt });
     if (!meeting.person || (state.at !== 'joining' && state.at !== 'choosing')) return stay(state);
-    const { amount, beacon, signals } = state;
+    const { amount, beacon } = state;
     return stay({
       at: 'review',
       run,
@@ -314,17 +316,18 @@ function follow(state: State, meeting: MeetingView): Step {
       expiresAt,
       amount,
       beacon,
-      signals,
       person: meeting.person,
+      number: (state.at === 'choosing' && state.answer?.number) || null,
       payment: { kind: 'idle' },
     });
   }
   if (meeting.state === 'paying' && (state.at === 'approving' || state.at === 'settling')) {
-    const { amount, person } = state;
-    if (meeting.payment === 'confirmed') return stay({ at: 'sent', run, amount, person });
+    const { amount, person, number } = state;
+    const { letGoAt } = meeting;
+    if (letGoAt !== null) return stay({ at: 'sent', run, amount, person, number, letGoAt });
     if (meeting.payment === 'stopped') return stop(state, 'not_approved');
     if (meeting.payment === 'submitted')
-      return stay({ at: 'settling', run, amount, person, meetingId });
+      return stay({ at: 'settling', run, amount, person, number, meetingId });
   }
   return stay(state);
 }
@@ -339,11 +342,7 @@ function cancel(state: State): Step {
     case 'approving':
       // The server decides whether the cancel beat the approval, so the screen waits for it.
       return [state, [{ do: 'cancel_approval', intentId: state.intentId }]];
-    case 'settling':
-      return stay(state);
-    case 'incoming':
-      // Only this phone stops waiting. The review belongs to the sender, and may never be signed.
-      return stay(state.approved ? state : { at: 'home', run: state.run + 1 });
+    // Only this screen stops waiting. The payment goes on, and the wallet's activity shows how it ends.
     default:
       return stay({ at: 'home', run: state.run + 1 });
   }
@@ -356,36 +355,35 @@ export function step(state: State, event: Event): Step {
         ? stay({ at: 'amount', run: state.run, amount: { cents: 0, currency: event.currency } })
         : stay(state);
     case 'pick':
-      return state.at === 'amount'
-        ? stay({ ...state, amount: { ...state.amount, cents: event.cents } })
-        : stay(state);
+      return state.at === 'amount' ? stay({ ...state, amount: event.amount }) : stay(state);
     case 'look':
       return state.at === 'amount' && state.amount.cents > 0
-        ? stay({
-            at: 'looking',
-            run: state.run + 1,
-            amount: state.amount,
-            signals: {},
-            crowded: false,
-          })
+        ? stay({ at: 'looking', run: state.run + 1, amount: state.amount, crowded: false })
         : stay(state);
     case 'receive': {
       if (state.at !== 'home') return stay(state);
       const run = state.run + 1;
       return [{ at: 'opening', run }, [{ do: 'command', run, command: { op: 'open' } }]];
     }
-    case 'heard':
-      return 'signals' in state
-        ? sense(state, hear(state.signals, event.beacon, event.rssi, event.now), event.now)
-        : stay(state);
+    case 'near': {
+      if (state.at !== 'looking') return stay(state);
+      const { run, amount } = state;
+      if (event.nearest.kind === 'one') {
+        const { beacon } = event.nearest;
+        return [
+          { at: 'joining', run, amount, beacon },
+          [{ do: 'command', run, command: { op: 'join', beacon } }],
+        ];
+      }
+      const crowded = event.nearest.kind === 'crowd';
+      return stay(crowded === state.crowded ? state : { ...state, crowded });
+    }
     case 'tick':
-      if ('expiresAt' in state && event.now >= state.expiresAt)
-        return stop(state, 'expired', [leave(state.run, state.meetingId)]);
-      return 'signals' in state
-        ? sense(state, forget(state.signals, event.now), event.now)
+      return 'expiresAt' in state && event.now >= state.expiresAt
+        ? stop(state, 'expired', [leave(state.run, state.meetingId)])
         : stay(state);
     case 'radio': {
-      if (radioFor(state).mode === 'off') return stay(state);
+      if (state.at === 'home' || !radioFor(state, null)) return stay(state);
       const watched = watchedMeeting(state);
       return [
         {
@@ -415,14 +413,14 @@ export function step(state: State, event: Event): Step {
       if (event.run !== state.run) return stay(state);
       if (state.at === 'joining' || state.at === 'opening')
         return stop(state, event.code === 'MEETING_UNAVAILABLE' ? 'left' : 'failed');
-      return state.at === 'choosing' && state.answered
+      return state.at === 'choosing' && state.answer
         ? stop(state, 'failed', [leave(state.run, state.meetingId)])
         : stay(state);
     }
     case 'answer':
-      return state.at === 'choosing' && !state.answered
+      return state.at === 'choosing' && !state.answer
         ? [
-            { ...state, answered: true },
+            { ...state, answer: { number: event.number } },
             [
               {
                 do: 'command',
@@ -452,10 +450,11 @@ export function step(state: State, event: Event): Step {
     case 'prepared': {
       if (state.at !== 'review' || event.run !== state.run)
         return [state, [{ do: 'cancel_approval', intentId: event.intentId }]];
-      const { run, amount, person, meetingId } = state;
+      const { run, amount, person, number, meetingId } = state;
       const { intentId, approvalUrl } = event;
+      const review = { person, number, meetingId, intentId, approvalUrl };
       return [
-        { at: 'approving', run, amount, person, meetingId, intentId, approvalUrl, sheetOpen: true },
+        { at: 'approving', run, amount, ...review, sheetOpen: true },
         [{ do: 'open_sheet', run, url: approvalUrl }],
       ];
     }

@@ -53,7 +53,9 @@ permitted under [Meta's policy](https://business.whatsapp.com/policy).
 Obtain the [required opt-in](https://developers.facebook.com/documentation/business-messaging/whatsapp/getting-opt-in/)
 and approved templates before activating messages. A connected number is
 insufficient evidence of permission for financial use cases. Keep signing in
-the wallet. Do not infer consent from an open chat.
+the wallet. For 24 hours after a customer writes, Pasillo answers in that chat,
+receipts included, unless they turned receipts off or sent STOP. An open chat is
+not consent to write first. Templates go only to customers who opted in.
 
 | Template setting | Positional body values |
 | --- | --- |

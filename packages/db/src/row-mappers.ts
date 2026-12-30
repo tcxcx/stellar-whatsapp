@@ -318,6 +318,7 @@ export function toClaimablePaymentLinkRecord(
     kind: row.kind,
     claimCodeHash: row.claimCodeHash,
     recipientHint: row.recipientHint,
+    note: row.note,
     assetCode: row.assetCode,
     amountCents: row.amountCents,
     currency: row.currency,

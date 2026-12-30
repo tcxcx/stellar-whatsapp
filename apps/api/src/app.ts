@@ -22,6 +22,7 @@ import { merchantSettings } from './wallet/webhooks';
 import { merchantReportStatus } from './merchant/reports';
 import { publicSite } from './public-site';
 import { whatsappNumber } from '@stellar-whatsapp/i18n';
+import type { Receipt } from '@stellar-whatsapp/nearby';
 import {
   activeNetwork,
   canRelay,
@@ -35,12 +36,16 @@ import { walletSwapRuntime } from './wallet/swap';
 import { walletNetwork } from './wallet/context';
 import { respondToWallet } from './wallet/routes';
 import { WalletFailure } from './wallet/operations';
+import { MAX_RECEIPT_BYTES } from './wallet/receipt';
+import { paidFor, walletOpened } from './wallet/split';
+import { joinByMessage, tableGreeting, type TableChat } from './wallet/split-chat';
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
-import { d1WhatsAppReplay } from './whatsapp-replay';
+import { d1WhatsAppReplay, d1WhatsAppUsage } from './whatsapp-replay';
 import { requiresServiceAccess, serviceRequestPayload, signServiceRequest } from './service-auth';
 import {
   createMemoryHarnessStore,
+  type CustomerWalletRecord,
   type D1DatabaseLike,
   type HarnessStore,
   type PendingApprovalRecord,
@@ -105,12 +110,15 @@ import {
   type sendWhatsAppImageMessage,
   type sendWhatsAppTemplateMessage,
   sendWhatsAppTextReceipt,
+  whatsappAdapter,
   type WebhookReplayStore,
+  WHATSAPP_REDELIVERY_SECONDS,
   type WhatsAppAudioConfig,
   type WhatsAppVisionConfig,
   type WorkersAiRunner,
 } from '@stellar-whatsapp/whatsapp';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { createFactory } from 'hono/factory';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
@@ -182,7 +190,6 @@ import { isUiSpec } from '@stellar-whatsapp/ui/json-render';
 import { handleDesk, existingPasskeyLink, requiresWalletPasskey } from './desk';
 
 export const DEFAULT_APPROVAL_INTENT_TTL_SECONDS = 300;
-export const DEFAULT_WHATSAPP_REPLAY_TOLERANCE_SECONDS = 300;
 const BUFI_HARNESS_SIGNATURE_HEADER = 'x-bufi-harness-signature';
 function signedIdentity(...values: (string | undefined)[]) {
   const identities = new Set(values.map((v) => v?.trim()).filter((v): v is string => Boolean(v)));
@@ -300,7 +307,6 @@ export interface CreateApiAppDeps {
   readonly authSessionSecret?: string;
   readonly appBaseUrl?: string;
   readonly adapterConfig?: ChannelAdapterConfig;
-  readonly replayToleranceSeconds?: number;
   readonly audioConfig?: WhatsAppAudioConfig;
   readonly visionConfig?: WhatsAppVisionConfig;
   readonly flowIds?: PasilloFlowIdsConfig;
@@ -715,13 +721,9 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       whatsappAccessToken: readEnvValue(env, 'WHATSAPP_ACCESS_TOKEN'),
       whatsappPhoneNumberId: readEnvValue(env, 'WHATSAPP_PHONE_NUMBER_ID'),
     };
-    const replayToleranceSeconds =
-      deps?.replayToleranceSeconds ??
-      base.replayToleranceSeconds ??
-      DEFAULT_WHATSAPP_REPLAY_TOLERANCE_SECONDS;
     return {
       ...base,
-      replayToleranceSeconds,
+      replayToleranceSeconds: base.replayToleranceSeconds ?? WHATSAPP_REDELIVERY_SECONDS,
       nowSeconds: base.nowSeconds ?? Math.floor(nowFn().getTime() / 1000),
     };
   }
@@ -942,6 +944,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       now: nowFn,
       origin: resolveApprovalPublicUrl(env),
       config: resolveAdapterConfig(env),
+      callbackSecret: env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
       send: resolveSendWhatsAppReply(),
     });
   }
@@ -1279,6 +1282,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     readonly locale?: string;
     readonly memoryBackend?: TurnMemoryBackend;
     readonly personalWalletStore?: PersonalWalletMemoryStore;
+    readonly scannedBill?: Receipt;
     readonly env: ApiWorkerEnv | undefined;
     readonly store: HarnessStore;
     readonly workspaceId: string;
@@ -1324,6 +1328,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       ...(approvalPublicUrl ? { approvalPublicUrl } : {}),
       publicAppUrl: resolveAppBaseUrl(env),
       ...(deps?.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+      ...(params.scannedBill ? { scannedBill: params.scannedBill } : {}),
       capabilities: buildUnifiedToolCapabilities({
         ...(params.approvalCards ? { approvalCards: params.approvalCards } : {}),
         env,
@@ -1407,7 +1412,16 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           claimEscrowAddress: fundingAddress(env),
           resolveSwapQuote: ({ wallet, approval }) => swaps(env, wallet).forApproval(approval),
           secret: env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
-
+          tableGreeting: async (message) => {
+            const chat = tableChat(store, env);
+            return (
+              chat &&
+              tableGreeting(chat, message).catch(() => {
+                console.error('TABLE_GREETING_UNAVAILABLE');
+                return null;
+              })
+            );
+          },
           fetchImpl: deps?.fetchImpl,
           now: nowFn,
         })
@@ -1423,6 +1437,43 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       return (payload, options) => sendWhatsAppCloudReply(payload, { ...options, fetchImpl });
     }
     return undefined;
+  }
+
+  function chatSender(env: ApiWorkerEnv | undefined): TableChat['send'] {
+    const { whatsappAccessToken, whatsappPhoneNumberId } = resolveAdapterConfig(env);
+    if (!whatsappAccessToken?.trim() || !whatsappPhoneNumberId?.trim()) return undefined;
+    const send = deps?.sendWhatsAppReplyImpl ?? sendWhatsAppCloudReply;
+    const request = deps?.fetchImpl ?? fetch;
+    const fetchImpl = ((url: string, init?: RequestInit) =>
+      request(url, { ...init, signal: AbortSignal.timeout(5_000) })) as typeof fetch;
+    return async (reply) => {
+      const payload = whatsappAdapter.renderReply(reply);
+      return (await send(payload, { whatsappAccessToken, whatsappPhoneNumberId, fetchImpl })).ok;
+    };
+  }
+
+  function tableChat(store: HarnessStore, env: ApiWorkerEnv | undefined): TableChat | undefined {
+    const config = walletSessionConfig(env);
+    if (!env || !config) return undefined;
+    return {
+      db: config.db,
+      origin: config.origin,
+      store,
+      env,
+      now: nowFn(),
+      send: chatSender(env),
+      changed: (id) => env[walletChanges]?.customer(id),
+    };
+  }
+
+  function splitPayment(
+    store: HarnessStore,
+    env: ApiWorkerEnv | undefined,
+    wallet: CustomerWalletRecord,
+    { network, txHash }: Pick<ParsedExternalDeposit, 'network' | 'txHash'>
+  ) {
+    const chat = tableChat(store, env);
+    return async () => (chat ? paidFor({ ...chat, wallet }, network, txHash) : null);
   }
 
   const onboardingCache = new WeakMap<HarnessStore, ChannelOnboardingCore>();
@@ -1448,7 +1499,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     c.set('trace', trace);
     const changes =
       c.env?.WALLET_EVENTS && !c.env[walletChanges]
-        ? new WalletChanges(c.env.WALLET_EVENTS)
+        ? new WalletChanges(c.env.WALLET_EVENTS, c.env.DB)
         : undefined;
     if (changes) c.env = { ...c.env, [walletChanges]: changes };
     try {
@@ -1638,6 +1689,14 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       resolveMcpTokenSecret(env as ApiWorkerEnv | undefined),
     resolveStore: (env) => resolveStore(env as ApiWorkerEnv | undefined),
     skipSharedRoutes: true,
+    async onWalletOpened(wallet, env) {
+      const { DB: db, [walletChanges]: changes } = (env ?? {}) as ApiWorkerEnv;
+      if (db) await walletOpened({ db, changed: (id) => changes?.customer(id) }, wallet);
+    },
+    async tableOf(wallet, env) {
+      const chat = tableChat(await resolveStore(env as ApiWorkerEnv), env as ApiWorkerEnv);
+      return chat && { ...chat, wallet };
+    },
     ...((deps?.approvalPublicUrl ?? deps?.appBaseUrl)
       ? { origin: deps?.approvalPublicUrl ?? deps?.appBaseUrl }
       : {}),
@@ -2271,6 +2330,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         locale: turnInput.locale,
         memoryBackend: turnInput.memoryBackend,
         personalWalletStore: turnInput.personalWalletStore,
+        scannedBill: turnInput.scannedBill,
       });
       if (turnInput.walletDraft) {
         const stagedApprovals: PendingApprovalRecord[] = [];
@@ -2371,18 +2431,19 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         });
         return (await paymentContactChoices(context)).contacts;
       },
-      handleStatus: (event) =>
+      handleStatus: (event, first) =>
         applyReceiptStatus(
           store,
           c.env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(c.env),
           adapterConfig.whatsappPhoneNumberId,
-          event
+          event,
+          first ? messagesFor(store, c.env).reportUndelivered : undefined
         ),
       privateWebhookAck: !deps || c.env?.ENVIRONMENT === 'production',
       appBaseUrl: resolveAppBaseUrl(c.env),
       adapterConfig,
-      receiveNoticeCommand: (message) =>
-        receiveNoticeCommand(
+      receiveNoticeCommand: async (message) => {
+        const notice = await receiveNoticeCommand(
           {
             store,
             env: c.env,
@@ -2390,7 +2451,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
             changed: (id) => c.env?.[walletChanges]?.customer(id),
           },
           message
-        ),
+        );
+        const chat = tableChat(store, c.env);
+        return notice ?? (chat ? joinByMessage(chat, message) : null);
+      },
       handleAvatar: (message) =>
         handleWalletAvatar(
           {
@@ -2411,6 +2475,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       runTurn: turnRunner,
       issueWalletLogin: walletConfig ? walletLoginIssuer(walletConfig, store, nowFn) : undefined,
       replayStore,
+      ...(c.env?.DB ? { takeUse: d1WhatsAppUsage(c.env.DB, nowFn) } : {}),
       ...(deps?.dispatchOutboundWhatsApp !== undefined
         ? { dispatchOutboundReply: deps.dispatchOutboundWhatsApp }
         : {}),
@@ -2478,9 +2543,11 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         secret: env.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
         stellarAdapter: resolveStellarAdapter(env),
         liveRpc: resolveLiveRpc(env),
+        vision: resolveVisionConfig(env),
         fetchImpl: deps?.fetchImpl,
         tools,
         changed: (id = customerId) => env[walletChanges]?.customer(id),
+        send: chatSender(env),
         canSubmit,
         canFundClaim: !!fundingAddress(env),
         swaps: () => (exchange ??= swaps(env, wallet, config.db)),
@@ -2513,10 +2580,13 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       '/v1/wallet/webhooks',
       '/v1/wallet/charges',
       '/v1/wallet/activity',
+      '/v1/wallet/activity.csv',
       '/v1/wallet/cash',
       '/v1/wallet/preview',
       '/v1/wallet/avatars/:id',
       '/v1/wallet/receipts/:file',
+      '/v1/wallet/splits',
+      '/v1/wallet/splits/:id',
     ],
     walletHandler
   );
@@ -2527,6 +2597,15 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   app.post('/v1/wallet/actions', walletHandler);
   app.post('/v1/wallet/nearby', walletHandler);
   app.get('/v1/wallet/nearby/:id', walletHandler);
+  app.post('/v1/wallet/splits', walletHandler);
+  app.post(
+    '/v1/wallet/receipts',
+    bodyLimit({
+      maxSize: MAX_RECEIPT_BYTES,
+      onError: (c) => c.json({ ok: false, code: 'PHOTO_TOO_LARGE' }, 413),
+    }),
+    walletHandler
+  );
 
   app.get('/v1/wallet/events', async (c) => {
     const config = walletSessionConfig(c.env);
@@ -3251,6 +3330,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           locale: wallet.locale ?? 'es',
           adapterConfig,
           walletPortfolioProvider,
+          paidFor: splitPayment(store, env, wallet, event),
           activityTemplate: env?.WHATSAPP_ACTIVITY_TEMPLATE,
           callbackSecret: env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
           sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,
@@ -3581,6 +3661,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       locale: locale ?? wallet.locale ?? undefined,
       adapterConfig: resolveAdapterConfig(c.env),
       walletPortfolioProvider: resolveWalletPortfolioProvider(store, c.env),
+      paidFor: splitPayment(store, c.env, wallet, credit),
       activityTemplate: c.env?.WHATSAPP_ACTIVITY_TEMPLATE,
       callbackSecret: c.env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(c.env),
       sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,

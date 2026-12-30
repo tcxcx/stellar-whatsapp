@@ -1,7 +1,7 @@
 import type { NearbyPerson } from '@stellar-whatsapp/nearby';
 import { money } from '../dots';
 import type { State } from './machine';
-import type { RadioProblem } from './radio-problem';
+import type { RadioProblem } from '../radio-problem';
 
 export const nameOf = (person: NearbyPerson) =>
   person.name ?? `the phone ending ${person.phoneEnding}`;
@@ -30,8 +30,6 @@ const blocked: Record<RadioProblem, readonly [string, string]> = {
 function stopped(state: Extract<State, { at: 'stopped' }>): readonly [string, string] {
   const title = state.role === 'sender' ? 'Nothing was sent' : 'Nothing was received';
   switch (state.why) {
-    case 'moved_apart':
-      return [title, 'The phones moved apart.'];
     case 'number_mismatch':
       return [title, 'The numbers did not match, so this may not be the person beside you.'];
     case 'expired':
@@ -47,11 +45,17 @@ function stopped(state: Extract<State, { at: 'stopped' }>): readonly [string, st
   }
 }
 
+/** While the money crosses. The payment is confirmed, and the words for that wait for the lava. */
+export const crossingWords = {
+  sender: ['There it goes', ''],
+  receiver: ['Here it comes', ''],
+} as const satisfies Record<string, readonly [string, string]>;
+
 /** The title and the line under it. Each describes only what the server has confirmed. */
 export function wordsFor(state: State): readonly [string, string] {
   switch (state.at) {
     case 'home':
-      return ['Send to someone here', 'Hold two phones together to pass money.'];
+      return ['Hold two phones together', 'Money passes between them.'];
     case 'amount':
       return ['How much?', ''];
     case 'radio_blocked':
@@ -78,7 +82,7 @@ export function wordsFor(state: State): readonly [string, string] {
         ? ['Approve to send', 'Nothing has been sent yet.']
         : ['Waiting for your approval', 'If you approved, this will update by itself.'];
     case 'settling':
-      return ['Approved', 'Waiting for the payment to be confirmed.'];
+      return ['Approved', 'Waiting for the payment to be confirmed. You can close this.'];
     case 'sent':
       return [
         `Sent ${money(state.amount.cents, state.amount.currency)}`,
@@ -89,12 +93,12 @@ export function wordsFor(state: State): readonly [string, string] {
     case 'open':
       return ['Ready to receive', 'Phones beside you can see this for a minute.'];
     case 'showing':
-      return state.number === null
-        ? ['Phones connected', 'They are reviewing. Nothing is sent yet.']
+      return state.matched
+        ? ['Same number on both', 'They are reviewing. Nothing is sent yet.']
         : ['Show them this number', 'They choose it on their phone.'];
     case 'incoming':
       return state.approved
-        ? ['They approved', 'Waiting for the payment to be confirmed.']
+        ? ['They approved', 'Waiting for the payment to be confirmed. You can close this.']
         : [
             `They are reviewing ${money(state.amount.cents, state.amount.currency)}`,
             'Nothing has been sent yet.',

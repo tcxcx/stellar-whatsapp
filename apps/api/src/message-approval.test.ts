@@ -1,7 +1,9 @@
 import { testMcpToken } from './testing/mcp-client';
 import { expect, test } from 'bun:test';
 import {
+  ChannelOnboardingCore,
   signWhatsAppPayload,
+  type InboundChannelMessage,
   type WhatsAppInteractiveReplyPayload,
 } from '@stellar-whatsapp/whatsapp';
 import { createSqliteBackedD1Shim } from '../../../packages/db/src/d1-test-shim';
@@ -9,18 +11,24 @@ import {
   createD1HarnessStore,
   createMemoryHarnessStore,
   ensureD1Schema,
+  type HarnessStore,
   hashSecretToken,
 } from '@stellar-whatsapp/db';
 import { createApiApp } from './app';
 import { signServiceRequest } from './service-auth';
+import { walletIdentity } from './wallet/identity';
+import { receiveNoticeCommand } from './whatsapp-notices';
 
 const origin = 'https://wallet.example';
 const recipientWaId = '15550109198';
 const message = '**Confirm** <script>alert("hello")</script>\n& status';
 const body = message.replaceAll('**', '*');
 
-async function setup(configured = true, fail = false) {
-  const store = createMemoryHarnessStore();
+async function setup(
+  configured = true,
+  fail: boolean | 'refused' = false,
+  store: HarnessStore = createMemoryHarnessStore()
+) {
   const { workspace, user } = await store.seedDemoWorkspace();
   const key = crypto.randomUUID();
   const calls: unknown[] = [];
@@ -36,6 +44,8 @@ async function setup(configured = true, fail = false) {
       : {},
     sendWhatsAppReplyImpl: async (payload) => {
       calls.push(payload);
+      if (fail === 'refused')
+        return { ok: false, status: 400, error: '(#131026) private provider details' };
       if (fail) throw new Error('private provider details');
       return { ok: true, status: 200, messageId: 'wamid.test', responseBody: {} };
     },
@@ -195,6 +205,246 @@ test('Desk complete and decide share exact submission and safely decline on expi
   expect(await error.text()).not.toContain('private provider details');
   expect((await request.decide('approved')).status).toBe(409);
   expect(failed.calls).toHaveLength(1);
+});
+
+async function linkPhone(store: HarnessStore, phone: string, userId: string, workspaceId: string) {
+  const identity = await store.linkChannelIdentity({
+    channel: 'whatsapp',
+    externalUserId: phone,
+    workspaceId,
+    userId,
+    setActive: true,
+  });
+  return { id: identity.id, userId, workspaceId };
+}
+
+test('someone who typed STOP gets nothing, and the sender is told to share it without learning why', async () => {
+  const f = await setup();
+  const recipient = await linkPhone(f.store, recipientWaId, 'recipient', 'ws_recipient');
+  await f.store.updateWhatsAppNotices({
+    ...recipient,
+    action: 'stop',
+    source: 'whatsapp',
+    at: new Date().toISOString(),
+  });
+  const stopped = await (await f.stage()).decide('approved');
+  expect(stopped.status).toBe(502);
+  const page = await stopped.text();
+  expect(page).toContain('Puedes copiarlo y compartirlo tú');
+  expect(page).toContain('*Confirm* &lt;script&gt;');
+  expect(page).not.toMatch(/stop|baja|bloque|prefer/i);
+  const fromDesk = await f.stage();
+  const desk = await f.service('/v1/approvals/' + fromDesk.approvalId + '/decide', {
+    decision: 'approved',
+  });
+  expect(await desk.json()).toEqual({ ok: false, status: 502, code: 'WHATSAPP_NOT_DELIVERED' });
+  expect((await fromDesk.decide('approved')).status).toBe(409);
+  expect(f.calls).toEqual([]);
+
+  const refused = await setup(true, 'refused');
+  const response = await (await refused.stage()).decide('approved');
+  expect(await response.text()).toBe(page);
+  expect(refused.calls).toHaveLength(1);
+
+  await f.store.updateWhatsAppNotices({
+    ...recipient,
+    action: 'enable',
+    source: 'whatsapp',
+    at: new Date(Date.now() + 1000).toISOString(),
+  });
+  expect((await (await f.stage()).decide('approved')).status).toBe(200);
+  expect(f.calls).toHaveLength(1);
+});
+
+test.each(['memory', 'D1'])(
+  'someone without an account can type STOP too, and opening an account later does not undo it (%s)',
+  async (kind) => {
+    const db = createSqliteBackedD1Shim();
+    try {
+      await ensureD1Schema(db.d1);
+      const f = await setup(true, false, kind === 'D1' ? createD1HarnessStore(db.d1) : undefined);
+      const received = (text: string, context?: { forwarded: boolean }): InboundChannelMessage => {
+        const seconds = Math.floor(Date.now() / 1000);
+        return {
+          channel: 'whatsapp',
+          externalUserId: recipientWaId,
+          externalMessageId: 'wamid.stop',
+          threadId: recipientWaId,
+          text,
+          attachments: [],
+          timestamp: new Date(seconds * 1000).toISOString(),
+          raw: {
+            type: 'text',
+            from: recipientWaId,
+            text: { body: text },
+            timestamp: String(seconds),
+            context,
+          },
+        };
+      };
+      const write = (message: InboundChannelMessage) =>
+        receiveNoticeCommand({ store: f.store, now: new Date(), changed: () => {} }, message);
+      const send = async () => (await (await f.stage()).decide('approved')).status;
+
+      expect(await write(received('Hola'))).toBeNull();
+      await write(received('STOP', { forwarded: true }));
+      expect(await send()).toBe(200);
+      const answer = await write(received('STOP'));
+      expect(answer).toContain('no te enviará mensajes de sus clientes');
+      expect(await write(received('STOP'))).toBe(answer);
+      expect(await send()).toBe(502);
+
+      const emailSignIn = new ChannelOnboardingCore({ store: f.store, appBaseUrl: origin });
+      expect((await emailSignIn.handleInbound(received('Hola'))).kind).toBe('handled');
+
+      const owner = await walletIdentity(recipientWaId);
+      await f.store.ensurePersonalWorkspace({
+        ...owner,
+        displayName: 'Luz',
+        whatsappUserId: recipientWaId,
+      });
+      expect(await send()).toBe(502);
+      expect(f.calls).toHaveLength(1);
+      expect(await f.store.listChannelIdentities(owner.workspaceId)).toMatchObject([
+        { userId: owner.customerId, isActiveWorkspace: true, optedOutAt: expect.any(String) },
+      ]);
+    } finally {
+      db.close();
+    }
+  }
+);
+
+test('the sender hears once when WhatsApp reports later that the message never arrived', async () => {
+  const db = createSqliteBackedD1Shim();
+  try {
+    await ensureD1Schema(db.d1);
+    const store = createD1HarnessStore(db.d1);
+    const from = '15550199000';
+    const { workspace, user } = await store.seedDemoWorkspace();
+    await store.upsertCustomerWallet({
+      customerId: user.id,
+      workspaceId: workspace.id,
+      whatsappUserId: from,
+      displayName: 'Alex',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S',
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: '',
+      arcDeployed: false,
+      passkeyCredentialId: 'test',
+      passkeyPublicKeySpki: 'test',
+      passkeyRpId: 'wallet.example',
+      passkeyCounter: 0,
+      holdings: [],
+      locale: 'en',
+    });
+    const key = crypto.randomUUID();
+    const appSecret = crypto.randomUUID();
+    const sent: Array<{ to: string; text?: string; callbackData?: string }> = [];
+    const app = createApiApp({
+      hmacSecret: key,
+      approvalPublicUrl: origin,
+      liveRpc: false,
+      store,
+      adapterConfig: {
+        whatsappAccessToken: 'test',
+        whatsappPhoneNumberId: '101',
+        whatsappAppSecret: appSecret,
+      },
+      sendWhatsAppReplyImpl: async (payload, options) => {
+        sent.push({
+          to: payload.to,
+          text: payload.text?.body,
+          callbackData: options?.callbackData,
+        });
+        return { ok: true, status: 200, messageId: 'wamid.' + sent.length, responseBody: {} };
+      },
+    });
+    const env = { DB: db.d1, APPROVAL_CONTINUATION_SECRET: crypto.randomUUID() };
+    const service = async (path: string, value: unknown) =>
+      app.fetch(
+        await signServiceRequest(
+          new Request(origin + path, {
+            method: 'POST',
+            headers: {
+              'x-workspace-id': workspace.id,
+              'x-actor-id': user.id,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify(value),
+          }),
+          key,
+          new Date()
+        ),
+        env
+      );
+    const staged = (await (
+      await service('/internal/codemode/execute', {
+        tool: 'whatsapp.stage_outbound',
+        args: { recipientWaId, body: message },
+        readOnly: false,
+      })
+    ).json()) as { data: { approval: { id: string } } };
+    const decided = await service('/v1/approvals/' + staged.data.approval.id + '/decide', {
+      decision: 'approved',
+    });
+    expect(await decided.json()).toMatchObject({ ok: true, delivery: 'accepted' });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.callbackData).toMatch(/^pasillo:v1:/);
+
+    const report = async (status: string) => {
+      const event = JSON.stringify({
+        entry: [
+          {
+            changes: [
+              {
+                value: {
+                  metadata: { phone_number_id: '101' },
+                  statuses: [
+                    {
+                      id: 'wamid.1',
+                      recipient_id: recipientWaId,
+                      status,
+                      biz_opaque_callback_data: sent[0]!.callbackData,
+                      timestamp: String(Math.floor(Date.now() / 1000)),
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const response = await app.request(
+        origin + '/v1/channels/whatsapp/webhook',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-hub-signature-256': await signWhatsAppPayload(event, appSecret),
+          },
+          body: event,
+        },
+        env
+      );
+      expect(response.status).toBe(200);
+    };
+    await report('sent');
+    expect(sent).toHaveLength(1);
+    await report('failed');
+    await report('failed');
+    expect(sent.slice(1)).toEqual([
+      {
+        to: from,
+        text: 'Your message could not be delivered on WhatsApp. You can copy it and share it yourself.',
+        callbackData: undefined,
+      },
+      { to: from, text: body, callbackData: undefined },
+    ]);
+  } finally {
+    db.close();
+  }
 });
 
 test('Message review cannot consume a financial intent or another owner’s intent', async () => {

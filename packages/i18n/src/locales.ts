@@ -239,7 +239,7 @@ const KEYWORD_DETECTORS: ReadonlyArray<{
   {
     lang: 'en',
     pattern:
-      /\b(?:hello|hi|the|what|how|my|balance|send|convert|exchange|swap|dollars|euros|voice|audio|reply|please|help|start|menu|check|transfer|wallet|deposit|money|summary)\b/i,
+      /\b(?:hello|hi|the|what|how|my|balance|send|convert|exchange|swap|dollars|voice|audio|reply|please|help|start|menu|check|transfer|wallet|deposit|money|summary)\b/i,
   },
 ];
 

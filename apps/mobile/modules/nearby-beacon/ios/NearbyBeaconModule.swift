@@ -6,16 +6,18 @@ public final class NearbyBeaconModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("NearbyBeacon")
-    Events("onSighting", "onAccess")
+    Events("onSighting", "onAccess", "onScanFailed")
 
-    OnCreate {
-      beacon.onSighting = { [weak self] uuid, rssi in
+    OnCreate { [weak self, beacon] in
+      beacon.onSighting = { uuid, rssi in
         self?.sendEvent("onSighting", ["uuid": uuid, "rssi": rssi])
       }
-      beacon.onAccess = { [weak self] access in
+      beacon.onAccess = { access in
         self?.sendEvent("onAccess", ["access": access.rawValue])
       }
     }
+
+    Function("isAllowed") { Beacon.isAllowed }
 
     AsyncFunction("requestAccess") { (promise: Promise) in
       beacon.requestAccess { promise.resolve($0.rawValue) }

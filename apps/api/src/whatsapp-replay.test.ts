@@ -8,6 +8,7 @@ import {
 import { runAgentTurn } from '@stellar-whatsapp/intelligence';
 import {
   signWhatsAppPayload,
+  WHATSAPP_LIMITS,
   type AgentTurnRunner,
   type WhatsAppInteractiveReplyPayload,
 } from '@stellar-whatsapp/whatsapp';
@@ -19,6 +20,7 @@ const sender = '15550199000';
 const privateText = 'A private wallet reminder';
 const followUp = 'https://wallet.example/receipt?signature=__private-test-only__';
 const incoming = 'wamid.concurrent';
+const day = 86_400;
 async function fixture(runTurn?: AgentTurnRunner) {
   const { d1, close, sqlite } = createSqliteBackedD1Shim();
   await ensureD1Schema(d1);
@@ -54,9 +56,11 @@ async function fixture(runTurn?: AgentTurnRunner) {
       callbackData?: string;
       recipient?: string;
       tampered?: boolean;
-      stale?: boolean;
+      age?: number;
       otherAccount?: boolean;
       offline?: boolean;
+      from?: string;
+      text?: string;
     } = {}
   ) {
     const source = options.source ?? '101';
@@ -103,7 +107,7 @@ async function fixture(runTurn?: AgentTurnRunner) {
         return { ok: true, messageId: 'wamid.response', status: 200, responseBody: {} };
       },
     });
-    const timestamp = String(Math.floor(now / 1000) - (options.stale ? 900 : 0));
+    const timestamp = String(Math.floor(now / 1000) - (options.age ?? 0));
     const value = options.status
       ? {
           statuses: [
@@ -118,7 +122,13 @@ async function fixture(runTurn?: AgentTurnRunner) {
         }
       : {
           messages: [
-            { id, from: sender, type: 'text', timestamp, text: { body: 'Show a reminder' } },
+            {
+              id,
+              from: options.from ?? sender,
+              type: 'text',
+              timestamp,
+              text: { body: options.text ?? 'Show a reminder' },
+            },
           ],
         };
     const event = JSON.stringify({
@@ -340,16 +350,117 @@ test('A failed Code Mode step alongside a valid review never implies that both a
   }
 });
 
+test('a message delayed by an outage is answered once, for as long as Meta redelivers it', async () => {
+  const f = await fixture();
+  try {
+    for (const [index, age] of [360, 3600, day, 7 * day].entries()) {
+      const id = 'wamid.outage.' + age;
+      expect((await f.push(id, { age })).status).toBe(200);
+      expect(f.turns()).toBe(index + 1);
+      expect(await (await f.push(id, { age })).json()).toMatchObject({ duplicates: 1 });
+      expect(f.turns()).toBe(index + 1);
+    }
+    f.fail('turn');
+    expect((await f.push('wamid.crash')).status).toBe(503);
+    f.advance(6 * day * 1000);
+    expect((await f.push('wamid.crash', { age: 6 * day })).status).toBe(200);
+    f.advance(day * 1000);
+    expect(await (await f.push('wamid.crash', { age: 7 * day })).json()).toMatchObject({
+      duplicates: 1,
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test('a number that writes far too much is told when to write again, and nobody else waits', async () => {
+  const f = await fixture();
+  const { times, hours } = WHATSAPP_LIMITS.message;
+  const said = () => f.calls.at(-1)?.text?.body;
+  let sent = 0;
+  const write = async () => {
+    const before = f.calls.length;
+    expect((await f.push('wamid.flood.' + sent++)).status).toBe(200);
+    return f.calls.length - before;
+  };
+  try {
+    for (let i = 0; i < times; i++) await write();
+    expect(f.turns()).toBe(times);
+    expect(said()).toBe(followUp);
+
+    expect(await write()).toBe(1);
+    expect(said()).toContain(`in ${hours} hours`);
+    f.advance((hours - 1) * 3_600_000);
+    await write();
+    expect(said()).toContain('in 60 minutes');
+    expect(f.turns()).toBe(times);
+
+    await f.store.upsertCustomerWallet({
+      ...(await f.store.getCustomerWallet('wa_' + sender))!,
+      customerId: 'wa_15550199001',
+      whatsappUserId: '15550199001',
+    });
+    await f.push('wamid.other', { from: '15550199001' });
+    expect(f.turns()).toBe(times + 1);
+
+    f.advance(3_600_000);
+    await write();
+    expect(said()).toBe(followUp);
+    expect(f.turns()).toBe(times + 2);
+
+    f.sqlite.exec(`UPDATE whatsapp_usage SET used=${times * 2}`);
+    expect(await write()).toBe(0);
+    expect(JSON.stringify(f.sqlite.query('SELECT * FROM whatsapp_usage').all())).not.toContain(
+      sender
+    );
+  } finally {
+    f.close();
+  }
+}, 60_000);
+
+test('someone without an account is invited a few times a day, then told when to write again', async () => {
+  const f = await fixture();
+  const { times } = WHATSAPP_LIMITS.invitation;
+  let sent = 0;
+  const write = async (text = 'Hola') => {
+    const before = f.calls.length;
+    const id = 'wamid.stranger.' + sent++;
+    expect((await f.push(id, { from: '593991110000', text })).status).toBe(200);
+    return f.calls.slice(before);
+  };
+  const signIn = 'Pasillo login es';
+  const invitations = () =>
+    f.sqlite.query("SELECT 1 FROM wallet_approval_sessions WHERE session_kind='onboarding'").all()
+      .length;
+  try {
+    for (let i = 0; i < times; i++)
+      expect(JSON.stringify(await write(i % 2 ? signIn : 'Hola'))).toContain('/onboard/');
+    for (let i = 0; i < times; i++) {
+      const [notice, ...others] = await write(i % 2 ? signIn : 'Hola');
+      expect(others).toEqual([]);
+      expect(notice?.text?.body).toContain('dentro de 24 horas');
+    }
+    expect(await write()).toEqual([]);
+    expect(await write(signIn)).toEqual([]);
+    expect(invitations()).toBe(times);
+    f.advance(day * 1000);
+    expect(JSON.stringify(await write())).toContain('/onboard/');
+    expect(f.turns()).toBe(0);
+  } finally {
+    f.close();
+  }
+}, 60_000);
+
 test('D1 deduplicates signed message and status pushes across Worker restarts and receiving accounts', async () => {
   const f = await fixture();
   try {
     expect((await f.push(incoming, { tampered: true })).status).toBe(401);
-    expect((await f.push(incoming, { stale: true })).status).toBe(401);
+    expect((await f.push(incoming, { age: 9 * day })).status).toBe(401);
     expect((await f.push(incoming)).status).toBe(200);
     expect(await (await f.push(incoming)).json()).toMatchObject({ processed: 0, duplicates: 1 });
     expect(f.turns()).toBe(1);
     for (const status of ['sent', 'delivered', 'read', 'failed']) {
-      expect((await f.push(incoming, { status, stale: true })).status).toBe(401);
+      expect((await f.push(incoming, { status, age: 9 * day })).status).toBe(401);
       expect(await (await f.push(incoming, { status })).json()).toMatchObject({
         processed: 1,
         duplicates: 0,
@@ -436,9 +547,11 @@ test('An unconfigured or different receiving account cannot process a push. A te
     };
     expect(row.sealed_reply).toBeNull();
     expect(row.state).toBe('terminal');
-    f.advance(86_401_000);
-    expect(await (await f.push(incoming)).json()).toMatchObject({ processed: 1 });
-    expect(f.turns()).toBe(2);
+    f.advance(8 * day * 1000);
+    expect(await (await f.push(incoming, { age: 8 * day })).json()).toMatchObject({
+      duplicates: 1,
+    });
+    expect(f.turns()).toBe(1);
   } finally {
     f.close();
   }

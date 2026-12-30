@@ -10,6 +10,7 @@ import {
   Operation,
   rpc,
   scValToNative,
+  type Transaction,
   TransactionBuilder,
   xdr,
 } from '@stellar/stellar-sdk';
@@ -36,6 +37,8 @@ import {
   stellarSubmissionReceipt,
   type StellarSubmissionReceipt,
 } from './submission';
+import { type FeePayerDatabase, sendInTurn } from './fee-payer-turns';
+import { pause, type Wait } from './stellar-rpc';
 
 export {
   stellarReceiptAccounts,
@@ -71,6 +74,7 @@ export interface StellarRelayerEnv {
   readonly STELLAR_SPONSOR_SECRET?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
   readonly STELLAR_ALLOW_CCTP_CONTRACTS?: string;
+  readonly DB?: FeePayerDatabase;
 }
 
 export interface ValidateRelayerHostFunctionInput {
@@ -121,12 +125,17 @@ export interface OpenZeppelinChannelsRelayerProxy extends StellarRelayerProxy {
   submitHostFunction(input: SubmitRelayerHostFunctionInput): Promise<StellarSubmissionReceipt>;
 }
 
+type StellarNode = Pick<rpc.Server, 'getAccount' | 'simulateTransaction' | 'sendTransaction'>;
+
 export interface SorobanRpcRelayerProxyConfig {
   readonly feePayerSecret: string;
   readonly rpcUrl?: string;
   readonly allowCctpContracts?: boolean;
   readonly timeoutSeconds?: number;
-  readonly rpcServer?: Pick<rpc.Server, 'getAccount' | 'simulateTransaction' | 'sendTransaction'>;
+  readonly rpcServer?: StellarNode;
+  /** Shared by everything that sends from this fee payer. */
+  readonly db?: FeePayerDatabase;
+  readonly wait?: Wait;
 }
 
 export interface SorobanRpcRelayerProxy extends StellarRelayerProxy {
@@ -593,7 +602,41 @@ async function postChannelsRequest(
     )
       return { hash: details.hash, status: 'pending', transactionId: null };
   }
+  if (
+    body?.success === false &&
+    data &&
+    typeof data === 'object' &&
+    'code' in data &&
+    typeof data.code === 'string' &&
+    REFUSED_BEFORE_SEND.has(data.code)
+  )
+    throw new StellarRelayRefused(data.code);
   throw new Error('Missing Channels transaction hash.');
+}
+
+// The Channels plugin raises these before it hands the envelope to the network.
+const REFUSED_BEFORE_SEND: ReadonlySet<string> = new Set([
+  'ACCOUNT_NOT_FOUND',
+  'API_KEY_REQUIRED',
+  'ASSEMBLY_FAILED',
+  'AUTH_EXPIRY_TOO_SHORT',
+  'FAILED_TO_GET_SEQUENCE',
+  'FEE_LIMIT_EXCEEDED',
+  'INVALID_PARAMS',
+  'INVALID_SIGNATURE',
+  'NO_CHANNELS_CONFIGURED',
+  'POOL_CAPACITY',
+  'RELAYER_UNAVAILABLE',
+  'SIMULATION_FAILED',
+  'SIMULATION_NETWORK_ERROR',
+  'SIMULATION_RPC_FAILURE',
+  'SIMULATION_SIGNED_AUTH_VALIDATION_FAILED',
+]);
+
+export class StellarRelayRefused extends Error {
+  constructor(readonly code: string) {
+    super('The relayer refused the signed invocation before sending it.');
+  }
 }
 
 export class StellarRelayQueued extends Error {
@@ -674,7 +717,7 @@ export function createOpenZeppelinChannelsRelayerProxy(
       // Relayer failure can describe a monitoring error after the envelope reached Stellar.
       return receipt.status === 'failed' ? { ...receipt, status: 'submitted' } : receipt;
     } catch (error) {
-      if (error instanceof StellarRelayQueued) throw error;
+      if (error instanceof StellarRelayQueued || error instanceof StellarRelayRefused) throw error;
       throw new Error('Unable to verify the Channels transaction hash.');
     }
   }
@@ -696,6 +739,11 @@ export function createOpenZeppelinChannelsRelayerProxy(
   };
 }
 
+// Both waits together, 28 and 7 seconds, must end within the 45 seconds that the approval page gives a
+// request.
+const TURN_TRIES = 15;
+const OFFER = { tries: 8, waitMs: 1_000 };
+
 export function createSorobanRpcRelayerProxy(
   config: SorobanRpcRelayerProxyConfig
 ): SorobanRpcRelayerProxy {
@@ -708,6 +756,22 @@ export function createSorobanRpcRelayerProxy(
   }
 
   const timeoutSeconds = config.timeoutSeconds ?? 60;
+
+  const { db, wait = pause } = config;
+
+  /** False when the network refused the envelope. The same envelope can only be included once. */
+  async function offer(server: StellarNode, envelope: Transaction, txHash: string) {
+    for (let tries = 1; ; tries++) {
+      // The node may already have accepted this envelope when the response is lost.
+      const answer = await server.sendTransaction(envelope).catch(() => undefined);
+      if (answer?.hash?.toLowerCase() !== txHash) return true;
+      const behind =
+        answer.status === 'TRY_AGAIN_LATER' || answer.errorResult?.result.type === 'txBadSeq';
+      if (!behind) return answer.status !== 'ERROR';
+      if (tries === OFFER.tries) return false;
+      await wait(OFFER.waitMs);
+    }
+  }
 
   async function submitHostFunction(
     input: SubmitRelayerHostFunctionInput
@@ -732,15 +796,26 @@ export function createSorobanRpcRelayerProxy(
       throw new Error(
         'STELLAR_MEMO_UNSUPPORTED: Soroban payments cannot include a transaction memo.'
       );
-    const sourceAccount = await server.getAccount(feePayerPublicKey);
-    const tx = new TransactionBuilder(sourceAccount, {
-      fee: BASE_FEE,
-      networkPassphrase: net.networkPassphrase,
-    })
-      .addOperation(Operation.invokeHostFunction({ func, auth }))
-      .setTimeout(timeoutSeconds)
-      .build();
+    return sendInTurn(
+      { db, wait, tries: TURN_TRIES },
+      async () =>
+        new TransactionBuilder(await server.getAccount(feePayerPublicKey), {
+          fee: BASE_FEE,
+          networkPassphrase: net.networkPassphrase,
+        })
+          .addOperation(Operation.invokeHostFunction({ func, auth }))
+          .setTimeout(timeoutSeconds)
+          .build(),
+      (tx) => broadcast(input, server, tx)
+    );
+  }
 
+  /** Rejects only when nothing was sent. */
+  async function broadcast(
+    input: SubmitRelayerHostFunctionInput,
+    server: StellarNode,
+    tx: Transaction
+  ): Promise<StellarSubmissionReceipt> {
     const sim = await server.simulateTransaction(tx);
     const assembled = assembleSorobanSubmission(tx, sim);
     assembled.sign(feePayer);
@@ -751,14 +826,10 @@ export function createSorobanRpcRelayerProxy(
       if (!digest) throw new Error('Invalid Stellar invocation.');
       await input.beforeBroadcast(digest, txHash);
     }
-    // The node may already have accepted this envelope when the response is lost.
-    const sendRes = await server.sendTransaction(assembled).catch(() => undefined);
-    const rejected =
-      sendRes?.hash?.toLowerCase() === txHash &&
-      (sendRes.status === 'ERROR' || sendRes.status === 'TRY_AGAIN_LATER');
+    const sent = await offer(server, assembled, txHash);
     return {
       txHash,
-      status: rejected ? 'failed' : 'submitted',
+      status: sent ? 'submitted' : 'failed',
     };
   }
 
@@ -804,6 +875,7 @@ export function createStellarRelayerFromEnv(
     return createSorobanRpcRelayerProxy({
       feePayerSecret: sponsorSecret,
       ...(rpcUrl ? { rpcUrl } : {}),
+      ...(env.DB ? { db: env.DB } : {}),
       allowCctpContracts,
     });
   }

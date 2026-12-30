@@ -678,6 +678,7 @@ const reviewToolsets = new Map<string, KnownToolset>([
   ['whatsapp.execute_transfer', 'whatsapp'],
   ['multicurrency_fx_convert', 'whatsapp'],
   ['wallet.payment_request', 'whatsapp'],
+  ['wallet.split_bill', 'whatsapp'],
   ['wallet.claimable_payment_link', 'whatsapp'],
   ['wallet.pay_request', 'whatsapp'],
   ['wallet.pay_charge', 'whatsapp'],

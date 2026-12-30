@@ -1,8 +1,9 @@
 import { setSystemTime } from 'bun:test';
 import { Keypair } from '@stellar/stellar-sdk';
 import { simulateCctp } from '../../../../packages/wallet-evm/src/testing/cctp-world';
-import { type CctpEnv, type CctpProgress, readCctpTransfer } from '../cctp';
+import { type CctpProgress, readCctpTransfer } from '../cctp';
 import { type CctpOwners, CctpTransfers, type CctpTransfersState } from '../cctp-transfers';
+import type { TreasuryRunEnv } from '../treasury-run';
 
 type Stored = NonNullable<ReturnType<CctpTransfersState['storage']['kv']['get']>>;
 
@@ -33,7 +34,7 @@ export function openCctp(extra?: object, owners?: CctpOwners) {
   const objects = new Map<string, TransferObject>();
   /** Set to a step to stop the process right after that step is saved. */
   const crash: { after: CctpProgress['at'] | null } = { after: null };
-  const env: CctpEnv & { readonly STELLAR_NETWORK: string } = {
+  const env: TreasuryRunEnv & { readonly STELLAR_NETWORK: string } = {
     STELLAR_NETWORK: 'stellar-testnet',
     STELLAR_SPONSOR_SECRET: treasuryKeys.sponsor.secret(),
     TREASURY_STELLAR_SECRET: treasuryKeys.stellar.secret(),

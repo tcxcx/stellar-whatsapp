@@ -12,6 +12,7 @@
     "dist",
     "target",
     "wasm",
-    ".wrangler"
+    ".wrangler",
+    "apps/mobile/src/lava/baked.ts"
   ]
 }

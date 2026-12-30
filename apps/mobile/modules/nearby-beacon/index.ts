@@ -15,10 +15,27 @@ export type BeaconErrorCode =
   | 'ERR_BEACON_STOPPED'
   | 'ERR_BEACON_FAILED';
 
+/** What a phone can say and hear without connecting to another one. */
+export type Bluetooth = {
+  /** Whether Bluetooth can be used without showing the permission prompt. */
+  isAllowed(): boolean;
+  requestAccess(): Promise<Access>;
+  startAdvertising(uuid: string): Promise<void>;
+  stopAdvertising(): Promise<void>;
+  startScanning(): Promise<void>;
+  stopScanning(): Promise<void>;
+  onSighting(listener: (sighting: Sighting) => void): Subscription;
+  onAccess(listener: (access: Access) => void): Subscription;
+  /** Android can refuse a scan after accepting it. iOS never says so. */
+  onScanFailed(listener: () => void): Subscription;
+};
+
 declare class NearbyBeaconModule extends NativeModule<{
   onSighting(sighting: Sighting): void;
   onAccess(event: { access: Access }): void;
+  onScanFailed(event: object): void;
 }> {
+  isAllowed(): boolean;
   requestAccess(): Promise<Access>;
   startAdvertising(uuid: string): Promise<void>;
   stopAdvertising(): Promise<void>;
@@ -26,16 +43,21 @@ declare class NearbyBeaconModule extends NativeModule<{
   stopScanning(): Promise<void>;
 }
 
-const native = requireNativeModule<NearbyBeaconModule>('NearbyBeacon');
+function builtIn(): Bluetooth {
+  const native = requireNativeModule<NearbyBeaconModule>('NearbyBeacon');
+  return {
+    isAllowed: () => native.isAllowed(),
+    requestAccess: () => native.requestAccess(),
+    startAdvertising: (uuid) => native.startAdvertising(uuid),
+    stopAdvertising: () => native.stopAdvertising(),
+    startScanning: () => native.startScanning(),
+    stopScanning: () => native.stopScanning(),
+    onSighting: (listener) => native.addListener('onSighting', listener),
+    onAccess: (listener) => native.addListener('onAccess', ({ access }) => listener(access)),
+    onScanFailed: (listener) => native.addListener('onScanFailed', listener),
+  };
+}
 
-export const requestAccess = (): Promise<Access> => native.requestAccess();
-export const startAdvertising = (uuid: string): Promise<void> => native.startAdvertising(uuid);
-export const stopAdvertising = (): Promise<void> => native.stopAdvertising();
-export const startScanning = (): Promise<void> => native.startScanning();
-export const stopScanning = (): Promise<void> => native.stopScanning();
-
-export const addSightingListener = (listener: (sighting: Sighting) => void): Subscription =>
-  native.addListener('onSighting', listener);
-
-export const addAccessListener = (listener: (access: Access) => void): Subscription =>
-  native.addListener('onAccess', ({ access }) => listener(access));
+const air = process.env.EXPO_PUBLIC_PASILLO_AIR;
+export const bluetooth: Bluetooth =
+  __DEV__ && air ? (require('./air') as typeof import('./air')).throughTheComputer(air) : builtIn();

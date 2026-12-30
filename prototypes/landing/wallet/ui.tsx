@@ -14,16 +14,21 @@ import type {
   WalletView,
   WalletAction,
   WalletQuote,
-  WalletActivity,
   WalletCharge,
 } from '../../../apps/api/src/wallet/contract';
-import { toWalletUrl, type WalletApi, type Incoming, type CommandResult } from './api';
+import {
+  toWalletUrl,
+  type WalletApi,
+  type Incoming,
+  type CommandResult,
+  type HistoryFilter,
+} from './api';
 import { labels } from './i18n';
 import { messageUrl } from './messages';
 import { money } from './money';
 
 export { money };
-export type { WalletView, WalletAction, WalletQuote, WalletActivity, WalletCharge };
+export type { WalletView, WalletAction, WalletQuote, WalletCharge };
 export type Tab = 'home' | 'activity' | 'merchant' | 'cash' | 'more';
 export type Screen =
   | {
@@ -50,7 +55,7 @@ export type Screen =
         | 'savings';
     }
   | { name: 'send' | 'request'; phone?: string }
-  | { name: 'activity'; pages?: string[]; direction?: 'inflow' | 'outflow' }
+  | { name: 'activity'; pages?: string[]; filter?: HistoryFilter }
   | { name: 'cashHistory'; pages?: string[] }
   | { name: 'receipt'; id: string }
   | { name: 'payment'; incoming: Incoming }
@@ -355,18 +360,18 @@ export function when(lang: string, at: string | number, dateOnly = false) {
 export function Money({
   cents,
   currency = 'USD',
-  negative = false,
+  plus = false,
   code = true,
 }: {
   cents: number;
   currency?: string;
-  negative?: boolean;
+  plus?: boolean;
   code?: boolean;
 }) {
   const { lang } = useLocale();
   return (
     <bdi className="w-value" dir="ltr">
-      {money(lang, negative ? -cents : cents, currency)}
+      {money(lang, cents, currency, plus)}
       {code && <small> {currency}</small>}
     </bdi>
   );
@@ -382,7 +387,7 @@ const deliveryLabels = {
   unconfirmed: 'receiptUnconfirmed',
 } as const;
 
-export function ReceiptDelivery({ value }: { value: WalletActivity['receiptDelivery'] }) {
+export function ReceiptDelivery({ value }: { value?: keyof typeof deliveryLabels }) {
   const { t } = useLocale();
   if (!value) return null;
   return (
@@ -393,11 +398,11 @@ export function ReceiptDelivery({ value }: { value: WalletActivity['receiptDeliv
   );
 }
 
-export function Status({ value }: { value: string }) {
+export function Status({ value, children }: { value: string; children?: ReactNode }) {
   const { description } = useLocale();
   return (
     <span className="w-status" data-status={value}>
-      {description(value)}
+      {children ?? description(value)}
     </span>
   );
 }

@@ -9,9 +9,11 @@ import {
   getLocaleBundle,
   normalizeSupportedLanguage,
   parseAcceptLanguageHeader,
+  isolateLtr,
   type SupportedLanguageCode,
   t,
 } from '@stellar-whatsapp/i18n';
+import { labelOf, partsOf, splitIn } from '@stellar-whatsapp/intelligence';
 import {
   getTreasuryChainSpec,
   type PreparedTransaction,
@@ -147,8 +149,8 @@ export function assertFiatCustomerCopy(text: string): void {
 
 export function sanitizeCustomerWarningText(raw: string): string {
   return raw
-    .replace(/\b[GC][A-Z2-7]{55}\b/g, (addr) => `${addr.slice(0, 4)}…${addr.slice(-4)}`)
-    .replace(/\b0x[a-fA-F0-9]{16,}\b/g, (addr) => `${addr.slice(0, 6)}…${addr.slice(-4)}`)
+    .replace(/\b[GC][A-Z2-7]{55}\b/gi, (addr) => `${addr.slice(0, 4)}…${addr.slice(-4)}`)
+    .replace(/\b0x[a-f0-9]{16,}\b/gi, (addr) => `${addr.slice(0, 6)}…${addr.slice(-4)}`)
     .replace(/\bUSDC\b/gi, 'USD')
     .replace(/\bEURC\b/gi, 'EUR')
     .replace(/\bXLM\b/gi, 'Stellar')
@@ -285,6 +287,15 @@ export function renderErrorPageHtml(input: {
   return html;
 }
 
+/** Only an expired link asks for a new one. Whoever used a link may have paid with it already. */
+export function renderClosedLinkHtml(bundle: LocaleBundle, used: boolean) {
+  const msgs = bundle.messages.approval;
+  const [title, body] = used
+    ? [msgs.errorUsedTitle, msgs.errorUsedBody]
+    : [msgs.errorExpiredTitle, msgs.errorExpiredBody];
+  return renderErrorPageHtml({ bundle, title, body });
+}
+
 export function renderOnboardingPageHtml(input: {
   readonly sessionId: string;
   readonly customerId: string;
@@ -416,7 +427,7 @@ export function renderOnboardingPageHtml(input: {
               rp: { id: rpId, name: 'Pasillo' },
               user: {
                 id: new TextEncoder().encode(customerId),
-                name: customerId,
+                name: displayName,
                 displayName: displayName,
               },
               pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
@@ -450,7 +461,7 @@ export function renderOnboardingPageHtml(input: {
             watchCeremony(sessionId,'completed',activated);
             return;
           }
-          if(!data||res.status>=500||res.ok&&data.status!=='completed'){
+          if(!data||res.status>=500&&data.code!=='DEPLOYMENT_UNAVAILABLE'||res.ok&&data.status!=='completed'){
             watchCeremony(sessionId,'completed',activated,{uncertain:true});
             return;
           }
@@ -801,14 +812,30 @@ function buildApprovalRowsHtml(input: {
         detailRow(msgs.rowDestination, recipientHint ?? words.anyone, phoneHint) +
         `<p>${words.linkHint.replace('{days}', String(claimDays(num('holdDays'))))}</p>`
       );
-    case 'payment_request':
+    case 'payment_request': {
       if (meta('mode') === 'pay')
         return hero(msgs.rowYouSend) + detailRow(msgs.rowDestination, recipient);
+      const split = splitIn(actionMetadata);
+      if (split) {
+        const { hostCents, guests } = partsOf(split);
+        const row = (name: string, cents: number) =>
+          detailRow(sanitizeCustomerWarningText(name), formatCents(cents, currency), true);
+        return (
+          hero(words.requestAmount) +
+          row(split.bill.title ?? words.splitBill, split.bill.totalCents) +
+          guests
+            .map((guest) => row(isolateLtr(labelOf(guest), bundle.language), guest.cents))
+            .join('') +
+          row(words.splitYours, hostCents) +
+          `<p>${words.splitHint}</p>`
+        );
+      }
       return (
         hero(words.requestAmount) +
         detailRow(words.payer, meta('payerName') ?? recipientHint ?? words.anyone, phoneHint) +
         `<p>${words.requestHint}</p>`
       );
+    }
     case 'policy_update':
       if (session.treasuryPolicy) return treasuryPolicyRows(session.treasuryPolicy, bundle);
       return daily('dailyLimitCents') + limit('singleTxLimitCents');
@@ -942,6 +969,7 @@ function resolveSessionHeading(
         }[bundle.language];
       break;
     case 'payment_request':
+      if (session.actionMetadata?.['split']) return words.splitTitle;
       return session.actionMetadata?.['mode'] === 'pay' ? words.paymentTitle : words.requestTitle;
     case 'yield_withdraw':
       return words.withdrawalTitle;
@@ -979,15 +1007,17 @@ export function renderApprovalPageHtml(
   const heading = resolveSessionHeading(session, kind, bundle);
   const transfer = kind === 'transfer' && !session.actionMetadata?.['merchantRefundChargeId'];
   const requested = kind === 'payment_request' && session.actionMetadata?.['mode'] !== 'pay';
-  const confirmedTitle = requested
-    ? words.ready
-    : kind === 'claimable_link'
-      ? words.readyLink
-      : transfer
-        ? msgs.receiptTitle
-        : kind === 'treasury_transfer'
-          ? words.treasuryApproved
-          : words.confirmed;
+  const confirmedTitle = session.actionMetadata?.['split']
+    ? words.splitDone
+    : requested
+      ? words.ready
+      : kind === 'claimable_link'
+        ? words.readyLink
+        : transfer
+          ? msgs.receiptTitle
+          : kind === 'treasury_transfer'
+            ? words.treasuryApproved
+            : words.confirmed;
   const stageSend = transfer
     ? words.send
     : kind === 'cctp_convert'
@@ -1244,19 +1274,20 @@ export function renderApprovalPageHtml(
         errorBox.hidden = true;
       }
 
+      function usedMessage(data) {
+        return ui.signals[data && data.status] || ui.errorSessionExpired;
+      }
+
       function formatAuthorizeError(status, authData) {
         const code = authData && typeof authData.code === 'string' ? authData.code : '';
         if (code === 'DIDIT_TRANSACTION_DECLINED') {
-          return ui.errorBlockedByCompliance;
-        }
-        if (code === 'DIDIT_SCREENING_UNAVAILABLE') {
           return ui.errorBlockedByCompliance;
         }
         if (code === 'PROVIDER_NOT_CONFIGURED') {
           return ui.errorProviderUnavailable;
         }
         if (status === 409) {
-          return ui.errorSessionExpired;
+          return usedMessage(authData);
         }
         if (status === 401) {
           return ui.errorCancelledByUser;
@@ -1281,7 +1312,7 @@ export function renderApprovalPageHtml(
         );
         const data = await res.json().catch(function () { return null; });
         if (!res.ok || !data || !data.ok) {
-          throw new Error(ui.errorSessionExpired);
+          throw new Error(usedMessage(data));
         }
         return data;
       }
@@ -1562,12 +1593,20 @@ export function renderApprovalPageHtml(
               showError(refused?ui.signals.exchange_refused:ui.signals.reauthorization_required);
               return;
             }
-            if (authRes.status === 401 || authRes.status === 409) {
+            const notSent = typeof authData.retry === 'boolean';
+            if (notSent || authRes.status === 401 || authRes.status === 409) {
               cachedStepProofs = [];
               cachedPrepared = null;
               cachedAllowCredentials = null;
               approveBtn.textContent = defaultApproveLabel;
             }
+            if (notSent && !authData.retry) {
+              lockControls();
+              clearToken();
+              throw new Error(ui.signals.failed);
+            }
+            if (notSent)
+              throw new Error(authRes.status === 422 ? ui.signals.refused : ui.signals.retry);
             throw new Error(formatAuthorizeError(authRes.status, authData));
           }
 
@@ -1623,7 +1662,7 @@ export function renderApprovalPageHtml(
           const rejectData = await rejectRes.json().catch(function () { return null; });
           if (!rejectRes.ok || !rejectData || !rejectData.ok) {
             throw new Error(
-              rejectRes.status === 409 ? ui.errorSessionExpired : ui.errorGeneric
+              rejectRes.status === 409 ? usedMessage(rejectData) : ui.errorGeneric
             );
           }
           cachedStepProofs = [];
@@ -1830,6 +1869,7 @@ function paymentPage(
     <h1>${heading}</h1>
     ${amountHero(claim ? words.receive : msgs.rowYouSend, amount, link.currency)}
     ${detailRow(claim ? words.sender : words.requester, from)}
+    ${link.note ? detailRow(words.note, link.note) : ''}
     ${claim ? '' : detailRow(words.delivery, rail)}
     ${detailRow(words.expires, deadline(link.expiresAt, bundle.language))}
     ${

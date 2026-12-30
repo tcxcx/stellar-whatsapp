@@ -17,6 +17,7 @@ import { readApprovalToken, approvalCardCopy } from './approval/finality';
 import { walletIdentity } from './wallet/identity';
 import { readAnchorWithdrawal } from './ramp/settlement';
 import { resolveWalletPayment, findWalletByPhone } from './wallet/payment';
+import { splitCard } from './wallet/split-copy';
 import {
   type CustomerWalletRecord,
   type HarnessStore,
@@ -35,6 +36,7 @@ import {
 import {
   readWalletBalanceContext,
   requireAvailableBalances,
+  splitIn,
   type WalletPortfolioSummary,
 } from '@stellar-whatsapp/intelligence';
 import { buildStellarAccountRecord, resolveLiveCustomerBalances } from './balances';
@@ -83,6 +85,12 @@ export interface CreatePasilloWiringInput {
   readonly liveRpc?: boolean;
   readonly claimEscrowAddress?: string;
   readonly secret?: string;
+  /** What to say, and in which language, to someone who already has a seat at a table. */
+  readonly tableGreeting?: (message: {
+    phone: string;
+    text: string;
+    locale?: string;
+  }) => Promise<{ words: string; locale: string } | null | undefined>;
   readonly fetchImpl?: typeof fetch;
   readonly now: () => Date;
 }
@@ -245,7 +253,8 @@ function classifyApprovalKind(approval: PendingApprovalRecord): PasilloApprovalK
   }
   if (
     approval.actionType === 'wallet.claimable_payment_link' ||
-    approval.actionType === 'wallet.payment_request'
+    approval.actionType === 'wallet.payment_request' ||
+    approval.actionType === 'wallet.split_bill'
   ) {
     return 'claimable_link';
   }
@@ -383,11 +392,19 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         };
       }
 
+      const table = await input.tableGreeting?.({
+        phone: externalUserId,
+        text: messageText,
+        locale,
+      });
       const resolvedLocale = resolveLanguageCode(
-        locale ?? detectMessageLocale(messageText, 'es'),
+        table?.locale ?? locale ?? detectMessageLocale(messageText, 'es'),
         'es'
       );
-      const waMsgs = getMessages(resolvedLocale, 'es').whatsapp;
+      const waMsgs = {
+        ...getMessages(resolvedLocale, 'es').whatsapp,
+        ...(table && { onboardingText: table.words, onboardingCardBody: table.words }),
+      };
       const { customerId, workspaceId } = await walletIdentity(externalUserId);
       const referralCode = extractReferralCodeFromMessage(messageText);
       if (referralCode) {
@@ -411,50 +428,55 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         }
       }
       const safeName = toSafeCustomerLabel(displayName, waMsgs.defaultCustomerName);
-      const res = await postApprovalJson(approvalService, '/v1/onboarding/sessions', {
-        customerId,
-        workspaceId,
-        whatsappUserId: externalUserId,
-        displayName: safeName,
-        locale: resolvedLocale,
-      });
 
-      const rawOnboardingUrl = res.ok ? readNonEmptyString(res.data?.['onboardingUrl']) : undefined;
-      if (!res.ok || !res.data?.['ok'] || !rawOnboardingUrl) {
-        const errorDetail = readNonEmptyString(res.data?.['error']) ?? `HTTP ${res.status}`;
-        throw new Error(`Failed to create onboarding session: ${errorDetail}`);
+      async function invite(): Promise<OutboundChannelReply> {
+        const res = await postApprovalJson(approvalService, '/v1/onboarding/sessions', {
+          customerId,
+          workspaceId,
+          whatsappUserId: externalUserId,
+          displayName: safeName,
+          locale: resolvedLocale,
+        });
+
+        const rawOnboardingUrl = res.ok
+          ? readNonEmptyString(res.data?.['onboardingUrl'])
+          : undefined;
+        if (!res.ok || !res.data?.['ok'] || !rawOnboardingUrl) {
+          const errorDetail = readNonEmptyString(res.data?.['error']) ?? `HTTP ${res.status}`;
+          throw new Error(`Failed to create onboarding session: ${errorDetail}`);
+        }
+
+        const onboardingUrl = rewritePublicOrigin(rawOnboardingUrl, approvalPublicUrl);
+        const text = waMsgs.onboardingText;
+        const cardTitle = waMsgs.onboardingCardTitle;
+        const cardBody = waMsgs.onboardingCardBody;
+        const actionLabel = waMsgs.onboardingActionLabel;
+        assertFiatCustomerCopy(`${text} ${cardTitle} ${cardBody} ${actionLabel}`);
+
+        return {
+          channel: 'whatsapp',
+          threadId: externalUserId,
+          text,
+          locale: resolvedLocale,
+          outcomeReaction: 'clarify',
+          approvalUrls: [onboardingUrl],
+          card: {
+            title: cardTitle,
+            body: cardBody,
+            locale: resolvedLocale,
+            severity: 'info',
+            actions: [
+              {
+                kind: 'url',
+                label: actionLabel,
+                url: onboardingUrl,
+              },
+            ],
+          },
+        };
       }
 
-      const onboardingUrl = rewritePublicOrigin(rawOnboardingUrl, approvalPublicUrl);
-      const text = waMsgs.onboardingText;
-      const cardTitle = waMsgs.onboardingCardTitle;
-      const cardBody = waMsgs.onboardingCardBody;
-      const actionLabel = waMsgs.onboardingActionLabel;
-      assertFiatCustomerCopy(`${text} ${cardTitle} ${cardBody} ${actionLabel}`);
-
-      const reply: OutboundChannelReply = {
-        channel: 'whatsapp',
-        threadId: externalUserId,
-        text,
-        locale: resolvedLocale,
-        outcomeReaction: 'clarify',
-        approvalUrls: [onboardingUrl],
-        card: {
-          title: cardTitle,
-          body: cardBody,
-          locale: resolvedLocale,
-          severity: 'info',
-          actions: [
-            {
-              kind: 'url',
-              label: actionLabel,
-              url: onboardingUrl,
-            },
-          ],
-        },
-      };
-
-      return { kind: 'needs_onboarding', reply };
+      return { kind: 'needs_onboarding', invite };
     },
 
     async mintPasskeyApprovalCard({
@@ -860,26 +882,32 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
           : sessionKind === 'claimable_link'
             ? approvalMsgs.claimLinkHeading
             : cardMsgs.confirmTransferHeader;
+        const split = splitIn(actionMetadata);
+        const card = split
+          ? splitCard(split, resolvedLocale)
+          : {
+              cardTitle: title,
+              baseCardBody:
+                title +
+                ' · ' +
+                amountFormatted +
+                ' · ' +
+                recipientDisplayName +
+                '. ' +
+                cardMsgs.fallbackCardBody,
+              fields: [
+                { label: cardMsgs.fieldRecipient, value: recipientDisplayName },
+                { label: cardMsgs.fieldAmount, value: amountFormatted },
+              ],
+            };
         return stageIntentAndBuildCard({
           sessionKind,
           recipientDisplayName,
           bankDisplayName: 'Pasillo',
-          destinationCity: title,
+          destinationCity: card.cardTitle,
           prepared,
           actionMetadata,
-          cardTitle: title,
-          baseCardBody:
-            title +
-            ' · ' +
-            amountFormatted +
-            ' · ' +
-            recipientDisplayName +
-            '. ' +
-            cardMsgs.fallbackCardBody,
-          fields: [
-            { label: cardMsgs.fieldRecipient, value: recipientDisplayName },
-            { label: cardMsgs.fieldAmount, value: amountFormatted },
-          ],
+          ...card,
         });
       }
 

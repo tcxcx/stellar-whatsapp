@@ -28,6 +28,7 @@ type MeetingRow = {
       amount_cents: number;
       currency: Currency;
       intent_id: string | null;
+      let_go_at: number | null;
     }
   | {
       state: 'closed';
@@ -50,11 +51,13 @@ const paymentState: Record<ReturnType<typeof walletApprovalState>, Payment> = {
 };
 
 const retentionMs = 24 * 60 * 60 * 1000;
+/** Long enough for both phones to hear of a confirmed payment before they show it cross. */
+export const letGoLeadMs = 900;
 
 /** One answer for unknown, expired, taken and foreign meetings, so a caller cannot probe them. */
 const unavailable = () => new WalletFailure('MEETING_UNAVAILABLE', 404);
 
-function randomBelow(limit: number) {
+export function randomBelow(limit: number) {
   const ceiling = 2 ** 32 - (2 ** 32 % limit);
   let value: number;
   do value = crypto.getRandomValues(new Uint32Array(1))[0]!;
@@ -62,9 +65,12 @@ function randomBelow(limit: number) {
   return value % limit;
 }
 
-function drawNumbers() {
+export function drawNumbers(except: readonly number[] = []) {
   const drawn = new Set<number>();
-  while (drawn.size < 3) drawn.add(100 + randomBelow(900));
+  while (drawn.size < 3) {
+    const next = 100 + randomBelow(900);
+    if (!except.includes(next)) drawn.add(next);
+  }
   const choices = [...drawn];
   return { choices, number: choices[randomBelow(choices.length)]! };
 }
@@ -112,6 +118,21 @@ async function describePerson(ctx: WalletContext, customerId: string): Promise<N
   return { name: wallet.displayName || null, phoneEnding: phone.slice(-2) };
 }
 
+/** The first phone to see the confirmation picks the moment, and the other is given the same one. */
+async function letGoAt(ctx: WalletContext, row: Extract<MeetingRow, { state: 'paying' }>) {
+  const saved =
+    row.let_go_at ??
+    (
+      (await walletStatement(
+        ctx.db,
+        'UPDATE nearby_meetings SET let_go_at=COALESCE(let_go_at,?) WHERE id=? RETURNING let_go_at',
+        ctx.now.getTime() + letGoLeadMs,
+        row.id
+      ).first()) as { let_go_at: number } | null
+    )?.let_go_at;
+  return saved == null ? null : new Date(saved).toISOString();
+}
+
 async function meetingView(ctx: WalletContext, row: MeetingRow): Promise<MeetingView> {
   const receiving = row.receiver_customer_id === ctx.wallet.customerId;
   const role = receiving ? 'receiver' : 'sender';
@@ -140,22 +161,28 @@ async function meetingView(ctx: WalletContext, row: MeetingRow): Promise<Meeting
       return { ...base, role, state: 'ready', person };
     case 'paying': {
       const session = intentId ? await ctx.store.getWalletApprovalSession(intentId) : null;
+      const payment = session ? paymentState[walletApprovalState(session, ctx.now)] : 'reviewing';
       return {
         ...base,
         expiresAt: session?.expiresAt ?? base.expiresAt,
         role,
         state: 'paying',
         person,
-        payment: session ? paymentState[walletApprovalState(session, ctx.now)] : 'reviewing',
+        payment,
         amountCents: row.amount_cents,
         currency: row.currency,
+        letGoAt: payment === 'confirmed' ? await letGoAt(ctx, row) : null,
       };
     }
   }
 }
 
 const reply = async (ctx: WalletContext, row: MeetingRow) =>
-  meetingReply.parse({ ok: true, meeting: await meetingView(ctx, row) });
+  meetingReply.parse({
+    ok: true,
+    now: ctx.now.toISOString(),
+    meeting: await meetingView(ctx, row),
+  });
 
 async function open(ctx: WalletContext) {
   const { db, wallet } = ctx;

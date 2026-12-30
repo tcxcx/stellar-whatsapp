@@ -3,7 +3,8 @@ import { Permissions, PermissionDetails, NewPermission } from './permissions';
 import { Reports } from './reports';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cashFocus, parseIncoming, toWalletUrl, WalletError, type WalletApi } from './api';
-import { Activity, Balances, Home, Insights, Links, Receipt, Receive } from './dashboard';
+import { Balances, Home, Insights, Links, Receive } from './dashboard';
+import { Activity, Receipt } from './history';
 import {
   Approval,
   Approvals,
@@ -276,7 +277,9 @@ export function Wallet({
   const title =
     screen.name === 'approval'
       ? t('review')
-      : screen.name === 'chargeDetails' || screen.name === 'cashDetails'
+      : screen.name === 'receipt' ||
+          screen.name === 'chargeDetails' ||
+          screen.name === 'cashDetails'
         ? t('details')
         : screen.name === 'claimStatus'
           ? t('claim')

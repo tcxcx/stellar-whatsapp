@@ -76,6 +76,7 @@ arrives. The app uses no periodic chain reads or scheduled provider checks.
 | `apps/memory` | Rust/WASM memory and credential storage |
 | `packages/db` | Store implementations and ordered SQL migrations |
 | `packages/harness` and `packages/intelligence` | Tool discovery, capability checks, staging, turn execution and cashflow analysis |
+| `packages/activity` and `packages/nearby` | Shapes shared by the API and its clients |
 | `packages/ui` | Shared UI catalog and MCP App surfaces |
 | `packages/whatsapp` and `packages/i18n` | Message parsing, localization, templates and media |
 | `packages/wallet-core`, `packages/wallet-stellar` and `packages/wallet-evm` | Intent validation, passkey verification, chain adapters and provider proofs |
@@ -107,14 +108,23 @@ bun install
 bun run hono:agent routes api
 bun run hono:agent verify api
 bun --no-env-file test apps/api/src/mcp
-bun run dev:pasillo
+bun run local
 ```
 
-The development gateway serves the wallet, API and MCP endpoint on one
-origin. SQLite persists the local state. Cloudflare Images, Durable Object
-push, scheduled reports and timed claim returns require their Worker bindings.
-A real provider key can trigger a real external action. Use isolated test
-credentials and approved recipients.
+`bun run local` serves the Worker at `https://localhost:8443` with local storage,
+Durable Objects and the public Stellar test network. It makes its own keys, funds a
+fee payer with test money and keeps everything in `.pasillo-local`, which git ignores.
+It reads no `.env` or `.dev.vars` file. WhatsApp messages stay on your Mac at
+`http://127.0.0.1:8444`, where you can write as anyone and read the replies. The command
+prints how to trust its certificate on a simulated iPhone, open a wallet, add test
+dollars and sign in. `bun run local --help` explains a test with two real phones.
+
+`bun run local:prove` starts a separate copy and proves the whole path in about a
+minute. Two new people open wallets with passkeys in Google Chrome, pay each other
+from WhatsApp, with a payment link and with their phones side by side, and see it in
+their balance, history and messages. It also tries a used approval, an expired one,
+someone else's passkey and too large an amount. It prints the time and the public
+transaction of each step. Run it after a change to wallets, approvals or messages.
 
 ## Verification
 

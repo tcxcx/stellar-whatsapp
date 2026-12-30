@@ -32,8 +32,6 @@ if (!client.success) throw new AggregateError(client.logs, 'Wallet client build 
 const script = (await client.outputs[0]!.text()).replace(/<\/script/gi, '<\\/script');
 const brand = '../../apps/web/public/brand/';
 
-const outputDir = join(import.meta.dir, '../../apps/api/public/wallet');
-
 const publicIcons = [
   'favicon.ico',
   'favicon-16.png',
@@ -173,7 +171,9 @@ export function render(splitAssets = false, emit?: (file: string, content: strin
 }
 
 if (import.meta.main) {
-  const split = Bun.argv.includes('--assets');
+  const [mode, publicDir = join(import.meta.dir, '../../apps/api/public')] = Bun.argv.slice(2);
+  const split = mode === '--assets';
+  const outputDir = join(publicDir, 'wallet');
   if (split) {
     const copy = (to: string, from: string) =>
       Bun.write(join(outputDir, to), read(from), { createPath: true });

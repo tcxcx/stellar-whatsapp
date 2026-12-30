@@ -20,6 +20,7 @@ import {
   type StellarFetch,
   submitStellarClaimPayout,
 } from './index';
+import { turnsDatabase } from './testing/turns-database';
 
 const sender = StrKey.encodeContract(new Uint8Array(32).fill(0x74));
 const recipient = StrKey.encodeContract(new Uint8Array(32).fill(0x69));
@@ -297,4 +298,37 @@ describe('Stellar claim payouts', () => {
       expect(sent).toHaveLength(1);
     }
   );
+
+  test('pays everyone who collects at the same moment', async () => {
+    const { env, input, fetchImpl, escrow } = claimFixture();
+    const { networkPassphrase } = getStellarNetworkContracts(input.funding.network);
+    const paid = new Map<string, string>();
+    const { promise: ledgerClosed, resolve: closeLedger } = Promise.withResolvers<void>();
+    const network: StellarFetch = async (url, init) => {
+      if (String(url).includes('/accounts/')) {
+        const sequence = String(234 + paid.size);
+        return Response.json({ account_id: escrow.publicKey(), sequence });
+      }
+      if (!String(url).endsWith('/transactions')) return fetchImpl(url, init);
+      const signed = new URLSearchParams(String(init?.body)).get('tx');
+      const tx = new Transaction(signed ?? '', networkPassphrase);
+      const hash = Buffer.from(tx.hash()).toString('hex');
+      closeLedger();
+      if (paid.has(tx.sequence)) return new Response(null, { status: 504 });
+      paid.set(tx.sequence, hash);
+      return Response.json({ hash, successful: true, ledger: 6_423_955 });
+    };
+    const DB = await turnsDatabase();
+    const receipts = await Promise.all(
+      ['dinner', 'taxi'].map((claimId) =>
+        submitStellarClaimPayout(
+          { ...env, DB },
+          { ...input, claimId, beforeBroadcast: async () => {} },
+          { fetchImpl: network, wait: () => ledgerClosed }
+        )
+      )
+    );
+    expect(receipts.map((receipt) => receipt.status)).toEqual(['confirmed', 'confirmed']);
+    expect(new Set(paid.values())).toEqual(new Set(receipts.map((receipt) => receipt.txHash)));
+  });
 });

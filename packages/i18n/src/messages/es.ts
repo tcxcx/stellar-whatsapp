@@ -127,7 +127,34 @@ export const MESSAGES_ES: AppMessages = {
         'No pude escuchar bien tu nota de voz. Envíala de nuevo o escríbeme lo que necesitas.',
       audioTooLarge:
         'Tu nota de voz supera el límite de 4 MB. Envía un audio más corto o escríbelo.',
-      emptyFallback: 'Listo. Dime si deseas consultar tu saldo, enviar dinero o cambiar divisas.',
+      unfinished:
+        'No pude completar tu solicitud. No se envió nada. Inténtalo de nuevo en un momento.',
+      refusedApproval:
+        'No puedo omitir tu aprobación. No se envió nada. Dime a quién y cuánto, y te preparo el pago para que lo revises y lo apruebes.',
+      refusedSecrets:
+        'No puedo compartir instrucciones internas, claves ni datos de otras personas. ¿Te ayudo con tu billetera?',
+      limitReached: {
+        message:
+          'Enviaste muchos mensajes en poco tiempo. Podré responderte otra vez {when}. Tu billetera funciona como siempre.',
+        audio:
+          'Enviaste muchas notas de voz en poco tiempo. Escríbeme tu mensaje, o envía otra nota de voz {when}.',
+        file: 'Enviaste muchos archivos en poco tiempo. Escríbeme lo que necesitas, o envía otro {when}.',
+        invitation:
+          'Ya te envié el enlace para activar tu cuenta. Si ya no abre, escríbeme otra vez {when}.',
+      },
+      unread: {
+        sticker: 'No puedo leer stickers. Escríbeme lo que necesitas.',
+        location: 'No puedo usar ubicaciones. Escríbeme lo que necesitas.',
+        video: 'No puedo ver videos. Escríbeme lo que necesitas.',
+        contact:
+          'Ese contacto no tiene un número con código de país. Escríbeme el número completo, con el signo + y el código de país.',
+        photo: 'No pude leer la foto. Envíala otra vez o escríbeme los datos.',
+        document: 'No pude leer el documento. Envíalo otra vez o escríbeme los datos.',
+        fileType: 'No puedo abrir ese tipo de archivo. Envíame una foto o un PDF.',
+        tooLarge:
+          'El archivo supera el límite de 5 MB. Envía uno más ligero o escríbeme los datos.',
+        other: 'No puedo leer ese tipo de mensaje. Escríbeme lo que necesitas.',
+      },
       queryBalance: '¿Cuál es mi saldo?',
       queryDeposit: '¿Cuál es mi dirección para depositar?',
       queryInsights: 'Muéstrame mis gastos y tasa de ahorro de esta semana.',
@@ -218,6 +245,8 @@ export const MESSAGES_ES: AppMessages = {
     errorNotFoundBody: 'Este enlace de confirmación no existe o ya fue eliminado.',
     errorExpiredTitle: 'Enlace vencido',
     errorExpiredBody: 'Este enlace venció. Pide un nuevo enlace de confirmación en WhatsApp.',
+    errorUsedTitle: 'Este enlace ya se usó',
+    errorUsedBody: 'Abre tu billetera para ver el resultado.',
     errorInvalidTitle: 'Enlace inválido',
     errorInvalidBody: 'Falta el token de confirmación en este enlace.',
     errorCancelledByUser: 'Cancelaste la firma biométrica.',

@@ -494,6 +494,74 @@ export function verifiedStellarTransfer(prepared: PreparedTransaction) {
   }
 }
 
+function renewStep(step: PreparedSorobanStep): PreparedSorobanStep {
+  const { networkPassphrase, contextRuleIds } = step;
+  const expirationLedger = step.expirationLedger + 1;
+  const { credentials, rootInvocation } = xdr.SorobanAuthorizationEntry.fromXdr(
+    step.authEntryXdr,
+    'base64'
+  );
+  if (credentials.type !== 'sorobanCredentialsAddress')
+    throw new Error('Unexpected Soroban credentials.');
+  const { address, nonce, signature } = credentials.address;
+  const authEntry = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+      new xdr.SorobanAddressCredentials({
+        address,
+        nonce,
+        signature,
+        signatureExpirationLedger: expirationLedger,
+      })
+    ),
+    rootInvocation,
+  });
+  const digest = computePreimageV1AuthDigest({
+    networkPassphrase,
+    authEntry,
+    expirationLedger,
+    contextRuleIds,
+  });
+  return {
+    ...step,
+    expirationLedger,
+    authEntryXdr: authEntry.toXdr('base64'),
+    authDigestPreimageXdr: digest.preimageXdrBase64,
+    signaturePayloadHex: digest.signaturePayloadHex,
+    authDigestHex: digest.authDigestHex,
+    authDigestBase64Url: digest.authDigestBase64Url,
+  };
+}
+
+/**
+ * The same operation under a new challenge, so a signature that was already used cannot approve it.
+ * The network nonce stays the same, which keeps a second execution impossible on the ledger.
+ */
+export function renewStellarAuthorization(
+  prepared: PreparedTransaction,
+  steps: readonly PreparedSorobanStep[]
+): { readonly unsignedPayload: string; readonly steps: readonly PreparedSorobanStep[] } {
+  if (steps.length) {
+    const renewed = steps.map(renewStep);
+    return {
+      steps: renewed,
+      unsignedPayload: JSON.stringify({ ...JSON.parse(prepared.unsignedPayload), steps: renewed }),
+    };
+  }
+  const envelope = verifiedStellarTransfer(prepared);
+  if (!envelope) throw new Error('STELLAR_TRANSFER_MISMATCH');
+  return {
+    steps,
+    unsignedPayload: JSON.stringify(
+      transferEnvelope(
+        prepared.intent,
+        prepared.intentHash,
+        envelope.expirationLedger + 1,
+        envelope.accountWasmHash
+      )
+    ),
+  };
+}
+
 export function createStellarWalletAdapter(
   config: StellarWalletAdapterConfig = {}
 ): StellarWalletAdapter {

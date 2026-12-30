@@ -12,6 +12,7 @@ export const GUESS = {
   smoothing: 0.35,
   /** Time alone at close range before joining, so a second phone has a chance to show up. */
   settleMs: 600,
+  /** Silence after which a phone counts as gone. */
   lostMs: 4_000,
 } as const;
 
@@ -21,6 +22,7 @@ export type Signal = {
   /** When this phone became close, or null while it is not. */
   readonly closeSince: number | null;
 };
+/** By beacon. */
 export type Signals = Readonly<Record<string, Signal>>;
 
 export function hear(signals: Signals, beacon: string, rssi: number, at: number): Signals {
@@ -53,9 +55,16 @@ export function nearest(signals: Signals, at: number): Nearest {
     : { kind: 'none' };
 }
 
-/** 0 to 1 for the drop's lean. */
-export function pullOf(signals: Signals, beacon?: string) {
-  const heard = beacon ? [signals[beacon]] : Object.values(signals);
-  const best = Math.max(GUESS.faintDbm, ...heard.map((signal) => signal?.dbm ?? GUESS.faintDbm));
-  return Math.min(1, (best - GUESS.faintDbm) / (GUESS.closeDbm - GUESS.faintDbm));
+export function strongest(signals: Signals): string | null {
+  const [first] = Object.entries(signals).sort(([, a], [, b]) => b.dbm - a.dbm);
+  return first?.[0] ?? null;
+}
+
+/** 0 to 1, for how hard the lava leans. */
+export function pullOf(signals: Signals, beacon: string | null) {
+  const dbm = (beacon && signals[beacon]?.dbm) ?? GUESS.faintDbm;
+  return Math.max(
+    0,
+    Math.min(1, (Number(dbm) - GUESS.faintDbm) / (GUESS.closeDbm - GUESS.faintDbm))
+  );
 }

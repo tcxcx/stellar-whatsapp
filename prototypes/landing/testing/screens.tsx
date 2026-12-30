@@ -48,6 +48,8 @@ export function walletView(
     insights,
     balances: unavailableAccounts.includes('primary') ? null : [],
     accounts: [{ network: 'stellar-testnet', address: 'C' + 'A'.repeat(55) }],
+    activity: [],
+    requests: [],
     approvals: [],
     alerts: [],
     permissions: [],

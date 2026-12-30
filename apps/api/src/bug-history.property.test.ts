@@ -654,7 +654,8 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
         const shouldPass =
           Number.isFinite(parsedStamp) &&
           parsedStamp > 0 &&
-          Math.abs(nowSec - parsedStamp) <= toleranceSec;
+          parsedStamp - nowSec <= 300 &&
+          nowSec - parsedStamp <= toleranceSec;
         expect(res.ok).toBe(shouldPass);
         if (!res.ok) {
           expect(res.status).toBe(401);
@@ -1713,14 +1714,14 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
     );
   });
 
-  test('BUG-12: settled Arc balances are independent of stale holding records', async () => {
+  test('BUG-12: settled money in the second account is listed apart, whatever an old holding record says', async () => {
     const registry = getCanonicalArcRegistry(5042002);
     const nonUsdAssets = registry.assetList.filter(
       (a) => a.currency !== 'USD' && a.currency !== 'BTC'
     );
 
     await assertProperty(
-      'BUG-12 counts only settled Arc balances',
+      'BUG-12 lists only settled money, and none of it as money to use',
       {
         seed: 1201,
         trials: 80,
@@ -1818,15 +1819,14 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
         });
         expect(summary).not.toBeNull();
 
-        const expectedArcUsdcCents = Number(arcUsdcRaw / 10_000n);
-        const eurEntry = summary!.balances.find((b) => b.currency === 'EUR');
-        expect(Boolean(eurEntry)).toBe(eurAlsoLive);
-        const usdEntry = summary!.balances.find((b) => b.currency === 'USD');
-        const reportedUsdCents = Math.round(
-          Number.parseFloat((usdEntry?.formattedAmount ?? '0').replace(/[^0-9.]/g, '')) * 100
-        );
-        expect(reportedUsdCents).toBeGreaterThanOrEqual(0);
-        expect(reportedUsdCents).toBe(expectedArcUsdcCents);
+        const apart = (currency: string) =>
+          summary!.liquid!.balances.find(
+            (b) => b.network === 'arc-testnet' && b.currency === currency
+          )?.availableCents ?? 0;
+        expect(apart('USD')).toBe(Number(arcUsdcRaw / 10_000n));
+        expect(apart('EUR') > 0).toBe(eurAlsoLive);
+        expect(summary!.balances).toEqual([]);
+        expect(summary!.totalDisplayUsdCents).toBe(0);
       }
     );
   });

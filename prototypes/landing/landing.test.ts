@@ -49,6 +49,17 @@ test('the wallet export has no sample funds, sample QR or simulated actions', ()
   expect(html.includes('/v1/wallet/session')).toBe(true);
 });
 
+test('the page names the exact hash of the wallet code and style, so the browser runs them', () => {
+  const files = new Map<string, string>();
+  const html = render(true, (name, body) => files.set(name, body));
+  const named = html.matchAll(/="\/wallet\/([^?"]+)\?[^"]+" integrity="sha256-([^"]+)"/g);
+  const hash = (body: string) => new Bun.CryptoHasher('sha256').update(body).digest('base64');
+  expect(new Map(Array.from(named, ([, name, digest]) => [name, digest]))).toEqual(
+    new Map(Array.from(files, ([name, body]) => [name, hash(body)]))
+  );
+  expect(files.size).toBe(2);
+});
+
 for (const currency of ['USD', 'EUR']) {
   test(currency + ' can be opened as a standalone 3D model', async () => {
     const bytes = await Bun.file(import.meta.dir + '/coins/' + currency + '.glb').arrayBuffer();

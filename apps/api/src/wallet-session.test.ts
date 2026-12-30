@@ -27,6 +27,7 @@ import {
   STELLAR_EXCHANGE_ROUTERS,
   STELLAR_YIELD_VAULTS,
   STELLAR_PINNED_CONTRACTS,
+  StellarRelayRefused,
 } from '@stellar-whatsapp/wallet-stellar';
 import {
   signWhatsAppPayload,
@@ -992,7 +993,7 @@ test('MoneyGram pickup reference is revealed on demand after confirmed Stellar f
     nextCursor: null,
   });
   expect(await page('activity')).toMatchObject({
-    activity: [{ reversed: false, amountCents: 3600 }],
+    activity: [{ kind: 'cash_out', status: 'waiting', state: 'pickup', amountCents: 3600 }],
     uiSpec: { blocks: [{ type: 'StatusTable' }] },
   });
   expect(
@@ -1069,8 +1070,11 @@ test('MoneyGram pickup reference is revealed on demand after confirmed Stellar f
   expect(updated._meta['pasillo.app/actions']).toBeUndefined();
   expect(updated.text).not.toContain('"id":"pickup_ready"');
   expect(updated.text).toContain('reversed');
-  expect(await page('activity')).toMatchObject({
-    activity: [{ reversed: true, amountCents: 3600 }],
+  expect((await page('activity')).activity[0]).toMatchObject({
+    kind: 'cash_out',
+    status: 'failed',
+    state: 'reversed',
+    amountCents: 3600,
   });
 });
 
@@ -2210,7 +2214,7 @@ test('an incoming payment shows its WhatsApp receipt state in authenticated acti
     await hashSecretToken('customer:' + wallet.customerId, 'pasillo:wallet-events:v1'),
   ]);
   expect((await read()).activity).toMatchObject([
-    { amountCents: 100, reversed: false, receiptDelivery: 'failed' },
+    { amountCents: 100, status: 'completed', receiptDelivery: 'failed' },
   ]);
   await push('delivered');
   const current = await read();
@@ -2220,7 +2224,7 @@ test('an incoming payment shows its WhatsApp receipt state in authenticated acti
   );
   await post({ ...event, removed: true });
   const correction = (await read()).activity[0]!;
-  expect(correction.reversed).toBe(true);
+  expect(correction).toMatchObject({ status: 'failed', state: 'reversed' });
   expect(correction).not.toHaveProperty('receiptDelivery');
   expect(sent).toHaveLength(1);
 });
@@ -2269,16 +2273,20 @@ test('receipt consent is a signed customer decision, not an LLM tool or a forwar
       },
       env
     );
-  expect(await read()).toBe(false);
+  const consented = async () =>
+    (await f.store.getActiveChannelIdentity('whatsapp', sender))?.receiptOptIn;
+  expect(await read()).toBe(true);
+  expect(await consented()).toBe(false);
   expect((await set(true, 'https://another.example')).status).toBe(403);
   expect(changes).toEqual([]);
   const opt = { id: 'notice.enable', text: { body: '/receipts on' } };
   await f.webhook([opt], 'wrong key');
   await f.webhook([{ ...opt, id: 'notice.forwarded', context: { forwarded: true } }]);
-  expect(await read()).toBe(false);
+  expect(await consented()).toBe(false);
   f.advance(2000);
   await f.webhook([opt]);
   expect(await read()).toBe(true);
+  expect(await consented()).toBe(true);
   const prior = await f.store.getActiveChannelIdentity('whatsapp', sender);
   f.advance(1000);
   await f.webhook([{ id: 'notice.stop', text: { body: 'STOP' } }]);
@@ -2305,7 +2313,7 @@ test('receipt consent is a signed customer decision, not an LLM tool or a forwar
   );
 });
 
-test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
+test.each(['unset', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
   'a confirmed payment remains visible with receipt preference %s and an expired conversation',
   async (mode) => {
     const requests: Record<string, unknown>[] = [];
@@ -2328,7 +2336,7 @@ test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
       WHATSAPP_ACTIVITY_TEMPLATE: mode === 'missing' ? undefined : 'wallet_notice_approved',
     };
     await f.store.ensurePersonalWorkspace(wallet);
-    if (mode !== 'off') await f.webhook([{ id: 'opt', text: { body: '/receipts on' } }]);
+    if (mode !== 'unset') await f.webhook([{ id: 'opt', text: { body: '/receipts on' } }]);
     if (mode === 'revoked') {
       f.advance(2000);
       await f.webhook([{ id: 'cancel', text: { body: '/receipts off' } }]);
@@ -2375,9 +2383,10 @@ test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
       env.WHATSAPP_ACTIVITY_TEMPLATE = 'wallet_notice_approved';
       expect((await post()).status).toBe(200);
     }
-    if (mode === 'off') {
+    if (mode === 'unset') {
+      expect(requests).toHaveLength(0);
       f.advance(1000);
-      await f.webhook([{ id: 'opt.later', text: { body: '/receipts on' } }]);
+      await f.webhook([{ id: 'wrote.again', text: { body: '/receipts' } }]);
     }
     expect((await post()).status).toBe(200);
     if (mode === 'expired' || mode === 'missing') {
@@ -2395,7 +2404,8 @@ test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
       });
       expect(requests[0]?.['biz_opaque_callback_data']).toMatch(/^pasillo:v1:/);
       expect(JSON.stringify(requests)).not.toContain(event.txHash);
-    } else expect(requests).toHaveLength(0);
+    } else if (mode === 'unset') expect(requests).toMatchObject([{ to: sender, type: 'text' }]);
+    else expect(requests).toHaveLength(0);
   }
 );
 
@@ -3252,29 +3262,31 @@ test('activity filters apply before paging and a receipt follows one owner row a
   const incoming = await seed(1, { direction: 'inflow', kind: 'income_inflow' });
   await seed(2, { direction: 'inflow', kind: 'swap_neutral', provenance: 'claimable_link' });
   for (let i = 3; i <= 29; i++) await seed(i);
-  const filtered = await page('direction=inflow');
-  expect(filtered.activity.map((row) => row.id)).toEqual([incoming.id]);
-  const first = await page('direction=outflow');
+  const lineId = 'movement:' + incoming.id;
+  const filtered = await page('flow=in');
+  expect(filtered.activity.map((row) => row.id)).toEqual([lineId]);
+  const first = await page('flow=out');
   expect(first.activity).toHaveLength(25);
-  const second = await page('direction=outflow&cursor=' + first.nextCursor);
+  const second = await page('flow=out&cursor=' + first.nextCursor);
   expect(second.activity).toHaveLength(2);
   expect(second.nextCursor).toBeNull();
-  expect((await page('')).activity.some((row) => row.id === incoming.id)).toBe(false);
+  expect((await page('')).activity.some((row) => row.id === lineId)).toBe(false);
   const outsider = await seed(30, { workspaceId: 'other' });
-  expect((await read('id=' + outsider.id)).status).toBe(404);
+  expect((await read('id=movement:' + outsider.id)).status).toBe(404);
   for (const bad of [
-    'id=' + incoming.id + '&id=a',
-    'id=' + incoming.id + '&direction=outflow',
-    'direction=all',
-    'direction=inflow&direction=outflow',
+    'id=' + lineId + '&id=a',
+    'id=' + lineId + '&flow=out',
+    'flow=all',
+    'flow=in&flow=out',
+    'customerId=' + wallet.customerId,
     'cursor=bad',
     'cursor=',
     'id=',
     'other=a',
   ])
     expect((await read(bad)).status).toBe(400);
-  expect((await page('id=' + incoming.id)).activity).toMatchObject([
-    { id: incoming.id, reversed: false },
+  expect((await page('id=' + lineId)).activity).toMatchObject([
+    { id: lineId, status: 'completed' },
   ]);
   await f.store.tombstoneWalletCashflowEvents({
     network: incoming.network,
@@ -3282,8 +3294,8 @@ test('activity filters apply before paging and a receipt follows one owner row a
     logIndex: 1,
     reorgedAtIso: '2026-12-19T23:00:00Z',
   });
-  const after = await page('id=' + incoming.id);
-  expect(after.activity).toMatchObject([{ id: incoming.id, reversed: true }]);
+  const after = await page('id=' + lineId);
+  expect(after.activity).toMatchObject([{ id: lineId, status: 'failed', state: 'reversed' }]);
   expect(after.nextCursor).toBeNull();
 });
 
@@ -3706,7 +3718,8 @@ async function exchangeCustomer(deps: CreateApiAppDeps = {}) {
   const exchange = async (fromCurrency: string, toCurrency: string, amountCents: number) => {
     const { quote } = (await act({ kind: 'quote', fromCurrency, toCurrency, amountCents })).body;
     const swap = await act({ kind: 'swap', quoteId: quote.quoteId });
-    return { quote, ...(await review(swap.body.approvalUrl)) };
+    const { approvalUrl } = swap.body;
+    return { quote, approvalUrl, ...(await review(approvalUrl)) };
   };
   return Object.assign(f, { world, owner, receipts, push, read, act, review, exchange });
 }
@@ -3850,6 +3863,13 @@ test('an exchange the network confirms later finishes once, with one message, an
     expect(receipts).toEqual([]);
     expect((await out.authorize()).status).not.toBe(200);
     expect(world.sent.size).toBe(1);
+    const entry = {
+      kind: 'exchange',
+      amountCents: -2000,
+      currency: 'USD',
+      received: { amountCents: 1698, currency: 'EUR' },
+    };
+    expect((await f.read()).activity).toMatchObject([{ ...entry, status: 'waiting' }]);
 
     const [txHash] = world.sent.keys();
     const events = world.pushed(txHash!, owner.stellarAddress);
@@ -3862,10 +3882,37 @@ test('an exchange the network confirms later finishes once, with one message, an
     expect(await f.store.getWalletApprovalSession(out.intentId)).toMatchObject({
       executionResult: { status: 'approved', fxConversion: { currency: 'EUR' } },
     });
-    const { insights } = await f.read();
+    const { insights, activity } = await f.read();
+    expect(activity).toHaveLength(1);
+    expect(activity).toMatchObject([{ ...entry, status: 'completed' }]);
     expect(insights.current7d).toMatchObject({ grossSpendingUsdCents: 0, incomeUsdCents: 0 });
     expect(world.sent.size).toBe(1);
   }
+});
+
+test('an exchange the relay had no room for is approved again on the same link', async () => {
+  using f = await exchangeCustomer();
+  const { world, receipts } = f;
+  const out = await f.exchange('USD', 'EUR', 2000);
+  world.beforeExecution = () => {
+    world.beforeExecution = () => {};
+    throw new StellarRelayRefused('POOL_CAPACITY');
+  };
+  expect(await tapConfirm(out)).toEqual({
+    error: 'No se envió nada. Puedes confirmar otra vez.',
+    canTapAgain: true,
+  });
+  expect(world.sent.size).toBe(0);
+  expect(receipts).toEqual([]);
+
+  const again = await f.review(out.approvalUrl);
+  expect(again.prompt.webAuthnChallenge).not.toBe(out.prompt.webAuthnChallenge);
+  expect(await again.authorize()).toMatchObject({
+    status: 200,
+    body: { received: { amountCents: 1698, currency: 'EUR' } },
+  });
+  expect(world.sent.size).toBe(1);
+  expect(receipts).toHaveLength(1);
 });
 
 test('an exchange whose answer was lost is finished by the network and is never sent twice', async () => {

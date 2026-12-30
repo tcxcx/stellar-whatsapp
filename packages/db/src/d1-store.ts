@@ -8,6 +8,7 @@ import { receiptStatusOrder } from './schema';
 import { draftPeriod, editedTerms } from './preparation';
 import { auditFields } from './privacy';
 import { matchesMerchantRefund } from './merchant-refunds';
+import { readWalletHistory } from './wallet-history';
 import {
   merchantPaymentFailure,
   merchantReceiptTransition,
@@ -117,6 +118,7 @@ import {
   yieldPositions,
 } from './schema';
 import {
+  SplitRequests,
   auditEventId,
   DEMO_USER_EMAIL,
   DEMO_USER_ID,
@@ -2005,6 +2007,7 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
           kind: input.kind ?? 'claimable_link',
           claimCodeHash: input.claimCodeHash,
           recipientHint: input.recipientHint ?? null,
+          note: input.note ?? null,
           assetCode: input.assetCode !== undefined ? input.assetCode.trim().toUpperCase() : 'USDC',
           amountCents: input.amountCents,
           currency: input.currency !== undefined ? input.currency.trim().toUpperCase() : 'USD',
@@ -4076,53 +4079,28 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
       return rows.map(toWalletCashflowEventRecord);
     },
 
-    async activityReceipts({ customerId, workspaceId, txHashes }) {
-      if (!txHashes.length) return { deposits: [], settlements: [], approvals: [] };
-      const d = inboundDeposits,
-        s = remittanceSettlements,
-        a = walletApprovalSessions;
-      const hashes = sql`(SELECT value FROM json_each(${JSON.stringify(txHashes.map((h) => h.toLowerCase()))}))`;
-      const [deposits, settlements, approvals] = await db.batch([
-        db
-          .select()
-          .from(d)
-          .where(
-            and(
-              eq(d.workspaceId, workspaceId),
-              eq(d.customerId, customerId),
-              sql`${d.txHash} IN ${hashes}`,
-              currentDeposit(d)
-            )
-          ),
-        db
-          .select()
-          .from(s)
-          .where(
-            and(
-              eq(s.workspaceId, workspaceId),
-              eq(s.customerId, customerId),
-              sql`lower(${s.walletTxHash}) IN ${hashes}`
-            )
-          ),
-        db
-          .select({ intentId: a.intentId, execution: a.executionResultJson })
-          .from(a)
-          .where(
-            and(
-              eq(a.workspaceId, workspaceId),
-              eq(a.customerId, customerId),
-              sql`lower(json_extract(${a.executionResultJson},'$.txHash')) IN ${hashes}`
-            )
-          ),
-      ]);
-      return {
-        deposits: deposits.map(toInboundDepositRecord),
-        settlements: settlements.map(toRemittanceSettlementRecord),
-        approvals: approvals.map(({ intentId, execution }) => ({
-          intentId,
-          executionResult: execution ? JSON.parse(execution) : null,
-        })),
-      };
+    async listSplitsOfRequests(requestIds) {
+      const rows = await db.all<
+        Omit<Record<keyof SplitRequests, string>, 'title'> & Pick<SplitRequests, 'title'>
+      >(sql`
+        SELECT s.id AS splitId, json_extract(s.bill_json, '$.title') AS title,
+          json_group_array(seat.request_id) AS requestIds,
+          json_group_array(seat.request_id) FILTER (WHERE seat.paid_in_cash = 1) AS cashRequestIds
+        FROM split_seats seat JOIN splits s ON s.id = seat.split_id
+        WHERE seat.request_id IS NOT NULL AND seat.split_id IN (
+          SELECT split_id FROM split_seats
+          WHERE request_id IN (SELECT value FROM json_each(${JSON.stringify(requestIds)}))
+        ) GROUP BY s.id`);
+      return rows.map((row) => ({
+        splitId: row.splitId,
+        title: row.title,
+        requestIds: JSON.parse(row.requestIds),
+        cashRequestIds: JSON.parse(row.cashRequestIds),
+      }));
+    },
+
+    listWalletHistory(query) {
+      return readWalletHistory(db, query);
     },
 
     async listWalletCashflowEvents(input) {
@@ -4133,7 +4111,6 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         gte(walletCashflowEvents.occurredAtMs, input.fromMs),
         lte(walletCashflowEvents.occurredAtMs, input.toMs),
       ];
-      if (input.id !== undefined) conditions.push(eq(walletCashflowEvents.id, input.id));
       if (input.displayDirection)
         conditions.push(
           eq(walletCashflowEvents.direction, input.displayDirection),

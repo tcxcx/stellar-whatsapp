@@ -21,7 +21,12 @@ import {
 } from '@stellar/stellar-sdk';
 import { enrollmentBody, browserRegistration } from './registration-fixture';
 import { describe, expect, test } from 'bun:test';
-import { createMemoryHarnessStore, DEMO_WORKSPACE_ID, hashSecretToken } from '@stellar-whatsapp/db';
+import {
+  createMemoryHarnessStore,
+  DEMO_WORKSPACE_ID,
+  type HarnessStore,
+  hashSecretToken,
+} from '@stellar-whatsapp/db';
 import {
   bytesToBase64Url,
   type CanonicalTransferIntent,
@@ -1001,7 +1006,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
         expect(JSON.stringify([authorization, record])).not.toContain('sensitive data');
         expect((await readStatus()).status).toBe(200);
         expect(ceremonyStatus(record!, new Date())).toBe(
-          noSend ? 'failed' : queued ? 'submitted' : 'unconfirmed'
+          noSend ? 'pending' : queued ? 'submitted' : 'unconfirmed'
         );
         expect(await request()).toMatchObject({
           status: noSend ? 'open' : 'paying',
@@ -1501,26 +1506,24 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
           claimTxHash: event.txHash,
           claimedByCustomerId: 'cust_ana',
         });
+        expect(await (await app.request('/pay/dinner?lang=es')).text()).toContain(
+          'Este enlace ya se usó'
+        );
         await resumed.onTransferRemoval(event);
         expect((await request())?.status).toBe('claimed');
         expect((await receipt())?.status).toBe('paid');
         const now = new Date();
-        const payer = await walletActivity({
-          store,
-          wallet: { customerId: 'cust_ana', workspaceId: DEMO_WORKSPACE_ID },
-          now,
-        });
-        const requester = await walletActivity({
-          store,
-          wallet: { customerId: 'requester', workspaceId: 'requester_space' },
-          now,
-        });
-        expect(
-          payer?.activity.find((a) => a.direction === 'outflow' && !a.reversed)?.referenceCode
-        ).toBe((await receipt())!.referenceCode);
-        expect(requester?.activity).toMatchObject([
-          { direction: 'inflow', reversed: false, referenceCode: undefined },
+        const history = async (customerId: string, workspaceId: string) =>
+          (await walletActivity({ store, wallet: { customerId, workspaceId }, now }))?.activity;
+        const reference = (await receipt())!.referenceCode;
+        const paid = { kind: 'request', status: 'completed', reference };
+        expect(await history('cust_ana', DEMO_WORKSPACE_ID)).toMatchObject([
+          { ...paid, flow: 'out', receiptUrl: '/v1/wallet/receipts/' + reference + '.png' },
         ]);
+        const [received, ...others] = (await history('requester', 'requester_space'))!;
+        expect(received).toMatchObject({ ...paid, flow: 'in' });
+        expect(received!.receiptUrl).toBeUndefined();
+        expect(others).toEqual([]);
         const hmacSecret = crypto.randomUUID();
         const api = createApiApp({ store, hmacSecret, liveRpc: false, now: () => now });
         const push = async (...rows: object[]) => {
@@ -1605,6 +1608,345 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       sqlite?.close();
     }
   );
+
+  async function openPayment(input: {
+    readonly store: HarnessStore;
+    readonly rpcFetch?: typeof fetch;
+    readonly relayFetch: typeof fetch;
+    readonly now?: () => Date;
+    readonly diditClient?: DiditKycClient;
+  }) {
+    const { store, rpcFetch = TEST_CHAIN_RPC_FETCH, relayFetch, now, diditClient } = input;
+    const stellarAdapter = createStellarWalletAdapter({
+      fetchImpl: rpcFetch,
+      relayerProxy: createOpenZeppelinChannelsRelayerProxy({
+        baseUrl: 'https://relay.example',
+        apiKey: 'testing',
+        fetchImpl: relayFetch,
+      }),
+    });
+    const secret = crypto.randomUUID();
+    const app = createWalletApprovalApp({
+      store,
+      stellarAdapter,
+      now,
+      diditClient,
+      sessionSecret: () => secret,
+      rpId: 'approve.pasillo.app',
+    });
+    const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const credentialId = bytesToBase64Url(new TextEncoder().encode('cred_retry_payment'));
+    const post = (path: string, body: object) =>
+      app.request(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
+        body: JSON.stringify(body),
+      });
+    const registered = await post('/v1/accounts/register', {
+      customerId: 'cust_retry',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      passkey: {
+        credentialId,
+        publicKeySpkiBase64Url: bytesToBase64Url(
+          new Uint8Array(await crypto.subtle.exportKey('spki', keys.publicKey))
+        ),
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+      },
+    });
+    expect(registered.status).toBe(201);
+    const wallet = (await store.getCustomerWallet('cust_retry'))!;
+    const at = now?.().getTime() ?? Date.now();
+    const intent: CanonicalTransferIntent = {
+      intentId: 'wint_retry_1',
+      customerId: 'cust_retry',
+      lane: 'customer_self_custody',
+      actionKind: 'p2p_fiat_transfer',
+      family: 'stellar',
+      network: 'stellar-testnet',
+      walletAddress: wallet.stellarAddress,
+      asset: 'USDC',
+      assetDecimals: 7,
+      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+      beneficiaryId: 'ben_dinner',
+      amountMinor: '250000000',
+      feeMinor: '0',
+      displayCurrency: 'USD',
+      displayAmountCents: 2_500,
+      displayFeeCents: 0,
+      nonce: 'retry_nonce_1',
+      expiresAt: new Date(at + 300_000).toISOString(),
+      createdAt: new Date(at).toISOString(),
+    };
+    await store.upsertCustomerWallet({
+      ...wallet,
+      customerId: 'requester',
+      workspaceId: 'requester_space',
+      stellarAddress: intent.recipientAddress,
+      stellarDeployed: true,
+      passkeyCredentialId: 'recipient',
+    });
+    await store.saveClaimablePaymentLink({
+      id: 'dinner',
+      senderCustomerId: 'requester',
+      workspaceId: 'requester_space',
+      kind: 'payment_request',
+      claimCodeHash: 'hash',
+      amountCents: intent.displayAmountCents,
+      currency: intent.displayCurrency,
+      assetCode: intent.asset,
+      status: 'open',
+      expiresAt: intent.expiresAt,
+    });
+    const staged = await post('/v1/approvals/intents', {
+      customerId: 'cust_retry',
+      sessionKind: 'payment_request',
+      actionMetadata: { mode: 'pay', requestId: 'dinner' },
+      recipientDisplayName: 'Maya',
+      bankDisplayName: 'Pasillo',
+      destinationCity: 'Quito',
+      ...(await prepareTestTransfer(intent)),
+    });
+    expect(staged.status).toBe(201);
+    const { token } = (await staged.json()) as { token: string };
+    const link = `/approve/${intent.intentId}?token=${encodeURIComponent(token)}`;
+    const opened = await app.request(link);
+    expect(opened.status).toBe(200);
+    const cookie = opened.headers.get('set-cookie')!.split(';')[0]!;
+    const html = await opened.text();
+
+    const nodes = new Map<string, RichFakeDomElement>();
+    const node = (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, makeRichFakeDomElement());
+      return nodes.get(id)!;
+    };
+    const challenges: string[] = [];
+    const posted: string[] = [];
+    let signCount = 0;
+    new Function(
+      'window',
+      'document',
+      'navigator',
+      'fetch',
+      html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? ''
+    )(
+      Object.assign(new EventTarget(), {
+        PublicKeyCredential: FakePublicKeyCredential,
+        location: { search: link.slice(link.indexOf('?')), origin: 'https://approve.pasillo.app' },
+      }),
+      { getElementById: node },
+      {
+        credentials: {
+          async get(options: { publicKey: { challenge: Uint8Array } }) {
+            const challenge = bytesToBase64Url(options.publicKey.challenge);
+            challenges.push(challenge);
+            const signed = await signPasskeyAssertion({
+              privateKey: keys.privateKey,
+              challenge,
+              origin: 'https://approve.pasillo.app',
+              rpId: 'approve.pasillo.app',
+              signCount: ++signCount,
+              format: 'der',
+            });
+            return {
+              rawId: decodeBase64UrlToBuffer(credentialId),
+              response: {
+                clientDataJSON: decodeBase64UrlToBuffer(signed.clientDataJSONBase64Url),
+                authenticatorData: decodeBase64UrlToBuffer(signed.authenticatorDataBase64Url),
+                signature: decodeBase64UrlToBuffer(signed.signatureBase64Url),
+              },
+            };
+          },
+        },
+      },
+      (path: string, init?: RequestInit) => {
+        if (init?.method === 'POST') posted.push(String(init.body));
+        return app.request(path, init);
+      }
+    );
+    return {
+      intent,
+      node,
+      challenges,
+      posted,
+      approve: () => node('approve-btn').handlers['click']!(),
+      reopen: () => app.request(link),
+      send: (body: string) => post(`/v1/approvals/${intent.intentId}/authorize`, JSON.parse(body)),
+      status: async () =>
+        (
+          (await (
+            await app.request(`/v1/ceremonies/${intent.intentId}/status`, { headers: { cookie } })
+          ).json()) as { status: string }
+        ).status,
+      request: async () => (await store.getClaimablePaymentLink('dinner'))?.status,
+      spent: () => store.walletSpendSince('cust_retry', new Date(0).toISOString()),
+    };
+  }
+
+  const relayAccepts = (hash: string) =>
+    Response.json({ success: true, data: { hash, status: 'pending', transactionId: 'oz_1' } });
+
+  test.each([
+    ['memory', 'the network cannot be reached'],
+    ['sqlite', 'the network cannot be reached'],
+    ['memory', 'the network refuses it'],
+    ['memory', 'the relayer is full'],
+    ['sqlite', 'the relayer is full'],
+  ] as const)(
+    'a payment that never left can be approved again on the same link (%s, %s)',
+    async (backend, cause) => {
+      const sqlite = backend === 'sqlite' ? createSqliteHarnessStore() : undefined;
+      let failing = true;
+      const relayed: { func: string; auth: string[] }[] = [];
+      const payment = await openPayment({
+        store: sqlite ?? createMemoryHarnessStore(),
+        rpcFetch: (async (url, init) => {
+          const enforced = JSON.parse(String(init?.body)).params?.authMode === 'enforce';
+          if (failing && enforced && cause === 'the network cannot be reached')
+            throw new TypeError('network down');
+          if (failing && enforced && cause === 'the network refuses it')
+            return Response.json({
+              jsonrpc: '2.0',
+              id: 1,
+              result: { error: 'Insufficient balance' },
+            });
+          return TEST_CHAIN_RPC_FETCH(url, init);
+        }) as typeof fetch,
+        relayFetch: (async (_url, init) => {
+          const { params } = JSON.parse(String(init?.body));
+          relayed.push(params);
+          return failing
+            ? Response.json(
+                {
+                  success: false,
+                  data: { code: 'POOL_CAPACITY', details: {} },
+                  error: 'Too many transactions queued. Please try again later',
+                },
+                { status: 503 }
+              )
+            : relayAccepts('c'.repeat(64));
+        }) as typeof fetch,
+      });
+
+      await payment.approve();
+      expect(payment.node('error-box').textContent).toStartWith('No se envió nada.');
+      expect(payment.node('error-box').textContent).toContain('confirmar otra vez');
+      expect(payment.node('approve-btn').disabled).toBeFalse();
+      expect(payment.node('ceremony-actions').hidden).toBeFalse();
+      expect(await payment.status()).toBe('pending');
+      expect(await payment.request()).toBe('open');
+      expect(await payment.spent()).toBe(0);
+      expect((await payment.reopen()).status).toBe(200);
+
+      failing = false;
+      const refused = relayed.length;
+      expect((await payment.send(payment.posted[0]!)).status).toBe(401);
+      expect(relayed).toHaveLength(refused);
+
+      await payment.approve();
+      expect(payment.challenges).toHaveLength(2);
+      expect(payment.challenges[1]).not.toBe(payment.challenges[0]!);
+      expect(relayed).toHaveLength(refused + 1);
+      expect(await payment.status()).toBe('submitted');
+      expect(await payment.request()).toBe('paying');
+      expect(await payment.spent()).toBe(payment.intent.displayAmountCents);
+      expect(payment.node('error-box').hidden).toBeTrue();
+      const networkNonces = relayed.map(({ auth }) => {
+        const { credentials } = xdr.SorobanAuthorizationEntry.fromXdr(auth[0]!, 'base64');
+        if (credentials.type !== 'sorobanCredentialsAddress') throw new Error('Unexpected signer');
+        return credentials.address.nonce.toString();
+      });
+      expect(new Set(networkNonces).size).toBe(1);
+
+      expect((await payment.send(payment.posted[1]!)).status).toBe(409);
+      expect(relayed).toHaveLength(refused + 1);
+      sqlite?.close();
+    }
+  );
+
+  test('a payment whose result is unknown is never offered again, and its link says so', async () => {
+    let sent = 0;
+    const payment = await openPayment({
+      store: createMemoryHarnessStore(),
+      relayFetch: (async () => {
+        sent++;
+        throw new DOMException('response lost', 'TimeoutError');
+      }) as unknown as typeof fetch,
+    });
+    await payment.approve();
+    expect(payment.node('ceremony-actions').hidden).toBeTrue();
+    expect(payment.node('status-box').textContent).toContain('Estamos revisando');
+    expect(payment.node('status-box').textContent).toContain('No la repitas');
+
+    const reopened = await payment.reopen();
+    expect(reopened.status).toBe(409);
+    const text = stripTagsAndAssets(await reopened.text());
+    expect(text).toContain('Estamos revisando');
+    expect(text).not.toContain('Pide un nuevo enlace');
+    expect((await payment.send(payment.posted[0]!)).status).toBe(409);
+    expect(await payment.request()).toBe('paying');
+    expect(sent).toBe(1);
+  });
+
+  test('a payment whose safety check could not run is not called blocked, and can be approved again', async () => {
+    let down = true;
+    let sent = 0;
+    const payment = await openPayment({
+      store: createMemoryHarnessStore(),
+      diditClient: {
+        ...createDiditKycClient({}),
+        async screenTransaction({ transactionId }) {
+          if (down) throw new Error('screening is down');
+          const screenedAt = new Date().toISOString();
+          return { transactionId, status: 'APPROVED', score: 0, ruleRuns: [], screenedAt };
+        },
+      },
+      relayFetch: (async () => {
+        sent++;
+        return relayAccepts('d'.repeat(64));
+      }) as unknown as typeof fetch,
+    });
+    await payment.approve();
+    expect(payment.node('error-box').textContent).toBe(
+      'No se envió nada. Puedes confirmar otra vez.'
+    );
+    expect(await payment.status()).toBe('pending');
+    expect(sent).toBe(0);
+
+    down = false;
+    await payment.approve();
+    expect(await payment.status()).toBe('submitted');
+    expect(sent).toBe(1);
+  });
+
+  test('a failed payment is not offered again once its link has expired', async () => {
+    let at = Date.now();
+    const payment = await openPayment({
+      store: createMemoryHarnessStore(),
+      now: () => new Date(at),
+      rpcFetch: (async (url, init) => {
+        if (JSON.parse(String(init?.body)).params?.authMode === 'enforce') {
+          at += 10 * 60_000;
+          throw new TypeError('network down');
+        }
+        return TEST_CHAIN_RPC_FETCH(url, init);
+      }) as typeof fetch,
+      relayFetch: (async () => {
+        throw new Error('Unexpected broadcast');
+      }) as unknown as typeof fetch,
+    });
+    await payment.approve();
+    expect(payment.node('error-box').textContent).toStartWith('No se envió nada');
+    expect(payment.node('error-box').textContent).toContain('Pide uno nuevo en WhatsApp');
+    expect(payment.node('ceremony-actions').hidden).toBeTrue();
+    const text = stripTagsAndAssets(await (await payment.reopen()).text());
+    expect(text).toContain('No se envió nada');
+    expect(await payment.request()).toBe('open');
+  });
 
   test('verifies browser ASN.1 DER P-256 signatures, exposes sorobanAuthDigestChallenge and unregistered state, and consumes rejected intents', async () => {
     const stellarAdapter = createTestStellarAdapter();
@@ -2066,6 +2408,10 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       body: enrolled,
     });
     expect(replayRes.status).toBe(409);
+    const used = await app.request(
+      `/onboard/${sessionJson.sessionId}?token=${encodeURIComponent(sessionJson.token)}&lang=es`
+    );
+    expect(await used.text()).toContain('Este enlace ya se usó');
   });
 
   test('survives Worker restart across two createWalletApprovalApp instances sharing HarnessStore', async () => {
@@ -2818,7 +3164,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     }
   });
 
-  test.each(['preflight', 'after_send'] as const)(
+  test.each(['preflight', 'relayer_full', 'after_send'] as const)(
     'retries onboarding only for a failure before broadcast (%s)',
     async (when) => {
       let envelope: ReturnType<typeof stellarEnvelope> | undefined;
@@ -2850,7 +3196,17 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
                   fetchImpl: (async (_url, init): Promise<Response> => {
                     deployAttempts++;
                     envelope = stellarEnvelope(JSON.parse(String(init?.body)).params);
-                    throw new DOMException('Response lost', 'TimeoutError');
+                    if (when === 'after_send')
+                      throw new DOMException('Response lost', 'TimeoutError');
+                    return deployAttempts === 1
+                      ? Response.json(
+                          { success: false, data: { code: 'POOL_CAPACITY', details: {} } },
+                          { status: 503 }
+                        )
+                      : Response.json({
+                          success: true,
+                          data: { hash: envelope.hash, status: 'confirmed' },
+                        });
                   }) as typeof fetch,
                 }),
               }),
