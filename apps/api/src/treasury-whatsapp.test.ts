@@ -19,7 +19,12 @@ const usage = {
 };
 
 /** A model that does what it is told to: it uses one tool and repeats what the tool answered. */
-function modelUsing(tool: string, args: object, heard: (answer: unknown) => void): LanguageModelV4 {
+function modelUsing(
+  tool: string,
+  args: object,
+  heard: (answer: unknown) => void,
+  read: (conversation: string) => void
+): LanguageModelV4 {
   return {
     specificationVersion: 'v4',
     provider: 'google',
@@ -28,7 +33,8 @@ function modelUsing(tool: string, args: object, heard: (answer: unknown) => void
     async doGenerate({ prompt }) {
       const last = prompt.at(-1);
       const part = last?.role === 'tool' ? last.content.at(-1) : undefined;
-      if (part?.type !== 'tool-result')
+      if (part?.type !== 'tool-result') {
+        read(JSON.stringify(prompt.filter(({ role }) => role !== 'system')));
         return {
           content: [
             {
@@ -42,6 +48,7 @@ function modelUsing(tool: string, args: object, heard: (answer: unknown) => void
           usage,
           warnings: [],
         };
+      }
       const answer = 'value' in part.output ? part.output.value : part.output;
       heard(answer);
       const text =
@@ -80,6 +87,7 @@ async function openChat(extra: object = {}) {
     from: string = ownerWallet.phone
   ) {
     let answer: unknown;
+    let read = '';
     const replies: WhatsAppInteractiveReplyPayload[] = [];
     const app = createApiApp({
       store,
@@ -93,7 +101,14 @@ async function openChat(extra: object = {}) {
       runTurn: (input) =>
         runAgentTurn({
           ...input,
-          modelConfig: { customModel: modelUsing(tool, args, (value) => (answer = value)) },
+          modelConfig: {
+            customModel: modelUsing(
+              tool,
+              args,
+              (value) => (answer = value),
+              (conversation) => (read = conversation)
+            ),
+          },
         }),
       sendWhatsAppReplyImpl: async (payload) => {
         replies.push(payload);
@@ -126,6 +141,7 @@ async function openChat(extra: object = {}) {
     const link = replies.map(({ interactive }) => interactive).find((i) => i?.type === 'cta_url');
     return {
       answer,
+      read,
       heard: JSON.stringify(answer),
       text: replies.map((reply) => reply.text?.body ?? '').join('\n'),
       card: link?.type === 'cta_url' ? link : undefined,
@@ -452,5 +468,18 @@ describe('everybody else on WhatsApp', () => {
 
     const { card } = await chat.say(order, 'wallet.stage_treasury', rebalance());
     expect(card).toBeDefined();
+  });
+
+  test.each([
+    ['a forwarded text', { type: 'text', text: { body: order }, context: { forwarded: true } }],
+    ['a photo', { type: 'image', image: { ...image, caption: order } }],
+  ])('%s is not in the conversation when the owner writes again', async (_name, message) => {
+    const chat = await openChat();
+    const look = ['wallet.treasury_read', { action: 'policy' }] as const;
+    await chat.say('What does my policy allow?', ...look);
+    expect((await chat.say(message, ...look)).read).toContain(order);
+    const { read } = await chat.say('Thanks', ...look);
+    expect(read).toContain('What does my policy allow?');
+    expect(read).not.toContain(order);
   });
 });

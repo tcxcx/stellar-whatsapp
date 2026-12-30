@@ -138,6 +138,8 @@ export interface RunAgentTurnInput {
   readonly history?: ReadonlyArray<{
     readonly role: 'user' | 'assistant';
     readonly content: string;
+    /** False when the turn answered something the customer did not write themselves. */
+    readonly ownWords?: boolean;
   }>;
   readonly posthog?: {
     readonly projectToken?: string;

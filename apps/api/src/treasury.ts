@@ -1075,7 +1075,7 @@ async function priceTreasuryRequest(
       preferredRail,
       policy: rules,
     });
-  if (rail && rail.ok && !isOpenRoute(rail.rail, from, to))
+  if (rail && rail.ok && (!isOpenRoute(rail.rail, from, to) || asset !== railAsset(rail.rail)))
     throw new ToolExecutionError(
       `This is not available between ${treasuryPlace(from)} and ${treasuryPlace(to)}.`,
       400,

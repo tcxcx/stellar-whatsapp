@@ -2419,6 +2419,10 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       const codemodeBackend = turnInput.codemodeBackend ?? turnBackend(context);
       const result = await baseRunner({
         ...turnInput,
+        // The treasury follows only what its owner writes, so nothing else may linger here.
+        ...(context.capabilities.treasuryWorkspaceId === turnInput.workspaceId && {
+          history: turnInput.history?.filter(({ ownWords }) => ownWords !== false),
+        }),
         codemodeBackend,
         walletPortfolioProvider:
           turnInput.walletPortfolioProvider ?? pasillo.walletPortfolioProvider,

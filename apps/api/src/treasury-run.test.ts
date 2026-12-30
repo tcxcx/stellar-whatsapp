@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { DEMO_WORKSPACE_ID } from '@stellar-whatsapp/db';
+import { TREASURY_CHAIN_REGISTRY } from '@stellar-whatsapp/wallet-core';
 import { assertFiatCustomerCopy, extractVisibleHtmlText } from './approval/pages';
 import { readCctpTransfer } from './cctp';
 import { mayTreasurySign, onTreasuryChange } from './treasury-run';
@@ -136,6 +137,43 @@ describe('a rebalance', () => {
     expect((await lab.record(staged.transferId)).errorCode).toBe('TREASURY_REFUSED');
     expect(await lab.spent()).toBe(0);
   });
+
+  test.each([
+    ['CCTP', {}, '/v2/burn/USDC/fees/', 2],
+    [
+      'Axelar',
+      { destinationChain: 'ethereum-sepolia', preferredRail: 'axelar' },
+      'estimateITSFee',
+      1,
+    ],
+  ])(
+    'over %s stays when the policy is frozen while it is being priced and signed',
+    async (_name, route, price, reads) => {
+      await lab.setPolicy({
+        allowedRails: ['cctp', 'axelar'],
+        allowedChains: ['stellar-testnet', 'arc-testnet', 'ethereum-sepolia'],
+        allowedAssets: ['USDC', 'ITS_TOKEN'],
+        allowedAxelarItsTokenIds: [
+          TREASURY_CHAIN_REGISTRY['ethereum-sepolia'].axelar!.usdc.tokenId,
+        ],
+      });
+      const staged = await lab.stage(route);
+      await lab.decide(staged);
+      const network = globalThis.fetch;
+      let seen = 0;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes(price) && ++seen === reads)
+          await lab.setPolicy({ killSwitchEngaged: true });
+        return network(input, init);
+      }) as typeof fetch;
+      await lab.pass(staged.transferId, 300);
+      expect(seen).toBeGreaterThanOrEqual(reads);
+      expect(sent('stellar-testnet').filter(({ kind }) => kind !== 'approve')).toHaveLength(0);
+      expect((await lab.record(staged.transferId)).errorCode).toBe('TREASURY_REFUSED');
+      expect(await lab.spent()).toBe(0);
+    }
+  );
 
   test('is not signed when another one used up the budget first', async () => {
     await lab.setPolicy({ maxDailyVolumeUsdCents: 6_000 });
