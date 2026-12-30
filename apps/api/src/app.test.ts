@@ -2166,7 +2166,7 @@ describe('stellar-whatsapp-api Hono v5 application', () => {
         },
       },
       runTurn: async (input) => {
-        capturedTurns.push(input.message);
+        capturedTurns.push(input.attachedText ?? '');
         return {
           text: 'Recibido',
           reactionOutcome: 'completed',
