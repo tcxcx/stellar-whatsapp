@@ -96,6 +96,8 @@ export const MESSAGES_EN: AppMessages = {
       footerCta: 'You can check your balance or send it right here in chat.',
       footerViewOnly:
         'This money is yours. Pasillo cannot send or exchange it yet, so it is not part of your balance.',
+      testMoney:
+        '*You have {amount} to try Pasillo* 🎉\n\nSend some, split a bill or pay at a shop. It is test money, so it is not worth anything outside this trial.',
     },
     receive: {
       guide:

@@ -1346,6 +1346,15 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   sequence INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );`,
+  `CREATE TABLE IF NOT EXISTS test_money (
+  customer_id TEXT PRIMARY KEY NOT NULL,
+  asked_at INTEGER NOT NULL,
+  tx_hash TEXT,
+  sent_at INTEGER,
+  arrived_at INTEGER,
+  CHECK ((tx_hash IS NULL) = (sent_at IS NULL)),
+  CHECK (arrived_at IS NULL OR tx_hash IS NOT NULL)
+);`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_wallets_whatsapp_user ON customer_wallets (whatsapp_user_id) WHERE whatsapp_user_id IS NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS idx_customer_wallets_ws ON customer_wallets (workspace_id);`,
   `CREATE INDEX IF NOT EXISTS idx_customer_wallets_stellar ON customer_wallets (stellar_address);`,

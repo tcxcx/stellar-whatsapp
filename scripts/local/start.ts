@@ -126,6 +126,7 @@ export function configure(
     ...keys.secrets,
     STELLAR_SPONSOR_SECRET: keys.accounts.feePayer,
     STELLAR_CLAIM_ESCROW_SECRET: keys.accounts.escrow,
+    STELLAR_TEST_BANK_SECRET: keys.accounts.bank,
   };
   writePrivate(
     home.settings,

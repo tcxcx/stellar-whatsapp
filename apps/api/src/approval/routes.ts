@@ -16,7 +16,7 @@ import {
   type SentPayment,
   settledApproval,
   STALLED_AFTER_MS,
-  type WatchedPayment,
+  type WatchedApproval,
   watchPayment,
 } from './payment-checks';
 import {
@@ -3879,7 +3879,7 @@ export function mountApprovalRoutes<
    * The safety net under the event feed. It never sends anything a second time. It asks the network
    * what became of what was sent, and files the answer through `onTransactionFinality`.
    */
-  async function checkPayment(payment: WatchedPayment, armedAt: number, env?: WalletApprovalEnv) {
+  async function checkPayment(payment: WatchedApproval, armedAt: number, env?: WalletApprovalEnv) {
     const store = await resolveStore(env);
     const check = payment.kind === 'claim' ? checkClaim : checkApproval;
     const since = await check(store, payment.id, env);

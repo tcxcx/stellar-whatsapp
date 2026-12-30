@@ -35,6 +35,7 @@ import { walletCashPage, cashSummary, cashTimeline } from '@stellar-whatsapp/int
 import { activity, payableRequests } from './activity';
 import { readAnchorWithdrawal } from '../ramp/settlement';
 import { readContacts } from './contacts';
+import { testMoney } from './test-money';
 import type { WalletAction, WalletCharge, WalletChargePage, WalletView } from './contract';
 import type { WalletContext } from './context';
 import { WalletFailure } from './operations';
@@ -241,6 +242,7 @@ export async function getWalletFeatures(
       secret && (!action || action.kind === 'alert')
         ? ((await tools.resolveFxAlerts?.(wallet))?.pairs ?? [])
         : [],
+    testMoney: action ? null : await testMoney(ctx),
   };
 }
 

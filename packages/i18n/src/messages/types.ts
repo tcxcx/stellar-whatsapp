@@ -79,6 +79,7 @@ export interface AppMessages {
       readonly receiptLabel: string;
       readonly footerCta: string;
       readonly footerViewOnly: string;
+      readonly testMoney: string;
     };
     readonly receive: {
       readonly guide: string;

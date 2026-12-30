@@ -518,6 +518,24 @@ const strings = {
     'Seus pagamentos aparecerão aqui.',
     'ستظهر مدفوعاتك هنا.',
   ],
+  testOffer: [
+    'Get test money',
+    'Recibir dinero de prueba',
+    'Receber dinheiro de teste',
+    'احصل على أموال تجريبية',
+  ],
+  testComing: [
+    'Your test money is on its way',
+    'Tu dinero de prueba va en camino',
+    'Seu dinheiro de teste está a caminho',
+    'أموالك التجريبية في الطريق',
+  ],
+  testMeaning: [
+    'To try Pasillo. It has no real value.',
+    'Para probar Pasillo. No tiene valor real.',
+    'Para testar o Pasillo. Não tem valor real.',
+    'لتجربة Pasillo. ليست لها قيمة حقيقية.',
+  ],
   noBalances: ['No funds yet.', 'Aún no hay fondos.', 'Sem saldo ainda.', 'لا يوجد رصيد بعد.'],
   unavailable: [
     'Balance unavailable',
@@ -1233,6 +1251,7 @@ const descriptions: Record<string, Key> = {
 const errors: Record<string, Key> = {
   ACTION_IN_PROGRESS: 'waiting',
   ACTION_UNAVAILABLE: 'unknownResult',
+  TEST_MONEY_UNAVAILABLE: 'unavailableStatus',
   PROVIDER_NOT_READY: 'unavailableStatus',
   VERIFICATION_IN_REVIEW: 'reviewRequired',
   ACTION_EXPIRED: 'unknownResult',

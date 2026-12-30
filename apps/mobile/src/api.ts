@@ -26,7 +26,13 @@ const overview = z.looseObject({
       z.looseObject({ currency: z.string(), network: z.string(), availableCents: z.number().int() })
     )
     .nullable(),
-  capabilities: z.looseObject({ sendCurrencies: z.array(z.enum(['USD', 'EUR'])) }),
+  capabilities: z.looseObject({
+    sendCurrencies: z.array(z.enum(['USD', 'EUR'])),
+    /** Dollars to try Pasillo with, on the test network only. */
+    testMoney: z
+      .looseObject({ amountCents: z.number().int(), state: z.enum(['offered', 'coming']) })
+      .nullish(),
+  }),
 });
 export type Overview = z.infer<typeof overview>;
 
@@ -160,9 +166,13 @@ export function createApi(
     timed(path, meetingReply, init).then(({ meeting }) => meeting);
   const splitCall = (path: string, init?: RequestInit): Promise<Split> =>
     timed(path, splitReply, init).then(({ split }) => split);
+  const command =
+    <T>(reply: z.ZodType<T>) =>
+    (action: object, key: string) =>
+      call('/v1/wallet/actions', reply, post(action, { 'Idempotency-Key': key }));
+  const act = command(z.looseObject({ ok: z.literal(true) }));
   /** Stages a review. The approval page and its passkey decide whether money moves. */
-  const stage = (action: object, key: string) =>
-    call('/v1/wallet/actions', review, post(action, { 'Idempotency-Key': key }));
+  const stage = command(review);
 
   return {
     connect: (code: string) => call('/v1/wallet/session', session, post({ code })),
@@ -212,12 +222,8 @@ export function createApi(
       const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
       return url?.origin === origin ? url.href : null;
     },
-    cancelApproval: (id: string, key: string) =>
-      call(
-        '/v1/wallet/actions',
-        z.looseObject({ ok: z.literal(true) }),
-        post({ kind: 'cancel_approval', id }, { 'Idempotency-Key': key })
-      ),
+    cancelApproval: (id: string, key: string) => act({ kind: 'cancel_approval', id }, key),
+    askForTestMoney: (key: string) => act({ kind: 'test_money' }, key),
     /** Messages carry no trusted data. Each one means "read the meeting again". */
     listen(onChange: () => void) {
       let socket: WebSocket | null = null;

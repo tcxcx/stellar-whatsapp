@@ -147,6 +147,7 @@ export const walletActionSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('cashout'), id }),
   z.strictObject({ kind: z.literal('receipt_preference'), enabled: z.boolean() }),
+  z.strictObject({ kind: z.literal('test_money') }),
   z.strictObject({ kind: z.literal('kyc') }),
   z.strictObject({
     kind: z.literal('savings'),
@@ -200,6 +201,8 @@ export type WalletQuote = {
   rate: string;
   expiresAt: string;
 };
+/** Dollars to try Pasillo with. They exist only on the test network. */
+export type TestMoney = { amountCents: number; state: 'offered' | 'coming' };
 export interface WalletView extends WalletChargePage {
   ok: true;
   expiresAt: string;
@@ -281,5 +284,6 @@ export interface WalletView extends WalletChargePage {
     permissions: boolean;
     permissionBounds: typeof preparationBounds;
     alertPairs: AlertPair[];
+    testMoney: TestMoney | null;
   };
 }

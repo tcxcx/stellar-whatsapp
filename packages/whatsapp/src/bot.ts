@@ -930,24 +930,26 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
     }
 
     if (parsedAction?.kind === 'fx_guide') {
+      const pairs = caller.customerId
+        ? await deps
+            .swapPairs?.({ workspaceId: caller.workspaceId, customerId: caller.customerId })
+            .catch(() => [])
+        : undefined;
+      const destinations = pairs
+        ?.filter((p) => p.fromCurrency === 'USD')
+        .map(({ toCurrency }) => ({ id: toCurrency, title: toCurrency }));
+      if (destinations?.length === 0) {
+        const reply: OutboundChannelReply = {
+          channel: message.channel,
+          threadId: message.threadId,
+          locale: inboundLocale,
+          text: walletDraftFailure(inboundLocale),
+          outcomeReaction: 'error',
+        };
+        return { reply, rendered: adapter.renderReply(reply) };
+      }
       const fxFlowId = localizedFlowId(deps.flowIds?.fxConvert, inboundLocale);
-      if (fxFlowId && caller.customerId) {
-        const pairs = await deps
-          .swapPairs?.({ workspaceId: caller.workspaceId, customerId: caller.customerId })
-          .catch(() => []);
-        const destinations = pairs
-          ?.filter((p) => p.fromCurrency === 'USD')
-          .map(({ toCurrency }) => ({ id: toCurrency, title: toCurrency }));
-        if (!destinations?.length) {
-          const reply: OutboundChannelReply = {
-            channel: message.channel,
-            threadId: message.threadId,
-            locale: inboundLocale,
-            text: walletDraftFailure(inboundLocale),
-            outcomeReaction: 'error',
-          };
-          return { reply, rendered: adapter.renderReply(reply) };
-        }
+      if (fxFlowId && destinations) {
         const flowCopy = getPasilloFlowCopy('pasillo_fx_convert_v1', inboundLocale);
         const reply: OutboundChannelReply = {
           channel: message.channel,

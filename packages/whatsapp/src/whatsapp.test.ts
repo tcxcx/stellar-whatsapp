@@ -2427,14 +2427,15 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     }> = [];
 
     const contacts: Array<{ contactId: string; name: string; last4: string }> = [];
+    let pairs = [
+      { fromCurrency: 'USD', toCurrency: 'EUR' },
+      { fromCurrency: 'EUR', toCurrency: 'USD' },
+    ];
     const makeBot = (flowIds?: { walletSend?: string; fxConvert?: string }) =>
       createWhatsAppBot({
         paymentContacts: async () => contacts,
         recentTransferAmounts: async () => [{ amountCents: 10_000, currency: 'USD' }],
-        swapPairs: async () => [
-          { fromCurrency: 'USD', toCurrency: 'EUR' },
-          { fromCurrency: 'EUR', toCurrency: 'USD' },
-        ],
+        swapPairs: async () => pairs,
         store,
         ...(flowIds ? { flowIds } : {}),
         pasilloHooks: {
@@ -2489,6 +2490,29 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     }
 
     const botNoFlows = makeBot();
+
+    const exchangeMenu = async (bot: typeof botNoFlows) => {
+      const { reply, rendered } = await bot.handleMessage({
+        channel: 'whatsapp',
+        externalUserId: '593991112233',
+        externalMessageId: 'wamid.' + crypto.randomUUID(),
+        threadId: '593991112233',
+        text: 'Cambiar moneda',
+        interactiveActionId: PASILLO_ACTION_IDS.fxGuide,
+        attachments: [],
+        timestamp: new Date().toISOString(),
+      });
+      return { text: reply.text, form: rendered.interactive };
+    };
+    expect((await exchangeMenu(botNoFlows)).text).toContain('$20 a euros');
+    const available = pairs;
+    pairs = [];
+    for (const bot of [botWithFlows, botNoFlows]) {
+      const { text, form } = await exchangeMenu(bot);
+      expect(form).toBeUndefined();
+      expect(text).not.toContain('euros');
+    }
+    pairs = available;
 
     const quickAmountFallback = await botNoFlows.handleMessage({
       channel: 'whatsapp',

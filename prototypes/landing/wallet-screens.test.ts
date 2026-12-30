@@ -63,6 +63,23 @@ test('money that Pasillo cannot send is shown apart and never as available', () 
   expect(show('home', view, 'en', {}, 'primary:USD')).toContain('Available $100.00');
 });
 
+test('an empty wallet on the test network can ask for money to try, once', () => {
+  const [offered, coming] = (['offered', 'coming'] as const).map((state) =>
+    walletView({}, { capabilities: { testMoney: { amountCents: 2_500, state } } })
+  );
+  expect(show('home', offered!)).toContain('$25.00 USD Get test money To try Pasillo. It has no');
+  expect(show('receive', offered!, 'es')).toContain('Recibir dinero de prueba');
+  for (const screen of ['home', 'receive'] as const)
+    expect(show(screen, coming!)).toContain('Your test money is on its way');
+
+  const accounts = [{ account: 'primary' as const, currency: 'USD', availableCents: 100 }];
+  const { testMoney } = offered!.capabilities;
+  expect(show('home', walletView({ accounts }, { capabilities: { testMoney } }))).not.toContain(
+    'test money'
+  );
+  expect(show('home', walletView())).not.toContain('test money');
+});
+
 test('looking at one currency never blocks an exchange that starts from another', () => {
   const pairs = [
     { fromCurrency: 'USD', toCurrency: 'EUR' },

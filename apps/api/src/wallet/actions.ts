@@ -23,6 +23,7 @@ import { addressedPhone, returnExpiredClaim } from '../approval/claims';
 import { readVerification } from './verification';
 import { editContact } from './contacts';
 import { payMeeting } from './nearby';
+import { askForTestMoney } from './test-money';
 import type { WalletAction } from './contract';
 import type { WalletContext } from './context';
 import { WalletFailure, type ActionSuccess, type Execution } from './operations';
@@ -216,6 +217,10 @@ export async function executeWalletAction(
       ctx.changed();
       return { ok: true };
     }
+    case 'test_money':
+      if (!(await askForTestMoney(ctx))) throw new WalletFailure('TEST_MONEY_UNAVAILABLE');
+      ctx.changed();
+      return { ok: true };
     case 'save_contact':
     case 'remove_contact':
       return editContact(ctx, action);

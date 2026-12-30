@@ -82,7 +82,7 @@ function Wallet({ onTuning }: { readonly onTuning?: () => void }) {
             overview={session.overview}
             onSignedOut={onSignedOut}
             onSignOut={() => setSession({ at: 'out', expired: false })}
-            onPaid={() => void load()}
+            onChanged={() => void load()}
             onTuning={onTuning}
           />
         </LavaRoom>
@@ -97,18 +97,14 @@ function SignedIn(props: {
   readonly onSignedOut: () => void;
   /** The person did. */
   readonly onSignOut: () => void;
-  readonly onPaid: () => void;
+  /** Something may have moved money. */
+  readonly onChanged: () => void;
   readonly onTuning?: () => void;
 }) {
-  const { api, onSignedOut, onPaid } = props;
+  const { api, onSignedOut, onChanged } = props;
   const split = useSplit(api, onSignedOut);
   const isSplitting = split.state.at !== 'home';
   const [page, setPage] = useState<'home' | 'history' | 'account'>('home');
-  const { run } = split.state;
-  useEffect(() => {
-    if (!isSplitting && run > 0) onPaid();
-    // Only leaving a bill can have changed the balance.
-  }, [isSplitting, run]);
   if (isSplitting) return <SplitScreen flow={split} />;
   return page === 'history' ? (
     <HistoryScreen
@@ -125,7 +121,7 @@ function SignedIn(props: {
       onHistory={() => setPage('history')}
       onAccount={() => setPage('account')}
     >
-      <OpenSplits api={api} send={split.send} onSignedOut={onSignedOut} />
+      <OpenSplits api={api} send={split.send} onRead={onChanged} onSignedOut={onSignedOut} />
       {page === 'account' ? (
         <Account api={api} onClose={() => setPage('home')} onSignedOut={props.onSignOut} />
       ) : null}

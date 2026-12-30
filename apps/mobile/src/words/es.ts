@@ -60,6 +60,8 @@ export const es: Words = {
     title: ['Junta dos teléfonos', 'El dinero pasa de uno a otro.'],
     have: (amounts) => `Tienes ${amounts.join(' y ')}.`,
     noBalance: 'Tu saldo no está disponible en este momento.',
+    getTest: (amount) => `Recibir ${amount} de prueba`,
+    testComing: (amount) => `Tus ${amount} de prueba van en camino.`,
     send: 'Enviar',
     receive: 'Recibir',
     split: 'Dividir cuenta',

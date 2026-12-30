@@ -8,14 +8,22 @@ import {
 import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from 'bun:test';
 import { createSqliteBackedD1Shim } from '../../../../packages/db/src/d1-test-shim';
 import { signServiceRequest } from '../service-auth';
-import { testPasskey } from '../testing/passkey';
+
 import { enableReceipts } from '../testing/receipts';
-import { address, hashOf, minutes, network, origin, pasillo, request } from '../testing/payment';
+import {
+  address,
+  hashOf,
+  minutes,
+  network,
+  openWallet,
+  origin,
+  pasillo,
+  request,
+} from '../testing/payment';
 import { stellarNode } from '../testing/stellar-node';
 import { bundledWorker } from '../testing/worker';
 import { scheduleClaimReturn } from './claim-expiry';
 import { redeemClaim } from './claims';
-import { enrollmentBody } from './registration-fixture';
 
 beforeEach(() => {
   setSystemTime(new Date('2026-10-12T12:00:00.000Z'));
@@ -556,31 +564,8 @@ test.each([
   ['channels', 'dropped', 'deploy_failed'],
 ] as const)('a new account that the %s relay leaves %s ends as %s', async (relay, fate, end) => {
   const f = await pasillo({ relay });
-  const headers = { 'content-type': 'application/json' };
-  const start = await f.app.request('/v1/onboarding/sessions', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ customerId: 'caro', workspaceId: 'ws_caro' }),
-  });
-  const { sessionId, token } = (await start.json()) as { sessionId: string; token: string };
-  const passkey = await testPasskey(Buffer.from('caro-key').toString('base64url'));
-  const body = await enrollmentBody(f.app, sessionId, {
-    token,
-    passkey: {
-      credentialId: passkey.credentialId,
-      publicKeySpkiBase64Url: passkey.spki,
-      rpId: 'approve.pasillo.app',
-    },
-  });
-  const path = '/v1/onboarding/' + sessionId + '/complete';
-  const complete = await f.app.request(path, { method: 'POST', headers, body }, f.env);
-  expect(complete.status, await complete.clone().text()).toBe(202);
+  const state = await openWallet(f);
   const sentAt = Date.now();
-  const state = async () =>
-    (await f.store.getWalletApprovalSession(sessionId))?.executionResult as {
-      status: string;
-      profile: { stellarAddress: string };
-    };
   if (fate === 'included') {
     f.node.accounts.add((await state()).profile.stellarAddress);
     // Channels never names the transaction, so the account itself is the only evidence.

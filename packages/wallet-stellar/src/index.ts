@@ -13,7 +13,9 @@ export * from './handles';
 export * from './yield-vaults';
 export * from './exchange';
 export { readStellarTransfer } from './stellar-rpc';
+export * from './account-payment';
 export * from './claim-payout';
+export * from './test-bank';
 export * from './cctp-transport';
 export * from './axelar-transport';
 export {

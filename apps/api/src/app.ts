@@ -38,6 +38,7 @@ import { respondToWallet } from './wallet/routes';
 import { WalletFailure } from './wallet/operations';
 import { MAX_RECEIPT_BYTES } from './wallet/receipt';
 import { paidFor, walletOpened } from './wallet/split';
+import { askForTestMoney, checkTestMoney, testMoneyWords } from './wallet/test-money';
 import { joinByMessage, tableGreeting, type TableChat } from './wallet/split-chat';
 import { fundingAddress } from './approval/claim-expiry';
 import { whatsAppMessages } from './message-approval';
@@ -96,6 +97,7 @@ import { buildToolUiSpec } from './tool-ui';
 import {
   createStellarWalletAdapter,
   type StellarWalletAdapter,
+  testBankAddress,
 } from '@stellar-whatsapp/wallet-stellar';
 import {
   type AgentTurnRunner,
@@ -288,6 +290,7 @@ export interface ApiWorkerEnv
   readonly GOLDSKY_WEBHOOK_SECRET?: string;
   readonly APPROVAL_CONTINUATION_SECRET?: string;
   readonly STELLAR_CLAIM_ESCROW_SECRET?: string;
+  readonly STELLAR_TEST_BANK_SECRET?: string;
   readonly STELLAR_CLAIM_ESCROW_ADDRESS?: string;
   readonly AI_PROVIDER?: string;
   readonly AI_DEFAULT_MODEL?: string;
@@ -1486,12 +1489,17 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     };
   }
 
-  function splitPayment(
+  /** What a payment was for, when there is more to say than that money arrived. */
+  function reasonFor(
     store: HarnessStore,
     env: ApiWorkerEnv | undefined,
     wallet: CustomerWalletRecord,
-    { network, txHash }: Pick<ParsedExternalDeposit, 'network' | 'txHash'>
+    payment: Pick<ParsedExternalDeposit, 'network' | 'txHash' | 'amountDisplayCents' | 'currency'>,
+    sender: string | null | undefined
   ) {
+    const { amountDisplayCents, currency, network, txHash } = payment;
+    if (sender && sender === testBankAddress(env ?? {}))
+      return async () => testMoneyWords(amountDisplayCents, currency, wallet.locale);
     const chat = tableChat(store, env);
     return async () => (chat ? paidFor({ ...chat, wallet }, network, txHash) : null);
   }
@@ -1728,8 +1736,14 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     resolveStore: (env) => resolveStore(env as ApiWorkerEnv | undefined),
     skipSharedRoutes: true,
     async onWalletOpened(wallet, env) {
-      const { DB: db, [walletChanges]: changes } = (env ?? {}) as ApiWorkerEnv;
-      if (db) await walletOpened({ db, changed: (id) => changes?.customer(id) }, wallet);
+      const bindings = (env ?? {}) as ApiWorkerEnv;
+      const { DB: db, [walletChanges]: changes } = bindings;
+      if (!db) return;
+      const done = await Promise.allSettled([
+        walletOpened({ db, changed: (id) => changes?.customer(id) }, wallet),
+        askForTestMoney({ db, env: bindings, wallet, now: nowFn() }),
+      ]);
+      if (done.some(({ status }) => status === 'rejected')) throw new Error('UNRECORDED');
     },
     onTransaction: (transaction, env) =>
       recordTransfers(transaction, 'stellar', env as ApiWorkerEnv | undefined),
@@ -3388,7 +3402,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
           locale: wallet.locale ?? 'es',
           adapterConfig,
           walletPortfolioProvider,
-          paidFor: splitPayment(store, env, wallet, event),
+          paidFor: reasonFor(store, env, wallet, event, event.senderAddress),
           activityTemplate: env?.WHATSAPP_ACTIVITY_TEMPLATE,
           callbackSecret: env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
           sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,
@@ -3503,6 +3517,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     env: ApiWorkerEnv | undefined
   ) {
     const store = await resolveStore(env);
+    const bank = testBankAddress(env ?? {});
     let summary: Awaited<ReturnType<typeof processExternalDepositBatch>> | undefined;
     const processBatch =
       provider === 'stellar'
@@ -3512,6 +3527,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       payload,
       defaultNetwork: configuredStellarNetwork(env),
       acceptsNetwork: (network) => activeNetwork(env, network),
+      nameOf: (address) => (address === bank ? 'Pasillo' : null),
       store,
       now: nowFn,
       ...receiptHandlers(env),
@@ -3733,7 +3749,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       locale: locale ?? wallet.locale ?? undefined,
       adapterConfig: resolveAdapterConfig(c.env),
       walletPortfolioProvider: resolveWalletPortfolioProvider(store, c.env),
-      paidFor: splitPayment(store, c.env, wallet, credit),
+      paidFor: reasonFor(store, c.env, wallet, credit, credit.counterpartyAddress),
       activityTemplate: c.env?.WHATSAPP_ACTIVITY_TEMPLATE,
       callbackSecret: c.env?.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(c.env),
       sendWhatsAppReceiptImpl: deps?.sendWhatsAppReceiptImpl,
@@ -3967,11 +3983,22 @@ export function createApiApp(deps?: CreateApiAppDeps) {
   return Object.assign(app, {
     async runPaymentCheck(payment: WatchedPayment, armedAt: number, env: ApiWorkerEnv) {
       const changes = env.WALLET_EVENTS && new WalletChanges(env.WALLET_EVENTS);
+      const bindings = { ...env, [walletChanges]: changes } as ApiWorkerEnv;
       try {
-        return await approvalRoutes.checkPayment(payment, armedAt, {
-          ...env,
-          [walletChanges]: changes,
-        } as ApiWorkerEnv);
+        if (payment.kind !== 'test_money')
+          return await approvalRoutes.checkPayment(payment, armedAt, bindings);
+        if (!env.DB) return null;
+        const store = await resolveStore(bindings);
+        const giver = {
+          db: env.DB,
+          env: bindings,
+          wallet: await store.getCustomerWallet(payment.id),
+          now: nowFn,
+          fetchImpl: deps?.fetchImpl,
+          file: (transaction: unknown) => recordTransfers(transaction, 'stellar', bindings),
+          changed: () => changes?.customer(payment.id),
+        };
+        return await checkTestMoney(giver, payment.id);
       } finally {
         await changes?.publish();
       }

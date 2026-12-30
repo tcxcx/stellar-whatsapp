@@ -159,6 +159,8 @@ export interface ProcessCashflowWebhookBatchInput {
   readonly defaultNetwork?: InboundDepositNetwork;
   readonly acceptsNetwork?: (network: InboundDepositNetwork) => boolean;
   readonly now?: () => Date;
+  /** The name of an account that is not a customer's, for history. */
+  readonly nameOf?: (address: string) => string | null;
   readonly onDeposits?: (events: readonly ParsedExternalDeposit[]) => Promise<void>;
   readonly onTransfer?: (event: ConfirmedWalletTransfer) => void | Promise<void>;
   readonly onRemoval?: (event: WalletTransferRemoval) => void | Promise<void>;
@@ -698,6 +700,7 @@ async function processWebhookCashflowEntries(
           store,
           wallet,
           provenance,
+          counterpartyLabel: transfer.senderAddress && input.nameOf?.(transfer.senderAddress),
           registries: await loaded,
           now: () => now,
         });

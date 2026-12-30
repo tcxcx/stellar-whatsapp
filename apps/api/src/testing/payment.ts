@@ -15,6 +15,7 @@ import { expect, setSystemTime } from 'bun:test';
 import type { CreateApiAppDeps } from '../app';
 import { ClaimReturns, type ClaimReturnBindings } from '../approval/claim-expiry';
 import { PaymentWatcher } from '../approval/payment-checks';
+import { enrollmentBody } from '../approval/registration-fixture';
 import { testPasskey } from './passkey';
 import { serviceClient } from './service-client';
 import { stellarNode } from './stellar-node';
@@ -160,6 +161,32 @@ export async function pasillo({
   });
   const lastSent = () => node.sent.at(-1) as Transaction;
   return { node, store, passkey, adapter, app, escrow, watcher, env, lastSent };
+}
+
+/** Caro opens a wallet, which the network has heard of and not included yet. */
+export async function openWallet({ app, env, store }: Awaited<ReturnType<typeof pasillo>>) {
+  const headers = { 'content-type': 'application/json' };
+  const start = await app.request('/v1/onboarding/sessions', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ customerId: 'caro', workspaceId: 'ws_caro' }),
+  });
+  const { sessionId, token } = (await start.json()) as { sessionId: string; token: string };
+  const { credentialId, spki } = await testPasskey(Buffer.from('caro-key').toString('base64url'));
+  const passkey = {
+    credentialId,
+    publicKeySpkiBase64Url: spki,
+    rpId: 'approve.pasillo.app',
+  };
+  const body = await enrollmentBody(app, sessionId, { token, passkey });
+  const path = '/v1/onboarding/' + sessionId + '/complete';
+  const complete = await app.request(path, { method: 'POST', headers, body }, env);
+  expect(complete.status, await complete.clone().text()).toBe(202);
+  return async () =>
+    (await store.getWalletApprovalSession(sessionId))?.executionResult as {
+      status: string;
+      profile: { stellarAddress: string };
+    };
 }
 
 /** Ana approves Beto's request of 25 dollars, and no outside event ever reports the result. */

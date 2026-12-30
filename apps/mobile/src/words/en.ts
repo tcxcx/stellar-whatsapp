@@ -65,6 +65,8 @@ export const en = {
     title: ['Hold two phones together', 'Money passes between them.'] as Pair,
     have: (amounts: readonly string[]) => `You have ${amounts.join(' and ')}.`,
     noBalance: 'Your balance is not available right now.',
+    getTest: (amount: string) => `Get ${amount} to try it`,
+    testComing: (amount: string) => `${amount} of test money is on its way.`,
     send: 'Send',
     receive: 'Receive',
     split: 'Split a bill',

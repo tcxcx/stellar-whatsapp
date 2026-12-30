@@ -43,15 +43,20 @@ const SHOWN = 2;
 export function OpenSplits(props: {
   readonly api: Api;
   readonly send: (event: Event) => void;
+  /** They are read when home opens and after every change, so the balance can follow them. */
+  readonly onRead: () => void;
   readonly onSignedOut: () => void;
 }) {
-  const { api, send, onSignedOut } = props;
+  const { api, send, onRead, onSignedOut } = props;
   const [splits, setSplits] = useState<readonly Split[]>([]);
   useWatch({
     api,
     key: 'splits',
     read: () => api.splits(),
-    onRead: setSplits,
+    onRead(next) {
+      setSplits(next);
+      onRead();
+    },
     until: () => Date.now() + 60_000,
     onSignedOut,
   });

@@ -104,10 +104,11 @@ export async function readOutcome(
   });
 }
 
-export interface WatchedPayment {
+export interface WatchedApproval {
   readonly kind: 'approval' | 'claim';
   readonly id: string;
 }
+export type WatchedPayment = WatchedApproval | { readonly kind: 'test_money'; readonly id: string };
 
 export interface PaymentCheckBindings {
   readonly ENVIRONMENT?: string;

@@ -195,6 +195,7 @@ export const plan: Readonly<Record<string, Rule>> = {
   splits: { own: by('host_customer_id') },
   stellar_fee_payer_turns: { nobody: 'The accounts that pay the network fees. They are ours.' },
   stellar_receipt_bindings: { nobody: publicFacts },
+  test_money: { own: by('customer_id') },
   treasury_policies: { own: by('workspace_id', 'customer_id') },
   treasury_transfers: {
     own: by('workspace_id', 'customer_id'),

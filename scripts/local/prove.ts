@@ -37,8 +37,10 @@ async function prove(what: string, work: () => Promise<string[] | 'refused' | vo
   row(seconds(start), what, [result].flat().join('\n' + ' '.repeat(WIDTH + 11)));
 }
 
-const feePayer = Keypair.fromSecret(local.keys.accounts.feePayer).publicKey();
-const [newest] = await transactionsOf(feePayer);
+const [feePayer, bank] = [local.keys.accounts.feePayer, local.keys.accounts.bank].map((secret) =>
+  Keypair.fromSecret(secret).publicKey()
+) as [string, string];
+const [[newest], [lastGift]] = await Promise.all([transactionsOf(feePayer), transactionsOf(bank)]);
 let known = 0;
 
 /** The next transactions that Pasillo sent. One that nobody approved would show up here too. */
@@ -185,19 +187,21 @@ try {
       const [reply] = await person.says({ text: 'Pasillo login es' });
       await page.type('[autocomplete="one-time-code"]', /[0-9A-F]{16}/.exec(reply!.text)![0]);
       await page.press('Abrir billetera');
-      await page.see('Saldo total', inWallet(0));
-      await person.says({ text: '/receipts on' });
+      await page.see('Saldo total');
     });
   });
 
-  await prove('Ana receives 25 test dollars', async () => {
-    const { txHash } = await whatsapp('/fund', { phone: ana.phone, dollars: 25 });
-    ana.cents = 2500;
-    if (feed) {
-      await ana.page.see(inWallet(2500));
-      await ana.hears('+' + inWords(2500));
-    } else await ana.opensWallet();
-    return [txHash];
+  await prove('Both get 25 test dollars to try Pasillo', async () => {
+    await both(async (person) => {
+      person.cents = 2500;
+      await person.hears(inWords(2500), 'para probar Pasillo');
+      await person.page.see(inWallet(2500));
+      const again = await person.page.request('/v1/wallet/actions', { kind: 'test_money' });
+      same([again.status, again.body.code], [409, 'TEST_MONEY_UNAVAILABLE']);
+    });
+    const gifts = await transactionsOf(bank, lastGift?.paging_token);
+    equal(gifts.length, 2, 'The test bank sent something that nobody asked for');
+    return gifts.map(({ hash }) => hash);
   });
 
   let used = '';
@@ -315,7 +319,7 @@ try {
     await included(0);
   });
   console.log(`
-Proved in ${seconds(began)}. Of 25.00 test dollars, Ana has ${dollars(ana.cents)} and Luis has ${dollars(luis.cents)}.
+Proved in ${seconds(began)}. Of 50.00 test dollars, Ana has ${dollars(ana.cents)} and Luis has ${dollars(luis.cents)}.
 Look up a transaction at https://stellar.expert/explorer/testnet/tx/<transaction>`);
 } catch (error) {
   process.exitCode = 1;

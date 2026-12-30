@@ -59,6 +59,8 @@ export const pt: Words = {
     title: ['Aproxime dois celulares', 'O dinheiro passa de um para o outro.'],
     have: (amounts) => `Você tem ${amounts.join(' e ')}.`,
     noBalance: 'Seu saldo não está disponível agora.',
+    getTest: (amount) => `Receber ${amount} de teste`,
+    testComing: (amount) => `Seus ${amount} de teste estão a caminho.`,
     send: 'Enviar',
     receive: 'Receber',
     split: 'Dividir conta',

@@ -26,7 +26,9 @@ const { USDC, EURC } = ALLOWED_SAC_ASSETS[network];
 const tokens = Object.values(ALLOWED_SAC_ASSETS[network]).map((asset) => asset.contractId);
 const dollar = new Asset('USDC', USDC.issuer);
 const euro = new Asset('EURC', EURC.issuer);
-const BANK_DOLLARS = 1000;
+/** The open test market has few cheap dollars, so the bank takes what this many lumens buy. */
+const BANK_LUMENS = '4000';
+const BANK_DOLLARS = 200;
 
 type Operations = Parameters<TransactionBuilder['addOperation']>[0][];
 
@@ -80,15 +82,15 @@ export async function ensureAccounts({ accounts }: Keys) {
       if (trust.length) await submit(signer, trust);
     }),
     ensure(accounts.bank, [dollar]).then(async ({ signer, held, trust }) => {
-      if (Number(lineOf(held, dollar)?.balance ?? 0) >= BANK_DOLLARS / 2) return;
+      if (Number(lineOf(held, dollar)?.balance ?? 0) >= BANK_DOLLARS) return;
       await submit(signer, [
         ...trust,
-        Operation.pathPaymentStrictReceive({
+        Operation.pathPaymentStrictSend({
           sendAsset: Asset.native(),
-          sendMax: '5000',
+          sendAmount: BANK_LUMENS,
           destination: signer.publicKey(),
           destAsset: dollar,
-          destAmount: String(BANK_DOLLARS),
+          destMin: String(BANK_DOLLARS),
         }),
       ]);
     }),

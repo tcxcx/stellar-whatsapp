@@ -34,7 +34,7 @@ type NearbyProps = {
   readonly api: Api;
   readonly overview: Overview;
   readonly onSignedOut: () => void;
-  readonly onPaid: () => void;
+  readonly onChanged: () => void;
   readonly onTuning?: () => void;
   readonly onSplit: () => void;
   readonly onTables: (heard: Signals, now: number) => void;
@@ -44,7 +44,7 @@ type NearbyProps = {
   readonly children?: ReactNode;
 };
 export function Nearby(props: NearbyProps) {
-  const { api, overview, onSignedOut, onPaid, onTuning } = props;
+  const { api, overview, onSignedOut, onChanged, onTuning } = props;
   const { state, send, closeness } = useMeeting(api, onSignedOut, props.onTables);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -59,13 +59,11 @@ export function Nearby(props: NearbyProps) {
     if (hold > 0) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
   }, [hold]);
   const paid = state.at === 'sent' || state.at === 'received';
-  const refresh = useRef(onPaid);
-  refresh.current = onPaid;
-  // Someone may close the screen before the payment is confirmed, so going home checks too.
-  const settled = paid || (state.at === 'home' && state.run > 0);
+  const refresh = useRef(onChanged);
+  refresh.current = onChanged;
   useEffect(() => {
-    if (settled) refresh.current();
-  }, [settled]);
+    if (paid) refresh.current();
+  }, [paid]);
   useEffect(() => {
     if (state.at === 'home') return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -120,7 +118,9 @@ export function Nearby(props: NearbyProps) {
           state={state}
           crossing={crossing}
           send={send}
+          api={api}
           overview={overview}
+          onChanged={onChanged}
           onSplit={props.onSplit}
           rowHeight={Math.min(56, Math.max(40, (below - insets.bottom - 250) / 4))}
         />
@@ -141,7 +141,9 @@ function Actions(props: {
   readonly state: State;
   readonly crossing: boolean;
   readonly send: (event: Event) => void;
+  readonly api: Api;
   readonly overview: Overview;
+  readonly onChanged: () => void;
   readonly onSplit: () => void;
   readonly rowHeight: number;
 }) {
@@ -154,11 +156,22 @@ function Actions(props: {
       const [first] = [...currencies].sort(
         (a, b) => (available(overview, b) ?? 0) - (available(overview, a) ?? 0)
       );
+      const { testMoney } = overview.capabilities;
+      const gift = testMoney && first && available(overview, first) === 0 ? testMoney : null;
+      const giftAmount = gift ? money(gift.amountCents, 'USD') : '';
       return (
         <>
-          <Copy>{have(overview, currencies)}</Copy>
-          {first ? (
-            <Button label={t.home.send} onPress={() => send({ type: 'send', currency: first })} />
+          <Copy>
+            {gift?.state === 'coming' ? t.home.testComing(giftAmount) : have(overview, currencies)}
+          </Copy>
+          {gift?.state === 'offered' ? (
+            <TestMoney api={props.api} amount={giftAmount} onAsked={props.onChanged} />
+          ) : first ? (
+            <Button
+              label={t.home.send}
+              disabled={gift !== null}
+              onPress={() => send({ type: 'send', currency: first })}
+            />
           ) : null}
           <Row>
             <Button kind="quiet" label={t.home.receive} onPress={() => send({ type: 'receive' })} />
@@ -279,6 +292,19 @@ function Actions(props: {
     default:
       return cancel;
   }
+}
+
+function TestMoney(props: {
+  readonly api: Api;
+  readonly amount: string;
+  readonly onAsked: () => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  const ask = () => {
+    setAsking(true);
+    props.api.askForTestMoney(newKey()).then(props.onAsked, () => setAsking(false));
+  };
+  return <Button label={t.home.getTest(props.amount)} disabled={asking} onPress={ask} />;
 }
 
 const ANDROID_SETTINGS = {

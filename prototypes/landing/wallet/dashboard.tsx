@@ -53,6 +53,33 @@ function DotMatrix({ savings = false }: { savings?: boolean }) {
   );
 }
 
+/** What a wallet without money shows on the test network, in place of figures that are all zero. */
+function TestMoney({ amountCents, state }: NonNullable<WalletView['capabilities']['testMoney']>) {
+  const { submit, busy } = useWallet();
+  const { lang, t } = useLocale();
+  const words = (
+    <>
+      <bdi dir="ltr">{money(lang, amountCents)}</bdi>
+      <strong>{t(state === 'coming' ? 'testComing' : 'testOffer')}</strong>
+      <small>{t('testMeaning')}</small>
+    </>
+  );
+  return state === 'coming' ? (
+    <div className="glass w-gift" role="status">
+      {words}
+    </div>
+  ) : (
+    <button
+      type="button"
+      className="glass w-gift"
+      disabled={busy}
+      onClick={() => submit({ kind: 'test_money' })}
+    >
+      {words}
+    </button>
+  );
+}
+
 export function Home() {
   const { view, selected, go, tab } = useWallet();
   const { lang, t, auth } = useLocale();
@@ -206,33 +233,37 @@ export function Home() {
           <Icon name={capabilities.swapPairs.length ? 'exchange' : 'next'} />
         </button>
       </div>
-      <div className="w-insights">
-        <button type="button" className="glass" onClick={() => go({ name: 'weekly' })}>
-          <bdi dir="ltr">{privateMode ? '••••' : money(lang, current7d.netSpendingUsdCents)}</bdi>
-          {t('weekly')}
-          <DotMatrix />
-          <small>{delta(current7d.spendingChangeBps, '%')}</small>
-        </button>
-        <button type="button" className="glass" onClick={() => go({ name: 'rate' })}>
-          <bdi dir="ltr">
-            {privateMode
-              ? '••••'
-              : rate == null
-                ? '···'
-                : new Intl.NumberFormat(lang + '-u-nu-latn', {
-                    style: 'percent',
-                    maximumFractionDigits: 1,
-                  }).format(rate / 10000)}
-          </bdi>
-          {t('rate')}
-          <DotMatrix savings />
-          <small>
-            {rate == null && !privateMode
-              ? t('missingRate')
-              : delta(current7d.savingsRateDeltaBps, t('points'))}
-          </small>
-        </button>
-      </div>
+      {amount === 0 && capabilities.testMoney ? (
+        <TestMoney {...capabilities.testMoney} />
+      ) : (
+        <div className="w-insights">
+          <button type="button" className="glass" onClick={() => go({ name: 'weekly' })}>
+            <bdi dir="ltr">{privateMode ? '••••' : money(lang, current7d.netSpendingUsdCents)}</bdi>
+            {t('weekly')}
+            <DotMatrix />
+            <small>{delta(current7d.spendingChangeBps, '%')}</small>
+          </button>
+          <button type="button" className="glass" onClick={() => go({ name: 'rate' })}>
+            <bdi dir="ltr">
+              {privateMode
+                ? '••••'
+                : rate == null
+                  ? '···'
+                  : new Intl.NumberFormat(lang + '-u-nu-latn', {
+                      style: 'percent',
+                      maximumFractionDigits: 1,
+                    }).format(rate / 10000)}
+            </bdi>
+            {t('rate')}
+            <DotMatrix savings />
+            <small>
+              {rate == null && !privateMode
+                ? t('missingRate')
+                : delta(current7d.savingsRateDeltaBps, t('points'))}
+            </small>
+          </button>
+        </div>
+      )}
       {missing.length > 0 && (
         <p role="status">
           {t('notIncluded')}: {missing.join(', ')}
@@ -340,13 +371,22 @@ export function Balances() {
 }
 export function Receive() {
   const { t } = useLocale();
-  const { view, go, tab } = useWallet();
-  const { requestCurrencies, rampProviders, merchantCurrencies } = view.capabilities;
+  const { view, go, tab, submit } = useWallet();
+  const { requestCurrencies, rampProviders, merchantCurrencies, testMoney } = view.capabilities;
   const [confirmed, confirm] = useState(false);
   const account = view.accounts[0];
   return (
     <>
       <Group>
+        {testMoney && (
+          <Row
+            open={testMoney.state === 'offered' ? () => submit({ kind: 'test_money' }) : undefined}
+            title={t(testMoney.state === 'offered' ? 'testOffer' : 'testComing')}
+            detail={t('testMeaning')}
+            side={<Money cents={testMoney.amountCents} />}
+            leading={<Icon name="wallet" />}
+          />
+        )}
         {!!requestCurrencies.length && (
           <Row
             open={() => go({ name: 'request' })}
