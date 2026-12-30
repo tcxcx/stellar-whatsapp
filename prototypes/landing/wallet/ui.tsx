@@ -25,7 +25,10 @@ import {
 } from './api';
 import { labels } from './i18n';
 import { messageUrl } from './messages';
+import { formatMoneyWithoutCode } from '../../../packages/i18n/src/money';
+import { money } from './money';
 
+export { money };
 export type { WalletView, WalletAction, WalletQuote, WalletCharge };
 export type Tab = 'home' | 'activity' | 'merchant' | 'cash' | 'more';
 export type Screen =
@@ -345,21 +348,6 @@ export function Avatar({
   );
 }
 
-export function money(lang: string, cents: number, currency = 'USD', plus = false) {
-  const signDisplay = plus ? 'exceptZero' : 'auto';
-  if (!/^[A-Z]{3}$/.test(currency))
-    return new Intl.NumberFormat(lang + '-u-nu-latn', {
-      signDisplay,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(cents / 100);
-  return new Intl.NumberFormat(lang + '-u-nu-latn', {
-    signDisplay,
-    style: 'currency',
-    currency,
-    currencyDisplay: 'narrowSymbol',
-  }).format(cents / 100);
-}
 export function when(lang: string, at: string | number, dateOnly = false) {
   const date = new Date(at);
   return Number.isFinite(date.getTime())
@@ -385,7 +373,8 @@ export function Money({
   const { lang } = useLocale();
   return (
     <bdi className="w-value" dir="ltr">
-      {money(lang, cents, currency, plus)}
+      {plus && cents > 0 && '+'}
+      {formatMoneyWithoutCode(cents, currency, lang)}
       {code && <small> {currency}</small>}
     </bdi>
   );
@@ -689,7 +678,15 @@ export function Form({
   );
 }
 
-export function Copy({ value, label }: { value: string; label: string }) {
+export function Copy({
+  value,
+  label,
+  autoFocus,
+}: {
+  value: string;
+  label: string;
+  autoFocus?: boolean;
+}) {
   const { t } = useLocale();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -701,6 +698,7 @@ export function Copy({ value, label }: { value: string; label: string }) {
     <button
       className="w-secondary"
       type="button"
+      autoFocus={autoFocus}
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(value);

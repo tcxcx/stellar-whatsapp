@@ -11,4 +11,14 @@ export * from './sep7';
 export * from './tx-explainer';
 export * from './handles';
 export * from './yield-vaults';
+export * from './exchange';
+export { readStellarTransfer } from './stellar-rpc';
 export * from './claim-payout';
+export * from './cctp-transport';
+export * from './axelar-transport';
+export {
+  readStellarBalances,
+  readStellarTransaction,
+  sendStellarTransaction,
+  stellarAddress,
+} from './contract-call';

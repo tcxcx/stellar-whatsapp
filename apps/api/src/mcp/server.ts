@@ -1,5 +1,4 @@
 import { walletCard, type WalletCard } from './wallet-cards';
-import { liveFxRates } from '../fx/prices';
 import type { HarnessStore } from '@stellar-whatsapp/db';
 import { resolveLiveCustomerBalances } from '../balances';
 import {
@@ -70,10 +69,6 @@ const STASH_TTL_MS = 60 * 60 * 1_000;
 
 const TEXT_ENCODER = new TextEncoder();
 const STRIPPED_BOILERPLATE_KEYS = new Set(['_internalMeta', '_debug']);
-
-export interface McpServiceFetcher {
-  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-}
 
 export interface McpProviderConfig {
   readonly whatsappNumber?: string;
@@ -162,7 +157,6 @@ export interface CreateCodeModeMcpServerOptions {
   readonly personalWalletStore?: PersonalWalletMemoryStore;
   readonly rustMemoryClient?: RustMemoryClient;
   readonly httpBackend?: McpHttpBackend;
-  readonly fxService?: McpServiceFetcher;
   readonly providers?: McpProviderConfig;
   readonly capabilities?: ToolExecutorCapabilities;
   readonly workerLoader?: WorkerLoaderBinding;
@@ -724,26 +718,9 @@ export function createCodeModeMcpServer(
           now: options.now,
         }));
 
-    const fxService = options.fxService;
-    const fetchLiveFxRate =
-      custom?.fetchLiveFxRate ??
-      (fxService
-        ? liveFxRates(
-            stellarNetwork,
-            (body) =>
-              fxService.fetch('https://fx.internal/v1/fx/quote', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify(body),
-              }),
-            options.now
-          )
-        : undefined);
-
     return {
       ...custom,
       resolveBalances,
-      ...(fetchLiveFxRate ? { fetchLiveFxRate } : {}),
       buildUiSpec: custom?.buildUiSpec ?? buildToolUiSpec,
     };
   }

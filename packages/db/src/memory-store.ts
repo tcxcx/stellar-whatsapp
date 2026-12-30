@@ -20,8 +20,9 @@ import {
   cloneRecordArray,
   cloneStringArray,
   constantTimeEqual,
+  ENDED_TREASURY_STATUSES,
   isMerchantChargeStatus,
-  isTreasuryCooldownSatisfied,
+  treasuryBudgetRefusal,
   matchesCashflowLeg,
   mergeCashflowLeg,
   normalizeCashflowLocation,
@@ -485,9 +486,7 @@ export function createMemoryHarnessStore(): HarnessStore {
         (row.prepared['intent'] as { nonce?: string } | undefined)?.nonce === nonce
     );
   const countsTowardSpend = (row: WalletApprovalSessionRecord) =>
-    ['transfer', 'claimable_link', 'cctp_convert', 'yield_deposit', 'anchor_cashout'].includes(
-      row.sessionKind
-    ) ||
+    ['transfer', 'claimable_link', 'yield_deposit', 'anchor_cashout'].includes(row.sessionKind) ||
     (row.sessionKind === 'payment_request' &&
       (row.prepared['actionMetadata'] as { mode?: string } | undefined)?.mode === 'pay');
   function spentSince(customerId: string, since: string) {
@@ -1639,25 +1638,6 @@ export function createMemoryHarnessStore(): HarnessStore {
       if (!conversionId) return null;
       const existing = fxConversions.get(conversionId);
       return existing ? cloneFxConversion(existing) : null;
-    },
-
-    async listSubmittingFxConversions(arcWalletAddress, sinceIso) {
-      const address = arcWalletAddress.toLowerCase();
-      return [...fxConversions.values()]
-        .filter(({ payload, updatedAt }) => {
-          const reorg = payload['reorg'];
-          const phase =
-            reorg && typeof reorg === 'object' && 'resume' in reorg
-              ? reorg.resume
-              : payload['status'];
-          return (
-            updatedAt >= sinceIso &&
-            (phase === 'mint_submitting' || phase === 'fx_submitting') &&
-            typeof payload['arcWalletAddress'] === 'string' &&
-            payload['arcWalletAddress'].toLowerCase() === address
-          );
-        })
-        .map(cloneFxConversion);
     },
 
     async listFxConversionsByTxHash(txHash) {
@@ -3734,8 +3714,8 @@ export function createMemoryHarnessStore(): HarnessStore {
     },
 
     async consumeTreasuryPolicyBudget(input) {
-      const { submission } = input;
-      if (!Number.isSafeInteger(input.amountUsdCents) || input.amountUsdCents <= 0) {
+      const { amountUsdCents, submission } = input;
+      if (!Number.isSafeInteger(amountUsdCents) || amountUsdCents <= 0) {
         return { ok: false, reason: 'limit_or_cooldown_exceeded' };
       }
       const transfer = treasuryTransfers.get(input.transferId);
@@ -3743,32 +3723,18 @@ export function createMemoryHarnessStore(): HarnessStore {
         return { ok: false, reason: 'transfer_not_found' };
       }
       const policy = treasuryPolicies.get(input.workspaceId);
-      if (transfer.budgetConsumed) {
-        if (!policy) {
-          return { ok: false, reason: 'policy_not_found' };
-        }
+      if (policy && transfer.budgetConsumed) {
         return {
           ok: true,
           alreadyConsumedForTransfer: true,
           policy: cloneTreasuryPolicy(policy),
         };
       }
-      if (transfer.status !== 'approved' || transfer.amountUsdCents !== input.amountUsdCents) {
-        return { ok: false, reason: 'transfer_not_approved' };
-      }
-      if (!policy) {
-        return { ok: false, reason: 'policy_not_found' };
-      }
-      if (
-        !policy.enabled ||
-        policy.killSwitchEngaged ||
-        (submission &&
-          (policy.policyVersion !== submission.policyVersion ||
-            policy.customerId !== submission.customerId))
-      ) {
-        return { ok: false, reason: 'policy_disabled_or_killed' };
-      }
       const nowIso = normalizeTreasuryNowIso(input.nowIso);
+      const refusal = treasuryBudgetRefusal(transfer, policy ?? null, input, nowIso);
+      if (refusal || !policy) {
+        return { ok: false, reason: refusal ?? 'policy_not_found' };
+      }
       if (
         submission &&
         (isTreasurySourceLinked(transfer.sourceAddress) ||
@@ -3782,24 +3748,11 @@ export function createMemoryHarnessStore(): HarnessStore {
       }
       const todayUtcIso = toUtcDayIso(nowIso);
       const weekUtcIso = toUtcIsoWeek(nowIso);
-      const nextDailySpent =
-        effectiveTreasuryDailySpentUsdCents(policy, nowIso) + input.amountUsdCents;
-      const nextWeeklySpent =
-        effectiveTreasuryWeeklySpentUsdCents(policy, nowIso) + input.amountUsdCents;
-      if (
-        input.amountUsdCents > policy.maxSingleTransferUsdCents ||
-        nextDailySpent > policy.maxDailyVolumeUsdCents ||
-        nextWeeklySpent > policy.maxWeeklyVolumeUsdCents ||
-        !isTreasuryCooldownSatisfied(policy, nowIso)
-      ) {
-        return { ok: false, reason: 'limit_or_cooldown_exceeded' };
-      }
-
       const updatedPolicy: TreasuryPolicyStoreRecord = {
         ...policy,
-        dailySpentUsdCents: nextDailySpent,
+        dailySpentUsdCents: effectiveTreasuryDailySpentUsdCents(policy, nowIso) + amountUsdCents,
         spentDayUtcIso: todayUtcIso,
-        weeklySpentUsdCents: nextWeeklySpent,
+        weeklySpentUsdCents: effectiveTreasuryWeeklySpentUsdCents(policy, nowIso) + amountUsdCents,
         spentWeekUtcIso: weekUtcIso,
         lastExecutedAt: nowIso,
         updatedAt: nowIso,
@@ -3821,46 +3774,45 @@ export function createMemoryHarnessStore(): HarnessStore {
       };
     },
 
-    async releaseTreasuryPolicyBudgetPreBurn(input) {
+    async closeTreasuryTransfer(input) {
       const transfer = treasuryTransfers.get(input.transferId);
       if (
         !transfer ||
         transfer.workspaceId !== input.workspaceId ||
-        !transfer.budgetConsumed ||
-        transfer.tracking !== null ||
-        transfer.sourceTxHash !== null
-      ) {
-        return false;
-      }
+        ENDED_TREASURY_STATUSES.includes(transfer.status)
+      )
+        return null;
+      const { status, errorCode } = input;
       const nowIso = normalizeTreasuryNowIso(input.nowIso);
-      const refundAmount = transfer.amountUsdCents;
-      const budgetDay = transfer.budgetDayUtcIso;
-      const budgetWeek = transfer.budgetWeekUtcIso;
-
-      treasuryTransfers.set(transfer.transferId, {
-        ...transfer,
-        budgetConsumed: false,
-        budgetDayUtcIso: null,
-        budgetWeekUtcIso: null,
-        updatedAt: nowIso,
-      });
-
       const policy = treasuryPolicies.get(input.workspaceId);
-      if (policy) {
+      if (policy && transfer.budgetConsumed) {
+        const refund = (spent: number, sameBucket: boolean) =>
+          sameBucket ? Math.max(0, spent - transfer.amountUsdCents) : spent;
         treasuryPolicies.set(policy.workspaceId, {
           ...policy,
-          dailySpentUsdCents:
-            budgetDay !== null && policy.spentDayUtcIso === budgetDay
-              ? Math.max(0, policy.dailySpentUsdCents - refundAmount)
-              : policy.dailySpentUsdCents,
-          weeklySpentUsdCents:
-            budgetWeek !== null && policy.spentWeekUtcIso === budgetWeek
-              ? Math.max(0, policy.weeklySpentUsdCents - refundAmount)
-              : policy.weeklySpentUsdCents,
+          dailySpentUsdCents: refund(
+            policy.dailySpentUsdCents,
+            policy.spentDayUtcIso === transfer.budgetDayUtcIso
+          ),
+          weeklySpentUsdCents: refund(
+            policy.weeklySpentUsdCents,
+            policy.spentWeekUtcIso === transfer.budgetWeekUtcIso
+          ),
           updatedAt: nowIso,
         });
       }
-      return true;
+      const closed: TreasuryTransferStoreRecord = {
+        ...transfer,
+        status,
+        errorCode,
+        budgetConsumed: false,
+        budgetDayUtcIso: null,
+        budgetWeekUtcIso: null,
+        history: [...transfer.history, { status, errorCode, at: nowIso }],
+        updatedAt: nowIso,
+      };
+      treasuryTransfers.set(transfer.transferId, closed);
+      return cloneTreasuryTransfer(closed);
     },
 
     async saveTreasuryTransfer(input) {
@@ -3877,7 +3829,11 @@ export function createMemoryHarnessStore(): HarnessStore {
         );
       }
       const existing = treasuryTransfers.get(transferId);
-      if (existing?.tracking?.['termsHash']) throw new Error('TREASURY_SUBMISSION_LOCKED');
+      if (
+        existing &&
+        (existing.tracking?.['termsHash'] || ENDED_TREASURY_STATUSES.includes(existing.status))
+      )
+        throw new Error('TREASURY_SUBMISSION_LOCKED');
       if (existing) {
         const oldWsIdemKey = treasuryTransferWorkspaceIdempotencyKey(
           existing.workspaceId,
@@ -4030,16 +3986,6 @@ export function createMemoryHarnessStore(): HarnessStore {
       });
       treasuryTransfers.set(previous.transferId, updated);
       return cloneTreasuryTransfer(updated);
-    },
-
-    async getTreasuryTransferByTransaction(network, txHash) {
-      const hash = txHash.toLowerCase();
-      const [row, ambiguous] = [...treasuryTransfers.values()].filter(
-        (item) =>
-          (item.sourceChain === network && item.sourceTxHash === hash) ||
-          (item.destinationChain === network && item.destinationTxHash === hash)
-      );
-      return row && !ambiguous ? cloneTreasuryTransfer(row) : null;
     },
 
     async getTreasuryTransfer(transferId) {

@@ -16,6 +16,7 @@ import {
   toCashflowNetwork,
 } from '../cashflow';
 import type { DiditTransactionScreeningResult } from '../didit';
+import { EXCHANGE_ASSETS, exchangeStroops } from '../fx/exchange';
 import type { ParsedApprovalSession } from './pages';
 
 export type AuthorizedAction = Pick<
@@ -107,9 +108,17 @@ export function transferMatchesApproval(
 ): boolean {
   const {
     prepared: { intent },
+    conversionMetadata: exchange,
     record,
     steps,
   } = session;
+  // An exchange pays out in the transaction that takes the money, so either side confirms it.
+  if (exchange && sameAddress(event.recipientAddress, exchange.walletAddress))
+    return (
+      event.network === exchange.network &&
+      event.asset === EXCHANGE_ASSETS[exchange.toCurrency] &&
+      BigInt(event.amountMinor) >= exchangeStroops(exchange).minimumStroops
+    );
   if (
     event.network !== intent.network ||
     event.asset.toUpperCase() !== intent.asset.toUpperCase() ||

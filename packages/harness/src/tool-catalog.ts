@@ -20,8 +20,6 @@ const TREASURY_CHAIN_ENUM = [
 const TREASURY_ASSET_ENUM = ['USDC', 'USDT0', 'XLM', 'EURC', 'ITS_TOKEN'] as const;
 const TREASURY_RAIL_ENUM = ['cctp', 'layerzero', 'axelar'] as const;
 const TREASURY_PREFERRED_RAIL_ENUM = ['auto', 'cctp', 'layerzero', 'axelar'] as const;
-const TREASURY_MODE_ENUM = ['token_transfer', 'its_transfer', 'gmp_contract_call'] as const;
-const TREASURY_FINALITY_ENUM = ['fast', 'standard'] as const;
 const TREASURY_TRANSFER_STATUS_ENUM = [
   'quoted',
   'staged_approval',
@@ -177,7 +175,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     uiResourceUri: 'ui://pasillo/app',
     toolset: 'whatsapp',
     description:
-      'Get customer Pasillo wallet account details, Stellar smart account deposit address (C...), Arc address (0x...), explorer URLs, deployment status, and funding info. Use view tools for supported swapPairs and alertPairs, limits, alerts and recent outcomes, paymentLinks, requests and savings vaults. Spending limits cover the last 24 hours in USD.',
+      'Get customer Pasillo wallet account details, deposit address (C...), explorer URL, deployment status, and funding info. Only USDC and EURC sent over Stellar arrive at that address. There is no address for any other network. Use view tools for supported swapPairs and alertPairs, limits, alerts and recent outcomes, paymentLinks, requests and savings vaults. Spending limits cover the last 24 hours in USD.',
     readOnly: true,
     destructive: false,
     inputSchema: {
@@ -208,7 +206,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.get_wallet(args?: {view:"open";section:string}|{view:"contacts";query?:string}|{ view?: "overview" | "tools"; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{view:"open";section:string;userAction:"wallet"}|{view:"contacts";contacts:Array<{contactId:string;name:string;last4:string}>;more:boolean}|{ available: boolean; wallet: { customerId: string; stellarAddress: string; arcAddress?: string; arcDeployed?:true; deployed: boolean; network: string } | null; balances: Array<{ currency: string; availableCents: number }>; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; savingsBalanceCents: number | null; unquotedCurrencies: string[]; totalDisplayUsdCents: number | null } | {swapPairs:Array<{fromCurrency:string;toCurrency:string;toAsset:string;issuer:string}>;vaults:Array<{id:string;name:string;currency:string;balanceCents:number}>;unavailableSavings:string[];alertPairs:Array<{fromCurrency:string;toCurrency:string}>;alerts:Array<{id:string;fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number;status:"active"|"unavailable"|"triggered"|"delivery_failed"|"delivery_unconfirmed";observedRateMicros:number|null;lastTriggeredAt:string|null}>;requests:Array<{id:string;amountCents:number;currency:string;expiresAt:string}>;paymentLinks:Array<{id:string;amountCents:number;currency:string;expiresAt:string;status:string}>;limits?:{dailyLimitCents:number;singleTxLimitCents:number;currency:"USD";spentLast24hCents:number|null;maximumSingleCents:number;maximumDailyCents:number}}>',
+      'whatsapp.get_wallet(args?: {view:"open";section:string}|{view:"contacts";query?:string}|{ view?: "overview" | "tools"; network?: "stellar-testnet" | "stellar-mainnet" }): Promise<{view:"open";section:string;userAction:"wallet"}|{view:"contacts";contacts:Array<{contactId:string;name:string;last4:string}>;more:boolean}|{ available: boolean; wallet: { customerId: string; stellarAddress: string; deployed: boolean; network: string } | null; balances: Array<{ currency: string; availableCents: number }>; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; unavailableAccounts: Array<"primary" | "secondary">; savingsBalanceCents: number | null; unquotedCurrencies: string[]; totalDisplayUsdCents: number | null } | {swapPairs:Array<{fromCurrency:string;toCurrency:string}>;vaults:Array<{id:string;name:string;currency:string;balanceCents:number}>;unavailableSavings:string[];alertPairs:Array<{fromCurrency:string;toCurrency:string}>;alerts:Array<{id:string;fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number;status:"active"|"unavailable"|"triggered"|"delivery_failed"|"delivery_unconfirmed";observedRateMicros:number|null;lastTriggeredAt:string|null}>;requests:Array<{id:string;amountCents:number;currency:string;expiresAt:string}>;paymentLinks:Array<{id:string;amountCents:number;currency:string;expiresAt:string;status:string}>;limits?:{dailyLimitCents:number;singleTxLimitCents:number;currency:"USD";spentLast24hCents:number|null;maximumSingleCents:number;maximumDailyCents:number}}>',
     intentTags: [
       'contacts',
       'contactos',
@@ -367,7 +365,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     name: 'whatsapp.stage_fx_convert',
     toolset: 'whatsapp',
     description:
-      'Stage an available USD conversion for passkey approval. Offer an owner-confirmed one-time WhatsApp alert for an exact alertPairs entry from whatsapp.get_wallet view tools, or cancel by ID. A draft requires wallet confirmation.',
+      'Stage an available conversion in either direction, from swapPairs in whatsapp.get_wallet view tools, for passkey approval. Offer an owner-confirmed one-time WhatsApp alert for an exact alertPairs entry from whatsapp.get_wallet view tools, or cancel by ID. A draft requires wallet confirmation.',
     readOnly: false,
     destructive: true,
     uiResourceUri: 'ui://pasillo/approval-preview',
@@ -380,14 +378,16 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
           description: 'Default swap.',
         },
         delegationId: { type: 'string', description: 'Active USD exchange draft limit.' },
-        amountCents: { type: 'integer', minimum: 1, description: 'Swap amount in cents.' },
-        fromCurrency: { type: 'string', description: 'Three-letter currency code. USD for swaps.' },
-        toCurrency: { type: 'string', description: 'Three-letter target currency code.' },
-        toAsset: {
-          type: 'string',
-          description:
-            'Use the toAsset value from get_wallet view tools when the customer selects an issuer. Swaps only.',
+        amountCents: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Swap amount in cents of fromCurrency.',
         },
+        fromCurrency: {
+          type: 'string',
+          description: 'Three-letter currency that leaves. Swaps default to USD.',
+        },
+        toCurrency: { type: 'string', description: 'Three-letter target currency code.' },
         rateMicros: {
           type: 'integer',
           minimum: 1,
@@ -405,7 +405,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.stage_fx_convert(args: { action?: "swap"; delegationId?:string; amountCents: number; fromCurrency?: "USD"; toCurrency: string; toAsset?:string } | { action: "alert"; fromCurrency: string; toCurrency: string; rateMicros: number; direction: "above" | "below" } | { action: "cancel_alert"; id: string }): Promise<{approval?: {id:string; actionType:"multicurrency_fx_convert"; status:string}; alert?: {id:string; status:"cancelled"} | {status:"confirmation_required";fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number}}>',
+      'whatsapp.stage_fx_convert(args: { action?: "swap"; delegationId?:string; amountCents: number; fromCurrency?: string; toCurrency: string } | { action: "alert"; fromCurrency: string; toCurrency: string; rateMicros: number; direction: "above" | "below" } | { action: "cancel_alert"; id: string }): Promise<{approval?: {id:string; actionType:"multicurrency_fx_convert"; status:string}; alert?: {id:string; status:"cancelled"} | {status:"confirmation_required";fromCurrency:string;toCurrency:string;direction:"above"|"below";rateMicros:number}}>',
     intentTags: [
       'rate alert',
       'alerta de cambio',
@@ -451,7 +451,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     toolset: 'wallet',
     uiResourceUri: 'ui://pasillo/app',
     description:
-      'Return balances by account and currency. Only the main account funds sends, swaps, savings deposits and cash withdrawals.',
+      'Return balances by account and currency. Only the main account funds sends, swaps, savings deposits and cash withdrawals. The secondary account is view-only, so list its money apart and never add it to a total. An account in unavailableAccounts could not be read, so say its balance is unknown and never call it empty.',
     readOnly: true,
     destructive: false,
     inputSchema: {
@@ -467,7 +467,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.get_fiat_balance(args?: { primaryCurrency?: string }): Promise<{ walletLinked: boolean; primaryCurrency: string; totalAvailableCents: number; mainAccountAvailableCents: number; savingsBalanceCents: number | null; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; currencies: Array<{ currency: string; availableCents: number }> }>',
+      'wallet.get_fiat_balance(args?: { primaryCurrency?: string }): Promise<{ walletLinked: boolean; primaryCurrency: string; totalAvailableCents: number | null; mainAccountAvailableCents: number | null; savingsBalanceCents: number | null; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; unavailableAccounts: Array<"primary" | "secondary">; currencies: Array<{ currency: string; availableCents: number }> }>',
     intentTags: ['fiat', 'balance', 'saldo', 'usd', 'eur', 'available', 'fondos', 'dinero'],
   },
   {
@@ -1550,7 +1550,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.get_spending_and_savings(args?: { tzOffsetMinutes?: number; focus?: "overview" | "spending" | "savings"; locale?: string; strictUsd?: boolean }): Promise<{ walletLinked: boolean; balanceStatus: "live" | "unlinked" | "unavailable"; focus: "overview" | "spending" | "savings"; periodLabel: string; netWorthCents: number | null; liquidBalanceCents: number | null; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; currencies: Array<{ currency: string; availableCents: number }>; savingsBalanceCents: number | null; weeklySpendingCents: number; spendingDeltaPct: number | null; savingsRatePct: number | null; savingsDeltaPct: number | null; dailySpending: Array<{ day: string; spentCents: number; dotHeight: number; isPeak: boolean }>; categories: Array<{ category: string; spentCents: number; sharePct: number }>; weeklyTrend: Array<{ label: string; spentCents: number; savingsRatePct: number | null }>; whatsappCard: string }>',
+      'wallet.get_spending_and_savings(args?: { tzOffsetMinutes?: number; focus?: "overview" | "spending" | "savings"; locale?: string; strictUsd?: boolean }): Promise<{ walletLinked: boolean; balanceStatus: "live" | "unlinked" | "unavailable"; focus: "overview" | "spending" | "savings"; periodLabel: string; netWorthCents: number | null; liquidBalanceCents: number | null; accounts: Array<{ account: "primary" | "secondary"; currency: string; availableCents: number }>; unavailableAccounts: Array<"primary" | "secondary">; currencies: Array<{ currency: string; availableCents: number }>; savingsBalanceCents: number | null; weeklySpendingCents: number; spendingDeltaPct: number | null; savingsRatePct: number | null; savingsDeltaPct: number | null; dailySpending: Array<{ day: string; spentCents: number; dotHeight: number; isPeak: boolean }>; categories: Array<{ category: string; spentCents: number; sharePct: number }>; weeklyTrend: Array<{ label: string; spentCents: number; savingsRatePct: number | null }>; whatsappCard: string }>',
     intentTags: [
       'spending',
       'weekly spending',
@@ -1575,7 +1575,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     name: 'wallet.treasury_read',
     toolset: 'wallet',
     description:
-      'Read cross-chain treasury spending policy, UTC daily and weekly remaining caps, rail readiness, live quotes across CCTP V2, LayerZero V2 (USDT0 OFT), and Axelar (ITS or GMP), or live transfer tracking across Iris v2, LayerZero Scan, and Axelarscan without side effects.',
+      'Read the cross-chain treasury without side effects: its spending policy, what remains today and this week, which routes can send now, a live price for a rebalance, or where one stands. Circle (cctp) carries USDC between Stellar, Arc and the other networks. Axelar goes only from Stellar to Ethereum, and what arrives is its own version of the dollar. LayerZero has no route on the test networks.',
     readOnly: true,
     destructive: false,
     uiResourceUri: 'ui://pasillo/treasury-plan',
@@ -1608,7 +1608,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         asset: {
           type: 'string',
           enum: TREASURY_ASSET_ENUM,
-          description: 'Treasury asset for quote.',
+          description: 'Asset for quote. ITS_TOKEN is Axelar’s version of the dollar.',
         },
         amountMinor: {
           type: 'string',
@@ -1621,26 +1621,12 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         },
         destinationAddress: {
           type: 'string',
-          description: 'Destination Stellar G.../C... strkey or 0x EVM address for quote.',
+          description: 'Where it arrives. Leave it out for the treasury account on that network.',
         },
         preferredRail: {
           type: 'string',
           enum: TREASURY_PREFERRED_RAIL_ENUM,
           description: 'Preferred bridge rail (default auto).',
-        },
-        mode: {
-          type: 'string',
-          enum: TREASURY_MODE_ENUM,
-          description: 'Bridge mode (token_transfer, its_transfer, or gmp_contract_call).',
-        },
-        itsTokenId: {
-          type: 'string',
-          description: 'Canonical 32-byte 0x hex Axelar ITS token_id.',
-        },
-        finalityPreference: {
-          type: 'string',
-          enum: TREASURY_FINALITY_ENUM,
-          description: 'CCTP finality preference (fast or standard).',
         },
         rail: {
           type: 'string',
@@ -1663,7 +1649,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.treasury_read(args?: { action?: "status" | "quote" | "track"; transferId?: string; sourceTxHash?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; mode?: "token_transfer" | "its_transfer" | "gmp_contract_call"; itsTokenId?: string; finalityPreference?: "fast" | "standard"; rail?: "cctp" | "layerzero" | "axelar"; status?: "quoted" | "staged_approval" | "approved" | "source_submitted" | "awaiting_l1_finality" | "attesting_or_verifying" | "destination_pending_relay" | "completed" | "failed" | "failed_stranded" | "cancelled" | "expired"; limit?: number }): Promise<{ action: "status" | "quote" | "track"; policy?: { environment: "testnet" | "mainnet"; enabled: boolean; killSwitchEngaged: boolean; allowedRails: string[]; allowedChains: string[]; allowedAssets: string[]; maxSingleTransferUsdCents: number; maxDailyVolumeUsdCents: number; maxWeeklyVolumeUsdCents: number; minLayerZeroDvnCount: number }; usage?: { dailySpentUsdCents: number; dailyRemainingUsdCents: number; weeklySpentUsdCents: number; weeklyRemainingUsdCents: number }; railReadiness?: Array<{ rail: "cctp" | "layerzero" | "axelar"; ready: boolean; reason?: string }>; quote?: { quoteId: string; selectedRail: "cctp" | "layerzero" | "axelar"; mode: "token_transfer" | "its_transfer" | "gmp_contract_call"; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents: number; bridgeFeeUsdCents: number; nativeGasFeeStroopsOrWei: string; estimatedSeconds: number; policyDecision: { allowed: boolean; reasons: string[] }; expiresAt: string }; transfer?: { id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; sourceTxHash?: string | null; destinationTxHash?: string | null; explorerUrl?: string | null }; recentTransfers?: Array<{ id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents?: number | null; createdAt: string }> }>',
+      'wallet.treasury_read(args?: { action?: "status" | "quote" | "track"; transferId?: string; sourceTxHash?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; rail?: "cctp" | "layerzero" | "axelar"; status?: "quoted" | "staged_approval" | "approved" | "source_submitted" | "awaiting_l1_finality" | "attesting_or_verifying" | "destination_pending_relay" | "completed" | "failed" | "failed_stranded" | "cancelled" | "expired"; limit?: number }): Promise<{ action: "status" | "quote" | "track"; policy?: { environment: "testnet" | "mainnet"; enabled: boolean; killSwitchEngaged: boolean; allowedRails: string[]; allowedChains: string[]; allowedAssets: string[]; maxSingleTransferUsdCents: number; maxDailyVolumeUsdCents: number; maxWeeklyVolumeUsdCents: number; minLayerZeroDvnCount: number }; usage?: { dailySpentUsdCents: number; dailyRemainingUsdCents: number; weeklySpentUsdCents: number; weeklyRemainingUsdCents: number }; railReadiness?: Array<{ rail: "cctp" | "layerzero" | "axelar"; ready: boolean; reason?: string }>; quote?: { quoteId: string; selectedRail: "cctp" | "layerzero" | "axelar"; mode: "token_transfer" | "its_transfer" | "gmp_contract_call"; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents: number; bridgeFeeUsdCents: number; nativeGasFeeStroopsOrWei: string; estimatedSeconds: number; policyDecision: { allowed: boolean; reasons: string[] }; expiresAt: string }; transfer?: { id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; sourceTxHash?: string | null; destinationTxHash?: string | null; explorerUrl?: string | null }; recentTransfers?: Array<{ id: string; rail: "cctp" | "layerzero" | "axelar"; status: string; sourceChain: string; destinationChain: string; asset: string; amountMinor: string; amountUsdCents?: number | null; createdAt: string }> }>',
     intentTags: [
       'treasury',
       'treasury status',
@@ -1715,7 +1701,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     name: 'wallet.stage_treasury',
     toolset: 'wallet',
     description:
-      'Stage a policy-checked cross-chain treasury transfer over CCTP V2, LayerZero V2, or Axelar into pending_approvals for passkey sign-off, stage a human-set treasury spending policy update, or engage the emergency kill switch immediately.',
+      'Prepare a cross-chain treasury rebalance inside the spending policy, by Circle (cctp) or Axelar, for its owner to approve with a passkey. It never sends by itself. Or prepare a change to the spending policy, or engage the emergency kill switch immediately.',
     readOnly: false,
     destructive: true,
     uiResourceUri: 'ui://pasillo/approval-preview',
@@ -1745,7 +1731,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         asset: {
           type: 'string',
           enum: TREASURY_ASSET_ENUM,
-          description: 'Treasury asset to bridge.',
+          description: 'Asset to move. ITS_TOKEN is Axelar’s version of the dollar.',
         },
         amountMinor: {
           type: 'string',
@@ -1758,26 +1744,12 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         },
         destinationAddress: {
           type: 'string',
-          description: 'Destination Stellar G.../C... strkey or 0x EVM address.',
+          description: 'Where it arrives. Leave it out for the treasury account on that network.',
         },
         preferredRail: {
           type: 'string',
           enum: TREASURY_PREFERRED_RAIL_ENUM,
           description: 'Preferred bridge rail (default auto).',
-        },
-        mode: {
-          type: 'string',
-          enum: TREASURY_MODE_ENUM,
-          description: 'Bridge mode.',
-        },
-        itsTokenId: {
-          type: 'string',
-          description: 'Canonical 32-byte 0x hex Axelar ITS token_id.',
-        },
-        finalityPreference: {
-          type: 'string',
-          enum: TREASURY_FINALITY_ENUM,
-          description: 'CCTP finality preference.',
         },
         summary: {
           type: 'string',
@@ -1803,7 +1775,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         allowedRails: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Allowed bridge rails: cctp, layerzero, axelar.',
+          description: 'Allowed bridge rails: cctp, axelar. layerzero sends nothing yet.',
         },
         allowedChains: {
           type: 'array',
@@ -1813,7 +1785,8 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         allowedAssets: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Allowed treasury asset symbols.',
+          description:
+            'Allowed asset symbols. ITS_TOKEN allows Axelar’s version of the dollar and fills in its ID.',
         },
         allowedDestinationAddresses: {
           type: 'array',
@@ -1852,7 +1825,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         },
         maxNativeGasStroops: {
           type: 'string',
-          description: 'Maximum native gas payment in stroops or wei.',
+          description: 'Highest network fee on Stellar, in stroops (10000000 is one lumen).',
         },
         minLayerZeroDvnCount: {
           type: 'integer',
@@ -1880,7 +1853,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'wallet.stage_treasury(args: { action: "transfer" | "policy" | "kill_switch"; idempotencyKey?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; mode?: "token_transfer" | "its_transfer" | "gmp_contract_call"; itsTokenId?: string; finalityPreference?: "fast" | "standard"; summary?: string; locale?: string; environment?: "testnet" | "mainnet"; enabled?: boolean; killSwitchEngaged?: boolean; allowedRails?: string[]; allowedChains?: string[]; allowedAssets?: string[]; allowedDestinationAddresses?: string[]; requireOwnTreasuryDestination?: boolean; maxSingleTransferUsdCents?: number; maxDailyVolumeUsdCents?: number; maxWeeklyVolumeUsdCents?: number; maxSlippageBps?: number; maxBridgeFeeUsdCents?: number; maxNativeGasStroops?: string; minLayerZeroDvnCount?: number; requiredLayerZeroDvns?: string[]; allowedAxelarItsTokenIds?: string[]; cooldownSeconds?: number }): Promise<{ action: "transfer"; transferId: string; idempotencyKey: string; approval: { id: string; actionType: "wallet.execute_treasury_transfer"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; rail: "cctp" | "layerzero" | "axelar"; requiresPasskey: true } | { action: "policy" | "kill_switch"; mode: "kill_switch_engaged" | "approval_staged"; killSwitchEngaged: boolean; approval?: { id: string; actionType: "wallet.update_treasury_policy"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; requiresPasskey?: true }>',
+      'wallet.stage_treasury(args: { action: "transfer" | "policy" | "kill_switch"; idempotencyKey?: string; sourceChain?: string; destinationChain?: string; asset?: "USDC" | "USDT0" | "XLM" | "EURC" | "ITS_TOKEN"; amountMinor?: string; amountUsdCents?: number; destinationAddress?: string; preferredRail?: "auto" | "cctp" | "layerzero" | "axelar"; summary?: string; locale?: string; environment?: "testnet" | "mainnet"; enabled?: boolean; killSwitchEngaged?: boolean; allowedRails?: string[]; allowedChains?: string[]; allowedAssets?: string[]; allowedDestinationAddresses?: string[]; requireOwnTreasuryDestination?: boolean; maxSingleTransferUsdCents?: number; maxDailyVolumeUsdCents?: number; maxWeeklyVolumeUsdCents?: number; maxSlippageBps?: number; maxBridgeFeeUsdCents?: number; maxNativeGasStroops?: string; minLayerZeroDvnCount?: number; requiredLayerZeroDvns?: string[]; allowedAxelarItsTokenIds?: string[]; cooldownSeconds?: number }): Promise<{ action: "transfer"; transferId: string; idempotencyKey: string; approval: { id: string; actionType: "wallet.execute_treasury_transfer"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; rail: "cctp" | "layerzero" | "axelar"; requiresPasskey: true } | { action: "policy" | "kill_switch"; mode: "kill_switch_engaged" | "approval_staged"; killSwitchEngaged: boolean; approval?: { id: string; actionType: "wallet.update_treasury_policy"; summary: string; amountCents: number; currency: string; status: string; expiresAt: string }; requiresPasskey?: true }>',
     intentTags: [
       'treasury',
       'stage treasury',

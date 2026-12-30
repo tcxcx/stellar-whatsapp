@@ -35,13 +35,13 @@ procedure in the deployment's secret manager.
 
 | Area            | What to verify                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Network         | Pair `stellar-testnet`, `5042002` and `sandbox` or `stellar-mainnet`, `5042` and `production`. Set the corresponding RPC, Horizon, relay and Iris endpoints. Confirm explicit `WALLET_LIMITS` in USD cents.                                                                                                                                                                                                                                                                            |
+| Network         | Pair `stellar-testnet`, `5042002` and `sandbox` or `stellar-mainnet`, `5042` and `production`. Set the corresponding RPC, Horizon and relay endpoints. Confirm explicit `WALLET_LIMITS` in USD cents.                                                                                                                                                                                                                                                                                  |
 | Passkeys        | Set the exact HTTPS origin in `PASILLO_WALLET_ORIGIN`, `APPROVAL_PUBLIC_URL` and `APPROVAL_ORIGIN`. Use its hostname as `APPROVAL_RP_ID`. Confirm existing credentials will work before changing origins.                                                                                                                                                                                                                                                                              |
 | Identity        | Configure `AUTH_SESSION_SECRET`, `APPROVAL_CONTINUATION_SECRET` and the service HMAC. Desk and API must share the correct `HARNESS_HMAC_SECRET`. Point Desk at the same API and `/mcp`. Agree on `sessionLimits` in the [session code](../../apps/api/src/wallet-session.ts), which sets how long a browser and the phone app stay signed in.                                                                                                                                          |
 | Messaging       | Verify `PASILLO_WHATSAPP_NUMBER` is the approved public number ending in 5499. The phone number ID is a separate Meta identifier. Supply the access token, app secret and verify token. Verify webhook GET and signed POST.                                                                                                                                                                                                                                                            |
 | AI and memory   | Match the selected model to its provider key. Verify the memory binding, API key, signing key and memory encryption key. Check a real authorized conversation and scoped memory access.                                                                                                                                                                                                                                                                                                |
-| Data and assets | Bind `DB`, `ASSETS`, `IMAGES`, `REQUEST_LIMITS`, `WALLET_EVENTS`, `PAYMENT_CHECKS`, `CLAIM_RETURNS`, `MERCHANT_CALLBACKS` and `MERCHANT_REPORTS`. Keep the Durable Object migration tags. Use a separate store per environment.                                                                                                                                                                                                                                                        |
-| Transactions    | Configure the Stellar sponsor or Channels relayer. Configure `ARC_SUBMITTER_URL`, `ARC_SUBMITTER_TOKEN` and the Arc sponsor for supported routes. Require sender, nonce and account checks at the submitter.                                                                                                                                                                                                                                                                           |
+| Data and assets | Bind `DB`, `ASSETS`, `IMAGES`, `REQUEST_LIMITS`, `WALLET_EVENTS`, `PAYMENT_CHECKS`, `CLAIM_RETURNS`, `CCTP_TRANSFERS`, `MERCHANT_CALLBACKS` and `MERCHANT_REPORTS`. Keep the Durable Object migration tags. Use a separate store per environment.                                                                                                                                                                                                                                      |
+| Transactions    | Configure the Stellar sponsor or Channels relayer. It pays the network for every payment, exchange and new account.                                                                                                                                                                                                                                                                                                                                                                    |
 | Payment links   | Provision a dedicated `STELLAR_CLAIM_ESCROW_SECRET`. Match the optional address to its public key. Check trustlines, asset reserves and fees. Test a return as well as a redemption.                                                                                                                                                                                                                                                                                                   |
 | Chain delivery  | Configure the two distinct Turbo secrets plus `TRANSACTION_RECEIPT_SECRET`. Match `STELLAR_RECEIPT_ACCOUNTS` to the public addresses of escrow, sponsor and any dedicated relay accounts. Render the [network-specific pipeline](../../infra/stellar/setup.md). Exercise both paths, including a failed payment, deployment, deletion and replacement. Confirm [signed relayer delivery](../architecture/PASILLO-EVENTS.md#stellar-transaction-evidence) for any dynamic account pool. |
 | Verification    | Supply the Didit API key, workflow ID and webhook secret. Require the correct signed callback for the same customer and session.                                                                                                                                                                                                                                                                                                                                                       |
@@ -78,14 +78,16 @@ for testing and `published` only after Meta approval. Retire the old bank
 form. Never reuse its ID for a wallet payment.
 
 Send accepts a phone number, amount and currency. The conversion Flow
-receives `data.destinations` from the current USD quote pairs. Each option
-carries a currency and an asset ID. A Flow response prepares a draft.
+receives `data.destinations`, the currencies that dollars can change into right
+now. A Flow response prepares a draft.
 Recheck the recipient, funds, current quote and limits before authorization.
 Verify expiry, replay and cancellation without sending a second payment.
 
-**FX.** Follow the [provider boundaries](../architecture/STABLEFX-ACCESS-AND-FX-ENGINE.md).
-Agree on the signed transaction, attestation and transfer push contracts before
-enabling `CCTP_LIVE`. For alerts, `FX_RATES_PAIRS` lists directed uppercase
+**FX.** Dollars and euros [change into each other](../architecture/CURRENCY-EXCHANGE.md)
+without a further key. The network needs a pool of Circle's USDC and EURC. On
+the test network [open one](../../infra/stellar/setup.md#open-a-test-pool-for-dollars-and-euros)
+and check that the wallet then offers Convert. Exchange a small amount both ways.
+For alerts, `FX_RATES_PAIRS` lists directed uppercase
 pairs separated by commas. An alert observation contains `baseCurrency`,
 `quoteCurrency`, `rateMicros` and `observedAt`. Use a positive integer rate in
 millionths and an ISO timestamp with offset. Configure a dedicated
@@ -134,48 +136,50 @@ and underlying USDC have been verified. The mainnet choices are
 `blend-usdc-mainnet` and `defindex-soroswap-usdc-mainnet`. Never substitute
 a test token for the wallet's USDC. Test both deposit and withdrawal.
 
-**Operator treasury.** Configure `TREASURY_ROUTES`, operator policy, an
-enrolled passkey, a dedicated `TREASURY_WEBHOOK_SECRET` and the private
-`TREASURY_SOURCE_SUBMITTER` service binding. A route binds the workspace,
-operator, source account, networks, rail and asset. Customer accounts cannot
-be treasury sources. Require evidence for the source and destination.
-Reconcile ambiguous submissions with the operator before another attempt.
+**Operator treasury.** One workspace can hold a treasury that moves its own
+USDC between networks. Set `TREASURY_WORKSPACE_ID` to that workspace. Set
+`TREASURY_STELLAR_SECRET` to the secret key of its Stellar account and
+`TREASURY_EVM_PRIVATE_KEY` to the private key of its account on Arc and the
+other networks. Create both accounts for the treasury alone, because an account
+that also belongs to a customer wallet is refused. Keep the `CCTP_TRANSFERS`
+Durable Object binding from the checked-in configuration. Money that comes back
+to Stellar also needs the Stellar sponsor or a Channels relayer. While a setting
+is missing, a rebalance answers HTTP 503 before anyone is asked to approve it.
 
-The [submission contract](../../apps/api/src/treasury-submission.ts) uses two
-private service calls. Keep both behind the Worker binding.
+Prepare the accounts and the policy:
 
-1. `POST https://treasury.internal/v1/estimates` receives `requestHash` and
-   `terms`. Recompute SHA-256 over the canonical JSON terms. Check workspace,
-   operator, policy version, route, addresses, amounts, prepared payload,
-   quote ID and expiry. Simulate the exact source transaction without signing.
-   Echo the lowercase hash. Return positive decimal strings for
-   `nativeGasFeeMinor` (total source cost including any prepaid gas) and
-   `gasCostStroops` (the same cost in policy units). They must match on
-   Stellar. On EVM, use verified pricing for the policy conversion.
-   Supply `estimatedSeconds` only with a supported estimate. LayerZero also
-   requires `discoveryMinAmountLD` equal to the string `0`. A missing estimate
-   prevents staging. Requote any earlier approval without verified costs.
-2. After passkey approval a separate authorized operator request to
-   `POST /v1/treasury/transfers/:id/execute` can submit the approved terms.
-   The binding receives `POST https://treasury.internal/v1/transfers` with
-   `Idempotency-Key` equal to the transfer ID. Reject changed or expired
-   terms. Echo `transferId` and `termsHash` with `sourceTxHash` and a
-   `status` of `submitted`, `confirmed` or `failed`. A final response must
-   include `blockOrLedger`. Include the block hash and log index where
-   available. Send each leg and any removal to the
-   [signed treasury webhook](../architecture/PASILLO-EVENTS.md).
-   A source submission alone cannot complete the destination leg.
+1. Give the Stellar account a USDC trustline, USDC and a few lumens for network
+   costs. Give the Arc account USDC, which also pays the network there. When
+   Circle gives up on a delivery, the treasury delivers the money itself. So a
+   rebalance is offered only while the receiving account can pay for that. It
+   must hold 0.10 USDC on Arc, 0.01 AVAX on Avalanche, 0.002 ETH on Ethereum, or
+   0.0002 ETH on Base or Arbitrum.
+2. Save a spending policy with `PUT /v1/treasury/policy` and approve it with the
+   owner's passkey. A new policy allows no network and no amount, so name the
+   networks, the two accounts and the limits.
+3. Read `GET /v1/treasury/policy`. `railReadiness` says what can send and what
+   is still missing.
 
-For LayerZero configure `LAYERZERO_METADATA_URL` as a trusted HTTPS quote
-endpoint. Its GET request carries `srcEid`, `dstEid`, `amountSourceMinor`,
-`asset`, `recipientBytes32` and `minAmountLD=0`. The source record must echo
-the destination, amount, asset and recipient. Include the V2 deployment,
-selected verifier addresses and their metadata, current `nativeFee` and
-integer `oftFeeBps`. A general deployment directory lacks this evidence.
-For Axelar configure `AXELAR_GAS_LIMITS` as a JSON object keyed by
-`sourceChain:destinationChain:mode` with positive integer destination gas
-limits validated for each route. For CCTP verify gross, maximum fee and
-actual destination amount separately.
+Then move a small amount in each direction before you raise the limits.
+`POST /v1/treasury/transfers` or the `wallet.stage_treasury` tool prices the
+rebalance and returns a one-time approval link. The owner has 10 minutes to
+approve the exact route, amount and costs. After that the
+[transfer runs by itself](../../apps/api/src/cctp-transfers.ts): it burns the
+USDC, waits for Circle's attestation and reads the arrival from the network.
+`GET /v1/treasury/transfers/:id` shows where it stands. A late transfer shows
+that it is being checked and is never sent a second time. A transfer that
+provably never left gives its budget back.
+
+[Axelar](../../apps/api/src/axelar.ts) needs no further setting. It carries
+dollars one way, from Stellar to Ethereum's test network, and what arrives is
+Axelar's own version of the dollar instead of Circle's. Pasillo does not bring
+it back, because that trip must be paid for in Ethereum's own coin. A policy
+refuses it until the owner allows the rail `axelar`, the network
+`ethereum-sepolia` and the asset `ITS_TOKEN`. Axelar's token service on Stellar
+does not serve Arc.
+
+LayerZero is not available on the test networks. It carries USDT0, and no test
+version of USDT0 exists.
 
 ## 4. Check schema and release artifacts
 

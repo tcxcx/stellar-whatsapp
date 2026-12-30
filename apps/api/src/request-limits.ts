@@ -31,7 +31,6 @@ export const requestLimits = {
   quotes: {
     perMinute: 120,
     paths: [
-      '/v1/fx/*',
       '/v1/treasury/*',
       '/v1/wallet/preview',
       '/v1/wallet/cash-estimate',

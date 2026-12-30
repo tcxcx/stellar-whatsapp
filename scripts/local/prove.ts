@@ -16,9 +16,9 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)
 const began = performance.now();
 const seconds = (since: number) => ((performance.now() - since) / 1000).toFixed(1) + ' s';
 const dollars = (cents: number) => (cents / 100).toFixed(2);
-/** Approvals and messages write $10.00 USD. The wallet page in Spanish writes 10,00 $. */
-const inWords = (cents: number) => `$${dollars(cents)} USD`;
-const inWallet = (cents: number) => dollars(cents).replace('.', ',') + ' $';
+/** Both people read Spanish. The balance on the wallet page keeps its currency code apart. */
+const inWallet = (cents: number) => '$' + dollars(cents).replace('.', ',');
+const inWords = (cents: number) => inWallet(cents) + ' USD';
 const row = (time: string, what: string, result = '') =>
   console.log(`${time.padStart(7)}  ${what.padEnd(WIDTH)}  ${result}`.trimEnd());
 

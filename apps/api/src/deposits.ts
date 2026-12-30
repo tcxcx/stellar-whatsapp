@@ -9,9 +9,15 @@ import type {
   WalletCashflowEventRecord,
   WalletTransferFact,
 } from '@stellar-whatsapp/db';
-import { formatTemplate, getMessages, isolateLtr } from '@stellar-whatsapp/i18n';
+import {
+  formatMoneyWithCode,
+  formatTemplate,
+  getMessages,
+  isolateLtr,
+  resolveLanguageCode,
+} from '@stellar-whatsapp/i18n';
 import type { WalletPortfolioSummary } from '@stellar-whatsapp/intelligence';
-import { getCanonicalArcRegistry } from './fx/stablefx/registry';
+import { arcTransferLog, getCanonicalArcRegistry } from './fx/stablefx/registry';
 import { type ArcNetwork } from '@stellar-whatsapp/wallet-evm';
 import {
   ALLOWED_SAC_ASSETS,
@@ -32,7 +38,6 @@ export interface DepositAssetMeta {
   readonly asset: string;
   readonly currency: string;
   readonly decimals: number;
-  readonly prefix: string;
 }
 
 export type DepositNotificationLocale = string;
@@ -44,7 +49,7 @@ export interface FormatInboundDepositMessageInput {
   readonly currency: string;
   readonly txHash: string;
   readonly senderAddress?: string | null;
-  readonly newBalanceText?: string | null;
+  readonly balances?: WalletPortfolioSummary['balances'];
   readonly locale?: DepositNotificationLocale;
 }
 
@@ -120,23 +125,6 @@ export interface ProcessInboundDepositNotificationResult {
 const ARC_ASSETS = {
   'arc-testnet': getCanonicalArcRegistry(5042002).assetList,
   'arc-mainnet': getCanonicalArcRegistry(5042).assetList,
-};
-
-const CURRENCY_PREFIX_TABLE: Readonly<Record<string, string>> = {
-  USD: '$',
-  EUR: '€',
-  GBP: '£',
-  JPY: '¥',
-  MXN: '$',
-  BRL: 'R$',
-  CAD: 'CA$',
-  AUD: 'A$',
-  CHF: 'CHF ',
-  SEK: 'kr ',
-  KRW: '₩',
-  ZAR: 'R',
-  PHP: '₱',
-  XLM: '',
 };
 
 const TEXT_ENCODER = new TextEncoder();
@@ -275,62 +263,6 @@ function scaleMinorUnits(raw: bigint, fromDecimals: number, toDecimals: number):
   return (raw + divisor / 2n) / divisor;
 }
 
-function formatCentsUnsigned(amountDisplayCents: number, currency: string): string {
-  const code = currency.trim().toUpperCase();
-  const prefix = CURRENCY_PREFIX_TABLE[code] ?? '';
-  const safeCents =
-    Number.isFinite(amountDisplayCents) && amountDisplayCents > 0
-      ? BigInt(Math.trunc(amountDisplayCents))
-      : 0n;
-  const whole = safeCents / 100n;
-  const frac = (safeCents % 100n).toString().padStart(2, '0');
-  return `${prefix}${whole.toString()}.${frac} ${code}`;
-}
-
-function formatBalanceEntry(entry: {
-  readonly currency: string;
-  readonly formattedAmount: string;
-}): string | null {
-  const code = entry.currency.trim().toUpperCase();
-  const formatted = entry.formattedAmount.trim();
-  if (!code || !formatted) {
-    return null;
-  }
-  return formatted.toUpperCase().endsWith(` ${code}`) ? formatted : `${formatted} ${code}`;
-}
-
-function extractPortfolioBalanceText(
-  portfolio: WalletPortfolioSummary,
-  currency: string
-): string | null {
-  const targetCurrency = currency.trim().toUpperCase();
-  const primary: string[] = [];
-  const secondary: string[] = [];
-
-  for (const entry of portfolio.balances) {
-    const label = formatBalanceEntry(entry);
-    if (!label) continue;
-    if (entry.currency.trim().toUpperCase() === targetCurrency) {
-      primary.push(label);
-    } else {
-      secondary.push(label);
-    }
-  }
-
-  const ordered = [...primary, ...secondary];
-  if (ordered.length > 0) {
-    return ordered.join(' · ');
-  }
-  if (
-    typeof portfolio.totalDisplayUsdCents === 'number' &&
-    Number.isFinite(portfolio.totalDisplayUsdCents) &&
-    portfolio.totalDisplayUsdCents >= 0
-  ) {
-    return formatCentsUnsigned(portfolio.totalDisplayUsdCents, 'USD');
-  }
-  return null;
-}
-
 export function resolveDepositAssetMeta(
   network: InboundDepositNetwork,
   asset: string
@@ -343,7 +275,6 @@ export function resolveDepositAssetMeta(
     asset: symbol,
     currency,
     decimals: arc?.decimals ?? (isStellarNetwork(network) ? 7 : 6),
-    prefix: CURRENCY_PREFIX_TABLE[currency] ?? '',
   };
 }
 
@@ -423,36 +354,39 @@ export function decimalAmountToMinor(value: string | number, decimals: number): 
   return minor > 0n ? minor.toString() : null;
 }
 
-export function formatDepositAmountText(amountDisplayCents: number, currency: string): string {
-  return `+${formatCentsUnsigned(amountDisplayCents, currency)}`;
-}
-
 function plainWhatsAppFieldLabel(label: string): string {
   return label.replace(/^\*+|\*+$/g, '').trim();
+}
+
+/** Pasillo can send and exchange this money. Anything else a customer receives is only shown. */
+function isUsable({ network, currency }: { network: InboundDepositNetwork; currency: string }) {
+  return isStellarNetwork(network) && (currency === 'USD' || currency === 'EUR');
 }
 
 export function formatInboundDepositWhatsAppMessage(
   input: FormatInboundDepositMessageInput
 ): string {
-  const locale = input.locale ?? 'es';
-  const depositMsgs = getMessages(locale, 'es').whatsapp.deposit;
-  const amountText = isolateLtr(
-    formatDepositAmountText(input.amountDisplayCents, input.currency),
-    locale
-  );
-  const balance = asNonEmptyString(input.newBalanceText);
+  const lang = resolveLanguageCode(input.locale, 'es');
+  const depositMsgs = getMessages(lang, 'es').whatsapp.deposit;
+  const money = (cents: number, currency: string) => formatMoneyWithCode(cents, currency, lang);
+  const received = isolateLtr('+' + money(input.amountDisplayCents, input.currency), lang);
+  const first = (currency: string) => Number(currency === input.currency);
+  const balance = [...(input.balances ?? [])]
+    .sort((a, b) => first(b.currency) - first(a.currency))
+    .map(({ currency, availableCents }) => money(availableCents, currency))
+    .join(' · ');
   const lines = [
     depositMsgs.title,
     '',
-    formatTemplate(depositMsgs.receivedLine, { amount: amountText }),
+    formatTemplate(depositMsgs.receivedLine, { amount: received }),
   ];
   if (balance) {
     lines.push(
       '',
-      `${plainWhatsAppFieldLabel(depositMsgs.newBalanceLabel)} ${waBold(isolateLtr(balance, locale))}`
+      `${plainWhatsAppFieldLabel(depositMsgs.newBalanceLabel)} ${waBold(isolateLtr(balance, lang))}`
     );
   }
-  lines.push('', depositMsgs.footerCta);
+  lines.push('', isUsable(input) ? depositMsgs.footerCta : depositMsgs.footerViewOnly);
   return formatWhatsAppMarkdown(lines.join('\n'));
 }
 
@@ -578,7 +512,7 @@ function sacEventIndex(
 function tokenForEntry(
   entry: Record<string, unknown>,
   network: InboundDepositNetwork
-): DepositAssetMeta | null {
+): (DepositAssetMeta & { readonly loggedDecimals: number }) | null {
   const contract = asNonEmptyString(
     entry['contractId'] ??
       entry['contract_id'] ??
@@ -604,16 +538,22 @@ function tokenForEntry(
         (!raw || asset.asset === raw.toUpperCase()) &&
         (!issuer || ('issuer' in asset && asset.issuer === issuer))
     );
-    return known ? resolveDepositAssetMeta(network, known.asset) : null;
+    if (!known) return null;
+    const meta = resolveDepositAssetMeta(network, known.asset);
+    return { ...meta, loggedDecimals: meta.decimals };
   }
   const known = ARC_ASSETS[network].find(
     (asset) =>
-      (!contract || contract.toLowerCase() === asset.address.toLowerCase()) &&
+      (!contract || contract.toLowerCase() === arcTransferLog(asset).address) &&
       (!raw ||
         raw.toUpperCase() === asset.symbol ||
         raw.toLowerCase() === asset.address.toLowerCase())
   );
-  return known ? resolveDepositAssetMeta(network, known.symbol) : null;
+  if (!known) return null;
+  return {
+    ...resolveDepositAssetMeta(network, known.symbol),
+    loggedDecimals: contract ? arcTransferLog(known).decimals : known.decimals,
+  };
 }
 
 function party(
@@ -641,7 +581,7 @@ function decodedTransfer(
 ) {
   const meta = tokenForEntry(entry, network);
   if (!meta) return null;
-  const { asset, currency, decimals } = meta;
+  const { asset, currency, decimals, loggedDecimals } = meta;
   let senderAddress: string | null | undefined;
   let recipientAddress: string | null | undefined;
   let amountMinor: string | null;
@@ -709,7 +649,9 @@ function decodedTransfer(
             network,
             'recipient'
           );
-    amountMinor = parseGoldskyAmountMinor(entry, decimals);
+    const logged = parseGoldskyAmountMinor(entry, loggedDecimals);
+    amountMinor =
+      logged && parseIntegerMinorValue(BigInt(logged) / 10n ** BigInt(loggedDecimals - decimals));
   }
   if (recipientAddress?.startsWith('M')) {
     const memoType = entry['memo_type'] ?? entry['memoType'];
@@ -1144,39 +1086,6 @@ export async function matchInternalFxTransfer(
   return matchesByOwner.find((match) => match !== null) ?? null;
 }
 
-const FX_SUBMISSION_GRACE_MS = 60_000;
-
-async function awaitsFxHash(input: ProcessInboundDepositNotificationInput, now: Date) {
-  if (!isArcNetwork(input.network)) return false;
-  const since = new Date(now.getTime() - FX_SUBMISSION_GRACE_MS).toISOString();
-  const submissions = await input.store.listSubmittingFxConversions(input.wallet.arcAddress, since);
-  const { decimals } = resolveDepositAssetMeta(input.network, input.asset);
-  return submissions.some(({ payload }) => {
-    if (payload['arcNetwork'] !== input.network || payload['direction'] !== 'stellar_to_arc_fx')
-      return false;
-    const reorg = payload['reorg'];
-    const phase = isRecord(reorg) ? reorg['resume'] : payload['status'];
-    if (phase === 'mint_submitting') {
-      const amount = asNonEmptyString(payload['mintAmountUsdc']);
-      return (
-        !input.senderAddress &&
-        input.asset === 'USDC' &&
-        amount !== null &&
-        decimalAmountToMinor(amount, decimals) === input.amountMinor
-      );
-    }
-    const quote = payload['quote'];
-    const minimum = isRecord(quote) && asNonEmptyString(quote['minReceiveAmount']);
-    const units = minimum && decimalAmountToMinor(minimum, decimals);
-    return Boolean(
-      input.senderAddress &&
-      input.asset === payload['toAsset'] &&
-      units &&
-      BigInt(input.amountMinor) >= BigInt(units)
-    );
-  });
-}
-
 export async function processInboundDepositNotification(
   input: ProcessInboundDepositNotificationInput
 ): Promise<ProcessInboundDepositNotificationResult> {
@@ -1197,7 +1106,6 @@ export async function processInboundDepositNotification(
   if (!owner || network !== input.network || (recipient !== undefined && recipient !== owner)) {
     return unrelated;
   }
-  const pending = await awaitsFxHash(input, nowDate);
   if (await matchInternalFxTransfer(input)) {
     return {
       deposit: null,
@@ -1207,8 +1115,6 @@ export async function processInboundDepositNotification(
       reason: 'internal_fx_bridge_mint',
     };
   }
-  if (pending)
-    return { deposit: null, duplicate: false, notified: false, reason: 'fx_submission_pending' };
 
   const { record, created } = await input.store.recordInboundDepositIfNew({
     customerId: input.wallet.customerId,
@@ -1263,19 +1169,19 @@ export async function processInboundDepositNotification(
     return { deposit: record, duplicate: !created, notified: false, reason: 'receipts_off' };
   const leaseMarker = `lease:${nowDate.getTime()}:${crypto.randomUUID()}`;
   const paidFor = await input.paidFor?.();
-  let newBalanceText: string | null = null;
-  if (!paidFor && channel.kind === 'chat' && input.walletPortfolioProvider) {
+  let balances: WalletPortfolioSummary['balances'] | undefined;
+  if (!paidFor && channel.kind === 'chat' && input.walletPortfolioProvider && isUsable(record)) {
     try {
       const portfolio = await input.walletPortfolioProvider({
         workspaceId: input.wallet.workspaceId,
         actorId: input.wallet.customerId,
         customerId: input.wallet.customerId,
       });
-      if (portfolio) {
-        newBalanceText = extractPortfolioBalanceText(portfolio, record.currency);
+      if (portfolio && !portfolio.liquid?.rpcErrors?.length) {
+        balances = portfolio.balances;
       }
     } catch {
-      newBalanceText = null;
+      // The money arrived. The message only leaves the balance out.
     }
   }
 
@@ -1304,7 +1210,7 @@ export async function processInboundDepositNotification(
       currency: record.currency,
       txHash: record.txHash,
       senderAddress: record.senderAddress,
-      newBalanceText,
+      balances,
       locale: input.locale ?? input.wallet.locale ?? 'es',
     });
 

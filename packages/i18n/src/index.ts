@@ -1,5 +1,6 @@
 export * from './quote';
 export * from './locales';
+export * from './money';
 export * from './landing';
 export { MESSAGE_FAILURES, MESSAGE_REVIEW } from './message-review';
 export type { AppMessages } from './messages/types';

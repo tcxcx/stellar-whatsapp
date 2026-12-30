@@ -6,6 +6,7 @@ import {
   createStellarWalletAdapter,
   STELLAR_PINNED_CONTRACTS,
 } from '@stellar-whatsapp/wallet-stellar';
+import { readWalletBalanceContext, unavailableAccounts } from '@stellar-whatsapp/intelligence';
 import { resolveLiveCustomerBalances } from './balances';
 import { createPasilloWalletPortfolioProvider } from './pasillo-wiring';
 
@@ -63,7 +64,7 @@ test('a euro-only wallet keeps its native balance when the portfolio has no doll
   expect(live.totalAvailableCents).toBe(23456);
   const portfolio = await createPasilloWalletPortfolioProvider(input)(wallet);
   expect(portfolio?.totalDisplayUsdCents).toBeNull();
-  expect(portfolio?.balances).toEqual([{ currency: 'EUR', formattedAmount: '€234.56' }]);
+  expect(portfolio?.balances).toEqual([{ currency: 'EUR', availableCents: 23_456 }]);
 });
 
 test('only a valid Stellar zero confirms an empty wallet', async () => {
@@ -184,7 +185,7 @@ test('a mainnet wallet reads its pinned networks even with testnet RPC overrides
     ])
   );
   expect(live.rpcErrors).toBeUndefined();
-  expect(live.totalUsdCents).toBe(300);
+  expect(live.totalUsdCents).toBe(100);
   expect(
     live.balances
       .filter((row) => row.currency === 'EUR')
@@ -196,7 +197,115 @@ test('a mainnet wallet reads its pinned networks even with testnet RPC overrides
       ['EURAU', 'arc-mainnet', 200],
     ])
   );
-  expect(live.totalEurCents).toBe(550);
+  expect(live.totalEurCents).toBe(150);
+});
+
+/** $100 in the main account and €2 in the other one, on a network that can be down. */
+function accountsRpc(down: readonly ('primary' | 'secondary')[]): typeof fetch {
+  const offline = () => new Response('unavailable', { status: 503 });
+  return Object.assign(
+    async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const { method, params, id } = JSON.parse(String(init?.body));
+      if (method === 'simulateTransaction') {
+        if (down.includes('primary')) return offline();
+        const net = STELLAR_PINNED_CONTRACTS.mainnet;
+        const [op] = new Transaction(params.transaction, net.networkPassphrase).operations;
+        if (op?.type !== 'invokeHostFunction' || op.func.type !== 'hostFunctionTypeInvokeContract')
+          throw new Error('Expected a Stellar balance query');
+        const token = Address.fromScAddress(op.func.invokeContract.contractAddress).toString();
+        const amount = token === net.eurcSac ? 0n : 1_000_000_000n;
+        const xdr = nativeToScVal(amount, { type: 'i128' }).toXdr('base64');
+        return Response.json({ result: { results: [{ xdr }] } });
+      }
+      if (down.includes('secondary')) return offline();
+      const euros = EVM_PINNED_CONTRACTS.networks['arc-mainnet'].eurcAddress.toLowerCase();
+      const amount =
+        method === 'eth_call' && params[0].to.toLowerCase() === euros ? 2_000_000n : 0n;
+      return Response.json({
+        jsonrpc: '2.0',
+        id,
+        result: method === 'eth_chainId' ? '0x13b2' : `0x${amount.toString(16).padStart(64, '0')}`,
+      });
+    },
+    { preconnect: fetch.preconnect }
+  );
+}
+
+test('an outage of one network keeps the money on the other in view and never shows a zero for it', async () => {
+  const wallet = await linkedWallet({ stellarAddress, arcAddress });
+  const dollars = { currency: 'USD', availableCents: 10_000 };
+  const euros = { currency: 'EUR', availableCents: 200 };
+  const without = (...down: ('primary' | 'secondary')[]) => {
+    const fetchImpl = accountsRpc(down);
+    const stellarAdapter = createStellarWalletAdapter({ fetchImpl });
+    return { ...wallet, fetchImpl, stellarAdapter, now: () => new Date() };
+  };
+
+  const withoutSecond = without('secondary');
+  const main = await resolveLiveCustomerBalances(withoutSecond);
+  expect(unavailableAccounts(main)).toEqual(['secondary']);
+  expect(main.currencies).toEqual([dollars, { currency: 'EUR', availableCents: 0 }]);
+  expect(main.balances).toMatchObject([dollars]);
+  expect(await readWalletBalanceContext(main)).toMatchObject({
+    status: 'live',
+    accounts: [{ account: 'primary', ...dollars }],
+    unavailableAccounts: ['secondary'],
+    totalsByCurrency: [{ currency: 'USD', totalCents: 10_000 }],
+    totalNetWorthUsdCents: 10_000,
+    liquidUsdCents: 10_000,
+    liquidEurCents: 0,
+  });
+  const portfolio = await createPasilloWalletPortfolioProvider(withoutSecond)(wallet);
+  expect(portfolio?.balances).toEqual([{ currency: 'USD', availableCents: 10_000 }]);
+  expect(portfolio?.totalDisplayUsdCents).toBe(10_000);
+
+  const second = await resolveLiveCustomerBalances(without('primary'));
+  expect(unavailableAccounts(second)).toEqual(['primary']);
+  expect(second.currencies).toEqual([]);
+  expect(second.balances).toMatchObject([euros]);
+  expect(await readWalletBalanceContext(second)).toMatchObject({
+    status: 'unavailable',
+    accounts: [{ account: 'secondary', ...euros }],
+    totalNetWorthUsdCents: null,
+    liquidUsdCents: null,
+    liquidEurCents: null,
+  });
+
+  const nothing = without('primary', 'secondary');
+  const unknown = await resolveLiveCustomerBalances(nothing);
+  expect(unavailableAccounts(unknown)).toEqual(['primary', 'secondary']);
+  expect(unknown.currencies).toEqual([]);
+  await expect(createPasilloWalletPortfolioProvider(nothing)(wallet)).rejects.toMatchObject({
+    code: 'PROVIDER_NOT_CONFIGURED',
+  });
+});
+
+test('money in the second account is listed apart and never counted as money to use', async () => {
+  const wallet = await linkedWallet({ stellarAddress, arcAddress });
+  const fetchImpl = accountsRpc([]);
+  const live = await resolveLiveCustomerBalances({
+    ...wallet,
+    fetchImpl,
+    stellarAdapter: createStellarWalletAdapter({ fetchImpl }),
+  });
+  expect(unavailableAccounts(live)).toEqual([]);
+  expect(live.balances).toMatchObject([
+    { network: 'stellar-mainnet', currency: 'USD', availableCents: 10_000 },
+    { network: 'arc-mainnet', currency: 'EUR', availableCents: 200 },
+  ]);
+  expect(live.currencies).toEqual([
+    { currency: 'USD', availableCents: 10_000 },
+    { currency: 'EUR', availableCents: 0 },
+  ]);
+  expect(await readWalletBalanceContext(live)).toMatchObject({
+    status: 'live',
+    accounts: [
+      { account: 'primary', currency: 'USD', availableCents: 10_000 },
+      { account: 'secondary', currency: 'EUR', availableCents: 200 },
+    ],
+    totalNetWorthUsdCents: 10_000,
+    unquotedCurrencies: [],
+  });
 });
 
 test('the portfolio cannot mix test funds with a mainnet balance', async () => {
@@ -282,7 +391,6 @@ test('an old undeployed Arc placeholder cannot receive funds or prevent a live S
   });
   expect(requests).not.toContain('eth_call');
   expect(result.totalUsdCents).toBe(410);
-  expect(result.arcExplorerUrl).toBeUndefined();
   expect(JSON.stringify(result)).not.toContain(arcAddress);
   expect(await input.store.getCustomerWalletByAddress(arcAddress, 'arc-mainnet')).toBeNull();
   expect((await input.store.getCustomerWallet(input.actorId))?.arcAddress).toBe(arcAddress);

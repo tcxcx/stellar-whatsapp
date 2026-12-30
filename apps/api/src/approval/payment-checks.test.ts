@@ -64,7 +64,7 @@ async function betoListens() {
   const txHash = f.node.include(f.lastSent());
   return { ...f, phone, txHash };
 }
-const received = [expect.stringContaining('25.00')];
+const received = [expect.stringContaining('$25,00 USD')];
 
 test('whoever was paid hears about it when no outside event reports it', async () => {
   const { watcher, phone, status } = await betoListens();

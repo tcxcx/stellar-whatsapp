@@ -1,6 +1,10 @@
 import { MERCHANT_REPORT_CADENCES } from '@stellar-whatsapp/db';
 import { encodeQrMatrix, MAX_QR_UTF8_BYTES } from '@stellar-whatsapp/harness';
-import { resolveLanguageCode, type SupportedLanguageCode } from '@stellar-whatsapp/i18n';
+import {
+  formatMoneyWithCode,
+  resolveLanguageCode,
+  type SupportedLanguageCode,
+} from '@stellar-whatsapp/i18n';
 import type { StatusTableRow, UiBlock, UiSpec, UiTone } from '@stellar-whatsapp/ui/spec';
 import { z } from 'zod';
 import { cardLabels, type CardLabel } from './card-labels';
@@ -95,6 +99,7 @@ const account = z.object({
   available: z.boolean(),
   balances: z.array(balance),
   accounts: z.array(balance),
+  unavailableAccounts: z.array(z.enum(['primary', 'secondary'])).default([]),
   savingsBalanceCents: cents.nullable(),
   totalDisplayUsdCents: cents.nullable(),
   unquotedCurrencies: z.array(currency),
@@ -130,9 +135,7 @@ const tools = z.object({
   unavailableSavings: z.array(z.unknown()),
   requests: z.array(link),
   paymentLinks: z.array(link),
-  swapPairs: z.array(
-    z.object({ fromCurrency: currency, toCurrency: currency, issuer: short, toAsset: short })
-  ),
+  swapPairs: z.array(z.object({ fromCurrency: currency, toCurrency: currency })),
   alerts: z.array(
     z.object({
       fromCurrency: currency,
@@ -198,14 +201,7 @@ function cardBuilder(context: CardContext, args: Record<string, unknown>) {
   const lang = resolveLanguageCode(context.locale, 'en');
   const t = cardLabels(lang);
   const money = (n: number | null | undefined, code: string) =>
-    n == null
-      ? t('unavailable')
-      : new Intl.NumberFormat(lang, {
-          currency: code,
-          style: 'currency',
-          currencyDisplay: 'code',
-          minimumFractionDigits: 2,
-        }).format(n / 100);
+    n == null ? t('unavailable') : formatMoneyWithCode(n, code, lang);
   const day = (iso: string) =>
     new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeZone: 'UTC' }).format(Date.parse(iso));
   const time = (iso: string) =>
@@ -503,10 +499,10 @@ function accountCard(b: Builder, args: Record<string, unknown>, data: Record<str
     );
     table(
       'swaps',
-      ['currency', 'issuer', 'asset'],
+      ['currency'],
       swapPairs.map((row) => ({
-        id: [row.fromCurrency, row.toAsset].join('-'),
-        cells: [row.fromCurrency + ' → ' + row.toCurrency, row.issuer, row.toAsset],
+        id: [row.fromCurrency, row.toCurrency].join('-'),
+        cells: [row.fromCurrency + ' → ' + row.toCurrency],
       })),
       40
     );
@@ -526,6 +522,7 @@ function accountCard(b: Builder, args: Record<string, unknown>, data: Record<str
       row.account ? t(row.account) + ' · ' + row.currency : row.currency,
       money(row.availableCents, row.currency),
     ]);
+  for (const name of overview.unavailableAccounts) values.push([t(name), t('unavailable')]);
   values.push([t('savings'), money(overview.savingsBalanceCents, 'USD')]);
   grid(values);
   if (overview.unquotedCurrencies.length)

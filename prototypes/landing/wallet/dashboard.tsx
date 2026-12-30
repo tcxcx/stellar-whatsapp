@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { UiSpecRenderer } from '@stellar-whatsapp/ui/json-render';
+import { isolateLtr } from '../../../packages/i18n/src/locales';
+import { formatMoneyWithoutCode } from '../../../packages/i18n/src/money';
 import {
   useLocale,
   useWallet,
@@ -21,9 +23,10 @@ import {
   type WalletView,
 } from './ui';
 
-export const rowId = (row: WalletView['insights']['balanceContext']['accounts'][number]) =>
-  row.account + ':' + row.currency;
-const keyFor = (network: string) => (network.startsWith('stellar-') ? 'primary' : 'secondary');
+type Account = WalletView['insights']['balanceContext']['accounts'][number];
+export const rowId = (row: Account) => row.account + ':' + row.currency;
+export const isMain = (row: Account) => row.account === 'primary';
+const isTest = ({ network }: WalletView['accounts'][number]) => /test|sandbox/i.test(network);
 export const actionable = (vote: WalletView['approvals'][number]) =>
   vote.status === 'pending' && Date.parse(vote.expiresAt) > Date.now();
 
@@ -58,21 +61,18 @@ export function Home() {
   const [privateMode, privacy] = useState(false);
   const wallet = balanceContext.accounts.find((row) => rowId(row) === selected);
   const byCurrency =
-    !selected && balanceContext.totalNetWorthUsdCents === null
-      ? balanceContext.totalsByCurrency
-      : [];
-  const amount = selected
-    ? (wallet?.availableCents ?? null)
-    : (byCurrency[0]?.totalCents ?? balanceContext.totalNetWorthUsdCents);
+    !wallet && balanceContext.totalNetWorthUsdCents === null ? balanceContext.totalsByCurrency : [];
+  const amount =
+    wallet?.availableCents ?? byCurrency[0]?.totalCents ?? balanceContext.totalNetWorthUsdCents;
   const target = wallet?.currency ?? byCurrency[0]?.currency ?? 'USD';
   const amountText = privateMode
     ? '••••••'
     : amount == null
       ? t('unavailable')
-      : money(lang, amount, target);
+      : formatMoneyWithoutCode(amount, target, lang);
   const rate = current7d.savingsRateBps;
   const pending = view.requests.length + approvals.filter(actionable).length;
-  const test = accounts.some(({ network }) => /test|sandbox/i.test(network));
+  const test = accounts.some(isTest);
   const delta = (bps: number | null, unit: string) => {
     if (bps == null || privateMode) return t('week');
     return (
@@ -86,6 +86,14 @@ export function Home() {
     );
   };
   const open = () => go({ name: 'balances' });
+  const viewOnly = balanceContext.accounts
+    .filter((row) => !isMain(row))
+    .map((row) => isolateLtr(money(lang, row.availableCents, row.currency), lang));
+  const missing = [
+    ...balanceContext.unavailableAccounts.map((name) => t(name)),
+    ...(viewOnly.length ? [[t('secondary'), ...(privateMode ? [] : viewOnly)].join(' ')] : []),
+    ...balanceContext.unavailableSavings,
+  ];
   const primary = capabilities.sendCurrencies.length > 0;
   const secondary = capabilities.requestCurrencies.length ? 'request' : 'contacts';
   return (
@@ -114,7 +122,7 @@ export function Home() {
       <section className="glass w-balance">
         <div>
           <button type="button" onClick={open}>
-            {t(selected ? 'available' : byCurrency.length ? 'byCurrency' : 'balance')}
+            {t(wallet ? 'available' : byCurrency.length ? 'byCurrency' : 'balance')}
           </button>
           <button
             aria-label={t(privateMode ? 'show' : 'hide')}
@@ -142,10 +150,13 @@ export function Home() {
           <bdi
             dir={amount == null ? 'auto' : 'ltr'}
             style={
-              amount == null ? {} : { fontSize: Math.min(12.2, 148 / amountText.length) + 'cqw' }
+              amount == null
+                ? {}
+                : { fontSize: Math.min(12.2, 148 / (amountText.length + 2)) + 'cqw' }
             }
           >
             {amountText}
+            {amount != null && !privateMode && <small> {target}</small>}
           </bdi>
         </button>
         <div>
@@ -222,6 +233,11 @@ export function Home() {
           </small>
         </button>
       </div>
+      {missing.length > 0 && (
+        <p role="status">
+          {t('notIncluded')}: {missing.join(', ')}
+        </p>
+      )}
       {insights.fxNormalization.status !== 'complete' && (
         <p>
           {t('partial')} <bdi>{insights.fxNormalization.unquotedCurrencies.join(', ')}</bdi>
@@ -244,8 +260,22 @@ export function Balances() {
     totalsByCurrency,
     accounts,
     savingsVaultsUsdCents: savings,
+    unavailableAccounts,
   } = view.insights.balanceContext;
   const native = total === null && totalsByCurrency.length > 0;
+  const own = accounts.filter(isMain);
+  const others = accounts.filter((row) => !isMain(row));
+  const mainUnread = view.balances === null;
+  const othersUnread = unavailableAccounts.includes('secondary');
+  const describe = (row: (typeof accounts)[number]) => ({
+    title: /^[A-Z]{3}$/.test(row.currency) ? names.of(row.currency) : row.currency,
+    side: (
+      <>
+        <Money cents={row.availableCents} currency={row.currency} />
+        <Flag currency={row.currency} />
+      </>
+    ),
+  });
   return (
     <>
       <Group>
@@ -268,26 +298,30 @@ export function Balances() {
           ))}
         </Group>
       )}
-      {accounts.length ? (
+      {own.length || mainUnread ? (
         <Group title={t('available')}>
-          {accounts.map((row) => (
+          {own.map((row) => (
             <Row
               key={rowId(row)}
-              title={/^[A-Z]{3}$/.test(row.currency) ? names.of(row.currency) : row.currency}
+              {...describe(row)}
               detail={t(row.account)}
               selected={selected === rowId(row)}
               open={() => choose(rowId(row))}
-              side={
-                <>
-                  <Money cents={row.availableCents} currency={row.currency} />
-                  <Flag currency={row.currency} />
-                </>
-              }
             />
           ))}
+          {mainUnread && <Row title={t('primary')} side={t('unavailableStatus')} />}
         </Group>
       ) : (
-        <Blank>{t(view.balances ? 'noBalances' : 'unavailable')}</Blank>
+        <Blank>{t('noBalances')}</Blank>
+      )}
+      {(others.length > 0 || othersUnread) && (
+        <Group title={t('secondary')}>
+          {others.map((row) => (
+            <Row key={rowId(row)} {...describe(row)} />
+          ))}
+          {othersUnread && <Row title={t('unavailable')} />}
+          <p className="w-inset">{t('viewOnly')}</p>
+        </Group>
       )}
       {savings !== 0 && (
         <Group>
@@ -308,6 +342,8 @@ export function Receive() {
   const { t } = useLocale();
   const { view, go, tab } = useWallet();
   const { requestCurrencies, rampProviders, merchantCurrencies } = view.capabilities;
+  const [confirmed, confirm] = useState(false);
+  const account = view.accounts[0];
   return (
     <>
       <Group>
@@ -329,17 +365,25 @@ export function Receive() {
           <Row open={() => tab('cash')} title={t('cashIn')} leading={<Icon name="moneygram" />} />
         )}
       </Group>
-      {!!view.accounts.length && (
+      {account && (
         <Group title={t('addresses')}>
-          {view.accounts.map((row) => (
-            <div className="w-address" key={row.network}>
-              <h4>
-                {t(keyFor(row.network))} · <bdi>{row.network}</bdi>
-              </h4>
-              <bdi dir="ltr">{row.address}</bdi>
-              <Copy value={row.address} label={t('copyAddress')} />
-            </div>
-          ))}
+          <p className="w-inset">{t('receiveHow')}</p>
+          <Row title={t('receiveTokens')} detail={t('receiveMoney')} />
+          <Row title="Stellar" detail={t('receiveNetwork')} />
+          <Row title={t('receiveMemo')} detail="Memo" />
+          <p className="w-inset w-caution">{t('receiveOnly')}</p>
+          {isTest(account) && <p className="w-inset w-caution">{t('receiveTest')}</p>}
+          <div className="w-address">
+            {confirmed ? (
+              <>
+                <bdi dir="ltr">{account.address}</bdi>
+                <Copy value={account.address} label={t('copyAddress')} autoFocus />
+              </>
+            ) : (
+              <Action onClick={() => confirm(true)}>{t('receiveConfirm')}</Action>
+            )}
+          </div>
+          {confirmed && <p className="w-inset">{t('addressRefused')}</p>}
         </Group>
       )}
       <Chat />

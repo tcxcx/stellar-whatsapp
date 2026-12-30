@@ -16,17 +16,10 @@ import {
   parseHexSafeNonNegativeInt,
   TransferRejected,
 } from './rpc';
-import { ERC20_TRANSFER_EVENT_TOPIC } from './deposits';
 import { readArcErc20Balance } from './arc-live';
+import { evmTransfer, InvalidTransfer, isEvmNetwork, trackedTokens } from './transfer';
 import {
-  evmTransfer,
-  InvalidTransfer,
-  isEvmNetwork,
-  passkeyVerifiedSubmissions,
-  trackedTokens,
-} from './transfer';
-import type { ArcSubmitter } from './arc-submitter';
-import {
+  ERC20_TRANSFER_EVENT_TOPIC,
   assertSafeEvmConfiguration,
   EVM_PINNED_CONTRACTS,
   type EvmSupportedNetwork,
@@ -59,7 +52,7 @@ export interface EvmWalletAdapterConfig {
   readonly engine?: EvmWalletEngine;
   readonly rpcUrl?: string;
   readonly fetchImpl?: typeof fetch;
-  readonly submitter?: EvmTransactionSubmitter & Partial<Pick<ArcSubmitter, 'resolveAccount'>>;
+  readonly submitter?: EvmTransactionSubmitter;
   readonly resolveAccount?: (input: {
     readonly network: EvmSupportedNetwork;
     readonly customerId: string;
@@ -276,10 +269,7 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
       }
       const address = config.resolveAccount
         ? await config.resolveAccount({ ...input, network: input.network })
-        : config.submitter?.resolveAccount &&
-            (input.network === 'arc-mainnet' || input.network === 'arc-testnet')
-          ? await config.submitter.resolveAccount({ ...input, network: input.network })
-          : '';
+        : '';
       if (address !== '' && (!EVM_ADDRESS_RE.test(address) || /^0x0+$/.test(address))) {
         throw new Error('EVM account resolver returned an invalid address.');
       }
@@ -439,16 +429,14 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
         throw new Error('EVM_CREDENTIAL_CHANGED');
       if (verified.signCount && verified.signCount > registered.counter)
         passkeysByAccount.set(accountKey, { ...registered, counter: verified.signCount });
-      const request: EvmTransactionSubmitInput = {
-        prepared,
-        authorization: { method: 'passkey_webauthn', proof },
-        network,
-        rpcUrl,
-      };
       let submitted: EvmTransactionSubmitResult;
-      passkeyVerifiedSubmissions.add(request);
       try {
-        submitted = await config.submitter(request);
+        submitted = await config.submitter({
+          prepared,
+          authorization: { method: 'passkey_webauthn', proof },
+          network,
+          rpcUrl,
+        });
         if (
           !TX_HASH_RE.test(submitted.txHash) ||
           !['pending', 'confirmed', 'failed'].includes(submitted.status)
@@ -456,8 +444,6 @@ export function createEvmWalletAdapter(config: EvmWalletAdapterConfig = {}): Wal
           throw new Error('Invalid EVM submitter response.');
       } catch (cause) {
         throw new Error('EVM_SUBMISSION_UNAVAILABLE', { cause });
-      } finally {
-        passkeyVerifiedSubmissions.delete(request);
       }
       const { txHash } = submitted;
 

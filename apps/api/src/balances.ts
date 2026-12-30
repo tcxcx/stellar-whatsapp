@@ -181,11 +181,6 @@ export async function resolveLiveCustomerBalances(
   const stellarExplorerUrl = hasStellar
     ? `${stellarExplorerBase}${wallet.stellarAddress}`
     : undefined;
-  const arcExplorerBase =
-    arcNetwork === 'arc-mainnet'
-      ? 'https://arcscan.app/address/'
-      : 'https://testnet.arcscan.app/address/';
-  const arcExplorerUrl = hasArc ? `${arcExplorerBase}${wallet.arcAddress}` : undefined;
   const usdcContractAddress =
     stellarNetwork === 'stellar-mainnet'
       ? STELLAR_PINNED_CONTRACTS.mainnet.usdcSac
@@ -250,10 +245,7 @@ export async function resolveLiveCustomerBalances(
   }
 
   if (validSource && hasArc) {
-    const registry = getCanonicalArcRegistry(
-      arcNetwork === 'arc-mainnet' ? 5042 : 5042002,
-      input.now
-    );
+    const registry = getCanonicalArcRegistry(arcNetwork === 'arc-mainnet' ? 5042 : 5042002);
     const arcAssets = registry.assetList.filter((asset) => isStableFxAsset(asset.symbol));
     for (const asset of arcAssets) supportedCurrencies.add(asset.currency);
 
@@ -291,23 +283,19 @@ export async function resolveLiveCustomerBalances(
   }
 
   const balances = [...balancesByKey.values()];
-  const totals = new Map<string, number>([
-    ['USD', 0],
-    ['EUR', 0],
-  ]);
-  for (const { currency, availableCents } of balances) {
-    const sum = (totals.get(currency) ?? 0) + availableCents;
-    if (!Number.isSafeInteger(sum)) {
-      rpcErrors.push({ network: 'wallet', reason: 'Balance too large' });
-      break;
-    }
-    totals.set(currency, sum);
-  }
-  const totalUsdCents = totals.get('USD')!;
-  const totalEurCents = totals.get('EUR')!;
-  const currencies = rpcErrors.length
+  // Only the main account can pay, so only its money is counted. The other one is listed apart.
+  const usable = (currency: string) =>
+    balances.find((row) => row.network === stellarNetwork && row.currency === currency)
+      ?.availableCents ?? 0;
+  const totalUsdCents = usable('USD');
+  const totalEurCents = usable('EUR');
+  const mainUnread = rpcErrors.some(({ network }) => network !== arcNetwork);
+  const currencies = mainUnread
     ? []
-    : Array.from(totals, ([currency, availableCents]) => ({ currency, availableCents }));
+    : [
+        { currency: 'USD', availableCents: totalUsdCents },
+        { currency: 'EUR', availableCents: totalEurCents },
+      ];
   const primary = currencies.find((row) => row.availableCents > 0);
 
   return {
@@ -316,7 +304,6 @@ export async function resolveLiveCustomerBalances(
     wallet: hasArc ? wallet : { ...wallet, arcAddress: '', arcDeployed: false },
     stellarNetwork,
     ...(stellarExplorerUrl ? { stellarExplorerUrl } : {}),
-    ...(arcExplorerUrl ? { arcExplorerUrl } : {}),
     usdcContractAddress,
     primaryCurrency: primary?.currency ?? 'USD',
     totalAvailableCents: primary?.availableCents ?? 0,

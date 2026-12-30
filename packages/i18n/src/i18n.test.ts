@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test';
 import {
   detectMessageLocale,
   formatLocaleMoney,
+  formatMoneyWithCode,
+  formatMoneyWithoutCode,
   formatQuoteAmount,
   getLocaleBundle,
   getMessages,
@@ -184,4 +186,37 @@ test('wallet, chat and passkey review keep every significant decimal of a quoted
   expect(formatQuoteAmount('0.010000', 'pt')).toEqual('0,01');
   expect(formatQuoteAmount('10', 'en')).toEqual('10.00');
   expect(formatLocaleMoney(10001, 'JPY', 'en')).toContain('100.01');
+});
+
+test('an amount shows the decimals its own currency uses and never hides a fraction', () => {
+  expect(formatLocaleMoney(500_000, 'JPY', 'en')).toBe('¥5,000');
+  expect(formatLocaleMoney(500_000, 'KRW', 'en')).toBe('₩5,000');
+  expect(formatLocaleMoney(100_000_000, 'CLP', 'es')).toBe('CLP\u00a01.000.000');
+  expect(formatLocaleMoney(500_000, 'MXN', 'es')).toBe('MX$5.000,00');
+
+  expect(formatMoneyWithCode(500_000, 'JPY', 'en')).toBe('¥5,000 JPY');
+  expect(formatMoneyWithCode(100_000_000, 'CLP', 'es')).toBe('1.000.000 CLP');
+  expect(formatMoneyWithCode(123_456, 'USD', 'en')).toBe('$1,234.56 USD');
+  expect(formatMoneyWithCode(-500, 'EUR', 'en')).toBe('-€5.00 EUR');
+  expect(formatMoneyWithCode(-500, 'EUR', 'es')).toBe('-€5,00 EUR');
+  expect(formatMoneyWithCode(10_000, 'CHF', 'en')).toBe('100.00 CHF');
+  expect(formatMoneyWithCode(10_000, 'XLM', 'es')).toBe('100,00 XLM');
+
+  expect(formatMoneyWithCode(10_001, 'JPY', 'en')).toBe('¥100.01 JPY');
+  expect(formatLocaleMoney(10_001, 'CLP', 'en')).toContain('100.01');
+});
+
+test('an amount is written one way in each language, whatever region the customer saved', () => {
+  const written = (locale: string) => [
+    formatMoneyWithCode(123_450, 'USD', locale),
+    formatMoneyWithCode(1698, 'EUR', locale),
+    formatLocaleMoney(2484, 'USD', locale),
+    formatLocaleMoney(-2000, 'EUR', locale),
+  ];
+  for (const locale of ['en', 'en-GB', 'ar', 'ar-SA', 'fr'])
+    expect(written(locale)).toEqual(['$1,234.50 USD', '€16.98 EUR', '$24.84', '-€20.00']);
+  for (const locale of ['es', 'es-EC', 'es-ES', 'es-MX', 'pt', 'pt-BR', 'pt-PT'])
+    expect(written(locale)).toEqual(['$1.234,50 USD', '€16,98 EUR', '$24,84', '-€20,00']);
+  expect(formatMoneyWithoutCode(123_450, 'USD', 'es')).toBe('$1.234,50');
+  expect(formatMoneyWithoutCode(10_000, 'CHF', 'es')).toBe('100,00');
 });

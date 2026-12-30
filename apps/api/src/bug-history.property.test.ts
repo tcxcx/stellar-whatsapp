@@ -2,8 +2,6 @@ import { quoteBindings, quoteFetch } from './testing/cash';
 import { createRampApp } from './ramp/routes';
 import { enableReceipts } from './testing/receipts';
 import { testMcpToken } from './testing/mcp-client';
-import { testEurSwap, testQuoteReply } from './testing/swap-quote';
-import { swapNonce } from './fx/quote';
 import { serviceClient } from './testing/service-client';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -67,6 +65,7 @@ import {
 } from '@stellar-whatsapp/intelligence';
 import {
   bytesToBase64Url,
+  computeIntentHash,
   normalizeEcdsaP256SignatureToRaw,
   summarizeUnifiedMulticurrencyPortfolio,
   verifyPasskeyAssertionForIntent,
@@ -86,6 +85,7 @@ import {
   DEFAULT_OZ_CHANNELS_TESTNET_URL,
   MAX_RESOURCE_FEE_STROOPS,
   SOROBAN_DOMAINS_REGISTRIES,
+  STELLAR_EXCHANGE_ROUTERS,
   STELLAR_PINNED_CONTRACTS,
   STELLAR_YIELD_VAULTS,
   assertAdminRuleSurvival,
@@ -131,14 +131,15 @@ import {
   createPrng,
   type Prng,
 } from '../../../packages/harness/src/property-testing';
+import { exchangeWorld } from '../../../packages/wallet-stellar/src/testing/exchange-world';
 import { mergeEnvWithAliases, WORKER_SECRET_SPECS } from '../../../scripts/sync-cloudflare-secrets';
 import { createApiApp } from './app';
 import { createWalletApprovalApp } from './approval/routes';
 import { resolveLiveCustomerBalances } from './balances';
 import { parseGoldskyDepositWebhookPayload, processInboundDepositNotification } from './deposits';
 import { createDiditKycClient } from './didit';
-import { createFxApp } from './fx/routes';
-import { getCanonicalArcRegistry } from './fx/stablefx';
+import { exchangeNonce, exchangeStroops, priceExchange } from './fx/exchange';
+import { arcTransferLog, getCanonicalArcRegistry } from './fx/stablefx/registry';
 import { sliceUtf8Chunk } from './mcp/resources-prompts';
 import { createMcpApp } from './mcp/routes';
 import { hashSnippetSha256, runInLocalSandbox, runInWorkerLoaderSandbox } from './mcp/sandbox';
@@ -155,19 +156,11 @@ const ISOLATED_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'AUTH_SESSION_SECRET',
   'HARNESS_HMAC_SECRET',
-  'STABLEFX_API_KEY',
-  'STABLEFX_HMAC_SECRET',
-  'ARC_DEX_API_KEY',
-  'ARC_DEX_API_URL',
-  'LIFI_API_KEY',
-  'LIFI_ENABLED',
   'STELLAR_LIVE_RPC',
   'STELLAR_SPONSOR_SECRET',
   'STELLAR_HORIZON_URL',
   'STELLAR_SOROBAN_RPC_URL',
-  'CCTP_LIVE',
   'DIDIT_MOCK',
-  'STABLEFX_MOCK',
 ] as const;
 
 const savedEnv: Record<string, string | undefined> = {};
@@ -1205,24 +1198,16 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
     );
   });
 
-  test('BUG-07: Secret env alias normalization, 0x prefixing, AUTH_SESSION_SECRET spec, and relayer alias', async () => {
+  test('BUG-07: Secret env alias normalization, AUTH_SESSION_SECRET spec, and relayer alias', async () => {
     await assertProperty(
-      'BUG-07 mergeEnvWithAliases idempotency and 0x key prefixing',
+      'BUG-07 mergeEnvWithAliases idempotency',
       {
         seed: 701,
         trials: 100,
         edgeCases: [
           {
             base: { CHANNELS_API_KEY: 'ch_1', OZ_CHANNELS_API_KEY: '' },
-            override: { ARC_SPONSOR_PRIVATE_KEY: 'A'.repeat(64) },
-          },
-          {
-            base: { ARC_SPONSOR_PRIVATE_KEY: `0x${'b'.repeat(64)}` },
-            override: { 'LIFI-API-KEY': 'lifi_k', ELEVEN_LABS_KEY: 'el_k' },
-          },
-          {
-            base: { ARC_SPONSOR_PRIVATE_KEY: 'c'.repeat(63) },
-            override: {},
+            override: { ELEVEN_LABS_KEY: 'el_k' },
           },
         ],
       },
@@ -1231,13 +1216,7 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
           const out: Record<string, string | undefined> = {};
           if (rng.bool(0.5)) out['CHANNELS_API_KEY'] = rng.bool(0.8) ? `ch_${rng.hex(4)}` : '';
           if (rng.bool(0.5)) out['OZ_CHANNELS_API_KEY'] = rng.bool(0.8) ? `oz_${rng.hex(4)}` : '';
-          if (rng.bool(0.4)) out['LIFI-API-KEY'] = `lifi_${rng.hex(4)}`;
           if (rng.bool(0.4)) out['ELEVEN_LABS_KEY'] = `el_${rng.hex(4)}`;
-          if (rng.bool(0.5)) {
-            const mode = rng.int(0, 2);
-            out['ARC_SPONSOR_PRIVATE_KEY'] =
-              mode === 0 ? rng.hex(32) : mode === 1 ? `0x${rng.hex(32)}` : rng.hex(16);
-          }
           return out;
         };
         return { base: makeLayer(), override: makeLayer() };
@@ -1249,15 +1228,8 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
           expect(merged['CHANNELS_API_KEY']).toBeTruthy();
           expect(merged['OZ_CHANNELS_API_KEY']).toBeTruthy();
         }
-        if (merged['LIFI-API-KEY']) {
-          expect(merged['LIFI_API_KEY']).toBeTruthy();
-        }
         if (merged['ELEVEN_LABS_KEY']) {
           expect(merged['ELEVENLABS_API_KEY']).toBeTruthy();
-        }
-        const arcKey = merged['ARC_SPONSOR_PRIVATE_KEY'];
-        if (arcKey) {
-          expect(/^[0-9a-fA-F]{64}$/.test(arcKey)).toBe(false);
         }
       }
     );
@@ -1575,284 +1547,181 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
     );
   });
 
-  test('BUG-11: Server authorize FX handoff failure resilience and 2-step approval page retry preservation', async () => {
+  test('BUG-11: an exchange the network took is neither lost nor repeated when its payout cannot be read', async () => {
     const passkey = await generateTestPasskey();
-    const failureModes = [
-      { mode: 'throw' as const, status: 500 },
-      { mode: 'http_500' as const, status: 500 },
-      { mode: 'http_503' as const, status: 503 },
-      { mode: 'bad_json' as const, status: 502 },
-      { mode: 'advance_fail' as const, status: 500 },
-    ];
+    const origin = 'https://approve.pasillo.app';
+    const rpId = 'approve.pasillo.app';
+    const network = 'stellar-testnet';
+    const failures = ['throw', 'http_500', 'http_503', 'bad_json', 'not_found'] as const;
 
     await assertProperty(
-      'BUG-11 authorize never drops confirmed burn into 500 on FX handoff failure',
-      { seed: 1101, trials: 15, edgeCases: failureModes },
-      (rng) => rng.pick(failureModes),
-      async ({ mode, status }, trialIdx) => {
+      'BUG-11 a confirmed exchange waits for its payout instead of failing',
+      { seed: 1101, trials: 15, edgeCases: failures },
+      (rng) => rng.pick(failures),
+      async (failure, trialIdx) => {
         const store = createMemoryHarnessStore();
         await store.seedDemoWorkspace();
-        let broadcasts = 0;
-        const relayer: StellarRelayerProxy = {
-          async submitSorobanAuth(input) {
-            broadcasts++;
-            return {
-              txHash: `${input.intentHash.slice(0, 56)}00000001`,
-              status: 'confirmed',
-              ledger: 6_500_010,
-            };
+        const world = exchangeWorld();
+        let unreadable = true;
+        const fetchImpl = Object.assign(
+          async (input: RequestInfo | URL, init?: RequestInit) => {
+            if (!unreadable || !String(init?.body).includes('"getTransaction"'))
+              return world.fetchImpl(input, init);
+            if (failure === 'throw') throw new Error('connection reset');
+            if (failure === 'bad_json') return new Response('not-json');
+            if (failure === 'not_found')
+              return Response.json({ jsonrpc: '2.0', id: 1, result: { status: 'NOT_FOUND' } });
+            return new Response('{}', { status: failure === 'http_500' ? 500 : 503 });
           },
-          async submitHostFunction() {
-            broadcasts++;
-            return { txHash: 'c'.repeat(64), status: 'confirmed', ledger: 6_500_011 };
-          },
-        };
+          { preconnect: () => {} }
+        );
         const stellarAdapter = createStellarWalletAdapter({
-          defaultSignatureExpirationLedger: 6_500_000,
-          fetchImpl: createMockStellarRpcFetch({ deployed: true }),
-          relayerProxy: relayer,
+          fetchImpl,
+          relayerProxy: createOpenZeppelinChannelsRelayerProxy({ channelsClient: world.channels }),
         });
+        const app = createWalletApprovalApp({ store, stellarAdapter, fetchImpl, origin, rpId });
+        const post = async (path: string, body: object) => {
+          const response = await app.request(path, {
+            method: 'POST',
+            headers: { origin, 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          return { status: response.status, body: await response.json() };
+        };
 
         const customerId = `cust_bug11_${trialIdx}`;
-        const evmAdapter = createEvmWalletAdapter({
-          resolveAccount: async () => '0x2222222222222222222222222222222222222222',
-          fetchImpl: createMockStellarRpcFetch({ deployed: true }),
-        });
-        const regApp = createWalletApprovalApp({
-          evmAdapter,
-          store,
-          stellarAdapter,
-          fetchImpl: createMockStellarRpcFetch({ deployed: true }),
-          origin: 'https://approve.pasillo.app',
-          rpId: 'approve.pasillo.app',
-        });
-
-        const regStellarRes = await regApp.request('/v1/accounts/register', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            customerId,
-            workspaceId: DEMO_WORKSPACE_ID,
-            displayName: 'Mateo',
-            whatsappUserId: '593990001122',
-            family: 'stellar',
-            network: 'stellar-testnet',
-            passkey: {
-              credentialId: passkey.credentialId,
-              publicKeySpkiBase64Url: passkey.publicKeySpkiBase64Url,
-              rpId: 'approve.pasillo.app',
-              counter: 0,
-            },
-          }),
-        });
-        expect(regStellarRes.status).toBe(201);
-        const { account: stellarAcc } = (await regStellarRes.json()) as {
-          account: { address: string };
-        };
-
-        const regEvmRes = await regApp.request('/v1/accounts/register', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            customerId,
-            workspaceId: DEMO_WORKSPACE_ID,
-            displayName: 'Mateo',
-            whatsappUserId: '593990001122',
-            family: 'evm',
-            network: 'arc-testnet',
-            passkey: {
-              credentialId: passkey.credentialId,
-              publicKeySpkiBase64Url: passkey.publicKeySpkiBase64Url,
-              rpId: 'approve.pasillo.app',
-              counter: 0,
-            },
-          }),
-        });
-        expect(regEvmRes.status).toBe(201);
-        const { account: evmAcc } = (await regEvmRes.json()) as {
-          account: { address: string };
-        };
-        const wallet = { stellarAddress: stellarAcc.address, arcAddress: evmAcc.address };
-
-        const approval = await store.stageApproval({
+        const registered = await post('/v1/accounts/register', {
+          customerId,
           workspaceId: DEMO_WORKSPACE_ID,
-          createdByUserId: DEMO_USER_ID,
-          actionType: 'wallet.cctp_convert',
-          summary: 'Convert $50.00 USD to EUR',
-          amountCents: 5_000,
-          currency: 'USD',
-          payload: { fromCurrency: 'USD', toCurrency: 'EUR', amountCents: 5_000 },
-          sourceChannel: 'whatsapp',
+          displayName: 'Mateo',
+          whatsappUserId: '593990001122',
+          family: 'stellar',
+          network,
+          passkey: {
+            credentialId: passkey.credentialId,
+            publicKeySpkiBase64Url: passkey.publicKeySpkiBase64Url,
+            rpId,
+            counter: 0,
+          },
         });
+        expect(registered.status).toBe(201);
+        const { account } = registered.body;
+        world.holdings.set(account.address, { USDC: 500_000_000n, EURC: 0n });
 
-        const reviewedSwap = testEurSwap(wallet.arcAddress, 50);
+        const terms = await priceExchange({
+          network,
+          fetchImpl: world.fetchImpl,
+          walletAddress: account.address,
+          fromCurrency: 'USD',
+          toCurrency: 'EUR',
+          amountCents: 5_000,
+          now: new Date(),
+        });
+        if (!terms || terms === 'too_costly') throw new Error('Expected a price.');
+        const amounts = exchangeStroops(terms);
+        const intentId = `wint_bug11_${trialIdx}`;
         const intent: CanonicalTransferIntent = {
-          intentId: `wint_bug11_${trialIdx}`,
+          intentId,
           customerId,
           lane: 'customer_self_custody',
-          actionKind: 'cross_chain_cctp_rebalance',
+          actionKind: 'currency_exchange',
           family: 'stellar',
-          network: 'stellar-testnet',
-          walletAddress: wallet.stellarAddress,
+          network,
+          walletAddress: account.address,
           asset: 'USDC',
           assetDecimals: 7,
-          recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
-          beneficiaryId: 'ben_self',
-          amountMinor: '500000000',
-          feeMinor: '2000000',
+          recipientAddress: STELLAR_EXCHANGE_ROUTERS[network],
+          beneficiaryId: 'own_exchange',
+          amountMinor: amounts.amountStroops.toString(),
+          feeMinor: '0',
           displayCurrency: 'USD',
           displayAmountCents: 5_000,
-          displayFeeCents: 20,
-          nonce: await swapNonce(`wint_bug11_${trialIdx}`, reviewedSwap),
-          expiresAt: reviewedSwap.expiresAt,
+          displayFeeCents: 0,
+          nonce: await exchangeNonce(intentId, terms),
+          expiresAt: terms.expiresAt,
           createdAt: new Date().toISOString(),
         };
-
-        const prepared = await stellarAdapter.prepareCctpBurnSteps({
-          account: {
-            accountId: `swa_${customerId}`,
-            customerId,
-            lane: 'customer_self_custody',
-            family: 'stellar',
-            network: 'stellar-testnet',
-            address: wallet.stellarAddress,
-            contractVersion: 'oz-stellar-accounts@0.8.0',
-            codeHashOrWasmHash: STELLAR_PINNED_CONTRACTS.accountWasmHashV080,
-            primaryPasskeyId: passkey.credentialId,
-            recoveryGuardianIds: [],
-            deployed: true,
-            createdAt: new Date().toISOString(),
+        const intentHash = await computeIntentHash(intent);
+        const step = await stellarAdapter.prepareExchangeStep({
+          account,
+          fromAsset: 'USDC',
+          poolIndex: terms.poolIndex,
+          ...amounts,
+          nonce: intent.nonce,
+          expiresAt: intent.expiresAt,
+        });
+        const steps = [{ ...step, intentHash }];
+        const staged = await post('/v1/approvals/intents', {
+          customerId,
+          workspaceId: DEMO_WORKSPACE_ID,
+          sessionKind: 'cctp_convert',
+          recipientDisplayName: 'EUR account',
+          bankDisplayName: 'Pasillo',
+          destinationCity: 'Exchange',
+          prepared: {
+            intent,
+            intentHash,
+            unsignedPayload: JSON.stringify(steps),
+            payloadEncoding: 'soroban-auth-xdr',
+            sponsorMode: 'oz-channels',
           },
-          intent,
-          arcRecipientAddress: wallet.arcAddress,
-        });
-        const simulation = await stellarAdapter.simulateTransaction({ prepared });
-
-        const stageRes = await regApp.request('/v1/approvals/intents', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            customerId,
-            approvalId: approval.id,
-            workspaceId: DEMO_WORKSPACE_ID,
-            sessionKind: 'cctp_convert',
-            recipientDisplayName: 'EUR balance',
-            bankDisplayName: 'Pasillo Multicurrency Account',
-            destinationCity: 'Eurozone',
-            prepared: {
-              intent: prepared.intent,
-              intentHash: prepared.intentHash,
-              unsignedPayload: prepared.unsignedPayload,
-              payloadEncoding: prepared.payloadEncoding,
-              sponsorMode: prepared.sponsorMode,
-            },
-            simulation,
-            steps: prepared.steps,
-            conversionMetadata: reviewedSwap,
-          }),
-        });
-        expect(stageRes.status).toBe(201);
-        const staged = (await stageRes.json()) as { intentId: string; token: string };
-
-        const authApp = createWalletApprovalApp({
-          evmAdapter,
-          store,
-          stellarAdapter,
-          fetchImpl: createMockStellarRpcFetch({ deployed: true }),
-          origin: 'https://approve.pasillo.app',
-          rpId: 'approve.pasillo.app',
-          onFxRequest: async (req) => {
-            if (req.path === '/v1/fx/quote') return testQuoteReply(reviewedSwap);
-            if (mode === 'throw') throw new Error('connection reset');
-            if (mode === 'bad_json') return new Response('not-json', { status });
-            if (mode === 'advance_fail' && req.path === '/v1/fx/conversions') {
-              return {
-                ok: true,
-                status: 201,
-                data: { conversion: { conversionId: 'conv_1', status: 'source_leg_submitted' } },
-              };
-            }
-            return { ok: false, status, data: { ok: false, error: `fx_failed_${mode}` } };
+          simulation: {
+            ok: true,
+            intentHash,
+            estimatedFeeStroopsOrWei: '900000',
+            sponsorAbsorbsGas: true,
+            expectedBalanceDeltaMinor: '-' + intent.amountMinor,
+            warnings: [],
+            simulatedAt: new Date().toISOString(),
           },
+          steps,
+          conversionMetadata: terms,
         });
+        expect(staged.status).toBe(201);
 
-        const stepProofs = await Promise.all(
-          prepared.steps.map((step, i) =>
-            passkey.signChallenge({
-              challengeBase64Url: step.authDigestBase64Url,
-              origin: 'https://approve.pasillo.app',
-              rpId: 'approve.pasillo.app',
-              signCount: i + 1,
-              asDer: true,
-            })
-          )
-        );
-
-        if (trialIdx === -1) {
-          const pageRes = await authApp.request(
-            `/approve/${staged.intentId}?token=${encodeURIComponent(staged.token)}`
-          );
-          expect(pageRes.status).toBe(200);
-          const html = await pageRes.text();
-          expect(html).toContain('cachedStepProofs');
-          expect(html).toContain('for (let i = cachedStepProofs.length; i < totalSteps; i += 1)');
-        }
-
+        const passkeyProof = await passkey.signChallenge({
+          challengeBase64Url: step.authDigestBase64Url,
+          origin,
+          rpId,
+          signCount: 1,
+          asDer: true,
+        });
+        const { token } = staged.body;
         const authorize = () =>
-          authApp.request(`/v1/approvals/${staged.intentId}/authorize`, {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              origin: 'https://approve.pasillo.app',
-            },
-            body: JSON.stringify({
-              token: staged.token,
-              customerId,
-              decision: 'approved',
-              stepProofs: stepProofs.map((p) => ({
-                credentialId: p.credentialId,
-                clientDataJSONBase64Url: p.clientDataJSONBase64Url,
-                authenticatorDataBase64Url: p.authenticatorDataBase64Url,
-                signatureBase64Url: p.signatureBase64Url,
-              })),
-            }),
+          post(`/v1/approvals/${intentId}/authorize`, {
+            token,
+            customerId,
+            decision: 'approved',
+            passkeyProof,
           });
-
-        const authRes = await authorize();
-        expect(authRes.status).toBe(202);
-        const authJson = (await authRes.json()) as {
-          ok: boolean;
-          status: string;
-          submission: { txHash: string; status: string };
-        };
-        expect(authJson).toMatchObject({
-          ok: true,
-          status: 'awaiting_conversion',
-          submission: { status: 'confirmed' },
-        });
-        expect(authJson.submission.txHash).toMatch(/^[a-f0-9]{64}$/i);
-        const saved = await store.getWalletApprovalSession(staged.intentId);
-        expect(saved?.consumedAt).toBeTruthy();
-        expect(saved?.executionResult).toMatchObject({
-          status: 'retry_projection',
-          submission: { status: 'confirmed', txHash: authJson.submission.txHash },
-        });
-        expect(saved?.executionResult).not.toHaveProperty('fxConversion');
-        expect(broadcasts).toBe(prepared.steps.length);
+        expect(await authorize()).toMatchObject({ status: 202, body: { status: 'submitted' } });
         expect((await authorize()).status).toBe(409);
-        expect(broadcasts).toBe(prepared.steps.length);
+        expect(world.sent.size).toBe(1);
+
+        unreadable = false;
+        const [txHash, { ledger }] = [...world.sent][0]!;
+        await app.onTransactionFinality({
+          network,
+          txHash,
+          blockOrLedger: ledger,
+          status: 'confirmed',
+        });
+        expect(await store.getWalletApprovalSession(intentId)).toMatchObject({
+          executionResult: { status: 'approved', txHash, fxConversion: { currency: 'EUR' } },
+        });
+        expect(world.sent.size).toBe(1);
       }
     );
   });
 
-  test('BUG-12: settled Arc balances are independent of stale holding records', async () => {
+  test('BUG-12: settled money in the second account is listed apart, whatever an old holding record says', async () => {
     const registry = getCanonicalArcRegistry(5042002);
     const nonUsdAssets = registry.assetList.filter(
       (a) => a.currency !== 'USD' && a.currency !== 'BTC'
     );
 
     await assertProperty(
-      'BUG-12 counts only settled Arc balances',
+      'BUG-12 lists only settled money, and none of it as money to use',
       {
         seed: 1201,
         trials: 80,
@@ -1950,15 +1819,14 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
         });
         expect(summary).not.toBeNull();
 
-        const expectedArcUsdcCents = Number(arcUsdcRaw / 10_000n);
-        const eurEntry = summary!.balances.find((b) => b.currency === 'EUR');
-        expect(Boolean(eurEntry)).toBe(eurAlsoLive);
-        const usdEntry = summary!.balances.find((b) => b.currency === 'USD');
-        const reportedUsdCents = Math.round(
-          Number.parseFloat((usdEntry?.formattedAmount ?? '0').replace(/[^0-9.]/g, '')) * 100
-        );
-        expect(reportedUsdCents).toBeGreaterThanOrEqual(0);
-        expect(reportedUsdCents).toBe(expectedArcUsdcCents);
+        const apart = (currency: string) =>
+          summary!.liquid!.balances.find(
+            (b) => b.network === 'arc-testnet' && b.currency === currency
+          )?.availableCents ?? 0;
+        expect(apart('USD')).toBe(Number(arcUsdcRaw / 10_000n));
+        expect(apart('EUR') > 0).toBe(eurAlsoLive);
+        expect(summary!.balances).toEqual([]);
+        expect(summary!.totalDisplayUsdCents).toBe(0);
       }
     );
   });
@@ -2105,18 +1973,20 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
       const network: InboundDepositNetwork = chainId === 5042 ? 'arc-mainnet' : 'arc-testnet';
       const registry = getCanonicalArcRegistry(chainId);
       for (const asset of registry.assetList) {
+        const log = arcTransferLog(asset);
         const parsed = parseGoldskyDepositWebhookPayload(
           {
             network,
-            address: asset.address,
+            address: log.address,
             recipientAddress: `0x${'a'.repeat(40)}`,
             senderAddress: '0x0000000000000000000000000000000000000000',
-            amount: '1000000',
+            amount: (10n ** BigInt(log.decimals)).toString(),
             txHash: `0x${'f'.repeat(64)}`,
           },
           network
         );
         expect(parsed.length).toBe(1);
+        expect(parsed[0]?.amountDisplayCents).toBe(100);
         expect(parsed[0]?.asset).toBe(asset.symbol);
         expect(parsed[0]?.senderAddress).toBeNull();
       }
@@ -3587,7 +3457,7 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
     expect(unlinked.totalAvailableCents).toBe(0);
   });
 
-  test('BUG-28: Zero-mock EUR/USD fail-closed ProviderNotConfiguredError, Didit without keys, and FX simulated-rfq rejection', async () => {
+  test('BUG-28: Zero-mock EUR/USD and Didit without keys fail closed with ProviderNotConfiguredError', async () => {
     const badRates = [
       undefined,
       0,
@@ -3672,38 +3542,6 @@ describe('Historical Bug Property Suite (BUG-01..BUG-31 + HARNESS-META + SEC-01.
         counterpartyName: 'Ana',
       })
     ).rejects.toThrow(/DIDIT_API_KEY/);
-
-    const fxApp = createFxApp({
-      lifiEnabled: false,
-      fetchImpl: (async () => {
-        throw new Error('offline_test');
-      }) as unknown as typeof fetch,
-    });
-    const simRes = await fxApp.request('/v1/fx/quote', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        fromAsset: 'USDC',
-        toAsset: 'EURC',
-        fromAmount: '100',
-        provider: 'simulated-rfq',
-      }),
-    });
-    expect(simRes.status).toBe(400);
-
-    const unconfRes = await fxApp.request('/v1/fx/quote', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        fromAsset: 'USDC',
-        toAsset: 'EURC',
-        fromAmount: '100',
-        provider: 'arc-dex',
-      }),
-    });
-    expect(unconfRes.status).toBe(503);
-    const unconfJson = (await unconfRes.json()) as { code?: string };
-    expect(unconfJson.code).toBe('PROVIDER_UNAVAILABLE');
   });
 
   test('BUG-29: Partial codemodeBackend undefined fall-through and waBold single-asterisk normalization', async () => {

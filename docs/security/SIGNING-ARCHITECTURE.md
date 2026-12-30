@@ -13,7 +13,7 @@ Only matching settlement evidence changes a pending payment to confirmed.
 | Scoped permission holder | Prepare an operation within the approved terms           | The [permission checks](../../apps/api/src/approval/permission.ts) bind the owner, action and constraints. The customer still approves the debit.           |
 | Passkey holder           | Approve the displayed terms on the configured origin     | The [ceremony](../../apps/api/src/approval/routes.ts) verifies the credential, proof, expiry and operation.                                                 |
 | Escrow signer            | Pay the reserved claim or return it to its sender        | [Claim handling](../../apps/api/src/approval/claims.ts) checks funding, destination and the winning reservation.                                            |
-| Treasury operator        | Approve a separate settlement or policy change           | [Treasury submission](../../apps/api/src/treasury-submission.ts) checks the operator account, budget and authorized route.                                  |
+| Treasury operator        | Approve a separate settlement or policy change | The [treasury run](../../apps/api/src/treasury-run.ts) checks the passkey proof, the policy version, the budget and the approved terms each time before the Worker signs. |
 
 The [unified Worker](../../apps/api/src/app.ts) serves the private approval
 page outside the MCP App. Use the one-time link on its original HTTPS
@@ -114,11 +114,12 @@ the reservation. A confirmed receipt or a removal follows the
 - A paid merchant charge needs a separate refund authorization and matching
   [receipt](../../apps/api/src/merchant/receipts.ts). An unsuccessful
   refund must leave the original payment visible.
-- The [EVM adapter](../../packages/wallet-evm/src/adapter.ts) checks
-  configured accounts and routes. A missing execution provider fails with
-  `EVM_SUBMITTER_NOT_CONFIGURED`. The [CCTP helpers](../../packages/wallet-evm/src/cctp.ts)
-  validate bridge parameters. A trusted attestation event permits one Iris
-  read. A burn alone proves neither minting nor delivery of a trade.
+- An [exchange](../architecture/CURRENCY-EXCHANGE.md) is one Stellar call. The
+  passkey signs its currencies, its amount and the least that must arrive. The
+  network refuses it when less would arrive.
+- No customer can open, use or pay from an account on Arc. Those requests fail
+  with `EVM_SUBMITTER_NOT_CONFIGURED`, because a key outside the customer's
+  device would control it.
 
 ## Evidence
 

@@ -11,26 +11,22 @@ const asset = (file: string, mime = 'image/webp') =>
 const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
 const shared = '../authorize/';
 const web = join(import.meta.dir, '../../apps/web');
+export const webDependencies: Bun.BunPlugin = {
+  name: 'web-dependencies',
+  setup(build) {
+    build.onResolve(
+      { filter: /^(react(-dom)?(\/.+)?|@stellar-whatsapp\/ui\/json-render)$/ },
+      (args) => ({ path: Bun.resolveSync(args.path, web) })
+    );
+  },
+};
 const client = await Bun.build({
   entrypoints: [join(import.meta.dir, 'wallet/client.ts')],
   target: 'browser',
   format: 'iife',
   minify: true,
   define: { 'process.env.NODE_ENV': JSON.stringify('production') },
-  plugins: [
-    {
-      name: 'web-dependencies',
-      setup(build) {
-        build.onResolve(
-          {
-            filter:
-              /^(react|react\/jsx-runtime|react-dom\/client|@stellar-whatsapp\/ui\/json-render)$/,
-          },
-          (args) => ({ path: Bun.resolveSync(args.path, web) })
-        );
-      },
-    },
-  ],
+  plugins: [webDependencies],
 });
 if (!client.success) throw new AggregateError(client.logs, 'Wallet client build failed');
 const script = (await client.outputs[0]!.text()).replace(/<\/script/gi, '<\\/script');

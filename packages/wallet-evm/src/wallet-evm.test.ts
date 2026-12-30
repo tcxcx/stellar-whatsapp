@@ -6,29 +6,22 @@ import {
   type PasskeyAssertionProof,
 } from '@stellar-whatsapp/wallet-core';
 import { decodeFunctionData, erc20Abi, keccak256 } from 'viem';
-import { generatePrivateKey } from 'viem/accounts';
 import {
   assertSafeEvmConfiguration,
   buildArcDepositForBurnWithHookArgs,
   buildCctpV2StellarBridgePlan,
-  createArcSubmitter,
   createEvmWalletAdapter,
   decodeStellarCctpForwarderHookData,
   decodeStellarContractStrkeyToBytes32,
-  encodeReceiveMessageCalldata,
   encodeStellarCctpForwarderHookData,
   ERC20_TRANSFER_EVENT_TOPIC,
   EVM_PINNED_CONTRACTS,
   type EvmTransactionSubmitInput,
   GOLDSKY_EDGE_BALANCES_URL,
-  isVerifiedArcAccount,
-  MESSAGE_TRANSMITTER_V2_ABI,
   readIrisCctpV2Attestation,
   readArcBalancesViaGoldskyEdge,
   readArcErc20Balance,
   readArcMulticurrencyBalances,
-  submitArcReceiveMessage,
-  verifyArcSwapReceipt,
 } from './index';
 
 const resolveTestAccount = async () => '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as const;
@@ -487,8 +480,8 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     ).resolves.toBeNull();
   });
 
-  test('uses the authorized Arc relay for account resolution and leaves an unconfigured wallet unlinked', async () => {
-    const { keyPair, spki } = await generateTestPasskey();
+  test('an account nobody opened has no address, no money and no payments, and another chain is refused', async () => {
+    const { spki } = await generateTestPasskey();
     const input = {
       customerId: 'cust_ana',
       network: 'arc-testnet' as const,
@@ -512,150 +505,18 @@ describe('@stellar-whatsapp/wallet-evm', () => {
     await expect(
       unconfigured.prepareTransaction({ account: unlinked, intent: makeArcIntent('') })
     ).rejects.toThrow('EVM_ACCOUNT_NOT_LINKED');
-    expect(isVerifiedArcAccount(unlinked)).toBe(false);
     const wrongNetwork = createEvmWalletAdapter({
       resolveAccount: resolveTestAccount,
       fetchImpl: transferRpc({ eth_chainId: '0x13b2', eth_getCode: '0x6001' }),
     });
     await expect(wrongNetwork.createAccount(input)).rejects.toThrow('CHAIN_ID_MISMATCH');
-    const address = '0x' + 'ab'.repeat(20);
-    const txHash = '0x' + 'cd'.repeat(32);
-    const requests: string[] = [];
-    let mismatch = false;
-    const submitter = createArcSubmitter({
-      url: 'https://arc-relay.invalid',
-      token: 'test',
-      now: () => new Date('2026-12-25T10:00:00.000Z'),
-      async fetchImpl(_url, init) {
-        const body = JSON.parse(String(init?.body));
-        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test');
-        expect(init?.redirect).toBe('manual');
-        requests.push(body.action);
-        if (body.action === 'resolve_account') {
-          return Response.json({
-            network: input.network,
-            address,
-            customerId: input.customerId,
-            credentialId: mismatch ? 'another' : input.passkey.credentialId,
-          });
-        }
-        expect(body.rpcUrl).toBeUndefined();
-        expect(new Headers(init?.headers).get('idempotency-key')).toBe(body.intentHash);
-        return Response.json({
-          network: input.network,
-          intentHash: mismatch ? 'other' : body.intentHash,
-          txHash,
-          status: 'submitted',
-        });
-      },
-    });
-    const adapter = createEvmWalletAdapter({
-      submitter,
-      now: transferTime,
+    const account = await createEvmWalletAdapter({
+      resolveAccount: resolveTestAccount,
       fetchImpl: transferRpc(),
-    });
-    const account = await adapter.createAccount(input);
-    expect(isVerifiedArcAccount(account)).toBe(true);
-    expect(isVerifiedArcAccount({ ...account, family: 'stellar' })).toBe(false);
-    expect(isVerifiedArcAccount({ ...account, lane: 'treasury_settlement' })).toBe(false);
-    expect(account.address).toBe(address);
+    }).createAccount(input);
     await expect(wrongNetwork.getBalances({ account })).rejects.toThrow('CHAIN_ID_MISMATCH');
     const missingToken = createEvmWalletAdapter({ fetchImpl: transferRpc({ eth_call: '0x' }) });
     await expect(missingToken.getBalances({ account })).rejects.toThrow();
-    const prepared = await adapter.prepareTransaction({ account, intent: makeArcIntent(address) });
-    const simulation = await adapter.simulateTransaction({ prepared });
-    const submit = async (signCount: number) => {
-      const proof = await signWebAuthnIntent({
-        privateKey: keyPair.privateKey,
-        credentialId: input.passkey.credentialId,
-        origin: 'https://approve.pasillo.app',
-        rpId: input.passkey.rpId,
-        intentHash: prepared.intentHash,
-        signCount,
-      });
-      const authorization = { method: 'passkey_webauthn', proof } as const;
-      await expect(
-        submitter({
-          prepared,
-          authorization,
-          network: input.network,
-          rpcUrl: EVM_PINNED_CONTRACTS.networks[input.network].rpcUrl,
-        })
-      ).rejects.toThrow('EVM_PASSKEY_REQUIRED');
-      return adapter.submitTransaction({ prepared, simulation, authorization });
-    };
-    expect(await submit(1)).toMatchObject({ status: 'submitted', txHash });
-    mismatch = true;
-    await expect(submit(2)).rejects.toThrow('EVM_SUBMISSION_UNAVAILABLE');
-    await expect(adapter.createAccount(input)).rejects.toThrow(/mismatch/);
-    expect(requests).toEqual([
-      'resolve_account',
-      'submit_transaction',
-      'submit_transaction',
-      'resolve_account',
-    ]);
-  });
-
-  test('submits only a live LI.FI request matching the wallet and chain, and leaves the receipt pending', async () => {
-    const now = new Date('2026-12-25T10:00:00.000Z');
-    const walletAddress = '0x' + '1'.repeat(40);
-    const txHash = '0x' + 'a'.repeat(64);
-    const input = {
-      network: 'arc-testnet' as const,
-      authorizationRef: 'intent',
-      idempotencyKey: 'conv_intent:fx:q1',
-      walletAddress,
-      quoteId: 'q1',
-      fromAmount: '25.00',
-      minReceiveAmount: '20.00',
-      fromAssetAddress: EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress,
-      toAssetAddress: EVM_PINNED_CONTRACTS.networks['arc-testnet'].eurcAddress,
-      expiresAt: new Date(now.getTime() + 10000).toISOString(),
-      transactionRequest: {
-        from: walletAddress,
-        to: '0x' + '2'.repeat(40),
-        chainId: 5042002,
-        data: '0x11223344',
-        value: '0x0',
-      },
-    };
-    let requests = 0;
-    const submitter = createArcSubmitter({
-      url: 'https://relay.invalid',
-      token: 'test',
-      now: () => now,
-      async fetchImpl(_url, init) {
-        requests++;
-        expect(new Headers(init?.headers).get('idempotency-key')).toBe(input.idempotencyKey);
-        expect(JSON.parse(String(init?.body))).toMatchObject({ ...input, action: 'submit_swap' });
-        return Response.json({
-          network: input.network,
-          authorizationRef: input.authorizationRef,
-          idempotencyKey: input.idempotencyKey,
-          quoteId: requests === 1 ? input.quoteId : 'unrelated',
-          txHash,
-          status: 'confirmed',
-        });
-      },
-    });
-    await expect(submitter.submitSwap({ ...input, expiresAt: now.toISOString() })).rejects.toThrow(
-      /authorization mismatch/
-    );
-    await expect(
-      submitter.submitSwap({
-        ...input,
-        transactionRequest: { ...input.transactionRequest, chainId: 5042 },
-      })
-    ).rejects.toThrow(/authorization mismatch/);
-    await expect(
-      submitter.submitSwap({
-        ...input,
-        transactionRequest: { ...input.transactionRequest, value: '1' },
-      })
-    ).rejects.toThrow(/authorization mismatch/);
-    expect(requests).toBe(0);
-    expect(await submitter.submitSwap(input)).toEqual({ txHash, status: 'pending' });
-    await expect(submitter.submitSwap(input)).rejects.toThrow(/swap mismatch/);
   });
 
   test('creates Circle MSCA counterfactual account without fabricating a $250 balance and checks eth_getCode in rpc mode', async () => {
@@ -1521,147 +1382,6 @@ describe('@stellar-whatsapp/wallet-evm', () => {
         });
       })
     );
-  });
-
-  test('checks canonical debit and credit logs together before confirming Arc settlement', async () => {
-    const walletAddress = '0x' + '1'.repeat(40);
-    const counterparty = '0x' + '2'.repeat(40);
-    const fromToken = '0x' + '3'.repeat(40);
-    const toToken = '0x' + '4'.repeat(40);
-    const txHash = '0x' + 'a'.repeat(64);
-    const blockHash = '0x' + 'b'.repeat(64);
-    const transfer = (address: string, from: string, to: string, amount: bigint) => ({
-      address,
-      transactionHash: txHash,
-      blockHash,
-      blockNumber: '0x1234',
-      removed: false,
-      transactionIndex: '0x0',
-      logIndex: '0x1',
-      topics: [
-        ERC20_TRANSFER_EVENT_TOPIC,
-        ...[from, to].map((a) => '0x' + a.slice(2).padStart(64, '0')),
-      ],
-      data: '0x' + amount.toString(16).padStart(64, '0'),
-    });
-    const debit = transfer(fromToken, walletAddress, counterparty, 200n);
-    const credit = { ...transfer(toToken, counterparty, walletAddress, 180n), logIndex: '0x2' };
-    const rpcCalls: string[] = [];
-    async function verify(logs: Array<typeof debit>, status = '0x1', chainId = 5042002) {
-      return verifyArcSwapReceipt({
-        network: 'arc-testnet',
-        rpcUrl: 'https://rpc.invalid',
-        walletAddress,
-        txHash,
-        fromToken,
-        toToken,
-        amountIn: 200n,
-        amountOut: 180n,
-        async fetchImpl(_input, init) {
-          const { method, id } = JSON.parse(String(init?.body));
-          rpcCalls.push(method);
-          const result =
-            method === 'eth_chainId'
-              ? '0x' + chainId.toString(16)
-              : { status, transactionHash: txHash, blockHash, blockNumber: '0x1234', logs };
-          return Response.json({ id, jsonrpc: '2.0', result });
-        },
-      });
-    }
-    expect(await verify([debit, credit])).toBe(true);
-    expect(rpcCalls).toHaveLength(2);
-    expect(new Set(rpcCalls)).toEqual(new Set(['eth_chainId', 'eth_getTransactionReceipt']));
-    expect(await verify([credit])).toBe(false);
-    expect(await verify([debit, { ...credit, logIndex: debit.logIndex }])).toBe(false);
-    const other = { ...transfer(toToken, walletAddress, counterparty, 1n), logIndex: '0x3' };
-    expect(await verify([debit, credit, other])).toBe(false);
-    expect(await verify([transfer(fromToken, walletAddress, counterparty, 201n), credit])).toBe(
-      false
-    );
-    expect(await verify([transfer(fromToken, counterparty, walletAddress, 200n), credit])).toBe(
-      false
-    );
-    const shortCredit = {
-      ...transfer(toToken, counterparty, walletAddress, 179n),
-      logIndex: '0x2',
-    };
-    expect(await verify([debit, shortCredit])).toBe(false);
-    expect(await verify([debit, { ...credit, removed: true }])).toBe(false);
-    expect(await verify([debit, { ...credit, blockHash: '0x' + 'c'.repeat(64) }])).toBe(false);
-    expect(await verify([debit, credit], '0x0')).toBe(false);
-    expect(await verify([debit, credit], '0x1', 5042)).toBe(false);
-  });
-
-  test('returns the submitted Arc mint hash without waiting for a receipt', async () => {
-    const methods: string[] = [];
-    const txHash = `0x${'32'.repeat(32)}` as const;
-    const submitted = await submitArcReceiveMessage({
-      network: 'arc-testnet',
-      message: '0x1234',
-      attestation: '0x5678',
-      sponsorPrivateKey: generatePrivateKey(),
-      rpcUrl: 'https://rpc.invalid',
-      async fetchImpl(_url, init) {
-        const { id, method } = JSON.parse(String(init?.body));
-        methods.push(method);
-        const results: Record<string, unknown> = {
-          eth_chainId: '0x' + (5042002).toString(16),
-          eth_getTransactionCount: '0x0',
-          eth_getBlockByNumber: { number: '0x1234', baseFeePerGas: '0x1' },
-          eth_maxPriorityFeePerGas: '0x1',
-          eth_gasPrice: '0x1',
-          eth_estimateGas: '0x20000',
-          eth_sendRawTransaction: txHash,
-          eth_getTransactionReceipt: {
-            transactionHash: txHash,
-            status: '0x1',
-            blockNumber: '0x1234',
-            logs: [],
-          },
-        };
-        if (!(method in results)) throw new Error('Unexpected RPC ' + method);
-        return Response.json({ jsonrpc: '2.0', id, result: results[method] });
-      },
-    });
-    expect(submitted.txHash).toBe(txHash);
-    expect(methods).not.toContain('eth_getTransactionReceipt');
-    expect(submitted.status).toBe('submitted');
-  });
-
-  test('encodes MessageTransmitterV2.receiveMessage calldata with viem and validates sponsor key without leaking it', async () => {
-    const message = '0xdeadbeef01020304' as const;
-    const attestation = '0xcafebabe05060708' as const;
-    const calldata = encodeReceiveMessageCalldata({ message, attestation });
-
-    expect(calldata.startsWith('0x57ecfd28')).toBe(true);
-    const decoded = decodeFunctionData({
-      abi: MESSAGE_TRANSMITTER_V2_ABI,
-      data: calldata,
-    });
-    expect(decoded.functionName).toBe('receiveMessage');
-    expect(decoded.args).toEqual([message, attestation]);
-
-    expect(() =>
-      encodeReceiveMessageCalldata({
-        message: '0x123' as `0x${string}`,
-        attestation,
-      })
-    ).toThrow('Invalid message');
-
-    const bogusKey = '0xdeadbeef_not_a_real_key' as `0x${string}`;
-    let caughtMessage = '';
-    try {
-      await submitArcReceiveMessage({
-        network: 'arc-testnet',
-        message,
-        attestation,
-        sponsorPrivateKey: bogusKey,
-      });
-    } catch (err) {
-      caughtMessage = err instanceof Error ? err.message : String(err);
-    }
-    expect(caughtMessage).toContain('Invalid sponsorPrivateKey');
-    expect(caughtMessage).not.toContain('deadbeef_not_a_real_key');
   });
 
   test('reads live Arc ERC-20 balance and multicurrency balances while isolating single-token reverts', async () => {

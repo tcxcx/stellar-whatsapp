@@ -612,7 +612,7 @@ export function deriveSorobanAuthNonce(nonce: bigint | string): bigint {
   return view.getBigInt64(0, false);
 }
 
-function buildUnsignedContractInvokeAuthEntry(input: {
+export function buildUnsignedContractInvokeAuthEntry(input: {
   readonly smartAccountAddress: string;
   readonly invokeContractArgs: xdr.InvokeContractArgs;
   readonly nonce: bigint | string;
@@ -702,6 +702,16 @@ export function buildUnsignedRemoveContextRuleAuthEntry(
     nonce: input.nonce,
     signatureExpirationLedger: input.signatureExpirationLedger,
   });
+}
+
+/**
+ * The account checks one rule for each call it authorizes, nested calls included, and refuses any
+ * other count. Rule 0 is the customer's own passkey.
+ */
+export function passkeyRuleIds(entry: xdr.SorobanAuthorizationEntry): number[] {
+  const count = ({ subInvocations }: xdr.SorobanAuthorizedInvocation): number =>
+    subInvocations.reduce((total, nested) => total + count(nested), 1);
+  return Array.from({ length: count(entry.rootInvocation) }, () => 0);
 }
 
 export function computePreimageV1AuthDigest(input: {

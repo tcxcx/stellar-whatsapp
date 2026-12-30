@@ -133,10 +133,6 @@ export const walletActionSchema = z.discriminatedUnion('kind', [
     kind: z.literal('quote'),
     fromCurrency: currency,
     toCurrency: currency,
-    toAsset: z
-      .string()
-      .regex(/^[A-Z0-9]{2,16}$/)
-      .optional(),
     amountCents: cents,
   }),
   z.strictObject({ kind: z.literal('swap'), quoteId: id, delegationId: id.optional() }),
@@ -199,16 +195,10 @@ export type WalletQuote = {
   toCurrency: string;
   amountCents: number;
   receiveCents: number;
-  receiveAmount: string;
-  fromAsset: string;
-  toAsset: string;
-  issuer: string;
-  feeCents: number | null;
+  minimumReceiveCents: number;
+  feeCents: number;
   rate: string;
   expiresAt: string;
-  minimumReceiveCents?: number;
-  minReceiveAmount: string;
-  feeAmount: string;
 };
 export interface WalletView extends WalletChargePage {
   ok: true;
@@ -282,7 +272,7 @@ export interface WalletView extends WalletChargePage {
     requestCurrencies: z.infer<typeof fiat>[];
     merchantWebhooks: boolean;
     merchantCurrencies: z.infer<typeof fiat>[];
-    swapPairs: { fromCurrency: string; toCurrency: string; toAsset: string; issuer: string }[];
+    swapPairs: { fromCurrency: string; toCurrency: string }[];
     rampProviders: CashProvider[];
     vaults: { id: string; name: string; currency: string; balanceCents: number }[];
     verification: boolean;

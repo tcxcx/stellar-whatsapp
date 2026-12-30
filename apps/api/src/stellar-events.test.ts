@@ -11,7 +11,6 @@ import {
 } from '@stellar-whatsapp/wallet-stellar';
 import { createApiApp } from './app';
 import { parseWalletTransferWebhook } from './deposits';
-import { getCanonicalArcRegistry } from './fx/stablefx/registry';
 
 const sender = 'CAZ2WFUDXGX265LOEARFEOYYUL6F4BYWXZLGUAWZNJY3MRFPNLSZVS4S';
 const recipient = 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ4N';
@@ -132,7 +131,7 @@ test('the dedicated Stellar secret admits native Turbo SAC rows once with their 
   ]);
   expect(await (await post([row])).json()).toMatchObject({ notified: 0, duplicates: 1 });
   expect(messages).toHaveLength(1);
-  expect(messages[0]).toContain('237.58 EUR');
+  expect(messages[0]).toContain('€237,58 EUR');
   expect(requests).toEqual([]);
 });
 
@@ -488,12 +487,11 @@ for (const stage of ['testnet', 'mainnet'] as const) {
     db.run(
       `CREATE TABLE ${arcTable} (id,address,sender,recipient,amount,transaction_hash,log_index,block_number,block_hash,block_timestamp,_gs_op)`
     );
-    const usdc = getCanonicalArcRegistry(stage === 'testnet' ? 5042002 : 5042).assetList.find(
-      (a) => a.symbol === 'USDC'
-    )!;
-    db.prepare(`INSERT INTO ${arcTable} VALUES (?, ?, ?, ?, 1000000, ?, 3, 80, ?, ?, 'i')`).run(
+    db.prepare(
+      `INSERT INTO ${arcTable} VALUES (?, ?, ?, ?, 1000000000000000000, ?, 3, 80, ?, ?, 'i')`
+    ).run(
       `log_0x${txHash}_3`,
-      usdc.address,
+      '0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE',
       '0x' + '22'.repeat(20),
       wallet.arcAddress,
       '0x' + txHash,

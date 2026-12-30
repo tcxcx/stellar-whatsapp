@@ -73,7 +73,7 @@ export function settledApproval(record: WalletApprovalSessionRecord): SentPaymen
   if (
     !consumedAt ||
     !txHash ||
-    (status !== 'approved' && status !== 'awaiting_conversion') ||
+    status !== 'approved' ||
     (network !== 'stellar-testnet' && network !== 'stellar-mainnet')
   )
     return null;

@@ -32,7 +32,7 @@ export async function callEvmJsonRpc(
 ): Promise<unknown> {
   const response = await fetchImpl(rpcUrl, {
     method: 'POST',
-    redirect: 'error',
+    redirect: 'manual',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       jsonrpc: '2.0',

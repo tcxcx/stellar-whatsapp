@@ -684,7 +684,7 @@ describe('WhatsApp onboarding, OTP replay protection, workspace switching, and a
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.minorUnits).toBe(20_000n as typeof parsed.minorUnits);
-      expect(formatFiatMinorUnits(parsed.minorUnits, 'USD', 'en-US')).toBe('$200.00');
+      expect(formatFiatMinorUnits(parsed.minorUnits, 'USD', 'en-US')).toBe('$200.00 USD');
     }
 
     const quoteCard = buildRemittanceQuoteCard({
@@ -1329,12 +1329,12 @@ describe('4-locale i18n across Pasillo WhatsApp catalog, cards, onboarding, audi
   });
 
   test('formats fiat amounts with Western digits in Arabic and isolates RTL amounts in remittance cards and adapter footers', () => {
-    expect(formatFiatMinorUnits(20_000n, 'USD', 'en-US')).toBe('$200.00');
-    expect(formatFiatMinorUnits(20_000n, 'USD', 'es-EC')).toMatch(/200[.,]00/);
-    expect(formatFiatMinorUnits(20_000n, 'USD', 'ar')).toMatch(/200\.00/);
-    expect(formatFiatMinorUnits(20_000n, 'USD', 'ar-SA')).toMatch(/200\.00/);
-    expect(formatFiatMinorUnits(20_000n, 'BRL', 'pt')).toMatch(/200,00/);
-    expect(formatFiatMinorUnits(20_000n, 'EUR', 'pt-BR')).toMatch(/200,00/);
+    expect(formatFiatMinorUnits(20_000n, 'USD', 'en-US')).toBe('$200.00 USD');
+    expect(formatFiatMinorUnits(20_000n, 'USD', 'es-EC')).toBe('$200,00 USD');
+    expect(formatFiatMinorUnits(20_000n, 'USD', 'ar')).toBe('$200.00 USD');
+    expect(formatFiatMinorUnits(20_000n, 'USD', 'ar-SA')).toBe('$200.00 USD');
+    expect(formatFiatMinorUnits(20_000n, 'BRL', 'pt')).toBe('R$200,00 BRL');
+    expect(formatFiatMinorUnits(20_000n, 'EUR', 'pt-BR')).toBe('€200,00 EUR');
 
     const arQuote = buildRemittanceQuoteCard({
       locale: 'ar',
@@ -2431,7 +2431,8 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
         paymentContacts: async () => contacts,
         recentTransferAmounts: async () => [{ amountCents: 10_000, currency: 'USD' }],
         swapPairs: async () => [
-          { fromCurrency: 'USD', toCurrency: 'EUR', issuer: 'AllUnity', toAsset: 'EURAU' },
+          { fromCurrency: 'USD', toCurrency: 'EUR' },
+          { fromCurrency: 'EUR', toCurrency: 'USD' },
         ],
         store,
         ...(flowIds ? { flowIds } : {}),
@@ -2479,6 +2480,11 @@ describe('Felix-grade WhatsApp interactive cards, templates, Flows v7.0, and ima
     expect(flowFxReply.rendered.interactive?.type).toBe('flow');
     if (flowFxReply.rendered.interactive?.type === 'flow') {
       expect(flowFxReply.rendered.interactive.action.parameters.flow_id).toBe('flow_fx_888');
+      expect(
+        flowFxReply.rendered.interactive.action.parameters.flow_action_payload?.data?.[
+          'destinations'
+        ]
+      ).toEqual([{ id: 'EUR', title: 'EUR' }]);
     }
 
     const botNoFlows = makeBot();

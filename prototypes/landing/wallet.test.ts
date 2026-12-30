@@ -10,6 +10,7 @@ import {
   toWalletUrl,
   walletApi,
 } from './wallet/api';
+import { money } from './wallet/money';
 import { labels } from './wallet/i18n';
 
 test('a link names only the payment preview until the customer submits', () => {
@@ -64,6 +65,17 @@ test('amounts accept a local decimal separator without silently rounding or pars
     '99999999999999999',
   ])
     expect(parseMinor(invalid)).toBeNull();
+});
+
+test('balances use the decimals of their own currency in every language', () => {
+  expect(money('en', 500_000, 'JPY')).toBe('¥5,000 JPY');
+  expect(money('es', 100_000_000, 'CLP')).toBe('1.000.000 CLP');
+  expect(money('pt', 500_000, 'KRW')).toBe('₩5.000 KRW');
+  expect(money('en', 123_450, 'USD')).toBe('$1,234.50 USD');
+  expect(money('es', 123_450, 'USD')).toBe('$1.234,50 USD');
+  expect(money('ar', 123_450, 'USD')).toBe('$1,234.50 USD');
+  expect(money('en', -500, 'EUR')).toBe('-€5.00 EUR');
+  expect(money('en', 10_001, 'JPY')).toBe('¥100.01 JPY');
 });
 
 test('a dropped response can be explicitly retried once with the same key while a new payment gets a fresh key', async () => {

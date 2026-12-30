@@ -1,5 +1,5 @@
 import {
-  formatLocaleMoney,
+  formatMoneyWithCode,
   formatTemplate,
   isolateLtr,
   resolveLanguageCode,
@@ -138,7 +138,7 @@ const fill = (template: string, values: Named) =>
   formatTemplate(template.replace(/\[(.*?)\]/g, values.title && '$1'), values);
 
 const money = (cents: number, currency: string, language: SupportedLanguageCode) =>
-  isolateLtr(formatLocaleMoney(cents, currency, language), language);
+  isolateLtr(formatMoneyWithCode(cents, currency, language), language);
 
 /** Why nobody sat down. */
 export const refusal = (why: 'closed' | 'full' | 'own', locale?: string | null) =>

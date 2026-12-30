@@ -11,11 +11,11 @@ import {
 import type { OfframpSettlementState } from '@stellar-whatsapp/intelligence';
 import { Hono } from 'hono';
 import { signDiditWebhookRaw, signDiditWebhookV2 } from '../didit';
-import { createFxApp, type FxWorkerEnv } from '../fx/routes';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
 import { rampConfig } from './provider';
 import { quoteBindings, quoteFetch } from '../testing/cash';
 import { StoredSettlementStateSchema } from './domain';
+import type { EuroPrice } from './estimate';
 import { createRampApp, getRampHealthPayload, mountRampRoutes, type RampWorkerEnv } from './routes';
 
 const VALID_EC_CEDULA_1 = '1719843219';
@@ -227,22 +227,21 @@ describe('stellar-whatsapp-ramp Worker', () => {
       expect(failure.status).toBeGreaterThanOrEqual(500);
       expect(await failure.json()).not.toHaveProperty('quote');
     }
-    const fxPayload = {
-      fromAmount: '200.00',
-      fromAsset: 'EURC',
-      toAsset: 'USDC',
-      toAmount: '217.007',
-      rate: '1.085035',
-      settlementNetwork: 'arc-testnet',
-      expiresAt: '2026-12-25T10:00:30Z',
-    };
-    const euro = (override: Record<string, unknown> = {}) =>
+    const euro = (price: Partial<EuroPrice> = {}) =>
       ask(
         { sendCurrency: 'EUR' },
-        {
-          ...quoteBindings,
-          FX: { fetch: async () => Response.json({ ...fxPayload, ...override }) },
-        }
+        quoteBindings,
+        createRampApp({
+          store,
+          now: () => now,
+          fetchImpl: quoteFetch(),
+          estimateEuros: async (fromAmount) => ({
+            fromAmount,
+            toAmount: '217.007',
+            rate: '1.085035',
+            ...price,
+          }),
+        })
       );
     const eur = await euro();
     expect(eur.status).toBe(200);
@@ -253,18 +252,11 @@ describe('stellar-whatsapp-ramp Worker', () => {
         feeCurrency: 'USD',
         feeCents: 134,
         receiveAmountCents: 21566,
-        expiresAt: '2026-12-25T10:00:30.000Z',
+        expiresAt: '2026-12-25T10:01:30.000Z',
       },
     });
-    for (const badFx of [
-      { rate: '1.08oops' },
-      { rate: '1e11' },
-      { fromAmount: '1.00' },
-      { settlementNetwork: 'arc-mainnet' },
-      { expiresAt: '2026-12-25T09:59:59Z' },
-      { toAmount: '99999999999999999999999999.00' },
-    ]) {
-      expect((await euro(badFx)).status).toBe(502);
+    for (const price of [{ fromAmount: '1.00' }, { toAmount: '99999999999999999999999999.00' }]) {
+      expect((await euro(price)).status).toBe(502);
     }
   });
 
@@ -1267,8 +1259,7 @@ describe('stellar-whatsapp-ramp Worker', () => {
     expect((await start(data)).status).toBe(503);
   });
 
-  test('mountRampRoutes skips shared routes for unified Worker and calls FX in-process via fxApp or resolveLiveFxRate', async () => {
-    interface UnifiedEnv extends RampWorkerEnv, FxWorkerEnv {}
+  test('mountRampRoutes skips shared routes for unified Worker and lists euros only with a euro price', async () => {
     interface UnifiedVars {
       readonly traceId: string;
     }
@@ -1276,27 +1267,19 @@ describe('stellar-whatsapp-ramp Worker', () => {
     const store = createMemoryHarnessStore();
     const nowMs = 1_760_008_000_000;
     const now = () => new Date(nowMs);
-    const fxApp = createFxApp({
-      chainId: 5042002,
-      dexApiUrl: 'https://dex.arc.test',
-      now,
-      fetchImpl: async () =>
-        new Response(
-          JSON.stringify({
-            quoteId: 'sfx_q_inproc_1',
-            toAmount: '218.00',
-            minAmountOut: '216.91',
-            rate: '1.090000',
-            feeAmount: '0.30',
-            expiresAt: new Date(nowMs + 60_000).toISOString(),
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        ),
+    const estimateEuros = async (fromAmount: string) => ({
+      fromAmount,
+      toAmount: '218.00',
+      rate: '1.090000',
     });
 
-    const host = new Hono<{ Bindings: UnifiedEnv; Variables: UnifiedVars }>();
+    const host = new Hono<{ Bindings: RampWorkerEnv; Variables: UnifiedVars }>();
     host.get('/health', (c) =>
-      c.json({ ok: true, service: 'unified-api', ramp: getRampHealthPayload(c.env) })
+      c.json({
+        ok: true,
+        service: 'unified-api',
+        ramp: getRampHealthPayload(c.env, { estimateEuros }),
+      })
     );
     host.get('/v1/receipts/:receiptFile', (c) =>
       c.json({ ok: true, owner: 'unified-api', file: c.req.param('receiptFile') })
@@ -1304,7 +1287,7 @@ describe('stellar-whatsapp-ramp Worker', () => {
 
     mountRampRoutes(host, {
       store,
-      fxApp,
+      estimateEuros,
       fetchImpl: quoteFetch(),
       now,
       skipSharedRoutes: true,
@@ -1347,7 +1330,7 @@ describe('stellar-whatsapp-ramp Worker', () => {
           customerId: 'cust_inproc_1',
         }),
       }),
-      { ...quoteBindings, STABLEFX_HMAC_SECRET: 'inproc-hmac-secret-32-chars-minimum!' }
+      quoteBindings
     );
     expect(inProcEurRes.status).toBe(200);
     expect(await inProcEurRes.json()).toMatchObject({
@@ -1355,7 +1338,6 @@ describe('stellar-whatsapp-ramp Worker', () => {
       quote: {
         corridor: 'EU-EC',
         fxRate: '1.090000',
-        requiresStableFx: true,
       },
     });
 
@@ -1371,39 +1353,11 @@ describe('stellar-whatsapp-ramp Worker', () => {
       provider: 'DIDIT_KYC',
     });
 
-    const callbackHost = new Hono<{ Bindings: RampWorkerEnv }>();
-    mountRampRoutes(callbackHost, {
-      store,
-      now,
-      fetchImpl: quoteFetch(),
-      resolveLiveFxRate: async () => ({
-        fromAmount: '100.00',
-        fromAsset: 'EURC',
-        toAsset: 'USDC',
-        toAmount: '110.50',
-        rate: '1.105000',
-        settlementNetwork: 'arc-testnet',
-        expiresAt: new Date(nowMs + 30_000).toISOString(),
-      }),
-    });
-    const callbackRes = await callbackHost.request(
-      '/v1/ramp/quote',
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          sendAmountCents: 10_000,
-          destinationCountry: 'EC',
-          sendCurrency: 'EUR',
-        }),
-      },
-      quoteBindings
-    );
-    expect(callbackRes.status).toBe(200);
-    expect(await callbackRes.json()).toMatchObject({
-      ok: true,
-      quote: { corridor: 'EU-EC', fxRate: '1.105000' },
-    });
+    const listed = (await (
+      await host.fetch(new Request('http://localhost/health'), quoteBindings)
+    ).json()) as { ramp: { corridors: string[] } };
+    expect(listed.ramp.corridors).toEqual(['US-EC', 'EC-EC', 'EU-EC', 'US-SV', 'EU-SV']);
+    expect(getRampHealthPayload(quoteBindings).corridors).toEqual(['US-EC', 'EC-EC', 'US-SV']);
   });
 
   test('does not accept a user-supplied bearer for MoneyGram receipts', async () => {

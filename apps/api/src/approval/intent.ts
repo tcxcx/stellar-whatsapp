@@ -12,7 +12,7 @@ export const canonicalIntent = z.strictObject({
   actionKind: z.enum([
     'p2p_fiat_transfer',
     'fiat_remittance_payout',
-    'cross_chain_cctp_rebalance',
+    'currency_exchange',
     'cross_chain_treasury_transfer',
     'claimable_payment_link',
     'yield_deposit',
@@ -52,7 +52,7 @@ export const canonicalIntent = z.strictObject({
 
 const actions: Record<ApprovalSessionKind, readonly FinancialActionKind[]> = {
   transfer: ['p2p_fiat_transfer'],
-  cctp_convert: ['cross_chain_cctp_rebalance'],
+  cctp_convert: ['currency_exchange'],
   policy_update: ['update_spending_policy', 'update_treasury_policy'],
   guardian_update: ['manage_signers'],
   claimable_link: ['claimable_payment_link'],
@@ -82,7 +82,7 @@ export function intentProblem(
     return 'NETWORK_MISMATCH';
   const treasury = kind === 'treasury_transfer' || intent.actionKind === 'update_treasury_policy';
   if (treasury !== (intent.lane === 'treasury_settlement')) return 'LANE_MISMATCH';
-  if (kind === 'transfer' || kind === 'claimable_link' || kind === 'payment_request') {
+  if (['transfer', 'claimable_link', 'payment_request', 'cctp_convert'].includes(kind)) {
     const expectedAsset = intent.displayCurrency === 'USD' ? 'USDC' : 'EURC';
     if (
       intent.asset !== expectedAsset ||

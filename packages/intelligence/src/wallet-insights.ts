@@ -6,19 +6,18 @@ import type {
   WalletInsightsDailyBar,
   WalletInsightsWeekPoint,
 } from '@stellar-whatsapp/ui/spec';
-import type {
-  HarnessStore,
-  WalletCashflowCategory,
-  WalletCashflowDirection,
-  WalletCashflowFxSource,
-  WalletCashflowKind,
-  WalletCashflowProvenance,
+import {
+  deployedArcAddress,
+  type HarnessStore,
+  type WalletCashflowCategory,
+  type WalletCashflowDirection,
+  type WalletCashflowFxSource,
+  type WalletCashflowKind,
+  type WalletCashflowProvenance,
 } from '@stellar-whatsapp/db';
 import {
-  formatLocaleMoney,
+  formatMoneyWithCode,
   isolateLtr,
-  LOCALE_CATALOG,
-  normalizeSupportedLocale,
   resolveLanguageCode,
   type SupportedLanguageCode,
 } from '@stellar-whatsapp/i18n';
@@ -130,8 +129,10 @@ export interface WalletInsightsCurrencyBalance {
   readonly availableCents: number;
 }
 
+export type WalletAccountName = 'primary' | 'secondary';
+
 interface AccountBalance extends WalletInsightsCurrencyBalance {
-  readonly account: 'primary' | 'secondary';
+  readonly account: WalletAccountName;
 }
 
 export interface WalletInsightsYieldPosition {
@@ -146,7 +147,7 @@ export interface WalletInsightsYieldPosition {
 
 export interface ReduceWalletInsightsInput {
   readonly walletLinked: boolean;
-  readonly balanceUnavailable?: boolean;
+  readonly unavailableAccounts?: readonly WalletAccountName[];
   readonly unavailableSavings?: readonly string[];
   readonly events: readonly WalletCashflowAtom[];
   readonly anchorAtMs: number;
@@ -245,6 +246,8 @@ export interface WalletInsightsBalanceContext {
   readonly liquidEurCents: number | null;
   readonly liquidValueUsdCents: number | null;
   readonly savingsVaultsUsdCents: number | null;
+  /** Accounts that did not answer. The amounts here leave their money out. */
+  readonly unavailableAccounts: readonly WalletAccountName[];
   readonly unavailableSavings: readonly string[];
   readonly totalNetWorthUsdCents: number | null;
   readonly totalsByCurrency: readonly { readonly currency: string; readonly totalCents: number }[];
@@ -675,6 +678,8 @@ function computeBalanceContext(
     });
   }
 
+  const unavailableAccounts = input.unavailableAccounts ?? [];
+  const partial = unavailableAccounts.includes('primary');
   const unavailableSavings = input.unavailableSavings ?? [];
   const savingsUnknown =
     unavailableSavings.length > 0 || !Number.isSafeInteger(savingsVaultsUsdCents);
@@ -683,7 +688,7 @@ function computeBalanceContext(
       ? Math.round(weightedApyNumerator / savingsVaultsUsdCents)
       : null;
   const totals = new Map<string, number>();
-  if (!input.balanceUnavailable && input.walletLinked) {
+  if (input.walletLinked) {
     for (const entry of input.currencies)
       totals.set(
         normalizeCurrencyCode(entry.currency),
@@ -715,22 +720,23 @@ function computeBalanceContext(
   const total = liquidValue + savingsVaultsUsdCents;
   const status: WalletBalanceStatus = !input.walletLinked
     ? 'unlinked'
-    : input.balanceUnavailable || savingsUnknown || !Number.isSafeInteger(total)
+    : partial || savingsUnknown || !Number.isSafeInteger(total)
       ? 'unavailable'
       : 'live';
   return {
     status,
-    accounts: input.balanceUnavailable || !input.walletLinked ? [] : (input.accounts ?? []),
-    liquidUsdCents: input.balanceUnavailable ? null : liquidUsdCents,
-    liquidEurCents: input.balanceUnavailable ? null : liquidEurCents,
+    accounts: input.walletLinked ? (input.accounts ?? []) : [],
+    liquidUsdCents: partial ? null : liquidUsdCents,
+    liquidEurCents: partial ? null : liquidEurCents,
     liquidValueUsdCents:
-      input.balanceUnavailable || unquotedCurrencies.length || !Number.isSafeInteger(liquidValue)
+      partial || unquotedCurrencies.length || !Number.isSafeInteger(liquidValue)
         ? null
         : liquidValue,
     savingsVaultsUsdCents: savingsUnknown ? null : savingsVaultsUsdCents,
+    unavailableAccounts,
     unavailableSavings,
     totalNetWorthUsdCents: status === 'unavailable' || unquotedCurrencies.length ? null : total,
-    totalsByCurrency: status === 'live' ? totalsByCurrency : [],
+    totalsByCurrency: input.walletLinked ? totalsByCurrency : [],
     unquotedCurrencies,
     weightedSavingsApyBps,
     currencies,
@@ -1138,7 +1144,7 @@ const INSIGHTS_COPY: Readonly<Record<SupportedLanguageCode, InsightsCopy>> = {
     waTotalBalance: 'Total balance',
     waAvailable: 'Available',
     primary: 'Main account',
-    secondary: 'Currency account',
+    secondary: 'View-only account',
     waSavings: 'Savings',
     waWeeklySpending: 'Weekly spending',
     waPeak: 'Peak',
@@ -1204,7 +1210,7 @@ const INSIGHTS_COPY: Readonly<Record<SupportedLanguageCode, InsightsCopy>> = {
     waTotalBalance: 'Saldo total',
     waAvailable: 'Disponible',
     primary: 'Cuenta principal',
-    secondary: 'Cuenta de cambio',
+    secondary: 'Cuenta de solo consulta',
     waSavings: 'Ahorro',
     waWeeklySpending: 'Gasto semanal',
     waPeak: 'Pico',
@@ -1269,7 +1275,7 @@ const INSIGHTS_COPY: Readonly<Record<SupportedLanguageCode, InsightsCopy>> = {
     waTotalBalance: 'Saldo total',
     waAvailable: 'Disponível',
     primary: 'Conta principal',
-    secondary: 'Conta de câmbio',
+    secondary: 'Conta somente para consulta',
     waSavings: 'Poupança',
     waWeeklySpending: 'Gasto semanal',
     waPeak: 'Pico',
@@ -1346,7 +1352,7 @@ const INSIGHTS_COPY: Readonly<Record<SupportedLanguageCode, InsightsCopy>> = {
     waTotalBalance: 'الرصيد الإجمالي',
     waAvailable: 'المتاح',
     primary: 'الحساب الرئيسي',
-    secondary: 'حساب العملات',
+    secondary: 'حساب للعرض فقط',
     waSavings: 'الادخار',
     waWeeklySpending: 'الإنفاق الأسبوعي',
     waPeak: 'الأعلى',
@@ -1357,54 +1363,42 @@ const INSIGHTS_COPY: Readonly<Record<SupportedLanguageCode, InsightsCopy>> = {
   },
 };
 
-function formatUsdDisplay(
-  amountCents: number | null,
-  lang: SupportedLanguageCode,
-  locale?: string
-): string {
-  if (amountCents === null) return INSIGHTS_COPY[lang].unavailable;
-  const effectiveLocale =
-    normalizeSupportedLocale(locale, lang) ?? LOCALE_CATALOG[lang].defaultLocale;
-  const formatted = formatLocaleMoney(Math.abs(amountCents), 'USD', effectiveLocale);
-  const signed = amountCents < 0 ? `-${formatted}` : formatted;
-  return isolateLtr(signed, lang);
+function formatUsdDisplay(amountCents: number | null, lang: SupportedLanguageCode): string {
+  return amountCents === null
+    ? INSIGHTS_COPY[lang].unavailable
+    : isolateLtr(formatMoneyWithCode(amountCents, 'USD', lang), lang);
 }
 
-function balanceDisplays(
-  balance: WalletInsightsBalanceContext,
-  lang: SupportedLanguageCode,
-  locale?: string
-) {
-  const effectiveLocale =
-    normalizeSupportedLocale(locale, lang) ?? LOCALE_CATALOG[lang].defaultLocale;
-  const native = (cents: number, currency: string) => {
-    const amount = formatLocaleMoney(cents, currency, effectiveLocale);
-    return isolateLtr(
-      currency === 'USD' || currency === 'EUR' || amount.includes(currency)
-        ? amount
-        : `${amount} ${currency}`,
-      lang
-    );
-  };
+function balanceDisplays(balance: WalletInsightsBalanceContext, lang: SupportedLanguageCode) {
+  const native = (cents: number, currency: string) =>
+    isolateLtr(formatMoneyWithCode(cents, currency, lang), lang);
   const liquid = balance.currencies.filter((row) => row.availableCents > 0);
   const estimate =
     balance.totalNetWorthUsdCents !== null && liquid.some((row) => row.currency !== 'USD');
   const netWorthDisplay =
-    balance.unquotedCurrencies.length && balance.totalsByCurrency.length
+    balance.status === 'live' &&
+    balance.unquotedCurrencies.length &&
+    balance.totalsByCurrency.length
       ? balance.totalsByCurrency.map((row) => native(row.totalCents, row.currency)).join(' · ')
-      : (estimate ? '≈ ' : '') + formatUsdDisplay(balance.totalNetWorthUsdCents, lang, locale);
+      : (estimate ? '≈ ' : '') + formatUsdDisplay(balance.totalNetWorthUsdCents, lang);
   const amounts = (rows: readonly WalletInsightsCurrencyBalance[]) =>
     rows.map((row) => native(row.availableCents, row.currency)).join(' · ');
-  const liquidBalanceDisplay = balance.accounts.some((row) => row.account === 'secondary')
+  const byAccount =
+    balance.unavailableAccounts.length > 0 ||
+    balance.accounts.some((row) => row.account === 'secondary');
+  const liquidBalanceDisplay = byAccount
     ? (['primary', 'secondary'] as const)
         .flatMap((account) => {
+          const copy = INSIGHTS_COPY[lang];
+          if (balance.unavailableAccounts.includes(account))
+            return [copy[account] + ' ' + copy.unavailable];
           const rows = balance.accounts.filter((row) => row.account === account);
-          return rows.length ? [INSIGHTS_COPY[lang][account] + ' ' + amounts(rows)] : [];
+          return rows.length ? [copy[account] + ' ' + amounts(rows)] : [];
         })
         .join(' · ')
     : liquid.length
       ? amounts(liquid)
-      : formatUsdDisplay(balance.liquidUsdCents, lang, locale);
+      : formatUsdDisplay(balance.liquidUsdCents, lang);
   return { netWorthDisplay, liquidBalanceDisplay };
 }
 
@@ -1446,10 +1440,9 @@ function formatApyFromBps(apyBps: number, copy: InsightsCopy, lang: SupportedLan
 function formatSavingsSummary(
   week: WalletInsightsWeekSummary,
   copy: InsightsCopy,
-  lang: SupportedLanguageCode,
-  locale?: string
+  lang: SupportedLanguageCode
 ): string {
-  const fmt = (cents: number) => formatUsdDisplay(cents, lang, locale);
+  const fmt = (cents: number) => formatUsdDisplay(cents, lang);
   switch (week.savingsStatus) {
     case 'positive_savings':
       return week.savingsBasis === 'vault_net'
@@ -1540,7 +1533,6 @@ export function buildWalletInsightsSpecFromSnapshot(
   const lang = resolveLanguageCode(options?.locale, 'en');
   const copy = INSIGHTS_COPY[lang];
   const focus: WalletInsightsFocus = options?.focus ?? 'overview';
-  const locale = options?.locale;
 
   const periodLabel = formatPeriodLabel(
     snapshot.current7d.startDayIso,
@@ -1548,15 +1540,10 @@ export function buildWalletInsightsSpecFromSnapshot(
     copy,
     lang
   );
-  const { netWorthDisplay, liquidBalanceDisplay } = balanceDisplays(
-    snapshot.balanceContext,
-    lang,
-    locale
-  );
+  const { netWorthDisplay, liquidBalanceDisplay } = balanceDisplays(snapshot.balanceContext, lang);
   const savingsBalanceDisplay = formatUsdDisplay(
     snapshot.balanceContext.savingsVaultsUsdCents,
-    lang,
-    locale
+    lang
   );
   const yieldApyDisplay =
     snapshot.balanceContext.weightedSavingsApyBps !== null &&
@@ -1564,11 +1551,7 @@ export function buildWalletInsightsSpecFromSnapshot(
       ? formatApyFromBps(snapshot.balanceContext.weightedSavingsApyBps, copy, lang)
       : undefined;
 
-  const weeklySpendingDisplay = formatUsdDisplay(
-    snapshot.current7d.netSpendingUsdCents,
-    lang,
-    locale
-  );
+  const weeklySpendingDisplay = formatUsdDisplay(snapshot.current7d.netSpendingUsdCents, lang);
 
   const spendingDeltaDisplay =
     snapshot.current7d.spendingChangeBps !== null
@@ -1581,20 +1564,18 @@ export function buildWalletInsightsSpecFromSnapshot(
 
   const refundsDisplay =
     snapshot.current7d.refundInflowUsdCents > 0
-      ? copy.refundedSuffix(formatUsdDisplay(snapshot.current7d.refundInflowUsdCents, lang, locale))
+      ? copy.refundedSuffix(formatUsdDisplay(snapshot.current7d.refundInflowUsdCents, lang))
       : undefined;
 
   const dailyAverageDisplay =
     snapshot.walletLinked && snapshot.current7d.netSpendingUsdCents > 0
-      ? copy.dailyAvgSuffix(
-          formatUsdDisplay(snapshot.current7d.dailyAverageSpendingUsdCents, lang, locale)
-        )
+      ? copy.dailyAvgSuffix(formatUsdDisplay(snapshot.current7d.dailyAverageSpendingUsdCents, lang))
       : undefined;
 
   const dailyBars: readonly WalletInsightsDailyBarSpec[] = snapshot.walletLinked
     ? snapshot.current7d.days.map((day) => ({
         label: copy.weekdays[day.dayOfWeek] ?? copy.weekdays[0],
-        amountDisplay: formatUsdDisplay(day.netSpendingUsdCents, lang, locale),
+        amountDisplay: formatUsdDisplay(day.netSpendingUsdCents, lang),
         heightPct: day.heightPct,
         dotHeight: day.dotHeight,
         ...(day.isPeak ? { isPeak: true } : {}),
@@ -1621,12 +1602,12 @@ export function buildWalletInsightsSpecFromSnapshot(
     snapshot.current7d.savingsRateDeltaBps
   );
 
-  const savingsSummaryDisplay = formatSavingsSummary(snapshot.current7d, copy, lang, locale);
+  const savingsSummaryDisplay = formatSavingsSummary(snapshot.current7d, copy, lang);
 
   const categories: readonly WalletInsightsCategorySpec[] = snapshot.walletLinked
     ? snapshot.topCategories7d.map((item) => ({
         label: copy.categories[item.category],
-        amountDisplay: formatUsdDisplay(item.netSpendingUsdCents, lang, locale),
+        amountDisplay: formatUsdDisplay(item.netSpendingUsdCents, lang),
         shareDisplay: formatPercentFromBps(item.shareBps, lang, false),
         sharePct: clampInt(Math.round(item.shareBps / 100), 0, 100),
       }))
@@ -1635,7 +1616,7 @@ export function buildWalletInsightsSpecFromSnapshot(
   const weeklyTrend: readonly WalletInsightsWeekPointSpec[] = snapshot.walletLinked
     ? snapshot.weeks28d.map((week, idx) => ({
         label: idx === 3 ? copy.thisWeekShort : `${copy.weekShortPrefix}${idx + 1}`,
-        spendingDisplay: formatUsdDisplay(week.netSpendingUsdCents, lang, locale),
+        spendingDisplay: formatUsdDisplay(week.netSpendingUsdCents, lang),
         savingsRateDisplay:
           week.savingsRateBps === null
             ? '—'
@@ -1718,7 +1699,7 @@ export function formatWalletInsightsWhatsAppCard(
   );
 
   if (!snapshot.walletLinked) {
-    const zeroDisplay = formatUsdDisplay(0, lang, locale);
+    const zeroDisplay = formatUsdDisplay(0, lang);
     return normalizeWhatsAppText(
       [
         `${waBoldLocal(copy.waTitle)} (${periodLabel})`,
@@ -1730,10 +1711,9 @@ export function formatWalletInsightsWhatsAppCard(
 
   const { netWorthDisplay: netWorth, liquidBalanceDisplay: available } = balanceDisplays(
     snapshot.balanceContext,
-    lang,
-    locale
+    lang
   );
-  const savings = formatUsdDisplay(snapshot.balanceContext.savingsVaultsUsdCents, lang, locale);
+  const savings = formatUsdDisplay(snapshot.balanceContext.savingsVaultsUsdCents, lang);
   const apySegment =
     snapshot.balanceContext.weightedSavingsApyBps !== null &&
     snapshot.balanceContext.weightedSavingsApyBps > 0
@@ -1754,7 +1734,7 @@ export function formatWalletInsightsWhatsAppCard(
   if (!hasAnyActivity) {
     lines.push(`- ${copy.waNoActivityLine}`);
   } else {
-    const spent = formatUsdDisplay(snapshot.current7d.netSpendingUsdCents, lang, locale);
+    const spent = formatUsdDisplay(snapshot.current7d.netSpendingUsdCents, lang);
     const spendDeltaPart =
       snapshot.current7d.spendingChangeBps !== null
         ? ` (${waBoldLocal(formatPercentFromBps(snapshot.current7d.spendingChangeBps, lang, true))} ${copy.vsLastWeek})`
@@ -1763,7 +1743,7 @@ export function formatWalletInsightsWhatsAppCard(
     const peakDay = snapshot.current7d.days.find((day) => day.isPeak);
     const peakPart =
       peakDay && peakDay.netSpendingUsdCents > 0
-        ? ` · ${copy.waPeak}: ${waBoldLocal(copy.weekdays[peakDay.dayOfWeek] ?? copy.weekdays[0])} (${waBoldLocal(formatUsdDisplay(peakDay.netSpendingUsdCents, lang, locale))})`
+        ? ` · ${copy.waPeak}: ${waBoldLocal(copy.weekdays[peakDay.dayOfWeek] ?? copy.weekdays[0])} (${waBoldLocal(formatUsdDisplay(peakDay.netSpendingUsdCents, lang))})`
         : '';
 
     lines.push(`- ${copy.waWeeklySpending}: ${waBoldLocal(spent)}${spendDeltaPart}${peakPart}`);
@@ -1774,17 +1754,17 @@ export function formatWalletInsightsWhatsAppCard(
         snapshot.current7d.savingsRateDeltaBps !== null
           ? ` (${waBoldLocal(`${isolateLtr(`${snapshot.current7d.savingsRateDeltaBps >= 0 ? '+' : ''}${Math.round(snapshot.current7d.savingsRateDeltaBps / 100)}`, lang)} ${copy.ptsLabel}`)} ${copy.vsLastWeek})`
           : '';
-      const summary = formatSavingsSummary(snapshot.current7d, copy, lang, locale);
+      const summary = formatSavingsSummary(snapshot.current7d, copy, lang);
       lines.push(`- ${copy.waSavingsRate}: ${waBoldLocal(rateText)}${rateDeltaPart} · ${summary}`);
     } else {
-      const summary = formatSavingsSummary(snapshot.current7d, copy, lang, locale);
+      const summary = formatSavingsSummary(snapshot.current7d, copy, lang);
       lines.push(`- ${copy.waSavingsRate}: ${waBoldLocal(copy.waNoIncomeHint)} · ${summary}`);
     }
 
     const topCategory = snapshot.topCategories7d[0];
     if (topCategory) {
       const catLabel = copy.categories[topCategory.category];
-      const catAmount = formatUsdDisplay(topCategory.netSpendingUsdCents, lang, locale);
+      const catAmount = formatUsdDisplay(topCategory.netSpendingUsdCents, lang);
       const catShare = formatPercentFromBps(topCategory.shareBps, lang, false);
       lines.push(
         `- ${copy.waTopCategory}: ${waBoldLocal(catLabel)} (${waBoldLocal(catAmount)} · ${waBoldLocal(catShare)})`
@@ -1851,13 +1831,27 @@ function balanceInput(liveBalances: LiveCustomerWalletBalances, linked: boolean)
   return {
     unavailableSavings,
     walletLinked: linked,
-    balanceUnavailable: linked && Boolean(liveBalances.rpcErrors?.length),
+    unavailableAccounts: linked ? unavailableAccounts(liveBalances) : [],
     accounts: linked ? accountBalances(liveBalances) : [],
     liquidUsdCents: linked ? liveBalances.totalUsdCents : 0,
     liquidEurCents: linked ? liveBalances.totalEurCents : 0,
     currencies: linked ? liveBalances.currencies : [],
     yieldPositions,
   };
+}
+
+/** The accounts that could not be read. Their money is missing from every amount in `live`. */
+export function unavailableAccounts(live: LiveCustomerWalletBalances): WalletAccountName[] {
+  const failed = live.walletLinked ? (live.rpcErrors ?? []) : [];
+  const { wallet } = live;
+  return (['primary', 'secondary'] as const).filter(
+    (account) =>
+      (account === 'primary' || (wallet && deployedArcAddress(wallet))) &&
+      failed.some(
+        ({ network }) =>
+          network === 'wallet' || (network === live.stellarNetwork) === (account === 'primary')
+      )
+  );
 }
 
 function accountBalances(live: LiveCustomerWalletBalances) {
@@ -1878,12 +1872,6 @@ async function requestLiveRates(
   fetchRate: LiveFxRateLookup
 ) {
   const rates = new Map<string, number>();
-  const wallet = live.wallet;
-  const arc = live.stellarNetwork === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet';
-  const fromAddress =
-    live.walletLinked && wallet?.arcDeployed && wallet.arcNetwork === arc
-      ? wallet.arcAddress
-      : undefined;
   await Promise.all(
     currencies.map(async (fromCurrency) => {
       const held = live.currencies.find((row) => row.currency === fromCurrency)?.availableCents;
@@ -1900,38 +1888,14 @@ async function requestLiveRates(
           0
         );
       if (!Number.isSafeInteger(cents) || cents <= 0) return;
-      const holdings = new Map<string | undefined, number>();
-      if (held) {
-        for (const row of live.balances) {
-          if (row.currency !== fromCurrency || !row.availableCents) continue;
-          holdings.set(row.assetCode, (holdings.get(row.assetCode) ?? 0) + row.availableCents);
-        }
-      }
-      if (!holdings.size) holdings.set(undefined, cents);
-      if ([...holdings.values()].reduce((a, b) => a + b, 0) !== cents) return;
-      const values = await Promise.all(
-        [...holdings].map(async ([fromAsset, amount]) => {
-          if (!Number.isSafeInteger(amount) || amount <= 0) return;
-          const units = String(amount).padStart(3, '0');
-          const rate = await fetchRate({
-            fromCurrency,
-            fromAddress,
-            ...(fromAsset ? { fromAsset } : {}),
-            toCurrency: 'USD',
-            amountMajor: units.slice(0, -2) + '.' + units.slice(-2),
-          }).catch(() => undefined);
-          if (!rate) return;
-          const micros = Math.round(rate * FX_MICROS_SCALE);
-          if (Number.isSafeInteger(micros) && micros > 0) return BigInt(amount) * BigInt(micros);
-        })
-      );
-      let weighted = 0n;
-      for (const value of values) {
-        if (value === undefined) return;
-        weighted += value;
-      }
-      const total = BigInt(cents);
-      rates.set(fromCurrency, Number((weighted + total / 2n) / total));
+      const units = String(cents).padStart(3, '0');
+      const rate = await fetchRate({
+        fromCurrency,
+        toCurrency: 'USD',
+        amountMajor: units.slice(0, -2) + '.' + units.slice(-2),
+      }).catch(() => undefined);
+      const micros = Math.round((rate ?? 0) * FX_MICROS_SCALE);
+      if (Number.isSafeInteger(micros) && micros > 0) rates.set(fromCurrency, micros);
     })
   );
   return rates;

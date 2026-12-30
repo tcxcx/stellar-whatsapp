@@ -27,8 +27,14 @@ import type {
   whatsappTurnHistory,
   yieldPositions,
 } from './schema';
-import { newMerchantChargeId } from './store';
+import {
+  effectiveTreasuryDailySpentUsdCents,
+  effectiveTreasuryWeeklySpentUsdCents,
+  newMerchantChargeId,
+} from './store';
 import type {
+  ConsumeTreasuryPolicyBudgetFailureReason,
+  ConsumeTreasuryPolicyBudgetInput,
   AnchorSessionRecord,
   BeneficiaryRecord,
   ClaimablePaymentLinkRecord,
@@ -1046,6 +1052,13 @@ export function safeJsonParseTreasuryRails(raw: string): readonly TreasuryBridge
   return safeJsonParseStringArray(raw).filter(isTreasuryBridgeRail);
 }
 
+export const ENDED_TREASURY_STATUSES: readonly TreasuryTransferStatusDb[] = [
+  'completed',
+  'failed',
+  'cancelled',
+  'expired',
+];
+
 export function normalizeTreasuryNowIso(nowIso?: string): string {
   const parsed = nowIso ? Date.parse(nowIso) : Number.NaN;
   if (Number.isNaN(parsed)) {
@@ -1054,7 +1067,7 @@ export function normalizeTreasuryNowIso(nowIso?: string): string {
   return new Date(parsed).toISOString();
 }
 
-export function isTreasuryCooldownSatisfied(
+function isTreasuryCooldownSatisfied(
   policy: Pick<TreasuryPolicyStoreRecord, 'cooldownSeconds' | 'lastExecutedAt'>,
   nowIso: string
 ): boolean {
@@ -1067,6 +1080,36 @@ export function isTreasuryCooldownSatisfied(
     return false;
   }
   return nowMs >= lastMs + policy.cooldownSeconds * 1000;
+}
+
+/** Why a policy refuses to count a transfer now, or null when nothing in it does. */
+export function treasuryBudgetRefusal(
+  transfer: TreasuryTransferStoreRecord,
+  policy: TreasuryPolicyStoreRecord | null,
+  { amountUsdCents, submission }: ConsumeTreasuryPolicyBudgetInput,
+  nowIso: string
+): ConsumeTreasuryPolicyBudgetFailureReason | null {
+  if (transfer.status !== 'approved' || transfer.amountUsdCents !== amountUsdCents) {
+    return 'transfer_not_approved';
+  }
+  if (!policy) return 'policy_not_found';
+  if (
+    !policy.enabled ||
+    policy.killSwitchEngaged ||
+    (submission &&
+      (policy.policyVersion !== submission.policyVersion ||
+        policy.customerId !== submission.customerId))
+  ) {
+    return 'policy_disabled_or_killed';
+  }
+  const daily = effectiveTreasuryDailySpentUsdCents(policy, nowIso) + amountUsdCents;
+  const weekly = effectiveTreasuryWeeklySpentUsdCents(policy, nowIso) + amountUsdCents;
+  return amountUsdCents > policy.maxSingleTransferUsdCents ||
+    daily > policy.maxDailyVolumeUsdCents ||
+    weekly > policy.maxWeeklyVolumeUsdCents ||
+    !isTreasuryCooldownSatisfied(policy, nowIso)
+    ? 'limit_or_cooldown_exceeded'
+    : null;
 }
 
 function assertNonNegativeSafeInt(field: string, value: number): void {

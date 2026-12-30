@@ -53,12 +53,12 @@ phone app has longer limits than a browser. Both are in one table,
 `sessionLimits`. A disconnected wallet displays connection steps. A failed
 balance read shows an unavailable state.
 
-A customer record can contain a Stellar smart account address and an Arc
-address. Pasillo tracks deployment separately for each. A derived Arc
-address alone cannot establish a usable deposit account.
-[Live balances](../../apps/api/src/balances.ts) distinguish the main account
-from holdings on other networks and savings vaults. A portfolio estimate
-does not establish the amount available for a payment.
+Payments, deposits and exchanges use the Stellar smart account, because that
+account checks the customer's passkey on chain. A customer record can also
+contain an Arc address. It is [view-only](CURRENCY-EXCHANGE.md#money-on-arc).
+[Live balances](../../apps/api/src/balances.ts) count only the main account as
+available and list the rest apart. When one network cannot be read, the other
+one stays visible and the missing part is named.
 
 ## Payments and requests
 
@@ -109,11 +109,11 @@ before sending. Merchant callbacks use a separate signed delivery channel.
 
 | Customer goal            | Source of availability and completion                                                                                                                                                                                                            |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Convert money            | [Swap selection](../../apps/api/src/wallet/swap.ts) filters configured USD source pairs and keeps the destination asset and issuer. The current quote determines costs, minimum received and expiry. A signed rate alert cannot execute a trade. |
+| Convert money            | [The exchange](CURRENCY-EXCHANGE.md) changes dollars and euros into each other. It is offered only while a pool can change the money both ways. A rate alert cannot start one.                                                       |
 | Deposit or withdraw cash | [Anchor configuration](../../apps/api/src/ramp/provider.ts) determines support, including MoneyGram. A partner session, funding transfer and completed pickup are separate facts. A country flag alone offers no payout route.                   |
 | Verify identity          | [Didit](../../apps/api/src/didit) supplies the verification session. Its authenticated result updates the associated customer.                                                                                                                   |
 | Move savings             | [Vault checks](../../apps/api/src/savings.ts) require the configured network and underlying asset.                                                                                                                                               |
-| Rebalance operator funds | [Treasury routes](../../apps/api/src/treasury-submission.ts) bind the operator, source, destination network, asset and bridge. The operator has a separate passkey approval and budget. A customer account cannot supply the treasury source.    |
+| Rebalance operator funds | [Treasury runs](../../apps/api/src/treasury-run.ts) sign only for the workspace that holds the treasury keys, and only what its owner approved with a passkey. [Circle](../../apps/api/src/cctp.ts) or [Axelar](../../apps/api/src/axelar.ts) carries the money. A customer account cannot be the source. |
 
 The [event contracts](PASILLO-EVENTS.md) define proof, replay, removal and
 notification behavior. The [release checks](../handoff/PASILLO-RELEASE.md)

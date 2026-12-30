@@ -5,7 +5,14 @@ import { savingsTerms } from './savings';
 import { matchesSavingsApproval } from './approval/savings';
 import { parseStoredApprovalSession } from './approval/routes';
 import { walletOnNetwork } from './chain-config';
-import { quotedCurrency, swapNonce, walletSwapTerms, type WalletSwapTerms } from './fx/quote';
+import {
+  EXCHANGE_ASSETS,
+  exchangeCents,
+  exchangeNonce,
+  exchangeStroops,
+  type ExchangeTerms,
+  exchangeTerms,
+} from './fx/exchange';
 import { readApprovalToken, approvalCardCopy } from './approval/finality';
 import { walletIdentity } from './wallet/identity';
 import { readAnchorWithdrawal } from './ramp/settlement';
@@ -18,12 +25,10 @@ import {
 } from '@stellar-whatsapp/db';
 import {
   detectMessageLocale,
-  formatLocaleMoney,
-  formatQuoteAmount,
+  formatMoneyWithCode,
   formatTemplate,
   getMessages,
   isolateLtr,
-  LOCALE_CATALOG,
   resolveLanguageCode,
 } from '@stellar-whatsapp/i18n';
 import {
@@ -42,6 +47,7 @@ import {
   anchorDisplayName,
   getStellarYieldVault,
   type PreparedSorobanStep,
+  STELLAR_EXCHANGE_ROUTERS,
   STELLAR_LEDGERS_PER_DAY,
   STELLAR_USDC_DECIMALS,
   type StellarNetwork,
@@ -69,7 +75,7 @@ export interface CreatePasilloWiringInput {
   readonly resolveSwapQuote?: (input: {
     wallet: CustomerWalletRecord;
     approval: PendingApprovalRecord;
-  }) => Promise<WalletSwapTerms>;
+  }) => Promise<ExchangeTerms>;
   readonly approvalPublicUrl?: string;
   readonly stellarAdapter: StellarWalletAdapter;
   readonly arcRpcUrl?: string;
@@ -88,21 +94,6 @@ export interface CreatePasilloWiringInput {
 }
 
 const STELLAR_STRKEY_RE = /^[GC][A-Z2-7]{55}$/;
-const CURRENCY_SYMBOL_PREFIX: Readonly<Record<string, string>> = {
-  USD: '$',
-  EUR: '€',
-  GBP: '£',
-  JPY: '¥',
-  MXN: '$',
-  BRL: 'R$',
-  CAD: 'CA$',
-  AUD: 'A$',
-  CHF: 'CHF ',
-  SEK: 'kr ',
-  KRW: '₩',
-  ZAR: 'R',
-  PHP: '₱',
-};
 
 type PasilloApprovalKind =
   | 'fx_convert'
@@ -133,18 +124,6 @@ function readPositiveNumber(value: unknown): number | undefined {
     return Math.round(value);
   }
   return undefined;
-}
-
-function formatCentsWithCode(amountCents: number, currency: string): string {
-  const code = currency.trim().toUpperCase();
-  const symbol = code === 'EUR' ? '€' : code === 'GBP' ? '£' : '$';
-  return `${symbol}${(amountCents / 100).toFixed(2)} ${code}`;
-}
-
-function formatCurrencyDisplayAmount(currencyCode: string, displayAmount: string): string {
-  const code = currencyCode.trim().toUpperCase();
-  const prefix = CURRENCY_SYMBOL_PREFIX[code] ?? '';
-  return `${prefix}${displayAmount}`;
 }
 
 function rewritePublicOrigin(rawUrl: string, publicOrigin: string | undefined): string {
@@ -525,28 +504,20 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
       const cardMsgs = msgs.whatsapp.approvalCards;
       const approvalMsgs = msgs.approval;
       const stellarMsgs = msgs.stellar;
-      const intlLocale = LOCALE_CATALOG[resolvedLocale].defaultLocale;
       const { riskWarnings, riskLevel } = extractSanitizedRiskSignals(
         approval.payload,
         approvalMsgs.riskWarningBody
       );
 
-      function fxCardDetails(terms: WalletSwapTerms) {
-        const { toCurrency } = terms;
-        const amountCents = approval.amountCents;
-        const sendFormatted = isolateLtr(formatCentsWithCode(amountCents, 'USD'), resolvedLocale);
-        const targetCurrencyIsolated = isolateLtr(
-          formatQuoteAmount(terms.toAmount, resolvedLocale) + ' ' + quotedCurrency(terms),
-          resolvedLocale
-        );
-        const minimum = isolateLtr(
-          formatQuoteAmount(terms.minReceiveAmount, resolvedLocale) + ' ' + toCurrency,
-          resolvedLocale
-        );
-        const fee = isolateLtr(
-          formatQuoteAmount(terms.feeAmount, resolvedLocale) + ' USD',
-          resolvedLocale
-        );
+      function fxCardDetails(terms: ExchangeTerms) {
+        const { fromCurrency, toCurrency } = terms;
+        const amounts = exchangeCents(terms);
+        const money = (cents: number, currency: string) =>
+          isolateLtr(formatMoneyWithCode(cents, currency, resolvedLocale), resolvedLocale);
+        const sendFormatted = money(amounts.amountCents, fromCurrency);
+        const receiveFormatted = money(amounts.receiveCents, toCurrency);
+        const minimum = money(amounts.minimumReceiveCents, toCurrency);
+        const fee = money(amounts.feeCents, fromCurrency);
         const text = {
           es: 'Mínimo ' + minimum + ' · Comisión ' + fee,
           en: 'Minimum ' + minimum + ' · Fee ' + fee,
@@ -556,7 +527,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         const baseCardBody =
           sendFormatted +
           ' → ' +
-          targetCurrencyIsolated +
+          receiveFormatted +
           '\n' +
           text[resolvedLocale] +
           '\n' +
@@ -567,7 +538,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
           baseCardBody,
           fields: [
             { label: cardMsgs.fieldSend, value: sendFormatted },
-            { label: cardMsgs.fieldReceiveIn, value: targetCurrencyIsolated },
+            { label: cardMsgs.fieldReceiveIn, value: receiveFormatted },
           ],
         };
       }
@@ -575,7 +546,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
       function savingsCardDetails(vault: string, amountCents: number) {
         const deposit = kind === 'yield_deposit';
         const amount = isolateLtr(
-          formatLocaleMoney(amountCents, 'USD', intlLocale),
+          formatMoneyWithCode(amountCents, 'USD', resolvedLocale),
           resolvedLocale
         );
         const summary = formatTemplate(
@@ -604,7 +575,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
           '?token=' +
           encodeURIComponent(token);
         if (kind === 'fx_convert') {
-          const saved = walletSwapTerms.safeParse(existing.prepared['conversionMetadata']);
+          const saved = exchangeTerms.safeParse(existing.prepared['conversionMetadata']);
           if (
             !saved.success ||
             existing.sessionKind !== 'cctp_convert' ||
@@ -659,7 +630,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         );
         const amount =
           approval.amountCents > 0
-            ? ' · ' + formatLocaleMoney(approval.amountCents, approval.currency, intlLocale)
+            ? ' · ' + formatMoneyWithCode(approval.amountCents, approval.currency, resolvedLocale)
             : '';
         return {
           intentId: existing.intentId,
@@ -789,53 +760,51 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
       if (kind === 'fx_convert') {
         if (!input.resolveSwapQuote) throw new Error('CONVERSION_NOT_CONFIGURED');
         const terms = await input.resolveSwapQuote({ wallet, approval });
-        const { toCurrency } = terms;
-        const amountCents = approval.amountCents;
+        const { fromCurrency, toCurrency, poolIndex } = terms;
         const deadline = Math.min(Date.parse(expiresAt), Date.parse(terms.expiresAt));
         if (!(deadline > now().getTime())) throw new Error('QUOTE_EXPIRED');
-        const amountMinor = (BigInt(amountCents) * 100_000n).toString();
+        const amounts = exchangeStroops(terms);
         const intentId = `wint_fx_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
-        const nonce = await swapNonce(intentId, terms);
 
         const intent: CanonicalTransferIntent = {
           intentId,
           customerId: wallet.customerId,
           lane: 'customer_self_custody',
-          actionKind: 'cross_chain_cctp_rebalance',
+          actionKind: 'currency_exchange',
           family: 'stellar',
           network: stellarNetwork,
           walletAddress: wallet.stellarAddress,
-          asset: 'USDC',
+          asset: EXCHANGE_ASSETS[fromCurrency],
           assetDecimals: STELLAR_USDC_DECIMALS,
-          recipientAddress: wallet.stellarAddress,
-          beneficiaryId: 'self_arc_wallet',
-          amountMinor,
+          recipientAddress: STELLAR_EXCHANGE_ROUTERS[stellarNetwork],
+          beneficiaryId: 'own_exchange',
+          amountMinor: amounts.amountStroops.toString(),
           feeMinor: '0',
-          displayCurrency: 'USD',
-          displayAmountCents: amountCents,
+          displayCurrency: fromCurrency,
+          displayAmountCents: approval.amountCents,
           displayFeeCents: 0,
-          nonce,
+          nonce: await exchangeNonce(intentId, terms),
           expiresAt: new Date(deadline).toISOString(),
           createdAt: nowIso,
         };
 
-        const prepared = await stellarAdapter.prepareCctpBurnSteps({
+        const step = await stellarAdapter.prepareExchangeStep({
           account,
-          intent,
-          arcRecipientAddress: wallet.arcAddress,
+          fromAsset: EXCHANGE_ASSETS[fromCurrency],
+          poolIndex,
+          ...amounts,
+          nonce: intent.nonce,
+          expiresAt: intent.expiresAt,
         });
+        const { prepared, steps } = await buildStepBasedPreparedEnvelope({ intent, steps: [step] });
 
-        const recipientDisplayName = toSafeCustomerLabel(
-          resolvedLocale === 'es' ? `Tu cuenta en ${toCurrency}` : `${toCurrency} account`,
-          resolvedLocale === 'es' ? 'Tu cuenta multimoneda' : 'Multicurrency account'
-        );
         return stageIntentAndBuildCard({
           sessionKind: 'cctp_convert',
-          recipientDisplayName,
+          recipientDisplayName: `${fromCurrency} → ${toCurrency}`,
           bankDisplayName: 'Pasillo',
           destinationCity: approvalMsgs.fxHeading,
           prepared,
-          steps: prepared.steps,
+          steps,
           conversionMetadata: terms,
           ...fxCardDetails(terms),
         });
@@ -897,7 +866,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
           approvalMsgs.claimLinkHeading
         );
         const amountFormatted = isolateLtr(
-          formatLocaleMoney(amountCents, displayCurrency, intlLocale),
+          formatMoneyWithCode(amountCents, displayCurrency, resolvedLocale),
           resolvedLocale
         );
         const title = localRequest
@@ -996,7 +965,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
           fields: [
             {
               label: cardMsgs.fieldAmount,
-              value: formatLocaleMoney(row.maxDailyCents, currency, intlLocale),
+              value: formatMoneyWithCode(row.maxDailyCents, currency, resolvedLocale),
             },
           ],
         });
@@ -1057,7 +1026,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         });
 
         const limitFormatted = isolateLtr(
-          formatLocaleMoney(dailyLimitCents, policyCurrency, intlLocale),
+          formatMoneyWithCode(dailyLimitCents, policyCurrency, resolvedLocale),
           resolvedLocale
         );
         const summaryLine = formatTemplate(stellarMsgs.spendingLimitSummary, {
@@ -1210,7 +1179,10 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         fields: [
           {
             label: cardMsgs.fieldAmount,
-            value: isolateLtr(formatLocaleMoney(amountCents, currency, intlLocale), resolvedLocale),
+            value: isolateLtr(
+              formatMoneyWithCode(amountCents, currency, resolvedLocale),
+              resolvedLocale
+            ),
           },
           { label: cardMsgs.fieldBank, value: anchor },
         ],
@@ -1251,26 +1223,10 @@ export function createPasilloWalletPortfolioProvider(
     if (!wallet) return null;
     requireAvailableBalances(live);
     const value = await readWalletBalanceContext(live);
-    const balances = live.currencies
-      .filter((entry) => entry.availableCents > 0)
-      .map(({ currency, availableCents }) => ({
-        currency,
-        formattedAmount: formatCurrencyDisplayAmount(currency, (availableCents / 100).toFixed(2)),
-      }));
-    if (value.savingsVaultsUsdCents) {
-      balances.push({
-        currency: 'USD (Savings)',
-        formattedAmount: formatCurrencyDisplayAmount(
-          'USD',
-          (value.savingsVaultsUsdCents / 100).toFixed(2)
-        ),
-      });
-    }
-
     return {
       totalDisplayUsdCents: value.totalNetWorthUsdCents,
       savingsUnavailable: value.savingsVaultsUsdCents === null,
-      balances,
+      balances: live.currencies.filter((entry) => entry.availableCents > 0),
       liquid: {
         savings: live.savings,
         totalUsdCents: live.totalUsdCents,
@@ -1278,6 +1234,7 @@ export function createPasilloWalletPortfolioProvider(
         currencies: live.currencies,
         supportedCurrencies: live.supportedCurrencies,
         balances: live.balances,
+        rpcErrors: live.rpcErrors,
         updatedAt: live.updatedAt,
       },
       wallet: {
@@ -1290,7 +1247,6 @@ export function createPasilloWalletPortfolioProvider(
         arcAddress: wallet.arcAddress,
         arcNetwork: wallet.arcNetwork,
         arcDeployed: wallet.arcDeployed,
-        arcExplorerUrl: live.arcExplorerUrl ?? '',
         usdcContractAddress: live.usdcContractAddress ?? '',
       },
     };

@@ -89,8 +89,8 @@ test('payment requests take the customer to private review and never accept clos
     renderPayPageHtml({ requestLink: { ...requestLink, status }, requesterName: 'Sofia', bundle });
   const html = page('open');
   expect(html).toContain('href="/wallet/?lang=pt#pay?id=link%3Atest_3"');
-  expect(extractVisibleHtmlText(html)).toContain('99.09 CHF');
-  expect(extractVisibleHtmlText(html)).not.toContain('$99.09');
+  expect(extractVisibleHtmlText(html)).toContain('99,09 CHF');
+  expect(extractVisibleHtmlText(html)).not.toContain('$');
   for (const status of ['cancelled', 'paid', 'expired', 'paying']) {
     expect(page(status)).not.toContain('#pay?');
   }

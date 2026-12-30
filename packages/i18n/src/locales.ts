@@ -204,28 +204,6 @@ export function resolveVoiceLocaleSpec(input: {
   };
 }
 
-export function formatLocaleMoney(
-  amountCents: number,
-  currency: string,
-  localeOrLang = 'en-US'
-): string {
-  const lang = normalizeSupportedLanguage(localeOrLang) ?? 'en';
-  const baseLocale =
-    normalizeSupportedLocale(localeOrLang, lang) ?? LOCALE_CATALOG[lang].defaultLocale;
-  const intlLocale = lang === 'ar' ? `${baseLocale}-u-nu-latn` : baseLocale;
-  const code = currency.trim().toUpperCase() || 'USD';
-  try {
-    return new Intl.NumberFormat(intlLocale, {
-      style: 'currency',
-      currency: code,
-      minimumFractionDigits: (code === 'JPY' || code === 'KRW') && amountCents % 100 === 0 ? 0 : 2,
-      maximumFractionDigits: 2,
-    }).format(amountCents / 100);
-  } catch {
-    return `${(amountCents / 100).toFixed(2)} ${code}`;
-  }
-}
-
 export function formatLocaleTime(isoOrDate: string | Date, localeOrLang = 'en-US'): string {
   const date = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
   const lang = normalizeSupportedLanguage(localeOrLang) ?? 'en';

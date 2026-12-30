@@ -6,8 +6,9 @@
       "react": ["../../../apps/web/node_modules/@types/react/index.d.ts"],
       "react/jsx-runtime": ["../../../apps/web/node_modules/@types/react/jsx-runtime.d.ts"],
       "react-dom/client": ["../../../apps/web/node_modules/@types/react-dom/client.d.ts"],
+      "react-dom/server": ["../../../apps/web/node_modules/@types/react-dom/server.d.ts"],
       "@stellar-whatsapp/ui/json-render": ["../../../packages/ui/src/json-render.tsx"]
     }
   },
-  "include": ["*.ts", "*.tsx", "../wallet.test.ts"]
+  "include": ["*.ts", "*.tsx", "../testing/*.tsx", "../wallet.test.ts"]
 }

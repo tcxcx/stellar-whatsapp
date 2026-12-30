@@ -53,7 +53,7 @@ test('someone without a wallet keeps their seat while they open one', async () =
   await f.sit('leo', splitId);
   await f.asHost(f.split('ana', await f.ask(splitId, 'equal')));
   expect(said(await f.text('sam', 'hello')).words).toBe(
-    '*Ana* is splitting the bill from *Mango & Mint*. Your share is *$23.40*. Activate your account to take part. Nothing is paid until you approve it.'
+    '*Ana* is splitting the bill from *Mango & Mint*. Your share is *$23.40 USD*. Activate your account to take part. Nothing is paid until you approve it.'
   );
   await f.asHost(f.split('ana', { op: 'close', splitId }));
   expect(said(await f.text('sam', 'hello')).words).not.toContain('Ana');
@@ -198,13 +198,13 @@ test('Pasillo asks the guests it may write to, and hands the host a message for 
     '42': {
       title: 'Sua parte',
       words:
-        '*Ana* está dividindo a conta de *Mango & Mint*. Sua parte é *US$\u00a011,70*. Nada é pago até você aprovar.',
+        '*Ana* está dividindo a conta de *Mango & Mint*. Sua parte é *$11,70 USD*. Nada é pago até você aprovar.',
       url: origin + '/pay/' + requestId + '?lang=pt',
     },
     '88': {
       title: 'Your share',
       words:
-        '*Ana* is splitting the bill from *Mango & Mint*. Your share is *$11.70*. Activate your account to take part. Nothing is paid until you approve it.',
+        '*Ana* is splitting the bill from *Mango & Mint*. Your share is *$11.70 USD*. Activate your account to take part. Nothing is paid until you approve it.',
       url: expect.stringMatching(/\/pay\/cpl_[0-9a-f]{32}\?lang=en$/),
     },
   });
@@ -221,7 +221,7 @@ test('Pasillo asks the guests it may write to, and hands the host a message for 
       new RegExp(
         '^Hi ' +
           name +
-          '\\. Your share of the bill from Mango & Mint is \\$11\\.70\\. Review it here: ' +
+          '\\. Your share of the bill from Mango & Mint is \\$11\\.70 USD\\. Review it here: ' +
           origin +
           '/pay/cpl_[0-9a-f]{32}$'
       )
@@ -237,25 +237,25 @@ test('Pasillo asks the guests it may write to, and hands the host a message for 
   expect(byName(await f.asHost(f.read('ana', splitId)))).toEqual(asked);
   const page = await f.app.request(told(f)['42']!.url!, {}, f.env);
   expect(page.status).toBe(200);
-  expect(await page.text()).toContain('11.70');
+  expect(await page.text()).toContain('$11,70 USD');
 });
 
 test('a bill without a name is not given one, in any language', async () => {
   const says = {
     en: [
       "Hi *Leo*. You're at *Ana*'s table. You'll see your share when the bill is split. Nothing is paid until you approve it.",
-      '*Ana* is splitting the bill. Your share is *$23.40*. Nothing is paid until you approve it.',
-      'Hi Zoe. Your share of the bill is $23.40. Review it here: ',
+      '*Ana* is splitting the bill. Your share is *$23.40 USD*. Nothing is paid until you approve it.',
+      'Hi Zoe. Your share of the bill is $23.40 USD. Review it here: ',
     ],
     es: [
       'Hola, *Leo*. Estás en la mesa de *Ana*. Verás tu parte cuando se divida la cuenta. No se paga nada hasta que lo apruebes.',
-      '*Ana* está dividiendo la cuenta. Tu parte es *$23,40*. No se paga nada hasta que lo apruebes.',
-      'Hola, Zoe. Tu parte de la cuenta es $23,40. Revísala aquí: ',
+      '*Ana* está dividiendo la cuenta. Tu parte es *$23,40 USD*. No se paga nada hasta que lo apruebes.',
+      'Hola, Zoe. Tu parte de la cuenta es $23,40 USD. Revísala aquí: ',
     ],
     pt: [
       'Olá, *Leo*. Você está na mesa de *Ana*. Você verá sua parte quando a conta for dividida. Nada é pago até você aprovar.',
-      '*Ana* está dividindo a conta. Sua parte é *US$\u00a023,40*. Nada é pago até você aprovar.',
-      'Olá, Zoe. Sua parte da conta é US$\u00a023,40. Confira aqui: ',
+      '*Ana* está dividindo a conta. Sua parte é *$23,40 USD*. Nada é pago até você aprovar.',
+      'Olá, Zoe. Sua parte da conta é $23,40 USD. Confira aqui: ',
     ],
     ar: [
       'مرحبًا *Leo*. أنت على طاولة *Ana*. سترى حصتك عند تقسيم الفاتورة. لا يُدفع شيء قبل موافقتك.',

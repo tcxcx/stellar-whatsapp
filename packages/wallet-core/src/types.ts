@@ -50,6 +50,7 @@ export type AuthorizationMethod =
 export type FinancialActionKind =
   | 'fiat_remittance_payout'
   | 'p2p_fiat_transfer'
+  | 'currency_exchange'
   | 'cross_chain_cctp_rebalance'
   | 'cross_chain_treasury_transfer'
   | 'claimable_payment_link'

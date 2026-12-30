@@ -15,6 +15,7 @@ import {
   buildUsdcSacTransferHostFunction,
   STELLAR_PINNED_CONTRACTS,
 } from '@stellar-whatsapp/wallet-stellar';
+import { archivalSettings } from '../../../../packages/wallet-stellar/src/testing/archival-settings';
 
 const LEDGER_MS = 5_000;
 const FIRST_LEDGER = 6_500_000;
@@ -222,24 +223,8 @@ export function stellarNode({ minTemporaryTtl = 720 } = {}) {
 
   function ledgerEntry(encoded: string) {
     const key = xdr.LedgerKey.fromXdr(encoded, 'base64');
-    if (key.type === 'configSetting') {
-      const settings = new xdr.StateArchivalSettings({
-        maxEntryTtl: 3_110_400,
-        minTemporaryTtl,
-        minPersistentTtl: 120_960,
-        persistentRentRateDenominator: xdr.Int64.fromString('1'),
-        tempRentRateDenominator: xdr.Int64.fromString('1'),
-        maxEntriesToArchive: 1,
-        liveSorobanStateSizeWindowSampleSize: 1,
-        liveSorobanStateSizeWindowSamplePeriod: 1,
-        evictionScanSize: 1,
-        startingEvictionScanLevel: 1,
-      });
-      const data = xdr.LedgerEntryData.configSetting(
-        xdr.ConfigSettingEntry.configSettingStateArchival(settings)
-      );
-      return [{ key: encoded, xdr: data.toXdr('base64') }];
-    }
+    if (key.type === 'configSetting')
+      return [{ key: encoded, xdr: archivalSettings(minTemporaryTtl) }];
     if (key.type !== 'contractData') return [];
     const { contract, durability, key: name } = key.contractData;
     const entry = (val: xdr.ScVal) => {

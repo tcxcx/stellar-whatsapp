@@ -245,6 +245,7 @@ export class WalletChanges {
       saveTreasuryTransfer: async (input) => customer(await source.saveTreasuryTransfer(input)),
       transitionTreasuryTransfer: async (input) =>
         customer(await source.transitionTreasuryTransfer(input)),
+      closeTreasuryTransfer: async (input) => customer(await source.closeTreasuryTransfer(input)),
       createFxRateAlert: async (input) => customer(await source.createFxRateAlert(input)),
       updateFxRateAlert: async (...args) => customer(await source.updateFxRateAlert(...args)),
       updateCustomerWalletLocale: async (...args) =>

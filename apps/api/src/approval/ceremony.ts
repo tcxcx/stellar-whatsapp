@@ -82,6 +82,12 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
         'Esta autorização expirou. Consulte o status na carteira.',
         'انتهت صلاحية هذا التفويض. راجع الحالة في محفظتك.'
       ),
+      exchange_refused: local(
+        'Nothing was exchanged and your money has not moved. The rate or your balance may have changed. Request a new rate.',
+        'No se hizo el cambio y tu dinero no se movió. Pudo variar el tipo de cambio o tu saldo. Solicita otra cotización.',
+        'A conversão não foi feita e seu dinheiro não se moveu. A cotação ou o seu saldo pode ter mudado. Solicite outra cotação.',
+        'لم يتم الصرف ولم يتحرك مالك. ربما تغيّر السعر أو رصيدك. اطلب سعرًا جديدًا.'
+      ),
     },
     checkStatus: local('Check status', 'Consultar estado', 'Consultar status', 'تحقّق من الحالة'),
     verify: local(
@@ -186,6 +192,57 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
       'Confirmar rebalanceamento de tesouraria',
       'تأكيد إعادة موازنة الخزينة'
     ),
+    treasuryApproved: local(
+      'Rebalance approved',
+      'Rebalanceo aprobado',
+      'Rebalanceamento aprovado',
+      'تمت الموافقة على إعادة الموازنة'
+    ),
+    treasuryMoving: local(
+      'Pasillo is moving the money now. Ask in the chat to see when it arrives.',
+      'Pasillo ya está moviendo el dinero. Pregunta en el chat para saber cuándo llega.',
+      'O Pasillo já está movendo o dinheiro. Pergunte no chat para saber quando chega.',
+      'ينقل Pasillo المال الآن. اسأل في المحادثة لمعرفة موعد وصوله.'
+    ),
+    arrives: local(
+      'Arrives, at least',
+      'Llega, como mínimo',
+      'Chega, no mínimo',
+      'الحد الأدنى الذي سيصل'
+    ),
+    networkFee: local(
+      'Network cost, at most',
+      'Costo de red, como máximo',
+      'Custo de rede, no máximo',
+      'تكلفة الشبكة كحد أقصى'
+    ),
+    deliveryFee: local(
+      'If Circle cannot deliver it, at most',
+      'Si Circle no puede entregarlo, como máximo',
+      'Se a Circle não conseguir entregar, no máximo',
+      'إذا تعذّر على Circle التسليم، كحد أقصى'
+    ),
+    lumens: local('lumens', 'lúmenes', 'lumens', 'لومن'),
+    axelarDollar: local(
+      'Axelar’s version of the dollar',
+      'versión del dólar de Axelar',
+      'versão do dólar da Axelar',
+      'نسخة Axelar من الدولار'
+    ),
+    axelarArrival: local(
+      'What arrives on {place} is Axelar’s version of the dollar, not Circle’s. Pasillo cannot bring it back from there yet.',
+      'Lo que llega a {place} es la versión del dólar de Axelar, no la de Circle. Pasillo todavía no puede traerla de vuelta.',
+      'O que chega em {place} é a versão do dólar da Axelar, não a da Circle. O Pasillo ainda não consegue trazê-la de volta.',
+      'ما يصل إلى {place} هو نسخة Axelar من الدولار، وليس نسخة Circle. لا يستطيع Pasillo إعادتها من هناك بعد.'
+    ),
+    route: local('Route', 'Ruta', 'Rota', 'المسار'),
+    accountEnding: local(
+      'Account ending in {end}',
+      'Cuenta terminada en {end}',
+      'Conta com final {end}',
+      'الحساب المنتهي بـ {end}'
+    ),
+    testMoney: local('Test money', 'Dinero de prueba', 'Dinheiro de teste', 'أموال تجريبية'),
     withdrawalTitle: local(
       'Confirm savings withdrawal',
       'Confirmar retiro de ahorros',

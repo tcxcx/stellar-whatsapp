@@ -24,6 +24,7 @@ import {
 import { EVM_PINNED_CONTRACTS } from '@stellar-whatsapp/wallet-evm';
 import {
   ALLOWED_SAC_ASSETS,
+  STELLAR_EXCHANGE_ROUTERS,
   STELLAR_PINNED_CONTRACTS,
   STELLAR_YIELD_VAULTS,
   stellarRecipientAccount,
@@ -48,7 +49,11 @@ export {
   toCashflowNetwork,
   type WalletTransferRemoval,
 } from './deposits';
-import { ARC_MAINNET_FX_ESCROW, ARC_PERMIT2_ADDRESS, ARC_TESTNET_FX_ESCROW } from './fx/stablefx';
+import {
+  ARC_MAINNET_FX_ESCROW,
+  ARC_PERMIT2_ADDRESS,
+  ARC_TESTNET_FX_ESCROW,
+} from './fx/stablefx/registry';
 
 const USD_FX_RATE_MICROS = 1_000_000;
 const POSITIVE_DIGITS_RE = /^\d+$/;
@@ -74,6 +79,7 @@ const PINNED_CCTP_BRIDGE_CONTRACTS: ReadonlySet<string> = new Set([
 ]);
 
 const PINNED_FX_SWAP_CONTRACTS: ReadonlySet<string> = new Set([
+  ...Object.values(STELLAR_EXCHANGE_ROUTERS),
   STELLAR_PINNED_CONTRACTS.mainnet.soroswapRouter.toUpperCase(),
   STELLAR_PINNED_CONTRACTS.mainnet.soroswapAggregator.toUpperCase(),
   ARC_TESTNET_FX_ESCROW.toLowerCase(),

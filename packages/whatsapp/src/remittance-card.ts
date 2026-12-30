@@ -167,7 +167,7 @@ export function buildQuickAmountButtonsCard(input: QuickAmountButtonsCardInput):
   if (corridor) lines.push(waBold(corridor));
   if (liveRate) lines.push(waBold(liveRate));
   const actions = input.amounts.slice(0, 3).flatMap(({ amountCents, currency }) => {
-    const label = formatFiatMinorUnits(amountCents, currency, lang, 'code');
+    const label = formatFiatMinorUnits(amountCents, currency, lang);
     return label.length > WHATSAPP_META_LIMITS.maxButtonLabelChars
       ? []
       : [

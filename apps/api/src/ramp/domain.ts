@@ -112,7 +112,6 @@ const StoredRampQuoteSchema = z.object({
   feeBps: z.number().int().nonnegative(),
   fxRate: z.string().min(1),
   receiveAmountCents: z.number().int().nonnegative(),
-  requiresStableFx: z.boolean(),
   expiresAt: z.string().min(1),
 });
 
@@ -169,53 +168,8 @@ export const StoredSettlementStateSchema: z.ZodType<OfframpSettlementState> = z.
   ]
 );
 
-const decimal = z
-  .string()
-  .regex(/^\d{1,12}(?:\.\d{1,18})?$/)
-  .refine((s) => /[1-9]/.test(s));
-const FxAmountSchema = z.object({
-  rate: decimal,
-  fromAmount: decimal,
-  toAmount: decimal,
-  fromAsset: z.literal('EURC'),
-  toAsset: z.literal('USDC'),
-  settlementNetwork: z.enum(['arc-testnet', 'arc-mainnet']),
-  expiresAt: z.iso.datetime({ offset: true }),
-});
-const FxRateEnvelopeSchema = z.union([
-  FxAmountSchema,
-  z.object({ quote: FxAmountSchema }).transform((v) => v.quote),
-  z
-    .object({
-      stellarNativePath: z.object({
-        ok: z.literal(true),
-        sourceAsset: z.literal('EURC'),
-        destinationAsset: z.literal('USDC'),
-        sourceAmount: decimal,
-        destinationAmount: decimal,
-        effectiveRate: decimal,
-        network: AnchorNetworkQuerySchema,
-      }),
-    })
-    .transform(({ stellarNativePath: path }) => ({
-      rate: path.effectiveRate,
-      fromAmount: path.sourceAmount,
-      toAmount: path.destinationAmount,
-      fromAsset: path.sourceAsset,
-      toAsset: path.destinationAsset,
-      settlementNetwork: path.network,
-      expiresAt: null,
-    })),
-]);
-
 export function extractCustomerId(vendorData: string): string {
   return /^pasillo:[^\s]{1,120}$/.test(vendorData) ? vendorData.slice('pasillo:'.length) : '';
-}
-
-export function extractLiveFxRate(payload: unknown) {
-  const parsed = FxRateEnvelopeSchema.safeParse(payload);
-  if (!parsed.success) throw new Error('The conversion provider did not return a valid quote.');
-  return parsed.data;
 }
 
 export function normalizeSettlementChain(value: string | null | undefined): SettlementChain {

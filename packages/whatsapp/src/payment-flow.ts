@@ -2,7 +2,7 @@ import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
 export type WalletDraft =
   | { kind: 'send'; amountCents: number; currency: 'USD' | 'EUR'; recipientWaId: string }
   | { kind: 'send'; amountCents: number; currency: 'USD' | 'EUR'; contactId: string }
-  | { kind: 'swap'; amountCents: number; fromCurrency: 'USD'; toCurrency: string; toAsset: string };
+  | { kind: 'swap'; amountCents: number; fromCurrency: 'USD'; toCurrency: string };
 
 function positiveCents(input: unknown) {
   if (typeof input !== 'string') return;
@@ -52,9 +52,8 @@ export function parseWalletFlow(json: unknown): WalletDraft | null {
       : null;
   }
   if (from_currency !== 'USD' || typeof to_currency !== 'string') return null;
-  const pair = /^([A-Z]{3}):([A-Za-z0-9]{2,16})$/.exec(to_currency);
-  if (!pair?.[1] || pair[1] === 'USD' || !pair[2]) return null;
-  return { kind: 'swap', amountCents, fromCurrency: 'USD', toCurrency: pair[1], toAsset: pair[2] };
+  if (!/^[A-Z]{3}$/.test(to_currency) || to_currency === 'USD') return null;
+  return { kind: 'swap', amountCents, fromCurrency: 'USD', toCurrency: to_currency };
 }
 
 const unavailable = {
@@ -75,9 +74,16 @@ const missingPrice = {
   pt: 'Não consegui verificar o valor em dólares para seu limite de gastos. Tente de novo mais tarde.',
   ar: 'تعذّر التحقق من قيمة المبلغ بالدولار ضمن حدّ الإنفاق. حاول لاحقًا.',
 };
+const tooCostly = {
+  en: 'Exchanging this amount costs too much right now. No money moved. Try a smaller amount.',
+  es: 'Cambiar este monto cuesta demasiado en este momento. No se movió dinero. Prueba con uno menor.',
+  pt: 'Converter este valor custa caro demais agora. Nenhum valor foi movimentado. Tente um valor menor.',
+  ar: 'تكلفة تحويل هذا المبلغ مرتفعة جدًا الآن. لم تتحرك أي أموال. جرّب مبلغًا أقل.',
+};
 export function walletDraftFailure(locale: string | undefined, code?: string) {
   const lang = resolveLanguageCode(locale, 'es');
   if (code === 'LIMIT_PRICING_UNAVAILABLE') return missingPrice[lang];
+  if (code === 'EXCHANGE_TOO_COSTLY') return tooCostly[lang];
   return (code === 'INSUFFICIENT_BALANCE' ? insufficient : unavailable)[lang];
 }
 

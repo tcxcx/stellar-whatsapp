@@ -78,6 +78,12 @@ export interface AppMessages {
       readonly fromLabel: string;
       readonly receiptLabel: string;
       readonly footerCta: string;
+      readonly footerViewOnly: string;
+    };
+    readonly receive: {
+      readonly guide: string;
+      readonly testAccount: string;
+      readonly addressNext: string;
     };
     readonly approvalCards: {
       readonly confirmFxHeader: string;
@@ -186,14 +192,12 @@ export interface AppMessages {
     readonly btnConfirmStep: string;
     readonly stepPromptNext: string;
     readonly statusSigningFaceId: string;
-    readonly statusExecutingFx: string;
     readonly statusExecutingTx: string;
     readonly statusCancelled: string;
     readonly receiptTitle: string;
     readonly receiptConfirmedFx: string;
     readonly receiptConfirmedTransfer: string;
     readonly receiptConfirmedAction: string;
-    readonly receiptUpdatedBalanceLabel: string;
     readonly receiptRefLabel: string;
     readonly errorNotFoundTitle: string;
     readonly errorNotFoundBody: string;

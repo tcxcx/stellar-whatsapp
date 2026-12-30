@@ -1,22 +1,10 @@
-import { minorUnitsToDecimal } from './fx/stablefx/providers';
+import { minorUnitsToDecimal } from './fx/amounts';
 import { workerStore } from './worker-store';
-import {
-  authorizedTreasuryTerms,
-  axelarGasLimit,
-  layerZeroQuoteEndpoint,
-  configuredTreasuryRoutes,
-  submitTreasuryTransfer,
-  treasuryRoute,
-  treasuryTermsHash,
-  treasuryApprovalPayload,
-  type TreasuryTerms,
-} from './treasury-submission';
 import { approvalOrigin as resolveApprovalOrigin } from './public-origin';
 import { sealValue } from './approval/finality';
 import {
-  createMemoryHarnessStore,
-  type D1DatabaseLike,
   canManageTreasury,
+  createMemoryHarnessStore,
   effectiveTreasuryDailySpentUsdCents,
   effectiveTreasuryWeeklySpentUsdCents,
   type HarnessStore,
@@ -33,6 +21,7 @@ import {
   HARNESS_SIGNATURE_HEADER,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
+import { formatMoneyWithCode } from '@stellar-whatsapp/i18n';
 import {
   buildTreasuryApprovalUiSpec,
   buildTreasuryQuoteUiSpec,
@@ -46,26 +35,16 @@ import {
   TREASURY_PLAN_UI_RESOURCE_URI,
   type TreasuryPolicyChangeRow,
   type TreasuryRailReadinessView,
+  type TreasuryTransferRequest,
 } from '@stellar-whatsapp/intelligence';
 import {
-  type AxelarPolicyCheck,
-  buildCctpForwarderHookData,
-  type Bytes32Hex,
   type CanonicalTransferIntent,
-  canTransitionTreasuryTransferStatus,
-  type CctpPolicyCheck,
   computeIntentHash,
-  contractStrkeyToBytes32,
-  decodeCctpForwarderHookData,
-  encodeLayerZeroPeerBytes32,
   evaluateTreasuryPolicy,
-  isBytes32Hex,
   isPolicyLooseningChange,
-  type LayerZeroPolicyCheck,
   normalizeTreasuryAddress,
   type PasskeyAssertionProof,
   type PreparedTransaction,
-  scaleTokenDecimals,
   selectTreasuryBridgeRail,
   toUtcDay,
   toUtcIsoWeek,
@@ -79,33 +58,44 @@ import {
   type TreasuryChainId,
   type TreasuryChainSpec,
   type TreasuryEnvironment,
+  treasuryPlace,
   type TreasuryPolicyConfig,
   type TreasuryPolicyDecision,
-  type TreasuryPolicyDenialCode,
   type TreasuryTransferMode,
   type TreasuryTransferStatus,
-  validateAxelarChainId,
   verifyPasskeyAssertionForIntent,
 } from '@stellar-whatsapp/wallet-core';
-import {
-  assertSafeStellarHttpsUrl,
-  fetchSafeStellarHttps,
-  getStellarNetworkContracts,
-  type StellarNetwork,
-} from '@stellar-whatsapp/wallet-stellar';
 import { type Context, Hono } from 'hono';
 import type { BlankSchema, Schema } from 'hono/types';
 import { z } from 'zod';
 import { assertFiatCustomerCopy, type ParsedApprovalSession } from './approval/pages';
-import { applyTreasuryEvent, treasuryWebhook, walletTreasuryEvent } from './treasury-receipts';
-import type { ConfirmedWalletTransfer, WalletTransferRemoval } from './cashflow';
+import { axelarRoute, axelarSeconds, type AxelarTerms, quoteAxelar } from './axelar';
+import {
+  cctpDeliveryCost,
+  cctpSeconds,
+  cctpStatus,
+  type CctpTerms,
+  cctpTerms,
+  isCctpRoute,
+  quoteCctp,
+  quoteCctpNetworkCost,
+  readCctpBalances,
+  readCctpTransfer,
+  startCctpTransfer,
+} from './cctp';
 import { verifyMcpGrant } from './mcp/grants';
+import {
+  arrivalDecimals,
+  missingTreasurySettings,
+  treasuryAccount,
+  type TreasuryRunEnv,
+  type TreasuryTerms,
+  treasuryTermsHash,
+} from './treasury-run';
 
-export interface TreasuryWorkerEnv {
-  readonly TREASURY_ROUTES?: string;
-  readonly TREASURY_WEBHOOK_SECRET?: string;
-  readonly TREASURY_SOURCE_SUBMITTER?: { fetch(request: Request): Promise<Response> };
-  readonly DB?: D1DatabaseLike;
+export { applyTreasuryApprovalDecision } from './treasury-run';
+
+export interface TreasuryWorkerEnv extends TreasuryRunEnv {
   readonly ENVIRONMENT?: string;
   readonly HARNESS_HMAC_SECRET?: string;
   readonly APPROVAL_CONTINUATION_SECRET?: string;
@@ -113,16 +103,6 @@ export interface TreasuryWorkerEnv {
   readonly APPROVAL_ORIGIN?: string;
   readonly APPROVAL_PUBLIC_URL?: string;
   readonly NEXT_PUBLIC_APP_URL?: string;
-  readonly STELLAR_NETWORK?: string;
-  readonly STELLAR_LIVE_RPC?: string;
-  readonly STELLAR_SOROBAN_RPC_URL?: string;
-  readonly STELLAR_HORIZON_URL?: string;
-  readonly IRIS_API_BASE_URL?: string;
-  readonly LAYERZERO_METADATA_URL?: string;
-  readonly LAYERZERO_SCAN_URL?: string;
-  readonly AXELAR_GMP_API_URL?: string;
-  readonly AXELAR_GAS_LIMITS?: string;
-  readonly AXELAR_STELLAR_TESTNET_CHAIN_ID?: string;
 }
 
 export interface TreasuryHealthPayload {
@@ -132,34 +112,12 @@ export interface TreasuryHealthPayload {
   readonly passkeyRequired: true;
 }
 
-export interface TreasurySourceSubmitResult {
-  readonly status?: 'submitted' | 'confirmed' | 'failed';
-  readonly logIndex?: number;
-  readonly blockHash?: string | null;
-  readonly sourceTxHash: string;
-  readonly externalMessageId?: string | null;
-  readonly blockOrLedger?: number | null;
-}
-
-export type TreasurySourceSubmitter = (input: {
-  readonly termsHash: string;
-  readonly intentHash: string;
-  readonly approvalId: string;
-  readonly approvalIntentId: string;
-  readonly transfer: TreasuryTransferStoreRecord;
-  readonly policy: TreasuryPolicyStoreRecord;
-  readonly env?: TreasuryWorkerEnv;
-  readonly now: Date;
-}) => Promise<TreasurySourceSubmitResult>;
-
 export interface MountTreasuryRoutesOptions {
   readonly store?: HarnessStore;
   readonly resolveStore?: (env?: TreasuryWorkerEnv) => Promise<HarnessStore> | HarnessStore;
   readonly hmacSecret?: string;
   readonly authSessionSecret?: string;
   readonly approvalPublicUrl?: string;
-  readonly submitTreasurySourceImpl?: TreasurySourceSubmitter;
-  readonly fetchImpl?: typeof fetch;
   readonly now?: () => Date;
   readonly skipSharedRoutes?: boolean;
 }
@@ -187,55 +145,37 @@ export type VerifyTreasuryRequestAuthResult =
       readonly error: string;
     };
 
-export interface TreasuryLiveQuoteResult {
+/** What a rebalance costs right now, and what is certain to arrive. */
+export interface TreasuryQuote {
   readonly quoteId: string;
-  readonly executionAvailable?: boolean;
+  readonly executionAvailable: boolean;
   readonly selectedRail: TreasuryBridgeRail;
   readonly mode: TreasuryTransferMode;
   readonly sourceChain: TreasuryChainId;
   readonly destinationChain: TreasuryChainId;
   readonly asset: TreasuryAssetSymbol;
-  readonly sourceAddress: string;
+  readonly sourceAddress: string | null;
   readonly destinationAddress: string;
-  readonly isOwnTreasuryDestination: boolean;
-  readonly amountSourceMinor: string;
+  readonly amountMinor: string;
   readonly expectedDestinationMinor: string;
-  readonly dustRetainedSourceMinor: string;
   readonly amountUsdCents: number;
   readonly bridgeFeeUsdCents: number;
-  readonly slippageBps: number;
-  readonly nativeGasFeeStroopsOrWei: string | null;
-  readonly estimatedSeconds: number | null;
+  /** The most the source network can charge, in the smallest unit of its own coin. */
+  readonly nativeGasFeeStroopsOrWei: string;
+  readonly estimatedSeconds: number;
   readonly expiresAt: string;
   readonly warnings: readonly string[];
-  readonly preparedPayload: Record<string, unknown>;
-  readonly railDetails: Record<string, unknown>;
-  readonly cctpCheck?: CctpPolicyCheck;
-  readonly layerZeroCheck?: LayerZeroPolicyCheck;
-  readonly axelarCheck?: AxelarPolicyCheck;
 }
 
-export interface TreasuryLiveTrackResult {
-  readonly status: TreasuryTransferStatus;
-  readonly destinationTxHash: string | null;
-  readonly externalMessageId: string | null;
-  readonly explorerUrl: string | null;
-  readonly rawStatus: string;
-  readonly details: Record<string, unknown>;
-}
-
-const DEFAULT_LZ_SCAN_MAINNET_URL = 'https://scan.layerzero-api.com/v1';
-const DEFAULT_LZ_SCAN_TESTNET_URL = 'https://scan-testnet.layerzero-api.com/v1';
-const DEFAULT_AXELAR_GMP_MAINNET_URL = 'https://api.gmp.axelarscan.io';
-const DEFAULT_AXELAR_GMP_TESTNET_URL = 'https://testnet.api.gmp.axelarscan.io';
-const STELLAR_USDT0_MAINNET_ISSUER = 'GATISXX6BZ6NC7IKQBY37CJD4SOZL3CYZJWXEDG6JVIY4WBS6KXJHN6Q';
-const MIN_SOROBAN_CONTRACT_TTL_LEDGERS = 17_280;
-const DEFAULT_QUOTE_TTL_MS = 10 * 60 * 1_000;
+/** How long the owner has to approve. The transfer waits a little longer, so the last second counts. */
+const APPROVE_WITHIN_MS = 10 * 60_000;
+const SEND_WITHIN_MS = 12 * 60_000;
 const UNSIGNED_INT_RE = /^\d+$/;
-const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-const BYTES32_HEX_RE = /^0x[0-9a-fA-F]{64}$/;
-const ZERO_BYTES32_HEX = `0x${'00'.repeat(32)}`;
-const DEAD_DVN_RE = /deaddvn/i;
+/** https://docs.tenet.network/technical-documentation/deployments.md lists no test network. */
+const LAYERZERO_UNAVAILABLE =
+  'Not available on the test network. LayerZero carries USDT0, and no test version of it exists.';
+const AXELAR_CARRIES =
+  'Axelar goes only from Stellar to Ethereum Sepolia, and what arrives is its own version of the dollar.';
 
 const PasskeyProofInputSchema = z.object({
   credentialId: z.string().min(1).max(256),
@@ -304,34 +244,21 @@ const treasuryPolicyChanged = {
   error: 'The treasury policy changed. Review it before trying again.',
 } as const;
 
-const TreasuryQuoteBodySchema = z
-  .object({
-    workspaceId: z.string().trim().min(1).max(120).optional(),
-    customerId: z.string().trim().min(1).max(120).optional(),
-    sourceChain: z.enum(TREASURY_CHAIN_IDS),
-    destinationChain: z.enum(TREASURY_CHAIN_IDS),
-    asset: z.enum(TREASURY_ASSET_SYMBOLS),
-    amountMinor: z.string().trim().regex(UNSIGNED_INT_RE).optional(),
-    amountUsdCents: z.number().int().positive().optional(),
-    sourceAddress: z.string().trim().min(1).max(160).optional(),
-    destinationAddress: z.string().trim().min(1).max(160),
-    isOwnTreasuryDestination: z.boolean().optional(),
-    preferredRail: z.enum(['auto', ...TREASURY_BRIDGE_RAILS]).optional(),
-    mode: z.enum(['token_transfer', 'its_transfer', 'gmp_contract_call']).optional(),
-    itsTokenId: z.string().trim().min(1).max(160).optional(),
-    finalityPreference: z.enum(['fast', 'standard']).optional(),
-    sourceDecimals: z.number().int().min(0).max(36).optional(),
-    destinationDecimals: z.number().int().min(0).max(36).optional(),
-    gmpSourceChain: z.string().trim().min(1).max(120).optional(),
-    gmpSourceAddress: z.string().trim().min(1).max(160).optional(),
-  })
-  .strict();
+const TreasuryQuoteBodySchema = z.strictObject({
+  workspaceId: z.string().trim().min(1).max(120).optional(),
+  sourceChain: z.enum(TREASURY_CHAIN_IDS),
+  destinationChain: z.enum(TREASURY_CHAIN_IDS),
+  asset: z.enum(TREASURY_ASSET_SYMBOLS),
+  amountMinor: z.string().trim().regex(UNSIGNED_INT_RE).optional(),
+  amountUsdCents: z.number().int().positive().optional(),
+  destinationAddress: z.string().trim().min(1).max(160).optional(),
+  preferredRail: z.enum(['auto', ...TREASURY_BRIDGE_RAILS]).optional(),
+});
 
 const StageTreasuryTransferBodySchema = TreasuryQuoteBodySchema.extend({
   idempotencyKey: z.string().trim().min(1).max(160),
-  summary: z.string().trim().min(1).max(400).optional(),
   locale: z.string().trim().min(2).max(32).optional(),
-}).strict();
+});
 
 export function getTreasuryHealthPayload(): TreasuryHealthPayload {
   return {
@@ -456,7 +383,7 @@ function formatTreasuryPolicyView(record: TreasuryPolicyStoreRecord) {
   };
 }
 
-function formatTreasuryTransferView(record: TreasuryTransferStoreRecord) {
+function formatTreasuryTransferView(record: TreasuryTransferStoreRecord, late = false) {
   return {
     id: record.transferId,
     transferId: record.transferId,
@@ -482,7 +409,7 @@ function formatTreasuryTransferView(record: TreasuryTransferStoreRecord) {
     approvalIntentId: record.approvalIntentId,
     budgetConsumed: record.budgetConsumed,
     errorCode: record.errorCode,
-    submissionUncertain: record.budgetConsumed && !record.sourceTxHash,
+    submissionUncertain: late,
     sourceTxHash: record.sourceTxHash,
     externalMessageId: record.externalMessageId,
     destinationTxHash: record.destinationTxHash,
@@ -491,6 +418,18 @@ function formatTreasuryTransferView(record: TreasuryTransferStoreRecord) {
     updatedAt: record.updatedAt,
     completedAt: record.completedAt,
   };
+}
+
+/** Looking at a rebalance that is on its way also has the networks asked again. */
+async function viewTreasuryTransfer(
+  env: TreasuryWorkerEnv | undefined,
+  record: TreasuryTransferStoreRecord
+) {
+  const live = ['approved', 'source_submitted', 'attesting_or_verifying'].includes(record.status)
+    ? await readCctpTransfer(env, record.transferId).catch(() => null)
+    : null;
+  const late = live && live.progress.at !== 'signing' && cctpStatus(live) === 'checking';
+  return formatTreasuryTransferView(record, Boolean(late));
 }
 
 function buildUsageSnapshot(policy: TreasuryPolicyStoreRecord | null, nowIso: string) {
@@ -512,32 +451,74 @@ async function buildRailReadiness(
   deps: TreasuryCoreDeps,
   policy: TreasuryPolicyStoreRecord | null
 ): Promise<readonly TreasuryRailReadinessView[]> {
-  const routes = configuredTreasuryRoutes(deps.env, policy);
-  const operator =
-    policy && routes.length ? await deps.store.getCustomerWallet(policy.customerId) : null;
-  const available =
-    operator?.passkeyCredentialId &&
-    operator.workspaceId === policy?.workspaceId &&
-    operator.stellarNetwork === 'stellar-' + policy.environment
-      ? await Promise.all(
-          routes.map((r) =>
-            treasuryRoute(deps.store, routes, {
-              ...r,
-              mode: r.rail === 'axelar' ? 'its_transfer' : 'token_transfer',
-              itsTokenId: r.usdItsTokenId,
-            })
-          )
-        )
+  const [cctp, axelar] = await Promise.all([
+    railObstacle(deps, policy, 'cctp'),
+    railObstacle(deps, policy, 'axelar'),
+  ]);
+  const testnet = resolveDefaultEnvironment(deps.env) === 'testnet';
+  return [
+    { rail: 'cctp', ready: !cctp, reason: cctp ?? 'Ready. A quote shows the cost.' },
+    {
+      rail: 'layerzero',
+      ready: false,
+      reason: testnet ? LAYERZERO_UNAVAILABLE : 'Not connected.',
+    },
+    {
+      rail: 'axelar',
+      ready: testnet && !axelar,
+      reason: testnet ? `${axelar ?? 'Ready.'} ${AXELAR_CARRIES}` : 'Not connected.',
+    },
+  ];
+}
+
+/** The amount Axelar delivers is its own version of the dollar, so the policy judges that asset. */
+const railAsset = (rail: TreasuryBridgeRail) => (rail === 'axelar' ? 'ITS_TOKEN' : 'USDC');
+
+function isOpenRoute(rail: TreasuryBridgeRail, from: TreasuryChainId, to: TreasuryChainId) {
+  return rail === 'axelar' ? axelarRoute({ from, to }) !== null : isCctpRoute(from, to);
+}
+
+/** Why this workspace cannot rebalance this way yet, or null when it can. */
+async function railObstacle(
+  { store, env }: TreasuryCoreDeps,
+  policy: TreasuryPolicyStoreRecord | null,
+  rail: 'cctp' | 'axelar'
+): Promise<string | null> {
+  if (!policy?.enabled || policy.killSwitchEngaged) return 'Treasury transfers are disabled.';
+  const owner = await store.getCustomerWallet(policy.customerId);
+  if (!hasOwnerPasskey(owner, policy)) return 'The owner of this policy needs a passkey first.';
+  const places =
+    policy.allowedRails.includes(rail) && policy.allowedAssets.includes(railAsset(rail))
+      ? policy.allowedChains.filter(isTreasuryChainId)
       : [];
-  return TREASURY_BRIDGE_RAILS.map((rail) => {
-    const ready = available.some((r) => r?.rail === rail);
-    const reason = ready
-      ? 'Operator route configured. Check the live quote before approval.'
-      : !policy?.enabled || policy.killSwitchEngaged
-        ? 'Treasury transfers are disabled.'
-        : 'No active operator route is configured for this workspace.';
-    return { rail, ready, reason };
-  });
+  const routes = places.flatMap((from) =>
+    places.filter((to) => isOpenRoute(rail, from, to)).map((to) => ({ from, to }))
+  );
+  if (!routes.length) return 'The spending policy allows no route.';
+  const missing = routes
+    .map((route) => missingTreasurySettings(env, policy.workspaceId, route))
+    .reduce((fewest, names) => (names.length < fewest.length ? names : fewest));
+  return missing.length ? notConfigured(policy.workspaceId, missing).message : null;
+}
+
+function hasOwnerPasskey(
+  owner: Awaited<ReturnType<HarnessStore['getCustomerWallet']>>,
+  policy: TreasuryPolicyStoreRecord
+): boolean {
+  return Boolean(
+    owner?.passkeyCredentialId &&
+    owner.workspaceId === policy.workspaceId &&
+    owner.stellarNetwork === 'stellar-' + policy.environment
+  );
+}
+
+/** Every customer owns a workspace, so the message has to say which one the keys are for. */
+function notConfigured(workspaceId: string, missing: readonly string[]) {
+  return new ProviderNotConfiguredError(
+    'TREASURY',
+    missing,
+    `The treasury of workspace ${workspaceId} cannot send yet. This deploy still needs ${missing.join(', ')}.`
+  );
 }
 
 function resolveDefaultEnvironment(env: TreasuryWorkerEnv | undefined): TreasuryEnvironment {
@@ -603,1405 +584,24 @@ function buildPolicyChangeRows(
   return rows;
 }
 
-function resolveAssetDecimals(
-  spec: TreasuryChainSpec,
-  asset: TreasuryAssetSymbol,
-  override?: number
+function resolveAmount(
+  request: Pick<TreasuryTransferRequest, 'amountMinor' | 'amountUsdCents'>,
+  decimals: number
 ): number {
-  if (override !== undefined) return override;
-  if (asset === 'USDC') return spec.cctp?.usdcDecimals ?? (spec.family === 'stellar' ? 7 : 6);
-  if (asset === 'XLM') return 7;
-  return spec.family === 'stellar' ? 7 : 6;
-}
-
-function resolveAmountAndUsdCents(input: {
-  readonly amountMinor?: string;
-  readonly amountUsdCents?: number;
-  readonly sourceDecimals: number;
-  readonly mode: TreasuryTransferMode;
-}): { readonly amountSourceMinor: string; readonly amountUsdCents: number } {
-  const { sourceDecimals, mode } = input;
-  if (input.amountMinor !== undefined) {
-    const raw = BigInt(input.amountMinor);
-    if (mode !== 'gmp_contract_call' && raw <= 0n) {
-      throw new ToolExecutionError('amountMinor must be greater than zero.', 400, 'INVALID_ARGS');
-    }
-    const unitsPerCent = 10n ** BigInt(Math.max(sourceDecimals - 2, 0));
-    if (sourceDecimals > 2 && raw % unitsPerCent !== 0n)
-      throw new ToolExecutionError('Enter an exact number of cents.', 400, 'INVALID_ARGS');
-    const derivedCentsBig =
-      sourceDecimals >= 2 ? raw / unitsPerCent : raw * 10n ** BigInt(2 - sourceDecimals);
-    const derivedCents = Number(derivedCentsBig);
-    if (input.amountUsdCents !== undefined && input.amountUsdCents !== derivedCents) {
-      throw new ToolExecutionError('The amount and USD value disagree.', 400, 'INVALID_ARGS');
-    }
-    if (
-      !Number.isSafeInteger(derivedCents) ||
-      (mode !== 'gmp_contract_call' && derivedCents <= 0)
-    ) {
-      throw new ToolExecutionError(
-        'Unable to derive positive USD cents from amountMinor; provide amountUsdCents explicitly.',
-        400,
-        'INVALID_ARGS'
-      );
-    }
-    return { amountSourceMinor: raw.toString(), amountUsdCents: derivedCents };
+  const invalid = (reason: string) => new ToolExecutionError(reason, 400, 'INVALID_ARGS');
+  const { amountMinor, amountUsdCents } = request;
+  if (amountMinor === undefined) {
+    if (amountUsdCents === undefined)
+      throw invalid('Provide either "amountMinor" or "amountUsdCents".');
+    return amountUsdCents;
   }
-
-  if (input.amountUsdCents !== undefined) {
-    if (!Number.isSafeInteger(input.amountUsdCents) || input.amountUsdCents <= 0) {
-      throw new ToolExecutionError(
-        'amountUsdCents must be a positive integer.',
-        400,
-        'INVALID_ARGS'
-      );
-    }
-    const minor =
-      sourceDecimals >= 2
-        ? BigInt(input.amountUsdCents) * 10n ** BigInt(sourceDecimals - 2)
-        : BigInt(input.amountUsdCents) / 10n ** BigInt(2 - sourceDecimals);
-    return { amountSourceMinor: minor.toString(), amountUsdCents: input.amountUsdCents };
-  }
-
-  if (mode === 'gmp_contract_call') {
-    return { amountSourceMinor: '0', amountUsdCents: 1 };
-  }
-
-  throw new ToolExecutionError(
-    'Provide either "amountMinor" or "amountUsdCents".',
-    400,
-    'INVALID_ARGS'
-  );
-}
-
-const XDR_LEDGER_KEY_CONTRACT_DATA = 6;
-const XDR_SC_ADDRESS_TYPE_CONTRACT = 1;
-const XDR_SC_VAL_LEDGER_KEY_CONTRACT_INSTANCE = 20;
-const XDR_CONTRACT_DATA_DURABILITY_PERSISTENT = 1;
-
-function u32BeHex(value: number): string {
-  return value.toString(16).padStart(8, '0');
-}
-
-function encodeSorobanContractInstanceLedgerKeyBase64(contractStrkey: string): string {
-  const contractBytes32Hex = contractStrkeyToBytes32(contractStrkey).slice(2);
-  const fullHex =
-    u32BeHex(XDR_LEDGER_KEY_CONTRACT_DATA) +
-    u32BeHex(XDR_SC_ADDRESS_TYPE_CONTRACT) +
-    contractBytes32Hex +
-    u32BeHex(XDR_SC_VAL_LEDGER_KEY_CONTRACT_INSTANCE) +
-    u32BeHex(XDR_CONTRACT_DATA_DURABILITY_PERSISTENT);
-  const bytes = new Uint8Array(fullHex.length / 2);
-  for (let i = 0; i < bytes.length; i += 1) {
-    bytes[i] = Number.parseInt(fullHex.slice(i * 2, i * 2 + 2), 16);
-  }
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary);
-}
-
-function normalizeDvnAddressToBytes32(raw: string): Bytes32Hex | null {
-  const trimmed = raw.trim();
-  if (BYTES32_HEX_RE.test(trimmed)) {
-    const lower = trimmed.toLowerCase();
-    return lower === ZERO_BYTES32_HEX ? null : (lower as Bytes32Hex);
-  }
-  if (EVM_ADDRESS_RE.test(trimmed)) {
-    try {
-      return encodeLayerZeroPeerBytes32(trimmed, 'evm');
-    } catch {
-      return null;
-    }
-  }
-  if (trimmed.startsWith('C')) {
-    try {
-      return contractStrkeyToBytes32(trimmed);
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-function isDeprecatedDvnEntry(key: string, entry: unknown): boolean {
-  if (DEAD_DVN_RE.test(key)) return true;
-  if (!isRecord(entry)) return false;
-  if (entry['deprecated'] === true) return true;
-  const canonicalName = asNonEmptyString(entry['canonicalName']) ?? '';
-  const id = asNonEmptyString(entry['id']) ?? '';
-  const name = asNonEmptyString(entry['name']) ?? '';
-  return DEAD_DVN_RE.test(canonicalName) || DEAD_DVN_RE.test(id) || DEAD_DVN_RE.test(name);
-}
-
-interface ParsedLayerZeroMetadata {
-  readonly pathwayActive: boolean;
-  readonly hasDeprecatedDvn: boolean;
-  readonly activeDvns: readonly Bytes32Hex[];
-  readonly activeDvnCount: number;
-  readonly nativeFeeMinor: string;
-  readonly oftFeeBps: number;
-  readonly rateLimitRemainingMinor?: string;
-}
-
-function parseLayerZeroMetadataForChain(
-  payload: unknown,
-  sourceSpec: TreasuryChainSpec,
-  pathway: { dstEid: string; amountSourceMinor: string; asset: string; recipientBytes32: string }
-): ParsedLayerZeroMetadata | null {
-  if (!isRecord(payload)) return null;
-
-  const sourceEid = String(sourceSpec.layerZero?.eid);
-  const sourceDeployment = (dep: unknown) =>
-    isRecord(dep) && String(dep['eid']) === sourceEid && String(dep['version']) === '2';
-  const preferredKeys = [sourceSpec.chainId, sourceSpec.chainId.replace(/-mainnet$/, '')];
-
-  let matchedChainRecord: Record<string, unknown> | null = null;
-  if (payload['dstEid'] !== undefined && String(payload['dstEid']) !== pathway.dstEid) return null;
-  if (isRecord(payload['dvns']) || Array.isArray(payload['dvns'])) {
-    matchedChainRecord = payload;
-  } else {
-    for (const key of preferredKeys) {
-      const candidate = payload[key];
-      if (isRecord(candidate)) {
-        matchedChainRecord = candidate;
-        break;
-      }
-    }
-    if (!matchedChainRecord) {
-      for (const value of Object.values(payload)) {
-        if (!isRecord(value)) continue;
-        const deployments = Array.isArray(value['deployments']) ? value['deployments'] : [];
-        const hasEid = deployments.some(sourceDeployment);
-        if (hasEid) {
-          matchedChainRecord = value;
-          break;
-        }
-      }
-    }
-  }
-
-  if (!matchedChainRecord) return null;
-
-  if (
-    String(matchedChainRecord['dstEid']) !== pathway.dstEid ||
-    matchedChainRecord['asset'] !== pathway.asset ||
-    matchedChainRecord['amountSourceMinor'] !== pathway.amountSourceMinor ||
-    matchedChainRecord['recipientBytes32'] !== pathway.recipientBytes32
-  )
-    return null;
-  const deployments = Array.isArray(matchedChainRecord['deployments'])
-    ? matchedChainRecord['deployments']
-    : [];
-  if (!deployments.some(sourceDeployment)) return null;
-  const pausedDeployment = deployments.some(
-    (dep) =>
-      isRecord(dep) && sourceDeployment(dep) && (dep['paused'] === true || dep['active'] === false)
-  );
-
-  const dvnMap = isRecord(matchedChainRecord['dvns']) ? matchedChainRecord['dvns'] : {};
-  const explicitSelectedRaw =
-    (Array.isArray(matchedChainRecord['selectedDvns'])
-      ? matchedChainRecord['selectedDvns']
-      : undefined) ??
-    (Array.isArray(matchedChainRecord['requiredDVNs'])
-      ? matchedChainRecord['requiredDVNs']
-      : undefined) ??
-    (isRecord(matchedChainRecord['pathwayConfig']) &&
-    Array.isArray(matchedChainRecord['pathwayConfig']['requiredDVNs'])
-      ? matchedChainRecord['pathwayConfig']['requiredDVNs']
-      : undefined);
-
-  const activeDvns: Bytes32Hex[] = [];
-  const seenDvns = new Set<string>();
-  let hasDeprecatedDvn = false;
-  if (!explicitSelectedRaw?.length) return null;
-  for (const item of explicitSelectedRaw) {
-    if (typeof item !== 'string') return null;
-    const key = item.trim();
-    const metaEntry = dvnMap[key] ?? dvnMap[key.toLowerCase()];
-    if (!isRecord(metaEntry)) return null;
-    if (isDeprecatedDvnEntry(key, metaEntry)) {
-      hasDeprecatedDvn = true;
-      continue;
-    }
-    const normalized = normalizeDvnAddressToBytes32(key);
-    if (!normalized || seenDvns.has(normalized)) return null;
-    seenDvns.add(normalized);
-    activeDvns.push(normalized);
-  }
-  const pathwayPaused =
-    pausedDeployment ||
-    matchedChainRecord['paused'] === true ||
-    matchedChainRecord['active'] === false ||
-    (isRecord(matchedChainRecord['pathwayConfig']) &&
-      (matchedChainRecord['pathwayConfig']['paused'] === true ||
-        matchedChainRecord['pathwayConfig']['active'] === false));
-
-  const rawNativeFee =
-    asNonEmptyString(matchedChainRecord['nativeFee']) ??
-    (isRecord(matchedChainRecord['messagingFee'])
-      ? asNonEmptyString(matchedChainRecord['messagingFee']['nativeFee'])
-      : undefined);
-  if (hasDeprecatedDvn)
-    throw new ToolExecutionError(
-      'The selected LayerZero verifiers are deprecated.',
-      403,
-      'DENY_LZ_DEPRECATED_DVN_CONFIG'
-    );
-  const oftFeeBps = matchedChainRecord['oftFeeBps'];
-  if (
-    !rawNativeFee ||
-    !positiveCost.safeParse(rawNativeFee).success ||
-    typeof oftFeeBps !== 'number' ||
-    !Number.isSafeInteger(oftFeeBps) ||
-    oftFeeBps < 0 ||
-    oftFeeBps >= 10000
-  )
-    return null;
-  const nativeFeeMinor = rawNativeFee;
-  const rawRateLimit =
-    asNonEmptyString(matchedChainRecord['rateLimitRemaining']) ??
-    asNonEmptyString(matchedChainRecord['oftRateLimitRemaining']);
-  const rateLimitRemainingMinor =
-    rawRateLimit && UNSIGNED_INT_RE.test(rawRateLimit) ? rawRateLimit : undefined;
-
-  return {
-    pathwayActive: !pathwayPaused && (activeDvns.length > 0 || hasDeprecatedDvn),
-    hasDeprecatedDvn,
-    activeDvns,
-    activeDvnCount: activeDvns.length,
-    nativeFeeMinor,
-    oftFeeBps,
-    ...(rateLimitRemainingMinor !== undefined ? { rateLimitRemainingMinor } : {}),
-  };
-}
-
-const irisFeeTiers = z
-  .array(
-    z.object({
-      finalityThreshold: z.union([z.literal(1000), z.literal(2000)]),
-      minimumFee: z
-        .number()
-        .nonnegative()
-        .lt(10_000)
-        .refine((bps) => Math.round(bps * 100) / 100 === bps),
-    })
-  )
-  .refine((tiers) => new Set(tiers.map((t) => t.finalityThreshold)).size === tiers.length);
-
-async function quoteCctpV2Rail(input: {
-  readonly sourceSpec: TreasuryChainSpec;
-  readonly destSpec: TreasuryChainSpec;
-  readonly sourceAddress: string;
-  readonly destinationAddress: string;
-  readonly isOwnTreasuryDestination: boolean;
-  readonly amountMinor?: string;
-  readonly amountUsdCents?: number;
-  readonly finalityPreference?: 'fast' | 'standard';
-  readonly warnings: readonly string[];
-  readonly env?: TreasuryWorkerEnv;
-  readonly fetchFn: typeof fetch;
-  readonly now: Date;
-}): Promise<TreasuryLiveQuoteResult> {
-  const { sourceSpec, destSpec } = input;
-  if (!sourceSpec.cctp || !destSpec.cctp) {
-    throw new ToolExecutionError(
-      `CCTP V2 is not configured on ${sourceSpec.chainId} -> ${destSpec.chainId}.`,
-      400,
-      'DENY_RAIL_UNSUPPORTED_FOR_ROUTE'
-    );
-  }
-
-  const irisBaseUrl = (
-    input.env?.IRIS_API_BASE_URL?.trim() || sourceSpec.cctp.irisApiBaseUrl
-  ).replace(/\/+$/, '');
-  const feeUrl = assertSafeStellarHttpsUrl(
-    `${irisBaseUrl}/v2/burn/USDC/fees/${sourceSpec.cctp.domain}/${destSpec.cctp.domain}`,
-    'Circle Iris V2 fee API'
-  );
-
-  const requestedThreshold: 1000 | 2000 =
-    sourceSpec.family === 'stellar' ? 2000 : input.finalityPreference === 'standard' ? 2000 : 1000;
-
-  let feeRes: Response;
-  try {
-    feeRes = await fetchSafeStellarHttps(
-      input.fetchFn,
-      feeUrl,
-      { method: 'GET', headers: { accept: 'application/json' } },
-      'Circle Iris V2 fee API'
-    );
-  } catch (err) {
-    throw new ProviderNotConfiguredError(
-      'CIRCLE_IRIS_V2',
-      ['IRIS_API_BASE_URL'],
-      `Circle Iris V2 fee lookup failed: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-  if (!feeRes.ok) {
-    throw new ProviderNotConfiguredError(
-      'CIRCLE_IRIS_V2',
-      ['IRIS_API_BASE_URL'],
-      `Circle Iris V2 fee API returned HTTP ${feeRes.status}.`
-    );
-  }
-
-  const feePayload: unknown = await feeRes.json().catch(() => null);
-  const feeTiers: unknown[] = Array.isArray(feePayload)
-    ? feePayload
-    : isRecord(feePayload) && Array.isArray(feePayload['fees'])
-      ? feePayload['fees']
-      : isRecord(feePayload) && Array.isArray(feePayload['data'])
-        ? feePayload['data']
-        : [];
-  const tiers = irisFeeTiers.safeParse(feeTiers);
-  const matchedTier = tiers.success
-    ? (tiers.data.find((t) => t.finalityThreshold === requestedThreshold) ??
-      tiers.data.find((t) => t.finalityThreshold === 2000))
-    : undefined;
-  if (!matchedTier)
-    throw new ProviderNotConfiguredError(
-      'CIRCLE_IRIS_V2',
-      ['IRIS_API_BASE_URL'],
-      'Circle Iris V2 returned no unambiguous fee for this route and finality.'
-    );
-  const { finalityThreshold: effectiveFinalityThreshold, minimumFee: feeBps } = matchedTier;
-
-  const burn =
-    input.amountMinor === undefined
-      ? undefined
-      : scaleTokenDecimals({
-          amountMinor: input.amountMinor,
-          fromDecimals: sourceSpec.cctp.usdcDecimals,
-          toDecimals: 6,
-          mode: 'truncate_dust',
-        });
-  const { amountSourceMinor: amountMinor6Decimals, amountUsdCents } = resolveAmountAndUsdCents({
-    amountMinor: burn?.scaledMinor,
-    amountUsdCents: input.amountUsdCents,
-    sourceDecimals: 6,
-    mode: 'token_transfer',
-  });
-  const dustRetainedSourceMinor = burn?.dustRetainedSourceMinor ?? '0';
-  const amountSourceMinor = scaleTokenDecimals({
-    amountMinor: amountMinor6Decimals,
-    fromDecimals: 6,
-    toDecimals: sourceSpec.cctp.usdcDecimals,
-  }).scaledMinor;
-  const protocolFee =
-    (BigInt(amountMinor6Decimals) * BigInt(Math.round(feeBps * 100))) / 1_000_000n;
-  const bridgeFeeUsdCents = Number((protocolFee + 9999n) / 10000n);
-  const { scaledMinor: expectedDestinationMinor } = scaleTokenDecimals({
-    amountMinor: String(BigInt(amountMinor6Decimals) - protocolFee),
-    fromDecimals: 6,
-    toDecimals: destSpec.cctp.usdcDecimals,
-  });
-  const fees = {
-    amountMinor6Decimals,
-    maxFeeMinor6Decimals: String(protocolFee),
-    feeBps,
-    effectiveFinalityThreshold,
-  };
-
-  const warnings = [...input.warnings];
-  if (input.finalityPreference === 'fast' && effectiveFinalityThreshold === 2000)
-    warnings.push('Only standard finality is available for this route.');
-  if (dustRetainedSourceMinor !== '0') {
-    warnings.push(
-      `Retained ${dustRetainedSourceMinor} stroop dust on Stellar (7 -> 6 decimal truncation).`
-    );
-  }
-
-  let cctpCheck: CctpPolicyCheck | undefined;
-  let mintRecipientBytes32: string;
-  let destinationCallerBytes32: string;
-  let hookDataHex: `0x${string}` | undefined;
-
-  if (destSpec.family === 'stellar') {
-    if (!destSpec.cctp.cctpForwarder) {
-      throw new ToolExecutionError(
-        `Missing pinned CctpForwarder for ${destSpec.chainId}.`,
-        503,
-        'DENY_CCTP_FORWARDER_INVARIANT'
-      );
-    }
-    const forwarderBytes32 = contractStrkeyToBytes32(destSpec.cctp.cctpForwarder);
-    mintRecipientBytes32 = forwarderBytes32;
-    destinationCallerBytes32 = forwarderBytes32;
-    try {
-      hookDataHex = buildCctpForwarderHookData(input.destinationAddress);
-      const decoded = decodeCctpForwarderHookData(hookDataHex);
-      cctpCheck = {
-        mintRecipientMatchesForwarder: mintRecipientBytes32 === forwarderBytes32,
-        destinationCallerMatchesForwarder: destinationCallerBytes32 === forwarderBytes32,
-        hookDataValid: decoded.recipientStrkey === input.destinationAddress.trim(),
-      };
-    } catch (err) {
-      throw new ToolExecutionError(
-        err instanceof Error
-          ? err.message
-          : 'Invalid Stellar recipient for CctpForwarder hookData.',
-        400,
-        'DENY_CCTP_FORWARDER_INVARIANT'
-      );
-    }
-  } else {
-    mintRecipientBytes32 = encodeLayerZeroPeerBytes32(input.destinationAddress, 'evm');
-    destinationCallerBytes32 = ZERO_BYTES32_HEX;
-  }
-
-  const expiresAt = new Date(input.now.getTime() + DEFAULT_QUOTE_TTL_MS).toISOString();
-  const quoteId = `qt_cctp_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-
-  const preparedPayload: Record<string, unknown> = {
-    rail: 'cctp',
-    sourceDomain: sourceSpec.cctp.domain,
-    destinationDomain: destSpec.cctp.domain,
-    tokenMessenger: sourceSpec.cctp.tokenMessenger,
-    messageTransmitter: destSpec.cctp.messageTransmitter,
-    usdcContract: sourceSpec.cctp.usdcContract,
-    amountSourceMinor,
-    expectedDestinationMinor,
-    dustRetainedSourceMinor,
-    ...fees,
-    mintRecipientBytes32,
-    destinationCallerBytes32,
-    ...(destSpec.cctp.cctpForwarder ? { cctpForwarder: destSpec.cctp.cctpForwarder } : {}),
-    ...(hookDataHex ? { hookDataHex } : {}),
-    irisBaseUrl,
-  };
-
-  return {
-    quoteId,
-    selectedRail: 'cctp',
-    mode: 'token_transfer',
-    sourceChain: sourceSpec.chainId,
-    destinationChain: destSpec.chainId,
-    asset: 'USDC',
-    sourceAddress: input.sourceAddress,
-    destinationAddress: input.destinationAddress,
-    isOwnTreasuryDestination: input.isOwnTreasuryDestination,
-    amountSourceMinor,
-    expectedDestinationMinor,
-    dustRetainedSourceMinor,
-    amountUsdCents,
-    bridgeFeeUsdCents,
-    slippageBps: 0,
-    nativeGasFeeStroopsOrWei: null,
-    estimatedSeconds: null,
-    expiresAt,
-    warnings,
-    preparedPayload,
-    railDetails: {
-      sourceDomain: sourceSpec.cctp.domain,
-      destinationDomain: destSpec.cctp.domain,
-      ...fees,
-      dustRetainedSourceMinor,
-      ...(hookDataHex ? { hookDataHex, cctpForwarder: destSpec.cctp.cctpForwarder } : {}),
-    },
-    ...(cctpCheck ? { cctpCheck } : {}),
-  };
-}
-
-async function runLayerZeroStellarRecipientPrecheck(input: {
-  readonly destSpec: TreasuryChainSpec;
-  readonly asset: TreasuryAssetSymbol;
-  readonly destinationAddress: string;
-  readonly env?: TreasuryWorkerEnv;
-  readonly fetchFn: typeof fetch;
-}): Promise<{ readonly passed: boolean; readonly detail: string }> {
-  const { destSpec, destinationAddress, asset } = input;
-  const network: StellarNetwork =
-    destSpec.chainId === 'stellar-mainnet' ? 'stellar-mainnet' : 'stellar-testnet';
-  const contracts = getStellarNetworkContracts(network);
-
-  if (destinationAddress.startsWith('G')) {
-    const horizonBase = (input.env?.STELLAR_HORIZON_URL?.trim() || contracts.horizonUrl).replace(
-      /\/+$/,
-      ''
-    );
-    const accountUrl = assertSafeStellarHttpsUrl(
-      `${horizonBase}/accounts/${encodeURIComponent(destinationAddress)}`,
-      'Stellar Horizon account precheck'
-    );
-    let res: Response;
-    try {
-      res = await fetchSafeStellarHttps(
-        input.fetchFn,
-        accountUrl,
-        { method: 'GET', headers: { accept: 'application/json' } },
-        'Stellar Horizon account precheck'
-      );
-    } catch (err) {
-      throw new ProviderNotConfiguredError(
-        'STELLAR_HORIZON',
-        ['STELLAR_HORIZON_URL'],
-        `Stellar Horizon precheck failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-    if (res.status === 404) {
-      return { passed: false, detail: 'Stellar G... recipient account does not exist on Horizon.' };
-    }
-    if (!res.ok) {
-      throw new ProviderNotConfiguredError(
-        'STELLAR_HORIZON',
-        ['STELLAR_HORIZON_URL'],
-        `Stellar Horizon returned HTTP ${res.status} during recipient precheck.`
-      );
-    }
-    const data = (await res.json().catch(() => null)) as {
-      balances?: Array<{
-        asset_code?: string;
-        asset_issuer?: string;
-        is_authorized?: boolean;
-      }>;
-    } | null;
-    const balances = Array.isArray(data?.balances) ? data.balances : [];
-    if (asset === 'USDT0') {
-      const expectedIssuer = destSpec.layerZero?.usdt0Issuer ?? STELLAR_USDT0_MAINNET_ISSUER;
-      const hasTrustline = balances.some(
-        (b) =>
-          b.asset_code === 'USDT0' && b.asset_issuer === expectedIssuer && b.is_authorized !== false
-      );
-      return hasTrustline
-        ? { passed: true, detail: 'Verified USDT0 trustline on Horizon.' }
-        : {
-            passed: false,
-            detail: `Recipient lacks an authorized USDT0 trustline for issuer ${expectedIssuer}.`,
-          };
-    }
-    return { passed: true, detail: 'Verified funded Stellar account on Horizon.' };
-  }
-
-  if (destinationAddress.startsWith('C')) {
-    const sorobanRpcUrl = assertSafeStellarHttpsUrl(
-      input.env?.STELLAR_SOROBAN_RPC_URL?.trim() || contracts.sorobanRpcUrl,
-      'Stellar Soroban RPC contract precheck'
-    );
-    const ledgerKeyXdr = encodeSorobanContractInstanceLedgerKeyBase64(destinationAddress);
-    const callRpc = async (method: string, params?: Record<string, unknown>) => {
-      let res: Response;
-      try {
-        res = await fetchSafeStellarHttps(
-          input.fetchFn,
-          sorobanRpcUrl,
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', accept: 'application/json' },
-            body: JSON.stringify({
-              jsonrpc: '2.0',
-              id: method === 'getLatestLedger' ? 1 : 2,
-              method,
-              ...(params ? { params } : {}),
-            }),
-          },
-          'Stellar Soroban RPC'
-        );
-      } catch (err) {
-        throw new ProviderNotConfiguredError(
-          'STELLAR_SOROBAN_RPC',
-          ['STELLAR_SOROBAN_RPC_URL'],
-          `Soroban RPC ${method} failed: ${err instanceof Error ? err.message : String(err)}`
-        );
-      }
-      if (!res.ok) {
-        throw new ProviderNotConfiguredError(
-          'STELLAR_SOROBAN_RPC',
-          ['STELLAR_SOROBAN_RPC_URL'],
-          `Soroban RPC ${method} returned HTTP ${res.status}.`
-        );
-      }
-      return (await res.json().catch(() => null)) as {
-        result?: Record<string, unknown>;
-        error?: { message?: string };
-      } | null;
-    };
-
-    const [latestJson, entriesJson] = await Promise.all([
-      callRpc('getLatestLedger'),
-      callRpc('getLedgerEntries', { keys: [ledgerKeyXdr] }),
-    ]);
-    if (!latestJson?.result || latestJson.error || !entriesJson?.result || entriesJson.error) {
-      throw new ProviderNotConfiguredError(
-        'STELLAR_SOROBAN_RPC',
-        ['STELLAR_SOROBAN_RPC_URL'],
-        'Soroban RPC returned invalid response during C... contract precheck.'
-      );
-    }
-
-    const latestSequence = Number(latestJson.result['sequence']);
-    const entries = Array.isArray(entriesJson.result['entries'])
-      ? entriesJson.result['entries']
-      : [];
-    const first = isRecord(entries[0]) ? entries[0] : null;
-    const liveUntil = first ? Number(first['liveUntilLedgerSeq']) : Number.NaN;
-    if (
-      !Number.isFinite(latestSequence) ||
-      !first ||
-      !Number.isFinite(liveUntil) ||
-      liveUntil - latestSequence < MIN_SOROBAN_CONTRACT_TTL_LEDGERS
-    ) {
-      return {
-        passed: false,
-        detail: `Stellar C... contract instance missing or TTL margin below ${MIN_SOROBAN_CONTRACT_TTL_LEDGERS} ledgers.`,
-      };
-    }
-    return {
-      passed: true,
-      detail: `Verified Stellar C... contract instance with ${liveUntil - latestSequence} ledgers TTL margin.`,
-    };
-  }
-
-  return { passed: false, detail: 'Unsupported Stellar recipient strkey for LayerZero V2.' };
-}
-
-async function quoteLayerZeroV2Rail(input: {
-  readonly sourceSpec: TreasuryChainSpec;
-  readonly destSpec: TreasuryChainSpec;
-  readonly asset: TreasuryAssetSymbol;
-  readonly mode: TreasuryTransferMode;
-  readonly sourceAddress: string;
-  readonly destinationAddress: string;
-  readonly isOwnTreasuryDestination: boolean;
-  readonly amountMinor?: string;
-  readonly amountUsdCents?: number;
-  readonly warnings: readonly string[];
-  readonly env?: TreasuryWorkerEnv;
-  readonly fetchFn: typeof fetch;
-  readonly now: Date;
-}): Promise<TreasuryLiveQuoteResult> {
-  const { sourceSpec, destSpec, asset, mode } = input;
-  if (!sourceSpec.layerZero || !destSpec.layerZero) {
-    throw new ToolExecutionError(
-      `LayerZero V2 is not active on ${sourceSpec.chainId} -> ${destSpec.chainId}.`,
-      400,
-      'DENY_RAIL_UNSUPPORTED_FOR_ROUTE'
-    );
-  }
-
-  let recipientBytes32: Bytes32Hex;
-  try {
-    recipientBytes32 = encodeLayerZeroPeerBytes32(input.destinationAddress, destSpec.family);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const code = msg.includes('DENY_LZ_MUXED_RECIPIENT_UNSUPPORTED')
-      ? 'DENY_LZ_MUXED_RECIPIENT_UNSUPPORTED'
-      : 'INVALID_ARGS';
-    throw new ToolExecutionError(msg, 400, code);
-  }
-
-  const sourceDecimals = resolveAssetDecimals(sourceSpec, asset);
-  const destDecimals = resolveAssetDecimals(destSpec, asset);
-  const { amountSourceMinor, amountUsdCents } = resolveAmountAndUsdCents({
-    amountMinor: input.amountMinor,
-    amountUsdCents: input.amountUsdCents,
-    sourceDecimals,
-    mode,
-  });
-
-  const endpoint = layerZeroQuoteEndpoint(input.env?.LAYERZERO_METADATA_URL);
-  if (!endpoint)
-    throw new ProviderNotConfiguredError(
-      'LAYERZERO_V2_METADATA',
-      ['LAYERZERO_METADATA_URL'],
-      'No pathway quote provider is configured.'
-    );
-  const url = new URL(endpoint);
-  const pathway = {
-    srcEid: String(sourceSpec.layerZero.eid),
-    dstEid: String(destSpec.layerZero.eid),
-    amountSourceMinor,
-    asset,
-    recipientBytes32,
-    minAmountLD: '0',
-  };
-  for (const [key, value] of Object.entries(pathway)) url.searchParams.set(key, value);
-  const metadataUrl = url.href;
-  let metaRes: Response;
-  try {
-    metaRes = await fetchSafeStellarHttps(
-      input.fetchFn,
-      metadataUrl,
-      { method: 'GET', headers: { accept: 'application/json' } },
-      'LayerZero V2 Metadata API'
-    );
-  } catch (err) {
-    throw new ProviderNotConfiguredError(
-      'LAYERZERO_V2_METADATA',
-      ['LAYERZERO_METADATA_URL'],
-      `LayerZero metadata fetch failed: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-  if (!metaRes.ok) {
-    throw new ProviderNotConfiguredError(
-      'LAYERZERO_V2_METADATA',
-      ['LAYERZERO_METADATA_URL'],
-      `LayerZero metadata API returned HTTP ${metaRes.status}.`
-    );
-  }
-
-  const metaJson: unknown = await metaRes.json().catch(() => null);
-  const parsedMeta = parseLayerZeroMetadataForChain(metaJson, sourceSpec, pathway);
-  if (!parsedMeta) {
-    throw new ProviderNotConfiguredError(
-      'LAYERZERO_V2_METADATA',
-      ['LAYERZERO_METADATA_URL'],
-      'LayerZero metadata API returned no deployment or DVN configuration for this pathway.'
-    );
-  }
-
-  const scaled = scaleTokenDecimals({
-    amountMinor: amountSourceMinor,
-    fromDecimals: sourceDecimals,
-    toDecimals: destDecimals,
-    mode: sourceDecimals > destDecimals ? 'truncate_dust' : 'exact',
-  });
-
-  const slippageBps = 0;
-  const oftTokenFeeMinor =
-    parsedMeta.oftFeeBps > 0
-      ? (BigInt(scaled.scaledMinor) * BigInt(parsedMeta.oftFeeBps)) / 10_000n
-      : 0n;
-  const afterTokenFee = BigInt(scaled.scaledMinor) - oftTokenFeeMinor;
-  if (afterTokenFee <= 0n)
-    throw new ToolExecutionError('The bridge fee consumes the transfer.', 400, 'INVALID_ARGS');
-  const minAmountLd = scaleTokenDecimals({
-    amountMinor: String(afterTokenFee),
-    fromDecimals: destDecimals,
-    toDecimals: sourceDecimals,
-    mode: 'truncate_dust',
-  }).scaledMinor;
-  const bridgeFeeUsdCents =
-    parsedMeta.oftFeeBps > 0
-      ? Math.max(1, Math.ceil((amountUsdCents * parsedMeta.oftFeeBps) / 10_000))
-      : 0;
-
-  let recipientPrecheck: { readonly passed: boolean; readonly detail: string } = {
-    passed: true,
-    detail: 'EVM recipient encoded as 32-byte peer.',
-  };
-  if (destSpec.family === 'stellar') {
-    recipientPrecheck = await runLayerZeroStellarRecipientPrecheck({
-      destSpec,
-      asset,
-      destinationAddress: input.destinationAddress,
-      env: input.env,
-      fetchFn: input.fetchFn,
-    });
-  }
-
-  const withinRateLimit =
-    parsedMeta.rateLimitRemainingMinor === undefined
-      ? true
-      : BigInt(amountSourceMinor) <= BigInt(parsedMeta.rateLimitRemainingMinor);
-
-  const layerZeroCheck: LayerZeroPolicyCheck = {
-    pathwayActive: parsedMeta.pathwayActive,
-    hasDeprecatedDvn: parsedMeta.hasDeprecatedDvn,
-    activeDvnCount: parsedMeta.activeDvnCount,
-    configuredDvns: parsedMeta.activeDvns,
-    discoveredWithZeroFloor: false,
-    recipientPrecheckPassed: recipientPrecheck.passed,
-    withinRateLimit,
-  };
-
-  const messagingFee = {
-    nativeFee: parsedMeta.nativeFeeMinor,
-    lzTokenFee: '0',
-    payInZro: false,
-    asset: sourceSpec.nativeGasAsset,
-  } as const;
-  const oftTokenFee = {
-    feeMinor: oftTokenFeeMinor.toString(),
-    feeBps: parsedMeta.oftFeeBps,
-    asset,
-  } as const;
-
-  const estimatedSeconds = null;
-  const expiresAt = new Date(input.now.getTime() + DEFAULT_QUOTE_TTL_MS).toISOString();
-  const quoteId = `qt_lz_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-
-  const preparedPayload: Record<string, unknown> = {
-    rail: 'layerzero',
-    srcEid: sourceSpec.layerZero.eid,
-    dstEid: destSpec.layerZero.eid,
-    endpointV2: sourceSpec.layerZero.endpointV2,
-    ...(sourceSpec.layerZero.usdt0Oft ? { oftContract: sourceSpec.layerZero.usdt0Oft } : {}),
-    recipientBytes32,
-    amountSourceMinor,
-    expectedDestinationMinor: afterTokenFee.toString(),
-    discoveryStep: { minAmountLD: '0' },
-    executionStep: { minAmountLD: minAmountLd, maxSlippageBps: slippageBps },
-    messagingFee,
-    oftTokenFee,
-    configuredDvns: parsedMeta.activeDvns,
-    recipientPrecheck,
-  };
-
-  return {
-    quoteId,
-    selectedRail: 'layerzero',
-    mode,
-    sourceChain: sourceSpec.chainId,
-    destinationChain: destSpec.chainId,
-    asset,
-    sourceAddress: input.sourceAddress,
-    destinationAddress: input.destinationAddress,
-    isOwnTreasuryDestination: input.isOwnTreasuryDestination,
-    amountSourceMinor,
-    expectedDestinationMinor: afterTokenFee.toString(),
-    dustRetainedSourceMinor: scaled.dustRetainedSourceMinor,
-    amountUsdCents,
-    bridgeFeeUsdCents,
-    slippageBps,
-    nativeGasFeeStroopsOrWei: messagingFee.nativeFee,
-    estimatedSeconds,
-    expiresAt,
-    warnings: [...input.warnings],
-    preparedPayload,
-    railDetails: {
-      srcEid: sourceSpec.layerZero.eid,
-      dstEid: destSpec.layerZero.eid,
-      recipientBytes32,
-      activeDvnCount: parsedMeta.activeDvnCount,
-      configuredDvns: parsedMeta.activeDvns,
-      messagingFee,
-      oftTokenFee,
-      minAmountLd,
-      recipientPrecheck,
-    },
-    layerZeroCheck,
-  };
-}
-
-function resolveValidatedAxelarChainId(spec: TreasuryChainSpec, env?: TreasuryWorkerEnv): string {
-  if (!spec.axelar) {
-    throw new ToolExecutionError(
-      `Axelar is not configured for ${spec.chainId}.`,
-      400,
-      'DENY_AXELAR_CHAIN_NAME_INVALID'
-    );
-  }
-  const candidate =
-    spec.chainId === 'stellar-testnet' && env?.AXELAR_STELLAR_TESTNET_CHAIN_ID?.trim()
-      ? env.AXELAR_STELLAR_TESTNET_CHAIN_ID.trim()
-      : spec.axelar.axelarId;
-  return validateAxelarChainId(candidate, spec.environment);
-}
-
-function parseAxelarGasFeeResponse(payload: unknown): {
-  readonly gasFeeMinor: string;
-  readonly flowRemainingMinor?: string;
-  readonly flowLimitExceeded?: boolean;
-} | null {
-  if (typeof payload === 'string' && UNSIGNED_INT_RE.test(payload.trim())) {
-    return { gasFeeMinor: payload.trim() };
-  }
-  if (typeof payload === 'number' && Number.isSafeInteger(payload) && payload >= 0) {
-    return { gasFeeMinor: String(payload) };
-  }
-  if (!isRecord(payload)) return null;
-
-  const rawFee = payload['result'] ?? payload['gasFee'] ?? payload['fee'];
-  let gasFeeMinor: string | undefined;
-  if (typeof rawFee === 'string' && UNSIGNED_INT_RE.test(rawFee.trim())) {
-    gasFeeMinor = rawFee.trim();
-  } else if (typeof rawFee === 'number' && Number.isSafeInteger(rawFee) && rawFee >= 0) {
-    gasFeeMinor = String(rawFee);
-  }
-  if (!gasFeeMinor) return null;
-
-  const rawFlowRemaining = asNonEmptyString(payload['flowRemaining']);
-  const flowRemainingMinor =
-    rawFlowRemaining && UNSIGNED_INT_RE.test(rawFlowRemaining) ? rawFlowRemaining : undefined;
-  const flowLimitExceeded = payload['flowLimitExceeded'] === true;
-
-  return {
-    gasFeeMinor,
-    ...(flowRemainingMinor !== undefined ? { flowRemainingMinor } : {}),
-    ...(flowLimitExceeded ? { flowLimitExceeded } : {}),
-  };
-}
-
-async function quoteAxelarRail(input: {
-  readonly sourceSpec: TreasuryChainSpec;
-  readonly destSpec: TreasuryChainSpec;
-  readonly asset: TreasuryAssetSymbol;
-  readonly mode: TreasuryTransferMode;
-  readonly sourceAddress: string;
-  readonly destinationAddress: string;
-  readonly isOwnTreasuryDestination: boolean;
-  readonly amountMinor?: string;
-  readonly amountUsdCents?: number;
-  readonly sourceDecimals?: number;
-  readonly destinationDecimals?: number;
-  readonly itsTokenId?: string;
-  readonly gmpSourceChain?: string;
-  readonly gmpSourceAddress?: string;
-  readonly warnings: readonly string[];
-  readonly env?: TreasuryWorkerEnv;
-  readonly fetchFn: typeof fetch;
-  readonly now: Date;
-}): Promise<TreasuryLiveQuoteResult> {
-  const { sourceSpec, destSpec, asset, mode } = input;
-  if (!sourceSpec.axelar || !destSpec.axelar) {
-    throw new ToolExecutionError(
-      `Axelar is not active on ${sourceSpec.chainId} -> ${destSpec.chainId}.`,
-      400,
-      'DENY_RAIL_UNSUPPORTED_FOR_ROUTE'
-    );
-  }
-
-  let srcAxelarId: string;
-  let dstAxelarId: string;
-  let axelarChainNamesValid = true;
-  try {
-    srcAxelarId = resolveValidatedAxelarChainId(sourceSpec, input.env);
-    dstAxelarId = resolveValidatedAxelarChainId(destSpec, input.env);
-  } catch (err) {
-    axelarChainNamesValid = false;
-    throw new ToolExecutionError(
-      err instanceof Error ? err.message : 'Invalid Axelar chain name.',
-      403,
-      'DENY_AXELAR_CHAIN_NAME_INVALID'
-    );
-  }
-
-  const gmpApiUrl = assertSafeStellarHttpsUrl(
-    (
-      input.env?.AXELAR_GMP_API_URL?.trim() ||
-      (sourceSpec.environment === 'mainnet'
-        ? DEFAULT_AXELAR_GMP_MAINNET_URL
-        : DEFAULT_AXELAR_GMP_TESTNET_URL)
-    ).replace(/\/+$/, ''),
-    'Axelarscan GMP API'
-  );
-
-  const gasLimit = axelarGasLimit(
-    input.env?.AXELAR_GAS_LIMITS,
-    sourceSpec.chainId,
-    destSpec.chainId,
-    mode
-  );
-  if (!gasLimit)
-    throw new ProviderNotConfiguredError(
-      'AXELAR_GMP_API',
-      ['AXELAR_GAS_LIMITS'],
-      'The destination execution gas limit is unavailable.'
-    );
-  let gasRes: Response;
-  try {
-    gasRes = await fetchSafeStellarHttps(
-      input.fetchFn,
-      gmpApiUrl,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({
-          method: 'estimateGasFee',
-          sourceChain: srcAxelarId,
-          destinationChain: dstAxelarId,
-          gasLimit,
-        }),
-      },
-      'Axelarscan GMP API'
-    );
-  } catch (err) {
-    throw new ProviderNotConfiguredError(
-      'AXELAR_GMP_API',
-      ['AXELAR_GMP_API_URL'],
-      `Axelarscan gas estimate failed: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-  if (!gasRes.ok) {
-    throw new ProviderNotConfiguredError(
-      'AXELAR_GMP_API',
-      ['AXELAR_GMP_API_URL'],
-      `Axelarscan GMP API returned HTTP ${gasRes.status}.`
-    );
-  }
-
-  const gasJson: unknown = await gasRes.json().catch(() => null);
-  const parsedGas = parseAxelarGasFeeResponse(gasJson);
-  if (!parsedGas) {
-    throw new ProviderNotConfiguredError(
-      'AXELAR_GMP_API',
-      ['AXELAR_GMP_API_URL'],
-      'Axelarscan GMP API returned an invalid gas fee response.'
-    );
-  }
-
-  const sourceDecimals = resolveAssetDecimals(sourceSpec, asset, input.sourceDecimals);
-  const destDecimals = resolveAssetDecimals(destSpec, asset, input.destinationDecimals);
-  const { amountSourceMinor, amountUsdCents } = resolveAmountAndUsdCents({
-    amountMinor: input.amountMinor,
-    amountUsdCents: input.amountUsdCents,
-    sourceDecimals,
-    mode,
-  });
-
-  const scaled = scaleTokenDecimals({
-    amountMinor: amountSourceMinor,
-    fromDecimals: sourceDecimals,
-    toDecimals: destDecimals,
-    mode: sourceDecimals > destDecimals ? 'truncate_dust' : 'exact',
-  });
-
-  const canonicalItsTokenId =
-    input.itsTokenId !== undefined && isBytes32Hex(input.itsTokenId.trim())
-      ? input.itsTokenId.trim().toLowerCase()
-      : undefined;
-
-  const withinFlowLimit =
-    parsedGas.flowLimitExceeded === true
-      ? false
-      : parsedGas.flowRemainingMinor !== undefined
-        ? BigInt(amountSourceMinor) <= BigInt(parsedGas.flowRemainingMinor)
-        : true;
-
-  const axelarCheck: AxelarPolicyCheck = {
-    axelarChainNamesValid,
-    payGasBeforeCallEnforced: true,
-    withinFlowLimit,
-    ...(canonicalItsTokenId !== undefined
-      ? { itsTokenId: canonicalItsTokenId }
-      : input.itsTokenId !== undefined
-        ? { itsTokenId: '' }
-        : {}),
-    ...(input.gmpSourceChain ? { gmpSourceChain: input.gmpSourceChain } : {}),
-    ...(input.gmpSourceAddress ? { gmpSourceAddress: input.gmpSourceAddress } : {}),
-  };
-
-  const warnings = [...input.warnings];
-  const isL2ToStellar = sourceSpec.isL2AsymmetricFinality && destSpec.family === 'stellar';
-  if (isL2ToStellar) {
-    warnings.push(
-      `Asymmetric L2 finality: ${sourceSpec.displayName} -> ${destSpec.displayName} over Axelar enters awaiting_l1_finality.`
-    );
-  }
-
-  const estimatedSeconds = null;
-  const expiresAt = new Date(input.now.getTime() + DEFAULT_QUOTE_TTL_MS).toISOString();
-  const quoteId = `qt_axl_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-
-  // Axelar Stellar GMP requires AxelarGasService.pay_gas strictly before AxelarGateway.call_contract with the same sender.
-  const orderedOperations = [
-    {
-      step: 1,
-      contract: sourceSpec.axelar.gasService,
-      method: 'pay_gas',
-      sender: input.sourceAddress,
-      gasAmount: parsedGas.gasFeeMinor,
-      gasAsset: sourceSpec.nativeGasAsset,
-    },
-    mode === 'its_transfer' || asset === 'ITS_TOKEN'
-      ? {
-          step: 2,
-          contract: sourceSpec.axelar.its,
-          method: 'interchain_transfer',
-          sender: input.sourceAddress,
-          tokenId: canonicalItsTokenId ?? null,
-          destinationChain: dstAxelarId,
-          destinationAddress: input.destinationAddress,
-          amount: amountSourceMinor,
-        }
-      : {
-          step: 2,
-          contract: sourceSpec.axelar.gateway ?? sourceSpec.axelar.its,
-          method: 'call_contract',
-          sender: input.sourceAddress,
-          destinationChain: dstAxelarId,
-          destinationAddress: input.destinationAddress,
-        },
-  ];
-
-  const preparedPayload: Record<string, unknown> = {
-    rail: 'axelar',
-    mode,
-    sourceChainAxelarId: srcAxelarId,
-    destinationChainAxelarId: dstAxelarId,
-    gasService: sourceSpec.axelar.gasService,
-    its: sourceSpec.axelar.its,
-    ...(sourceSpec.axelar.gateway ? { gateway: sourceSpec.axelar.gateway } : {}),
-    payGasBeforeCallEnforced: true,
-    operations: orderedOperations,
-    ...(canonicalItsTokenId ? { itsTokenId: canonicalItsTokenId } : {}),
-    sourceDecimals,
-    destinationDecimals: destDecimals,
-    amountSourceMinor,
-    expectedDestinationMinor: scaled.scaledMinor,
-    gasLimit,
-    nativeGasFeeMinor: parsedGas.gasFeeMinor,
-    nativeGasAsset: sourceSpec.nativeGasAsset,
-  };
-
-  return {
-    quoteId,
-    selectedRail: 'axelar',
-    mode,
-    sourceChain: sourceSpec.chainId,
-    destinationChain: destSpec.chainId,
-    asset,
-    sourceAddress: input.sourceAddress,
-    destinationAddress: input.destinationAddress,
-    isOwnTreasuryDestination: input.isOwnTreasuryDestination,
-    amountSourceMinor,
-    expectedDestinationMinor: scaled.scaledMinor,
-    dustRetainedSourceMinor: scaled.dustRetainedSourceMinor,
-    amountUsdCents,
-    bridgeFeeUsdCents: 0,
-    slippageBps: 0,
-    nativeGasFeeStroopsOrWei: parsedGas.gasFeeMinor,
-    estimatedSeconds,
-    expiresAt,
-    warnings,
-    preparedPayload,
-    railDetails: {
-      sourceChainAxelarId: srcAxelarId,
-      destinationChainAxelarId: dstAxelarId,
-      payGasBeforeCallEnforced: true,
-      withinFlowLimit,
-      ...(canonicalItsTokenId ? { itsTokenId: canonicalItsTokenId } : {}),
-      nativeGasFeeMinor: parsedGas.gasFeeMinor,
-      nativeGasAsset: sourceSpec.nativeGasAsset,
-    },
-    axelarCheck,
-  };
-}
-
-async function trackLiveTreasuryTransfer(input: {
-  readonly transfer: TreasuryTransferStoreRecord;
-  readonly env?: TreasuryWorkerEnv;
-  readonly fetchFn: typeof fetch;
-}): Promise<TreasuryLiveTrackResult> {
-  const { transfer } = input;
-  const txHash = transfer.sourceTxHash;
-  if (!txHash) {
-    return {
-      status: transfer.status,
-      destinationTxHash: transfer.destinationTxHash,
-      externalMessageId: transfer.externalMessageId,
-      explorerUrl: null,
-      rawStatus: transfer.status,
-      details: {},
-    };
-  }
-
-  const sourceSpec = isTreasuryChainId(transfer.sourceChain)
-    ? TREASURY_CHAIN_REGISTRY[transfer.sourceChain]
-    : undefined;
-
-  if (transfer.rail === 'cctp') {
-    if (!sourceSpec?.cctp) {
-      throw new ProviderNotConfiguredError(
-        'CIRCLE_IRIS_V2',
-        ['IRIS_API_BASE_URL'],
-        `Missing CCTP chain config for ${transfer.sourceChain}.`
-      );
-    }
-    const irisBaseUrl = (
-      input.env?.IRIS_API_BASE_URL?.trim() || sourceSpec.cctp.irisApiBaseUrl
-    ).replace(/\/+$/, '');
-    const url = assertSafeStellarHttpsUrl(
-      `${irisBaseUrl}/v2/messages/${sourceSpec.cctp.domain}?transactionHash=${encodeURIComponent(txHash)}`,
-      'Circle Iris V2 messages API'
-    );
-    let res: Response;
-    try {
-      res = await fetchSafeStellarHttps(
-        input.fetchFn,
-        url,
-        { method: 'GET', headers: { accept: 'application/json' } },
-        'Circle Iris V2 messages API'
-      );
-    } catch (err) {
-      throw new ProviderNotConfiguredError(
-        'CIRCLE_IRIS_V2',
-        ['IRIS_API_BASE_URL'],
-        `Circle Iris V2 tracking failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-    if (!res.ok) {
-      throw new ProviderNotConfiguredError(
-        'CIRCLE_IRIS_V2',
-        ['IRIS_API_BASE_URL'],
-        `Circle Iris V2 messages API returned HTTP ${res.status}.`
-      );
-    }
-    const json = (await res.json().catch(() => null)) as {
-      messages?: Array<Record<string, unknown>>;
-    } | null;
-    const msg = Array.isArray(json?.messages) ? json.messages[0] : undefined;
-    const rawStatus = asNonEmptyString(msg?.['status'])?.toLowerCase() ?? 'pending';
-    const destTxHash =
-      asNonEmptyString(msg?.['destinationTxHash']) ??
-      asNonEmptyString(msg?.['destTxHash']) ??
-      transfer.destinationTxHash;
-    const mappedStatus: TreasuryTransferStatus =
-      rawStatus === 'complete'
-        ? destTxHash
-          ? 'completed'
-          : 'destination_pending_relay'
-        : 'attesting_or_verifying';
-
-    return {
-      status: mappedStatus,
-      destinationTxHash: destTxHash ?? null,
-      externalMessageId: asNonEmptyString(msg?.['eventNonce']) ?? transfer.externalMessageId,
-      explorerUrl: null,
-      rawStatus,
-      details: {
-        ...(asNonEmptyString(msg?.['attestation'])
-          ? { attestationPresent: true }
-          : { attestationPresent: false }),
-        ...(asNonEmptyString(msg?.['eventNonce']) ? { eventNonce: msg?.['eventNonce'] } : {}),
-      },
-    };
-  }
-
-  if (transfer.rail === 'layerzero') {
-    const isMainnet = sourceSpec?.environment === 'mainnet';
-    const scanBaseUrl = (
-      input.env?.LAYERZERO_SCAN_URL?.trim() ||
-      (isMainnet ? DEFAULT_LZ_SCAN_MAINNET_URL : DEFAULT_LZ_SCAN_TESTNET_URL)
-    ).replace(/\/+$/, '');
-    const url = assertSafeStellarHttpsUrl(
-      `${scanBaseUrl}/messages/tx/${encodeURIComponent(txHash)}`,
-      'LayerZero Scan API'
-    );
-    let res: Response;
-    try {
-      res = await fetchSafeStellarHttps(
-        input.fetchFn,
-        url,
-        { method: 'GET', headers: { accept: 'application/json' } },
-        'LayerZero Scan API'
-      );
-    } catch (err) {
-      throw new ProviderNotConfiguredError(
-        'LAYERZERO_SCAN',
-        ['LAYERZERO_SCAN_URL'],
-        `LayerZero Scan tracking failed: ${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-    if (!res.ok) {
-      throw new ProviderNotConfiguredError(
-        'LAYERZERO_SCAN',
-        ['LAYERZERO_SCAN_URL'],
-        `LayerZero Scan returned HTTP ${res.status}.`
-      );
-    }
-    const json = (await res.json().catch(() => null)) as {
-      data?: Array<Record<string, unknown>>;
-    } | null;
-    const item = Array.isArray(json?.data) ? json.data[0] : undefined;
-    const statusObj = isRecord(item?.['status']) ? item['status'] : undefined;
-    const rawStatus = (
-      asNonEmptyString(statusObj?.['name']) ??
-      asNonEmptyString(item?.['status']) ??
-      'INFLIGHT'
-    ).toUpperCase();
-    const destObj = isRecord(item?.['destination']) ? item['destination'] : undefined;
-    const destTxObj = isRecord(destObj?.['tx']) ? destObj['tx'] : undefined;
-    const dstTxHash =
-      asNonEmptyString(destTxObj?.['txHash']) ??
-      asNonEmptyString(item?.['dstTxHash']) ??
-      transfer.destinationTxHash;
-    const guid = asNonEmptyString(item?.['guid']) ?? transfer.externalMessageId;
-
-    let mappedStatus: TreasuryTransferStatus = 'attesting_or_verifying';
-    if (rawStatus === 'DELIVERED') {
-      mappedStatus = 'completed';
-    } else if (
-      rawStatus === 'FAILED' ||
-      rawStatus === 'BLOCKED' ||
-      rawStatus === 'PAYLOAD_STORED'
-    ) {
-      mappedStatus = 'failed_stranded';
-    }
-
-    return {
-      status: mappedStatus,
-      destinationTxHash: dstTxHash ?? null,
-      externalMessageId: guid ?? null,
-      explorerUrl: `${isMainnet ? 'https://layerzeroscan.com' : 'https://testnet.layerzeroscan.com'}/tx/${txHash}`,
-      rawStatus,
-      details: guid ? { guid } : {},
-    };
-  }
-
-  const isMainnet = sourceSpec?.environment === 'mainnet';
-  const gmpApiUrl = assertSafeStellarHttpsUrl(
-    (
-      input.env?.AXELAR_GMP_API_URL?.trim() ||
-      (isMainnet ? DEFAULT_AXELAR_GMP_MAINNET_URL : DEFAULT_AXELAR_GMP_TESTNET_URL)
-    ).replace(/\/+$/, ''),
-    'Axelarscan GMP API'
-  );
-  let res: Response;
-  try {
-    res = await fetchSafeStellarHttps(
-      input.fetchFn,
-      gmpApiUrl,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ method: 'searchGMP', txHash }),
-      },
-      'Axelarscan GMP API'
-    );
-  } catch (err) {
-    throw new ProviderNotConfiguredError(
-      'AXELAR_GMP_API',
-      ['AXELAR_GMP_API_URL'],
-      `Axelarscan searchGMP failed: ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-  if (!res.ok) {
-    throw new ProviderNotConfiguredError(
-      'AXELAR_GMP_API',
-      ['AXELAR_GMP_API_URL'],
-      `Axelarscan searchGMP returned HTTP ${res.status}.`
-    );
-  }
-
-  const json = (await res.json().catch(() => null)) as {
-    data?: Array<Record<string, unknown>>;
-  } | null;
-  const item = Array.isArray(json?.data) ? json.data[0] : undefined;
-  const rawStatus = (asNonEmptyString(item?.['status']) ?? 'confirming').toLowerCase();
-  const executedObj = isRecord(item?.['executed']) ? item['executed'] : undefined;
-  const dstTxHash =
-    asNonEmptyString(executedObj?.['transactionHash']) ??
-    asNonEmptyString(item?.['dstTxHash']) ??
-    transfer.destinationTxHash;
-  const externalMessageId =
-    asNonEmptyString(item?.['id']) ??
-    asNonEmptyString(item?.['message_id']) ??
-    transfer.externalMessageId;
-
-  let mappedStatus: TreasuryTransferStatus = 'attesting_or_verifying';
-  if (rawStatus === 'executed') {
-    mappedStatus = 'completed';
-  } else if (rawStatus === 'error' || rawStatus === 'insufficient_fee') {
-    mappedStatus = 'failed_stranded';
-  } else if (
-    (rawStatus === 'confirming' || rawStatus === 'source_gateway_called') &&
-    sourceSpec?.isL2AsymmetricFinality
-  ) {
-    mappedStatus = 'awaiting_l1_finality';
-  }
-
-  return {
-    status: mappedStatus,
-    destinationTxHash: dstTxHash ?? null,
-    externalMessageId: externalMessageId ?? null,
-    explorerUrl: `${isMainnet ? 'https://axelarscan.io' : 'https://testnet.axelarscan.io'}/gmp/${txHash}`,
-    rawStatus,
-    details: externalMessageId ? { messageId: externalMessageId } : {},
-  };
+  const unitsPerCent = 10n ** BigInt(decimals - 2);
+  const cents = Number(BigInt(amountMinor) / unitsPerCent);
+  if (BigInt(amountMinor) % unitsPerCent || !Number.isSafeInteger(cents) || cents <= 0)
+    throw invalid('Enter an exact number of cents.');
+  if (amountUsdCents !== undefined && amountUsdCents !== cents)
+    throw invalid('The amount and USD value disagree.');
+  return cents;
 }
 
 export async function verifyTreasuryRequestAuth(input: {
@@ -2289,443 +889,318 @@ async function commitTreasuryPolicy(
   return committed;
 }
 
-export async function applyTreasuryApprovalDecision(input: {
-  readonly store: HarnessStore;
-  readonly approval: PendingApprovalRecord;
-  readonly decision: 'approved' | 'rejected' | 'cancelled';
-  readonly actorId: string;
-  readonly nowIso: string;
-}): Promise<{
-  readonly treasuryPolicy?: TreasuryPolicyStoreRecord;
-  readonly treasuryTransfer?: TreasuryTransferStoreRecord;
-}> {
-  const { store, approval, decision, actorId, nowIso } = input;
-
-  if (approval.actionType === 'wallet.update_treasury_policy' && decision !== 'approved') {
-    await store.recordAuditEvent({
-      workspaceId: approval.workspaceId,
-      actorUserId: actorId,
-      category: 'treasury',
-      action: `treasury.policy_update_${decision}`,
-      targetType: 'pending_approval',
-      targetId: approval.id,
-    });
-    return {};
-  }
-
-  if (approval.actionType === 'wallet.execute_treasury_transfer') {
-    const transfer = await store.getTreasuryTransferByApprovalId(approval.id);
-    if (
-      !transfer ||
-      transfer.transferId !== approval.payload['transferId'] ||
-      transfer.workspaceId !== approval.workspaceId ||
-      transfer.customerId !== actorId ||
-      approval.createdByUserId !== actorId ||
-      approval.status !== decision
-    )
-      return {};
-
-    const nextStatus: TreasuryTransferStatusDb = decision === 'approved' ? 'approved' : 'cancelled';
-    if (!canTransitionTreasuryTransferStatus(transfer.status, nextStatus)) {
-      return { treasuryTransfer: transfer };
-    }
-
-    const updated = await store.saveTreasuryTransfer({
-      ...transfer,
-      status: nextStatus,
-      history: [
-        ...transfer.history,
-        {
-          status: nextStatus,
-          at: nowIso,
-          actorId,
-          approvalId: approval.id,
-          decision,
-        },
-      ],
-      updatedAt: nowIso,
-    });
-
-    await store.recordAuditEvent({
-      workspaceId: approval.workspaceId,
-      actorUserId: actorId,
-      category: 'treasury',
-      action:
-        nextStatus === 'approved' ? 'treasury.transfer_approved' : 'treasury.transfer_cancelled',
-      targetType: 'treasury_transfer',
-      targetId: updated.transferId,
-      metadata: {
-        approvalId: approval.id,
-        rail: updated.rail,
-        amountUsdCents: updated.amountUsdCents,
-      },
-    });
-
-    return { treasuryTransfer: updated };
-  }
-
-  return {};
-}
-
 interface TreasuryCoreDeps {
   readonly store: HarnessStore;
   readonly env?: TreasuryWorkerEnv;
   readonly approvalPublicUrl?: string;
-  readonly submitTreasurySourceImpl?: TreasurySourceSubmitter;
-  readonly fetchFn: typeof fetch;
   readonly now: () => Date;
 }
 
-async function resolveOwnTreasuryDestination(input: {
-  readonly store: HarnessStore;
-  readonly workspaceId: string;
-  readonly destinationAddress: string;
-  readonly destSpec: TreasuryChainSpec;
-  readonly policy: TreasuryPolicyStoreRecord | null;
-  readonly explicitOwnFlag?: boolean;
-}): Promise<boolean> {
-  if (input.explicitOwnFlag === false) return false;
-  const walletByDest = await input.store.getCustomerWalletByAddress(input.destinationAddress);
-  if (walletByDest) {
-    return walletByDest.workspaceId === input.workspaceId;
-  }
-  if (!input.policy) return input.explicitOwnFlag === true;
-  const normalizedDest = normalizeTreasuryAddress(input.destinationAddress, input.destSpec.family);
-  const allowed = new Set(
-    input.policy.allowedDestinations.map((addr) =>
-      addr.trim().startsWith('0x') || addr.trim().startsWith('0X')
-        ? addr.trim().toLowerCase()
-        : addr.trim().toUpperCase()
-    )
-  );
-  return allowed.has(normalizedDest);
+interface BridgePrice {
+  readonly terms:
+    | Omit<CctpTerms, 'id' | 'purpose' | 'hookData' | 'sender'>
+    | Omit<AxelarTerms, 'id' | 'purpose' | 'sender'>;
+  /** The most the bridge keeps, in USDC with 6 decimals. */
+  readonly fee: bigint;
+  /** The most the whole transfer costs on the source network, in its own coin. */
+  readonly networkCost: bigint;
+  /** The most it costs on the destination if this Worker has to deliver it, in the coin there. */
+  readonly deliveryCost: bigint;
+  readonly seconds: number;
 }
 
-const positiveCost = z.string().regex(/^[1-9]\d{0,38}$/);
-const sourceEstimate = z.strictObject({
-  requestHash: z.string().regex(/^[a-f0-9]{64}$/),
-  nativeGasFeeMinor: positiveCost,
-  gasCostStroops: positiveCost,
-  estimatedSeconds: z.number().int().positive().optional(),
-  discoveryMinAmountLD: z.literal('0').optional(),
-});
-async function estimateTreasurySource(
-  binding: TreasuryWorkerEnv['TREASURY_SOURCE_SUBMITTER'],
-  policy: TreasuryPolicyStoreRecord,
-  quote: TreasuryLiveQuoteResult
-) {
-  if (!binding) return null;
-  const terms = {
-    workspaceId: policy.workspaceId,
-    customerId: policy.customerId,
-    policyVersion: policy.policyVersion,
-    quoteId: quote.quoteId,
-    expiresAt: quote.expiresAt,
-    sourceChain: quote.sourceChain,
-    destinationChain: quote.destinationChain,
-    sourceAddress: quote.sourceAddress,
-    destinationAddress: quote.destinationAddress,
-    rail: quote.selectedRail,
-    asset: quote.asset,
-    amountSourceMinor: quote.amountSourceMinor,
-    expectedDestinationMinor: quote.expectedDestinationMinor,
-    preparedPayload: quote.preparedPayload,
-  };
-  const requestHash = await sha256Hex(canonicalizeJsonValue(terms));
-  try {
-    const response = await binding.fetch(
-      new Request('https://treasury.internal/v1/estimates', {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requestHash, terms }),
-      })
-    );
-    if (!response.ok) return null;
-    const { data } = sourceEstimate.safeParse(await response.json());
-    if (
-      !data ||
-      data.requestHash !== requestHash ||
-      (quote.sourceChain.startsWith('stellar-') &&
-        data.gasCostStroops !== data.nativeGasFeeMinor) ||
-      (quote.selectedRail === 'layerzero' && data.discoveryMinAmountLD !== '0') ||
-      (quote.nativeGasFeeStroopsOrWei !== null &&
-        BigInt(data.nativeGasFeeMinor) < BigInt(quote.nativeGasFeeStroopsOrWei))
-    )
-      return null;
-    return data;
-  } catch {
-    return null;
-  }
+interface PricedTreasuryRequest extends BridgePrice {
+  readonly policy: TreasuryPolicyStoreRecord;
+  readonly decision: Extract<TreasuryPolicyDecision, { allowed: true }>;
+  readonly quote: TreasuryQuote;
+  readonly isOwnDestination: boolean;
+  /** Why it cannot be sent yet, as the error that staging it answers with. */
+  readonly problem: Error | null;
 }
 
-async function quoteAndEvaluateTreasuryCore(
-  deps: TreasuryCoreDeps,
-  input: {
-    readonly workspaceId: string;
-    readonly actorId: string;
-    readonly customerId?: string;
-    readonly sourceChain: TreasuryChainId;
-    readonly destinationChain: TreasuryChainId;
-    readonly asset: TreasuryAssetSymbol;
-    readonly amountMinor?: string;
-    readonly amountUsdCents?: number;
-    readonly sourceAddress?: string;
-    readonly destinationAddress: string;
-    readonly isOwnTreasuryDestination?: boolean;
-    readonly preferredRail?: 'auto' | TreasuryBridgeRail;
-    readonly mode?: TreasuryTransferMode;
-    readonly itsTokenId?: string;
-    readonly finalityPreference?: 'fast' | 'standard';
-    readonly sourceDecimals?: number;
-    readonly destinationDecimals?: number;
-    readonly gmpSourceChain?: string;
-    readonly gmpSourceAddress?: string;
-    readonly staging?: boolean;
-  }
-): Promise<{
-  readonly policy: TreasuryPolicyStoreRecord | null;
-  readonly quote: TreasuryLiveQuoteResult | null;
-  readonly decision: TreasuryPolicyDecision;
-}> {
-  const now = deps.now();
-  const nowIso = now.toISOString();
-  const policyRecord = await deps.store.getTreasuryPolicy(input.workspaceId);
-  const corePolicy = policyRecord ? storePolicyToCorePolicy(policyRecord) : null;
-  const usage = {
-    dailySpentUsdCents: policyRecord?.dailySpentUsdCents ?? 0,
-    dailySpentUtcDay: policyRecord?.spentDayUtcIso ?? toUtcDay(now),
-    weeklySpentUsdCents: policyRecord?.weeklySpentUsdCents ?? 0,
-    weeklySpentUtcWeek: policyRecord?.spentWeekUtcIso ?? toUtcIsoWeek(now),
-    lastExecutedAtIso: policyRecord?.lastExecutedAt ?? null,
-  };
+const ceilDiv = (value: bigint, by: bigint) => (value + by - 1n) / by;
 
-  if (!corePolicy || !corePolicy.enabled || corePolicy.killSwitchEngaged) {
-    const decision = evaluateTreasuryPolicy({
-      policy: corePolicy,
-      usage,
-      authMethod: 'passkey_webauthn',
-      sourceChain: input.sourceChain,
-      destinationChain: input.destinationChain,
-      asset: input.asset,
-      mode: input.mode,
-      preferredRail: input.preferredRail,
-      destinationAddress: input.destinationAddress,
-      isOwnTreasuryDestination: false,
-      amountUsdCents: input.amountUsdCents ?? 1,
-      slippageBps: 0,
-      bridgeFeeUsdCents: 0,
-      estimatedNativeGasStroops: '0',
-      nonce: `quote_${crypto.randomUUID().slice(0, 12)}`,
-      expiresAt: new Date(now.getTime() + DEFAULT_QUOTE_TTL_MS).toISOString(),
-      quoteExpiresAt: new Date(now.getTime() + DEFAULT_QUOTE_TTL_MS).toISOString(),
-      now,
-    });
-    return { policy: policyRecord, quote: null, decision };
-  }
-
-  const selection = selectTreasuryBridgeRail({
-    sourceChain: input.sourceChain,
-    destinationChain: input.destinationChain,
-    asset: input.asset,
-    ...(input.mode ? { mode: input.mode } : {}),
-    ...(input.preferredRail ? { preferredRail: input.preferredRail } : {}),
-    policy: corePolicy,
-  });
-
-  if (!selection.ok) {
-    const decision = evaluateTreasuryPolicy({
-      policy: corePolicy,
-      usage,
-      authMethod: 'passkey_webauthn',
-      sourceChain: input.sourceChain,
-      destinationChain: input.destinationChain,
-      asset: input.asset,
-      mode: input.mode,
-      preferredRail: input.preferredRail,
-      destinationAddress: input.destinationAddress,
-      isOwnTreasuryDestination: true,
-      amountUsdCents: input.amountUsdCents ?? 1,
-      slippageBps: 0,
-      bridgeFeeUsdCents: 0,
-      estimatedNativeGasStroops: '0',
-      nonce: `quote_${crypto.randomUUID().slice(0, 12)}`,
-      expiresAt: new Date(now.getTime() + DEFAULT_QUOTE_TTL_MS).toISOString(),
-      quoteExpiresAt: new Date(now.getTime() + DEFAULT_QUOTE_TTL_MS).toISOString(),
-      now,
-    });
-    return { policy: policyRecord, quote: null, decision };
-  }
-
-  const sourceSpec = TREASURY_CHAIN_REGISTRY[input.sourceChain];
-  const destSpec = TREASURY_CHAIN_REGISTRY[input.destinationChain];
-  const route = await treasuryRoute(deps.store, configuredTreasuryRoutes(deps.env, policyRecord), {
-    ...input,
-    rail: selection.rail,
-    mode: selection.mode,
-  });
-  if (input.staging && !route) {
-    throw new ProviderNotConfiguredError(
-      'TREASURY_SOURCE_SUBMITTER',
-      ['TREASURY_ROUTES', 'TREASURY_SOURCE_SUBMITTER', 'TREASURY_WEBHOOK_SECRET'],
-      'No active operator treasury route is configured for this transfer.'
-    );
-  }
-  if (
-    input.staging &&
-    (input.actorId !== policyRecord?.customerId ||
-      (input.customerId && input.customerId !== input.actorId) ||
-      (input.sourceAddress &&
-        normalizeTreasuryAddress(input.sourceAddress, sourceSpec.family) !== route?.sourceAddress))
-  ) {
-    throw new ToolExecutionError(
-      'Only the signing operator may use this treasury account.',
-      403,
-      'OPERATOR_REQUIRED'
-    );
-  }
-  if (
-    input.staging &&
-    (input.sourceDecimals !== undefined ||
-      input.destinationDecimals !== undefined ||
-      input.gmpSourceAddress !== undefined ||
-      input.gmpSourceChain !== undefined)
-  ) {
-    throw new ToolExecutionError(
-      'The selected route determines all transfer parameters.',
-      400,
-      'INVALID_ARGS'
-    );
-  }
-  const sourceAddress = route?.sourceAddress ?? input.sourceAddress ?? '';
-  const isOwnTreasuryDestination = await resolveOwnTreasuryDestination({
-    store: deps.store,
-    workspaceId: input.workspaceId,
-    destinationAddress: input.destinationAddress,
-    destSpec,
-    policy: policyRecord,
-    explicitOwnFlag: input.isOwnTreasuryDestination,
-  });
-
-  let quote: TreasuryLiveQuoteResult;
-  if (selection.rail === 'cctp') {
-    quote = await quoteCctpV2Rail({
-      sourceSpec,
-      destSpec,
-      sourceAddress,
-      destinationAddress: input.destinationAddress,
-      isOwnTreasuryDestination,
-      amountMinor: input.amountMinor,
-      amountUsdCents: input.amountUsdCents,
-      finalityPreference: input.finalityPreference,
-      warnings: selection.warnings,
-      env: deps.env,
-      fetchFn: deps.fetchFn,
-      now,
-    });
-  } else if (selection.rail === 'layerzero') {
-    quote = await quoteLayerZeroV2Rail({
-      sourceSpec,
-      destSpec,
-      asset: input.asset,
-      mode: selection.mode,
-      sourceAddress,
-      destinationAddress: input.destinationAddress,
-      isOwnTreasuryDestination,
-      amountMinor: input.amountMinor,
-      amountUsdCents: input.amountUsdCents,
-      warnings: selection.warnings,
-      env: deps.env,
-      fetchFn: deps.fetchFn,
-      now,
-    });
-  } else {
-    quote = await quoteAxelarRail({
-      sourceSpec,
-      destSpec,
-      asset: input.asset,
-      mode: selection.mode,
-      sourceAddress,
-      destinationAddress: input.destinationAddress,
-      isOwnTreasuryDestination,
-      amountMinor: input.amountMinor,
-      amountUsdCents: input.amountUsdCents,
-      sourceDecimals: input.sourceDecimals,
-      destinationDecimals: input.destinationDecimals,
-      itsTokenId: input.itsTokenId,
-      gmpSourceChain: input.gmpSourceChain,
-      gmpSourceAddress: input.gmpSourceAddress,
-      warnings: selection.warnings,
-      env: deps.env,
-      fetchFn: deps.fetchFn,
-      now,
-    });
-  }
-
-  const estimate =
-    route && policyRecord
-      ? await estimateTreasurySource(deps.env?.TREASURY_SOURCE_SUBMITTER, policyRecord, quote)
-      : null;
-  if (input.staging && !estimate)
-    throw new ProviderNotConfiguredError(
-      'TREASURY_SOURCE_SUBMITTER',
-      ['TREASURY_SOURCE_SUBMITTER'],
-      'No verified source cost is available for this transfer.'
-    );
-  if (estimate) {
-    quote = {
-      ...quote,
-      nativeGasFeeStroopsOrWei: estimate.nativeGasFeeMinor,
-      estimatedSeconds: estimate.estimatedSeconds ?? null,
-      preparedPayload: { ...quote.preparedPayload, sourceEstimate: estimate },
-      ...(quote.layerZeroCheck
-        ? {
-            layerZeroCheck: {
-              ...quote.layerZeroCheck,
-              discoveredWithZeroFloor: estimate.discoveryMinAmountLD === '0',
-            },
-          }
-        : {}),
+async function priceBridge(
+  env: TreasuryWorkerEnv | undefined,
+  rail: TreasuryBridgeRail,
+  route: Pick<CctpTerms, 'from' | 'to' | 'recipient' | 'amount'>
+): Promise<BridgePrice> {
+  if (rail === 'axelar') {
+    const { gas, maxNetworkCost } = await quoteAxelar(env, route);
+    return {
+      terms: { over: 'axelar', ...route, gas, maxNetworkCost },
+      fee: 0n,
+      networkCost: BigInt(gas) + BigInt(maxNetworkCost),
+      deliveryCost: 0n,
+      seconds: axelarSeconds(route.to),
     };
   }
-  const decision = evaluateTreasuryPolicy({
-    policy: corePolicy,
-    usage,
-    authMethod: 'passkey_webauthn',
-    sourceChain: input.sourceChain,
-    destinationChain: input.destinationChain,
-    asset: input.asset,
-    mode: quote.mode,
-    preferredRail: quote.selectedRail,
-    destinationAddress: input.destinationAddress,
-    isOwnTreasuryDestination: quote.isOwnTreasuryDestination,
-    amountUsdCents: quote.amountUsdCents,
-    slippageBps: quote.slippageBps,
-    bridgeFeeUsdCents: quote.bridgeFeeUsdCents,
-    estimatedNativeGasStroops: estimate?.gasCostStroops ?? null,
-    nonce: `nonce_${quote.quoteId}`,
-    expiresAt: quote.expiresAt,
-    quoteExpiresAt: quote.expiresAt,
-    ...(quote.cctpCheck ? { cctpCheck: quote.cctpCheck } : {}),
-    ...(quote.layerZeroCheck ? { layerZeroCheck: quote.layerZeroCheck } : {}),
-    ...(quote.axelarCheck ? { axelarCheck: quote.axelarCheck } : {}),
-    now: new Date(nowIso),
-  });
-
-  quote = {
-    ...quote,
-    executionAvailable: decision.allowed && !!estimate,
-    nativeGasFeeStroopsOrWei: estimate?.nativeGasFeeMinor ?? null,
-    warnings: estimate
-      ? quote.warnings
-      : [
-          ...quote.warnings,
-          route
-            ? 'Quote only. The operator could not verify the cost.'
-            : 'Quote only. No operator is configured to submit this route.',
-        ],
+  const [{ maxFee, finality }, maxNetworkCost] = await Promise.all([
+    quoteCctp(route),
+    quoteCctpNetworkCost(env, route.from),
+  ]);
+  return {
+    terms: { ...route, maxFee, finality, maxNetworkCost },
+    fee: BigInt(maxFee),
+    // Raising the allowance is a transaction of its own, so a burn can take two.
+    networkCost: 2n * BigInt(maxNetworkCost),
+    deliveryCost: cctpDeliveryCost(route.to),
+    seconds: cctpSeconds(route.to),
   };
-  return { policy: policyRecord, quote, decision };
+}
+
+/**
+ * Prices a rebalance from what the networks say now. It throws when the policy refuses it, first
+ * before asking any network and then again with the real cost.
+ */
+async function priceTreasuryRequest(
+  deps: TreasuryCoreDeps,
+  request: TreasuryTransferRequest
+): Promise<PricedTreasuryRequest> {
+  const { store, env } = deps;
+  const { workspaceId, sourceChain: from, destinationChain: to, preferredRail } = request;
+  const asset =
+    preferredRail === 'axelar' && request.asset === 'USDC' ? railAsset('axelar') : request.asset;
+  const now = deps.now();
+  const expiresAt = new Date(now.getTime() + SEND_WITHIN_MS).toISOString();
+  const quoteId = `quote_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
+  const source = TREASURY_CHAIN_REGISTRY[from];
+  const decimals = assetDecimals(source);
+  const amountUsdCents = resolveAmount(request, decimals);
+  const policy = await store.getTreasuryPolicy(workspaceId);
+  const rules = policy && storePolicyToCorePolicy(policy);
+  const missing = missingTreasurySettings(env, workspaceId, { from, to });
+  const own = treasuryAccount(env, workspaceId, to);
+  const destination = request.destinationAddress
+    ? normalizeTreasuryAddress(request.destinationAddress, TREASURY_CHAIN_REGISTRY[to].family)
+    : own;
+  // Without its settings the treasury cannot name its own accounts, and cannot send either.
+  const isOwnDestination =
+    missing.length > 0 ||
+    destination === own ||
+    (!!destination &&
+      (await store.getCustomerWalletByAddress(destination))?.workspaceId === workspaceId);
+  const evaluate = (bridgeFeeUsdCents: number, estimatedNativeGasStroops: string) =>
+    evaluateTreasuryPolicy({
+      policy: rules,
+      usage: {
+        dailySpentUsdCents: policy?.dailySpentUsdCents ?? 0,
+        dailySpentUtcDay: policy?.spentDayUtcIso ?? toUtcDay(now),
+        weeklySpentUsdCents: policy?.weeklySpentUsdCents ?? 0,
+        weeklySpentUtcWeek: policy?.spentWeekUtcIso ?? toUtcIsoWeek(now),
+        lastExecutedAtIso: policy?.lastExecutedAt ?? null,
+      },
+      authMethod: 'passkey_webauthn',
+      sourceChain: from,
+      destinationChain: to,
+      asset,
+      preferredRail,
+      destinationAddress: destination ?? '',
+      isOwnTreasuryDestination: isOwnDestination,
+      amountUsdCents,
+      slippageBps: 0,
+      bridgeFeeUsdCents,
+      estimatedNativeGasStroops,
+      axelarCheck: { itsTokenId: axelarRoute({ from, to })?.destination.usdc.tokenId },
+      nonce: quoteId,
+      expiresAt,
+      quoteExpiresAt: expiresAt,
+      now,
+    });
+  const refusal = ({ reason, code }: Extract<TreasuryPolicyDecision, { allowed: false }>) =>
+    new ToolExecutionError(reason, 403, code);
+
+  const rail =
+    rules?.enabled &&
+    !rules.killSwitchEngaged &&
+    selectTreasuryBridgeRail({
+      sourceChain: from,
+      destinationChain: to,
+      asset,
+      preferredRail,
+      policy: rules,
+    });
+  if (rail && rail.ok && !isOpenRoute(rail.rail, from, to))
+    throw new ToolExecutionError(
+      `This is not available between ${treasuryPlace(from)} and ${treasuryPlace(to)}.`,
+      400,
+      'DENY_RAIL_UNSUPPORTED_FOR_ROUTE'
+    );
+  const asked = evaluate(0, '0');
+  if (!asked.allowed && (destination || asked.code !== 'DENY_DESTINATION_NOT_ALLOWLISTED'))
+    throw refusal(asked);
+  if (!asked.allowed || !destination || !policy) throw notConfigured(workspaceId, missing);
+
+  const amount = (BigInt(amountUsdCents) * 10_000n).toString();
+  const { selectedRail, selectedMode } = asked;
+  const price = await priceBridge(env, selectedRail, {
+    from,
+    to,
+    recipient: destination,
+    amount,
+  }).catch(() => {
+    throw new ToolExecutionError(
+      'The cost of this transfer cannot be read right now. Try again in a minute.',
+      503,
+      'TREASURY_QUOTE_UNAVAILABLE'
+    );
+  });
+  const { fee, networkCost, deliveryCost } = price;
+  if (fee >= BigInt(amount))
+    throw new ToolExecutionError(
+      'The fee would take all of this amount. Move a larger one.',
+      400,
+      'AMOUNT_TOO_SMALL'
+    );
+  const paysInUsd = source.nativeGasAsset === 'USDC';
+  const bridgeFeeUsdCents = Number(ceilDiv(fee, 10_000n)) + coinUsdCents(from, networkCost);
+  const decision = evaluate(
+    bridgeFeeUsdCents + coinUsdCents(to, deliveryCost),
+    source.family === 'stellar' ? networkCost.toString() : '0'
+  );
+  if (!decision.allowed) throw refusal(decision);
+
+  const account = treasuryAccount(env, workspaceId, from);
+  const accountThere = treasuryAccount(env, workspaceId, to);
+  const problem =
+    missing.length || !account || !accountThere
+      ? notConfigured(workspaceId, missing)
+      : await accountProblem(deps, {
+          from,
+          to,
+          account,
+          destination,
+          accountThere,
+          usdc: BigInt(amount),
+          coin: networkCost + (paysInUsd ? BigInt(amount) * 10n ** 12n : 0n),
+          deliveryCost,
+        });
+  return {
+    ...price,
+    policy,
+    decision,
+    isOwnDestination,
+    problem,
+    quote: {
+      quoteId,
+      executionAvailable: !problem,
+      selectedRail,
+      mode: selectedMode,
+      sourceChain: from,
+      destinationChain: to,
+      asset,
+      sourceAddress: account,
+      destinationAddress: destination,
+      amountMinor: (BigInt(amountUsdCents) * 10n ** BigInt(decimals - 2)).toString(),
+      expectedDestinationMinor: (
+        (BigInt(amount) - fee) *
+        10n ** BigInt(arrivalDecimals(selectedRail, to) - 6)
+      ).toString(),
+      amountUsdCents,
+      bridgeFeeUsdCents,
+      nativeGasFeeStroopsOrWei: networkCost.toString(),
+      estimatedSeconds: price.seconds,
+      expiresAt,
+      warnings: problem ? [`Quote only. ${problem.message}`] : [],
+    },
+  };
+}
+
+/** Finds out before the owner signs, not after, that an account cannot send or receive. */
+async function accountProblem(
+  { store, env }: TreasuryCoreDeps,
+  transfer: {
+    readonly from: TreasuryChainId;
+    readonly to: TreasuryChainId;
+    readonly account: string;
+    readonly destination: string;
+    readonly accountThere: string;
+    readonly usdc: bigint;
+    readonly coin: bigint;
+    readonly deliveryCost: bigint;
+  }
+): Promise<Error | null> {
+  const { from, to, account, destination, accountThere, usdc, coin, deliveryCost } = transfer;
+  const notReady = (reason: string) => new ToolExecutionError(reason, 409, 'TREASURY_NOT_READY');
+  if (await store.isTreasurySourceLinked(account))
+    return new ToolExecutionError(
+      'The treasury key also opens a customer wallet. Give the treasury a key of its own.',
+      409,
+      'TREASURY_ACCOUNT_SHARED'
+    );
+  const intoStellar = TREASURY_CHAIN_REGISTRY[to].family === 'stellar';
+  const [held, heldThere] = await Promise.all([
+    readCctpBalances(env, from, account).catch(() => null),
+    // Money sent to a Stellar account that cannot hold it would wait there, unminted. Money sent
+    // anywhere else would wait if Circle gave up on it and the treasury could not pay the network.
+    readCctpBalances(env, to, intoStellar ? destination : accountThere).catch(() => null),
+  ]);
+  const [place, placeThere] = [treasuryPlace(from), treasuryPlace(to)];
+  const unread = (where: string) =>
+    notReady(`The treasury account on ${where} cannot be read right now.`);
+  if (!held) return unread(place);
+  if (BigInt(held.usdc) < usdc)
+    return notReady(
+      `The treasury account on ${place} holds ${formatMoneyWithCode(Number(BigInt(held.usdc) / 10_000n), 'USD', 'en')}. That is not enough.`
+    );
+  if (BigInt(held.coin) < coin)
+    return notReady(`The treasury account on ${place} cannot pay the network fee.`);
+  if (!heldThere)
+    return intoStellar
+      ? notReady(`The account on ${placeThere} cannot receive this money yet.`)
+      : unread(placeThere);
+  return BigInt(heldThere.coin) < deliveryCost
+    ? notReady(
+        `The treasury account on ${placeThere} needs ${coinLabel(to, deliveryCost)} to deliver the money itself if Circle does not.`
+      )
+    : null;
+}
+
+/** What an amount of a network's own coin is worth in cents, where that coin is the dollar itself. */
+function coinUsdCents(network: TreasuryChainId, amount: bigint): number {
+  const { nativeGasAsset, nativeGasDecimals } = TREASURY_CHAIN_REGISTRY[network];
+  return nativeGasAsset === 'USDC'
+    ? Number(ceilDiv(amount, 10n ** BigInt(nativeGasDecimals - 2)))
+    : 0;
+}
+
+function coinLabel(network: TreasuryChainId, amount: bigint): string {
+  const { nativeGasAsset, nativeGasDecimals } = TREASURY_CHAIN_REGISTRY[network];
+  return nativeGasAsset === 'USDC'
+    ? formatMoneyWithCode(coinUsdCents(network, amount), 'USD', 'en')
+    : `${minorUnitsToDecimal(amount.toString(), nativeGasDecimals)} ${nativeGasAsset}`;
+}
+
+function assetDecimals(spec: TreasuryChainSpec): number {
+  return spec.cctp?.usdcDecimals ?? 6;
+}
+
+function treasuryQuoteCards(quote: TreasuryQuote) {
+  const shown = { ...quote, policyDecision: { allowed: true, reasons: [] } };
+  return {
+    uiSpec: buildTreasuryQuoteUiSpec(shown),
+    whatsappCard: formatTreasuryWhatsAppCard({ kind: 'quote', quote: shown }),
+  };
+}
+
+function treasuryApprovalPayload(terms: TreasuryTerms, termsHash: string) {
+  return {
+    transferId: terms.transferId,
+    termsHash,
+    idempotencyKey: terms.idempotencyKey,
+    rail: terms.rail,
+    mode: terms.quote['mode'],
+    sourceChain: terms.sourceChain,
+    destinationChain: terms.destinationChain,
+    asset: terms.asset,
+    amountSourceMinor: terms.amountSourceMinor,
+    expectedDestinationMinor: terms.expectedDestinationMinor,
+    amountUsdCents: terms.amountUsdCents,
+    bridgeFeeUsdCents: terms.bridgeFeeUsdCents,
+    destinationAddress: terms.destinationAddress,
+    isOwnTreasuryRebalance: terms.isOwnTreasuryRebalance,
+    requiresPasskey: true,
+  };
 }
 
 async function createTreasuryApprovalSession(input: {
@@ -2859,153 +1334,75 @@ async function createTreasuryApprovalSession(input: {
 
 async function stageTreasuryTransferCore(
   deps: TreasuryCoreDeps,
-  input: {
-    readonly workspaceId: string;
+  input: TreasuryTransferRequest & {
     readonly actorId: string;
-    readonly customerId?: string;
     readonly idempotencyKey: string;
-    readonly sourceChain: TreasuryChainId;
-    readonly destinationChain: TreasuryChainId;
-    readonly asset: TreasuryAssetSymbol;
-    readonly amountMinor?: string;
-    readonly amountUsdCents?: number;
-    readonly sourceAddress?: string;
-    readonly destinationAddress: string;
-    readonly isOwnTreasuryDestination?: boolean;
-    readonly preferredRail?: 'auto' | TreasuryBridgeRail;
-    readonly mode?: TreasuryTransferMode;
-    readonly itsTokenId?: string;
-    readonly finalityPreference?: 'fast' | 'standard';
-    readonly sourceDecimals?: number;
-    readonly destinationDecimals?: number;
-    readonly gmpSourceChain?: string;
-    readonly gmpSourceAddress?: string;
-    readonly summary?: string;
     readonly locale?: string;
     readonly channel: string;
   }
-): Promise<
-  | {
-      readonly ok: true;
-      readonly idempotentReplay: boolean;
-      readonly transfer: TreasuryTransferStoreRecord;
-      readonly approval: PendingApprovalRecord | null;
-      readonly elicitation?: {
-        readonly mode: 'url';
-        readonly url: string;
-        readonly ceremony: 'webauthn_passkey';
-        readonly expiresAt: string;
-        readonly intentId: string;
-      };
-      readonly warnings: readonly string[];
-    }
-  | {
-      readonly ok: false;
-      readonly status: 403;
-      readonly code: TreasuryPolicyDenialCode;
-      readonly error: string;
-      readonly decision: TreasuryPolicyDecision;
-    }
-> {
-  const requestHash = await sha256Hex(
-    canonicalizeJsonValue({ ...input, channel: undefined, locale: undefined, summary: undefined })
-  );
-  const existing = await deps.store.getTreasuryTransferByIdempotencyKey(
-    input.workspaceId,
-    input.idempotencyKey
-  );
+): Promise<{
+  readonly idempotentReplay: boolean;
+  readonly transfer: TreasuryTransferStoreRecord;
+  readonly approval: PendingApprovalRecord | null;
+  readonly elicitation?: {
+    readonly mode: 'url';
+    readonly url: string;
+    readonly ceremony: 'webauthn_passkey';
+    readonly expiresAt: string;
+    readonly intentId: string;
+  };
+}> {
+  const { store, env } = deps;
+  const { actorId, idempotencyKey, channel, locale, ...request } = input;
+  const { workspaceId } = request;
+  const requestHash = await sha256Hex(canonicalizeJsonValue(request));
+  const existing = await store.getTreasuryTransferByIdempotencyKey(workspaceId, idempotencyKey);
   if (existing) {
-    if (existing.customerId !== input.actorId || existing.quote['requestHash'] !== requestHash) {
+    if (existing.customerId !== actorId || existing.quote['requestHash'] !== requestHash) {
       throw new ToolExecutionError(
         'This key belongs to a different treasury request.',
         409,
         'IDEMPOTENCY_CONFLICT'
       );
     }
-    const existingApproval = existing.approvalId
-      ? await deps.store.getPendingApproval(existing.approvalId)
+    const approval = existing.approvalId
+      ? await store.getPendingApproval(existing.approvalId)
       : null;
-    return {
-      ok: true,
-      idempotentReplay: true,
-      transfer: existing,
-      approval: existingApproval,
-      warnings: [],
-    };
+    return { idempotentReplay: true, transfer: existing, approval };
   }
 
-  const evaluated = await quoteAndEvaluateTreasuryCore(deps, { ...input, staging: true });
-  if (!evaluated.decision.allowed || !evaluated.quote) {
-    const denied = evaluated.decision as Extract<TreasuryPolicyDecision, { allowed: false }>;
-    return {
-      ok: false,
-      status: 403,
-      code: denied.code,
-      error: denied.reason,
-      decision: denied,
-    };
-  }
-
-  const { quote, policy } = evaluated;
-  if (!quote.executionAvailable || !quote.nativeGasFeeStroopsOrWei)
-    throw new ProviderNotConfiguredError('TREASURY_SOURCE_SUBMITTER', [
-      'TREASURY_SOURCE_SUBMITTER',
-    ]);
-  if (!policy)
-    throw new ToolExecutionError('Treasury policy is missing.', 403, 'DENY_POLICY_UNCONFIGURED');
-  const now = deps.now();
-  const nowIso = now.toISOString();
-  const destSpec = TREASURY_CHAIN_REGISTRY[quote.destinationChain];
-  resolveApprovalOrigin(deps.env, deps.approvalPublicUrl);
+  const { policy, quote, fee, deliveryCost, problem, isOwnDestination, ...price } =
+    await priceTreasuryRequest(deps, request);
+  if (problem) throw problem;
   const customerId = policy.customerId;
-  const signer = await deps.store.getCustomerWallet(customerId);
-  if (
-    !signer?.passkeyCredentialId ||
-    signer.workspaceId !== input.workspaceId ||
-    signer.stellarNetwork !== 'stellar-' + policy.environment
-  ) {
+  const sender = quote.sourceAddress;
+  const owner = await store.getCustomerWallet(customerId);
+  if (actorId !== customerId || !sender || !hasOwnerPasskey(owner, policy))
     throw new ToolExecutionError(
-      'An enrolled operator passkey is required.',
+      'Only the owner of the spending policy can move this money, with their passkey.',
       403,
       'OPERATOR_REQUIRED'
     );
-  }
-  const scale =
-    10n **
-    BigInt(resolveAssetDecimals(TREASURY_CHAIN_REGISTRY[quote.sourceChain], quote.asset) - 2);
-  if (BigInt(quote.amountSourceMinor) !== BigInt(quote.amountUsdCents) * scale) {
-    throw new ToolExecutionError(
-      'The approval amount must be an exact number of cents.',
-      400,
-      'INVALID_ARGS'
-    );
-  }
+  resolveApprovalOrigin(env, deps.approvalPublicUrl);
+
+  const now = deps.now();
+  const nowIso = now.toISOString();
   const transferId = `trf_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
-
-  const destinationLabel = 'Account ending ' + quote.destinationAddress.slice(-6);
-  const summary =
-    'Treasury rebalance of ' +
-    formatUsdCentsLabel(quote.amountUsdCents) +
-    ' to ' +
-    destinationLabel;
-
-  const destinationDecimals = resolveAssetDecimals(destSpec, quote.asset);
-  const receiverMinor = BigInt(quote.expectedDestinationMinor);
-  const feeMinor =
-    BigInt(quote.amountUsdCents) * 10n ** BigInt(destinationDecimals - 2) - receiverMinor;
+  const priced = { ...price.terms, id: transferId, purpose: 'treasury', sender } as const;
+  const carried = 'over' in priced ? priced : await cctpTerms(priced);
   const terms: TreasuryTerms = {
     transferId,
-    workspaceId: input.workspaceId,
+    workspaceId,
     customerId,
-    idempotencyKey: input.idempotencyKey,
+    idempotencyKey,
     rail: quote.selectedRail,
     sourceChain: quote.sourceChain,
     destinationChain: quote.destinationChain,
     asset: quote.asset,
-    sourceAddress: quote.sourceAddress,
+    sourceAddress: sender,
     destinationAddress: quote.destinationAddress,
-    isOwnTreasuryRebalance: quote.isOwnTreasuryDestination,
-    amountSourceMinor: quote.amountSourceMinor,
+    isOwnTreasuryRebalance: isOwnDestination,
+    amountSourceMinor: quote.amountMinor,
     expectedDestinationMinor: quote.expectedDestinationMinor,
     amountUsdCents: quote.amountUsdCents,
     bridgeFeeUsdCents: quote.bridgeFeeUsdCents,
@@ -3015,30 +1412,28 @@ async function stageTreasuryTransferCore(
       quoteId: quote.quoteId,
       policyVersion: policy.policyVersion,
       requestHash,
-      dustRetainedSourceMinor: quote.dustRetainedSourceMinor,
-      selectedRail: quote.selectedRail,
       mode: quote.mode,
-      bridgeFeeUsdCents: quote.bridgeFeeUsdCents,
-      slippageBps: quote.slippageBps,
       estimatedSeconds: quote.estimatedSeconds,
-      railDetails: quote.railDetails,
-      warnings: quote.warnings,
     },
-    preparedPayload: quote.preparedPayload,
+    preparedPayload: { [quote.selectedRail]: carried },
   };
   const termsHash = await treasuryTermsHash(terms);
+  // It starts now and waits for the approval, so nobody has to remember to send it afterwards.
+  await startCctpTransfer(env, carried, { by: 'worker', before: Date.parse(quote.expiresAt) });
 
-  const approval = await deps.store.stageApproval({
+  const source = TREASURY_CHAIN_REGISTRY[quote.sourceChain];
+  const route = `${treasuryPlace(quote.sourceChain)} → ${treasuryPlace(quote.destinationChain)}`;
+  const approval = await store.stageApproval({
     now,
-    ttlSeconds: Math.floor((Date.parse(quote.expiresAt) - now.getTime()) / 1000),
-    workspaceId: input.workspaceId,
-    createdByUserId: input.actorId,
+    ttlSeconds: APPROVE_WITHIN_MS / 1000,
+    workspaceId,
+    createdByUserId: actorId,
     actionType: 'wallet.execute_treasury_transfer',
-    summary,
+    summary: `Treasury rebalance of ${formatUsdCentsLabel(quote.amountUsdCents)}, ${route}`,
     amountCents: quote.amountUsdCents,
     currency: 'USD',
     payload: treasuryApprovalPayload(terms, termsHash),
-    sourceChannel: input.channel,
+    sourceChannel: channel,
   });
 
   const session = await createTreasuryApprovalSession({
@@ -3047,13 +1442,13 @@ async function stageTreasuryTransferCore(
     customerId,
     sessionKind: 'treasury_transfer',
     termsHash,
-    recipientDisplayName: destinationLabel,
-    bankDisplayName: 'Treasury reserve',
-    destinationCity: destSpec.environment === 'mainnet' ? 'Live transfer' : 'Test transfer',
+    recipientDisplayName: 'Account ending ' + quote.destinationAddress.slice(-6),
+    bankDisplayName: route,
+    destinationCity: '',
     amountUsdCents: quote.amountUsdCents,
     feeUsdCents: quote.bridgeFeeUsdCents,
-    environment: destSpec.environment,
-    sourceAddress: quote.sourceAddress,
+    environment: source.environment,
+    sourceAddress: sender,
     destinationAddress: quote.destinationAddress,
     actionMetadata: {
       transferId,
@@ -3062,14 +1457,28 @@ async function stageTreasuryTransferCore(
       destinationChain: quote.destinationChain,
       asset: quote.asset,
       amountUsdCents: quote.amountUsdCents,
-      minimumReceived: minorUnitsToDecimal(quote.expectedDestinationMinor, destinationDecimals),
-      maximumTransferFee: minorUnitsToDecimal(feeMinor.toString(), destinationDecimals),
+      minimumReceived: minorUnitsToDecimal((BigInt(carried.amount) - fee).toString(), 6),
+      maximumTransferFee: minorUnitsToDecimal(fee.toString(), 6),
+      maximumNetworkFee: minorUnitsToDecimal(
+        quote.nativeGasFeeStroopsOrWei,
+        source.nativeGasDecimals
+      ),
+      networkFeeCoin: source.nativeGasAsset,
+      ...(deliveryCost > 0n
+        ? {
+            maximumDeliveryFee: minorUnitsToDecimal(
+              deliveryCost.toString(),
+              TREASURY_CHAIN_REGISTRY[quote.destinationChain].nativeGasDecimals
+            ),
+            deliveryFeeCoin: TREASURY_CHAIN_REGISTRY[quote.destinationChain].nativeGasAsset,
+          }
+        : {}),
     },
-    channel: input.channel,
-    locale: input.locale,
+    channel,
+    locale,
   });
 
-  const transfer = await deps.store.saveTreasuryTransfer({
+  const transfer = await store.saveTreasuryTransfer({
     ...terms,
     status: 'staged_approval',
     approvalId: approval.id,
@@ -3078,7 +1487,7 @@ async function stageTreasuryTransferCore(
       {
         status: 'staged_approval',
         at: nowIso,
-        actorId: input.actorId,
+        actorId,
         approvalId: approval.id,
         approvalIntentId: session.intentId,
       },
@@ -3087,13 +1496,13 @@ async function stageTreasuryTransferCore(
     updatedAt: nowIso,
   });
 
-  await deps.store.recordAuditEvent({
-    workspaceId: input.workspaceId,
-    actorUserId: input.actorId,
+  await store.recordAuditEvent({
+    workspaceId,
+    actorUserId: actorId,
     category: 'treasury',
     action: 'treasury.transfer_staged',
     targetType: 'treasury_transfer',
-    targetId: transfer.transferId,
+    targetId: transferId,
     metadata: {
       approvalId: approval.id,
       approvalIntentId: session.intentId,
@@ -3101,12 +1510,11 @@ async function stageTreasuryTransferCore(
       sourceChain: transfer.sourceChain,
       destinationChain: transfer.destinationChain,
       amountUsdCents: transfer.amountUsdCents,
-      channel: input.channel,
+      channel,
     },
   });
 
   return {
-    ok: true,
     idempotentReplay: false,
     transfer,
     approval,
@@ -3117,7 +1525,6 @@ async function stageTreasuryTransferCore(
       expiresAt: session.expiresAt,
       intentId: session.intentId,
     },
-    warnings: quote.warnings,
   };
 }
 
@@ -3211,8 +1618,24 @@ async function applyOrStageTreasuryPolicyCore(
     };
   const currentCore = current ? storePolicyToCorePolicy(current) : null;
 
-  const destinationsFromPatch =
-    patch.allowedDestinationAddresses ?? patch.allowedDestinations ?? undefined;
+  // The treasury's own accounts are what a rebalance moves money between, so a place comes with its
+  // account. Only for places this change opens, or a tightening would need an approval.
+  const known = currentCore?.allowedDestinationAddresses ?? [];
+  const opened = (patch.allowedChains ?? []).filter(
+    (chain) => !known.length || !currentCore?.allowedChains.includes(chain)
+  );
+  const destinations = patch.allowedDestinationAddresses ??
+    patch.allowedDestinations ?? [
+      ...new Set([
+        ...known,
+        ...opened.flatMap((chain) => treasuryAccount(deps.env, input.workspaceId, chain) ?? []),
+      ]),
+    ];
+
+  // Allowing Axelar's asset means the only one this Worker can send, so nobody has to know its id.
+  const axelarDollars = patch.allowedAssets?.includes('ITS_TOKEN')
+    ? TREASURY_CHAIN_IDS.flatMap((id) => TREASURY_CHAIN_REGISTRY[id].axelar?.usdc.tokenId ?? [])
+    : [];
 
   const proposedCore: TreasuryPolicyConfig = {
     workspaceId: input.workspaceId,
@@ -3222,8 +1645,7 @@ async function applyOrStageTreasuryPolicyCore(
     allowedRails: patch.allowedRails ?? currentCore?.allowedRails ?? ['cctp'],
     allowedChains: patch.allowedChains ?? currentCore?.allowedChains ?? [],
     allowedAssets: patch.allowedAssets ?? currentCore?.allowedAssets ?? ['USDC'],
-    allowedDestinationAddresses:
-      destinationsFromPatch ?? currentCore?.allowedDestinationAddresses ?? [],
+    allowedDestinationAddresses: destinations,
     requireOwnTreasuryDestination:
       patch.requireOwnTreasuryDestination ?? currentCore?.requireOwnTreasuryDestination ?? true,
     maxSingleTransferUsdCents:
@@ -3239,8 +1661,9 @@ async function applyOrStageTreasuryPolicyCore(
     cooldownSeconds: patch.cooldownSeconds ?? currentCore?.cooldownSeconds ?? 0,
     minLayerZeroDvnCount: patch.minLayerZeroDvnCount ?? currentCore?.minLayerZeroDvnCount ?? 2,
     requiredLayerZeroDvns: patch.requiredLayerZeroDvns ?? currentCore?.requiredLayerZeroDvns ?? [],
-    allowedAxelarItsTokenIds:
-      patch.allowedAxelarItsTokenIds ?? currentCore?.allowedAxelarItsTokenIds ?? [],
+    allowedAxelarItsTokenIds: patch.allowedAxelarItsTokenIds ?? [
+      ...new Set([...(currentCore?.allowedAxelarItsTokenIds ?? []), ...axelarDollars]),
+    ],
   };
 
   const terms = {
@@ -3385,8 +1808,6 @@ export function createTreasuryCapabilities(input: {
   readonly env?: TreasuryWorkerEnv;
   readonly approvalPublicUrl?: string;
   readonly channel?: string;
-  readonly submitTreasurySourceImpl?: TreasurySourceSubmitter;
-  readonly fetchImpl?: typeof fetch;
   readonly now?: () => Date;
 }): Pick<
   ToolExecutorCapabilities,
@@ -3400,8 +1821,6 @@ export function createTreasuryCapabilities(input: {
     store: input.store,
     env: input.env,
     approvalPublicUrl: input.approvalPublicUrl,
-    submitTreasurySourceImpl: input.submitTreasurySourceImpl,
-    fetchFn: input.fetchImpl ?? fetch,
     now: input.now ?? (() => new Date()),
   };
   const channel = input.channel ?? 'mcp';
@@ -3412,78 +1831,10 @@ export function createTreasuryCapabilities(input: {
     },
 
     async quoteTreasuryTransfer(args) {
-      const evaluated = await quoteAndEvaluateTreasuryCore(deps, {
-        workspaceId: args.workspaceId,
-        actorId: args.actorId,
-        sourceChain: args.sourceChain,
-        destinationChain: args.destinationChain,
-        asset: args.asset,
-        amountMinor: args.amountMinor,
-        amountUsdCents: args.amountUsdCents,
-        destinationAddress: args.destinationAddress,
-        preferredRail: args.preferredRail,
-        mode: args.mode,
-        itsTokenId: args.itsTokenId,
-        finalityPreference: args.finalityPreference,
-      });
-
-      if (
-        (!evaluated.decision.allowed &&
-          evaluated.decision.code !== 'DENY_SOURCE_ESTIMATE_UNAVAILABLE') ||
-        !evaluated.quote
-      ) {
-        const denied = evaluated.decision as Extract<TreasuryPolicyDecision, { allowed: false }>;
-        throw new ToolExecutionError(denied.reason, 403, denied.code);
-      }
-
-      const { quote, decision } = evaluated;
-      const quoteUiInput = {
-        quoteId: quote.quoteId,
-        executionAvailable: quote.executionAvailable,
-        selectedRail: quote.selectedRail,
-        mode: quote.mode,
-        sourceChain: quote.sourceChain,
-        destinationChain: quote.destinationChain,
-        asset: quote.asset,
-        amountMinor: quote.amountSourceMinor,
-        amountUsdCents: quote.amountUsdCents,
-        bridgeFeeUsdCents: quote.bridgeFeeUsdCents,
-        nativeGasFeeStroopsOrWei: quote.nativeGasFeeStroopsOrWei,
-        estimatedSeconds: quote.estimatedSeconds,
-        expiresAt: quote.expiresAt,
-        policyDecision: decision.allowed ? { allowed: true, reasons: [] } : null,
-        warnings: quote.warnings,
-      };
-
+      const { quote, decision } = await priceTreasuryRequest(deps, args);
       return {
-        quote: {
-          quoteId: quote.quoteId,
-          executionAvailable: quote.executionAvailable,
-          warnings: quote.warnings,
-          selectedRail: quote.selectedRail,
-          mode: quote.mode,
-          sourceChain: quote.sourceChain,
-          destinationChain: quote.destinationChain,
-          asset: quote.asset,
-          amountMinor: quote.amountSourceMinor,
-          expectedDestinationMinor: quote.expectedDestinationMinor,
-          amountUsdCents: quote.amountUsdCents,
-          bridgeFeeUsdCents: quote.bridgeFeeUsdCents,
-          nativeGasFeeStroopsOrWei: quote.nativeGasFeeStroopsOrWei,
-          estimatedSeconds: quote.estimatedSeconds,
-          policyDecision: decision.allowed
-            ? {
-                allowed: true,
-                reasons: [],
-                effectiveDailyRemainingUsdCents: decision.effectiveDailyRemainingUsdCents,
-                effectiveWeeklyRemainingUsdCents: decision.effectiveWeeklyRemainingUsdCents,
-              }
-            : null,
-          railDetails: quote.railDetails,
-          expiresAt: quote.expiresAt,
-        },
-        uiSpec: buildTreasuryQuoteUiSpec(quoteUiInput),
-        whatsappCard: formatTreasuryWhatsAppCard({ kind: 'quote', quote: quoteUiInput }),
+        quote: { ...quote, policyDecision: decision },
+        ...treasuryQuoteCards(quote),
         _meta: { ui: { resourceUri: TREASURY_PLAN_UI_RESOURCE_URI } },
       };
     },
@@ -3497,7 +1848,7 @@ export function createTreasuryCapabilities(input: {
         }
       } else if (args.sourceTxHash) {
         const matches = await deps.store.listTreasuryTransfers(args.workspaceId, {
-          sourceTxHash: args.sourceTxHash,
+          sourceTxHash: args.sourceTxHash.toLowerCase(),
           limit: 2,
         });
         if (matches.length === 1) transfer = matches[0] ?? null;
@@ -3511,12 +1862,7 @@ export function createTreasuryCapabilities(input: {
         );
       }
 
-      const summary = formatTreasuryTransferView(transfer);
-      const snapshot = {
-        transfer: summary,
-        liveTrackingAvailable: false,
-        trackingSource: 'receipts',
-      };
+      const snapshot = { transfer: await viewTreasuryTransfer(deps.env, transfer) };
       return {
         ...snapshot,
         uiSpec: buildTreasuryTrackUiSpec(snapshot),
@@ -3526,13 +1872,7 @@ export function createTreasuryCapabilities(input: {
     },
 
     async stageTreasuryTransfer(args) {
-      const staged = await stageTreasuryTransferCore(deps, {
-        ...args,
-        channel,
-      });
-      if (!staged.ok) {
-        throw new ToolExecutionError(staged.error, staged.status, staged.code);
-      }
+      const staged = await stageTreasuryTransferCore(deps, { ...args, channel });
       const transferView = formatTreasuryTransferView(staged.transfer);
       const amountDisplay = `$${(staged.transfer.amountUsdCents / 100).toFixed(2)} USD`;
       return {
@@ -3558,7 +1898,6 @@ export function createTreasuryCapabilities(input: {
                 destinationChain: staged.transfer.destinationChain,
                 asset: staged.transfer.asset,
                 transferId: staged.transfer.transferId,
-                warnings: staged.warnings,
               }),
               whatsappCard: formatTreasuryWhatsAppCard({
                 kind: 'approval',
@@ -3570,7 +1909,6 @@ export function createTreasuryCapabilities(input: {
                 sourceChain: staged.transfer.sourceChain,
                 destinationChain: staged.transfer.destinationChain,
                 asset: staged.transfer.asset,
-                warnings: staged.warnings,
               }),
             }
           : {}),
@@ -3658,7 +1996,6 @@ export function mountTreasuryRoutes<
   BasePath extends string = '/',
 >(app: Hono<E, S, BasePath>, options: MountTreasuryRoutesOptions = {}) {
   const nowFn = options.now ?? (() => new Date());
-  const fetchFn = options.fetchImpl ?? fetch;
   let fallbackMemoryStore: Promise<HarnessStore> | null = null;
 
   async function resolveStore(env: TreasuryWorkerEnv | undefined): Promise<HarnessStore> {
@@ -3676,8 +2013,6 @@ export function mountTreasuryRoutes<
       store,
       env,
       approvalPublicUrl: options.approvalPublicUrl,
-      submitTreasurySourceImpl: options.submitTreasurySourceImpl,
-      fetchFn,
       now: nowFn,
     };
   }
@@ -3723,16 +2058,6 @@ export function mountTreasuryRoutes<
   if (!options.skipSharedRoutes) {
     app.get('/health', (c) => c.json(getTreasuryHealthPayload(), 200));
   }
-
-  app.post('/v1/webhooks/treasury', async (c) => {
-    const env = c.env as TreasuryWorkerEnv | undefined;
-    return treasuryWebhook(
-      c.req.raw,
-      env?.TREASURY_WEBHOOK_SECRET,
-      () => resolveStore(env),
-      nowFn()
-    );
-  });
 
   app.get('/v1/treasury/policy', async (c) => {
     const queryWorkspaceId = c.req.query('workspaceId')?.trim() || undefined;
@@ -3856,76 +2181,16 @@ export function mountTreasuryRoutes<
     const env = c.env as TreasuryWorkerEnv | undefined;
     const store = await resolveStore(env);
     try {
-      const evaluated = await quoteAndEvaluateTreasuryCore(makeDeps(store, env), {
-        workspaceId: authRes.auth.workspaceId,
-        actorId: authRes.auth.actorId,
+      const { quote, decision } = await priceTreasuryRequest(makeDeps(store, env), {
         ...parsed.data,
+        workspaceId: authRes.auth.workspaceId,
       });
-
-      if (
-        (!evaluated.decision.allowed &&
-          evaluated.decision.code !== 'DENY_SOURCE_ESTIMATE_UNAVAILABLE') ||
-        !evaluated.quote
-      ) {
-        const denied = evaluated.decision as Extract<TreasuryPolicyDecision, { allowed: false }>;
-        return c.json(
-          {
-            ok: false,
-            code: denied.code,
-            error: denied.reason,
-            policyDecision: denied,
-            ...(evaluated.quote ? { quote: evaluated.quote } : {}),
-          },
-          403
-        );
-      }
-
-      const { quote, decision } = evaluated;
-      const quoteUiInput = {
-        quoteId: quote.quoteId,
-        executionAvailable: quote.executionAvailable,
-        selectedRail: quote.selectedRail,
-        mode: quote.mode,
-        sourceChain: quote.sourceChain,
-        destinationChain: quote.destinationChain,
-        asset: quote.asset,
-        amountMinor: quote.amountSourceMinor,
-        amountUsdCents: quote.amountUsdCents,
-        bridgeFeeUsdCents: quote.bridgeFeeUsdCents,
-        nativeGasFeeStroopsOrWei: quote.nativeGasFeeStroopsOrWei,
-        estimatedSeconds: quote.estimatedSeconds,
-        expiresAt: quote.expiresAt,
-        policyDecision: decision.allowed ? { allowed: true, reasons: [] } : null,
-        warnings: quote.warnings,
-      };
-
       return c.json(
-        {
-          ok: true,
-          quote,
-          policyDecision: decision.allowed ? decision : null,
-          uiSpec: buildTreasuryQuoteUiSpec(quoteUiInput),
-          whatsappCard: formatTreasuryWhatsAppCard({ kind: 'quote', quote: quoteUiInput }),
-        },
+        { ok: true, quote, policyDecision: decision, ...treasuryQuoteCards(quote) },
         200
       );
-    } catch (err) {
-      if (isProviderNotConfiguredError(err)) {
-        return c.json(
-          {
-            ok: false,
-            code: 'PROVIDER_NOT_CONFIGURED',
-            provider: err.provider,
-            missingEnvVars: [...err.missingEnvVars],
-            error: err.message,
-          },
-          503
-        );
-      }
-      if (err instanceof ToolExecutionError) {
-        return c.json({ ok: false, code: err.code, error: err.message }, err.status);
-      }
-      throw err;
+    } catch (error) {
+      return refused(c, error);
     }
   });
 
@@ -3975,7 +2240,7 @@ export function mountTreasuryRoutes<
       {
         ok: true,
         workspaceId: authRes.auth.workspaceId,
-        transfers: transfers.map(formatTreasuryTransferView),
+        transfers: await Promise.all(transfers.map((entry) => viewTreasuryTransfer(env, entry))),
         count: transfers.length,
       },
       200
@@ -4008,23 +2273,11 @@ export function mountTreasuryRoutes<
     const store = await resolveStore(env);
     try {
       const staged = await stageTreasuryTransferCore(makeDeps(store, env), {
+        ...parsed.data,
         workspaceId: authRes.auth.workspaceId,
         actorId: authRes.auth.actorId,
-        ...parsed.data,
         channel: 'api',
       });
-      if (!staged.ok) {
-        return c.json(
-          {
-            ok: false,
-            code: staged.code,
-            error: staged.error,
-            policyDecision: staged.decision,
-          },
-          staged.status
-        );
-      }
-
       return c.json(
         {
           ok: true,
@@ -4039,23 +2292,8 @@ export function mountTreasuryRoutes<
         },
         staged.idempotentReplay ? 200 : 201
       );
-    } catch (err) {
-      if (isProviderNotConfiguredError(err)) {
-        return c.json(
-          {
-            ok: false,
-            code: 'PROVIDER_NOT_CONFIGURED',
-            provider: err.provider,
-            missingEnvVars: [...err.missingEnvVars],
-            error: err.message,
-          },
-          503
-        );
-      }
-      if (err instanceof ToolExecutionError) {
-        return c.json({ ok: false, code: err.code, error: err.message }, err.status);
-      }
-      throw err;
+    } catch (error) {
+      return refused(c, error);
     }
   });
 
@@ -4077,336 +2315,25 @@ export function mountTreasuryRoutes<
       );
     }
 
-    if (!transfer.sourceTxHash || c.req.query('provider') !== 'true') {
-      return c.json(
-        {
-          ok: true,
-          liveTrackingAvailable: false,
-          trackingSource: 'receipts',
-          transfer: formatTreasuryTransferView(transfer),
-          liveTracking: null,
-        },
-        200
-      );
-    }
-
-    try {
-      const live = await trackLiveTreasuryTransfer({
-        transfer,
-        env,
-        fetchFn,
-      });
-      return c.json(
-        {
-          ok: true,
-          liveTrackingAvailable: true,
-          transfer: formatTreasuryTransferView(transfer),
-          liveTracking: live,
-        },
-        200
-      );
-    } catch (err) {
-      if (isProviderNotConfiguredError(err)) {
-        return c.json(
-          {
-            ok: false,
-            code: 'PROVIDER_NOT_CONFIGURED',
-            provider: err.provider,
-            missingEnvVars: [...err.missingEnvVars],
-            error: err.message,
-          },
-          503
-        );
-      }
-      throw err;
-    }
+    return c.json({ ok: true, transfer: await viewTreasuryTransfer(env, transfer) }, 200);
   });
+}
 
-  app.post('/v1/treasury/transfers/:id/execute', async (c) => {
-    const rawBody = await c.req.text();
-    let bodyWorkspaceId: string | undefined;
-    if (rawBody.trim().length > 0) {
-      try {
-        const parsedJson: unknown = JSON.parse(rawBody);
-        if (
-          !isRecord(parsedJson) ||
-          Object.keys(parsedJson).some((key) => key !== 'workspaceId') ||
-          ('workspaceId' in parsedJson && !asNonEmptyString(parsedJson['workspaceId']))
-        ) {
-          return c.json(
-            {
-              ok: false,
-              code: 'INVALID_ARGS',
-              error: 'Execution uses only the approved transfer.',
-            },
-            400
-          );
-        }
-        bodyWorkspaceId = asNonEmptyString(parsedJson['workspaceId']);
-      } catch {
-        return c.json({ ok: false, code: 'INVALID_JSON', error: 'Invalid JSON body.' }, 400);
-      }
-    }
-
-    const authRes = await authenticate(c, rawBody, true, bodyWorkspaceId);
-    if (!authRes.ok) {
-      return c.json({ ok: false, code: authRes.code, error: authRes.error }, authRes.status);
-    }
-
-    const transferId = (c.req.param('id') ?? '').trim();
-    const env = c.env as TreasuryWorkerEnv | undefined;
-    const store = await resolveStore(env);
-    const now = nowFn();
-    const nowIso = now.toISOString();
-
-    const transfer = await store.getTreasuryTransfer(transferId);
-    if (!transfer || transfer.workspaceId !== authRes.auth.workspaceId) {
-      return c.json(
-        { ok: false, code: 'TREASURY_TRANSFER_NOT_FOUND', error: 'Treasury transfer not found.' },
-        404
-      );
-    }
-
-    if (transfer.customerId !== authRes.auth.actorId || authRes.auth.authKind !== 'hmac') {
-      return c.json(
-        {
-          ok: false,
-          code: 'OPERATOR_REQUIRED',
-          error: 'The signing operator must request execution.',
-        },
-        403
-      );
-    }
-    if (transfer.budgetConsumed || transfer.sourceTxHash) {
-      return c.json(
-        {
-          ok: false,
-          code: 'TREASURY_SUBMISSION_LOCKED',
-          transfer: formatTreasuryTransferView(transfer),
-        },
-        409
-      );
-    }
-    const linkedApproval = transfer.approvalId
-      ? await store.getPendingApproval(transfer.approvalId)
-      : null;
-
-    if (
-      transfer.status !== 'approved' ||
-      !linkedApproval ||
-      linkedApproval.workspaceId !== transfer.workspaceId ||
-      linkedApproval.status !== 'approved'
-    ) {
-      return c.json(
-        {
-          ok: false,
-          code: 'TREASURY_TRANSFER_NOT_APPROVED',
-          error: `Treasury transfer "${transfer.transferId}" requires approved status and approved pending_approvals record before execution.`,
-        },
-        409
-      );
-    }
-
-    if (transfer.quoteExpiresAt <= nowIso && !transfer.budgetConsumed) {
-      await store.saveTreasuryTransfer({
-        ...transfer,
-        status: 'expired',
-        history: [...transfer.history, { status: 'expired', at: nowIso }],
-        updatedAt: nowIso,
-      });
-      return c.json(
-        {
-          ok: false,
-          code: 'DENY_QUOTE_EXPIRED',
-          error: 'Treasury transfer quote has expired; stage a fresh quote before executing.',
-        },
-        409
-      );
-    }
-
-    const [policy, approval] = await Promise.all([
-      store.getTreasuryPolicy(transfer.workspaceId),
-      authorizedTreasuryTerms(store, transfer, linkedApproval, nowIso),
-    ]);
-    if (!approval) return c.json({ ok: false, code: 'TREASURY_APPROVAL_MISMATCH' }, 409);
-    if (!policy?.enabled || policy.killSwitchEngaged)
-      return c.json({ ok: false, code: 'DENY_KILL_SWITCH_ENGAGED' }, 403);
-    if (
-      policy.customerId !== transfer.customerId ||
-      policy.policyVersion !== transfer.quote['policyVersion']
-    ) {
-      return c.json({ ok: false, code: 'TREASURY_POLICY_CHANGED' }, 409);
-    }
-    const route = await treasuryRoute(store, configuredTreasuryRoutes(env, policy), {
-      ...transfer,
-      mode: transfer.quote['mode'],
-      itsTokenId: transfer.preparedPayload['itsTokenId'],
-    });
-    if (!route || route.sourceAddress !== transfer.sourceAddress) {
-      return c.json(
-        {
-          ok: false,
-          code: 'PROVIDER_NOT_CONFIGURED',
-          provider: 'TREASURY_SOURCE_SUBMITTER',
-          missingEnvVars: [
-            'TREASURY_SOURCE_SUBMITTER',
-            'TREASURY_ROUTES',
-            'TREASURY_WEBHOOK_SECRET',
-          ],
-          budgetConsumed: false,
-          error: 'The approved treasury route is unavailable. No funds were submitted.',
-        },
-        503
-      );
-    }
-    const estimate = sourceEstimate.safeParse(transfer.preparedPayload['sourceEstimate']);
-    if (
-      !estimate.success ||
-      estimate.data.nativeGasFeeMinor !== transfer.nativeGasFeeMinor ||
-      BigInt(estimate.data.gasCostStroops) > BigInt(policy.maxNativeGasStroops) ||
-      (transfer.rail === 'layerzero' && estimate.data.discoveryMinAmountLD !== '0')
-    ) {
-      return c.json({ ok: false, code: 'TREASURY_REQUOTE_REQUIRED', budgetConsumed: false }, 409);
-    }
-    const consumed = await store.consumeTreasuryPolicyBudget({
-      submission: {
-        customerId: transfer.customerId,
-        approvalId: approval.approvalId,
-        policyVersion: policy.policyVersion,
-        termsHash: approval.termsHash,
-      },
-      workspaceId: transfer.workspaceId,
-      transferId: transfer.transferId,
-      amountUsdCents: transfer.amountUsdCents,
-      nowIso,
-    });
-    if (!consumed.ok) {
-      const status =
-        consumed.reason === 'transfer_not_approved'
-          ? 409
-          : consumed.reason === 'transfer_not_found'
-            ? 404
-            : 403;
-      const code =
-        consumed.reason === 'policy_disabled_or_killed'
-          ? 'DENY_KILL_SWITCH_ENGAGED'
-          : consumed.reason === 'policy_not_found'
-            ? 'DENY_POLICY_UNCONFIGURED'
-            : consumed.reason === 'limit_or_cooldown_exceeded'
-              ? 'DENY_DAILY_LIMIT'
-              : 'TREASURY_TRANSFER_NOT_APPROVED';
-      return c.json(
-        {
-          ok: false,
-          code,
-          error: `Cannot consume treasury policy budget (${consumed.reason}).`,
-        },
-        status
-      );
-    }
-
-    if (consumed.alreadyConsumedForTransfer)
-      return c.json({ ok: false, code: 'TREASURY_SUBMISSION_LOCKED' }, 409);
-    const submitted = await submitTreasuryTransfer({
-      transfer,
-      policy: consumed.policy,
-      env,
-      now,
-      submitter: options.submitTreasurySourceImpl,
-      approval,
-    }).catch(() => null);
-    let updatedTransfer =
-      submitted &&
-      (await applyTreasuryEvent(
-        store,
-        transfer.transferId,
-        {
-          ...submitted,
-          leg: 'source',
-          txHash: submitted.sourceTxHash,
-          occurredAtMs: now.getTime(),
-        },
-        now
-      ));
-    if (!updatedTransfer) {
-      const latest = await store.getTreasuryTransfer(transfer.transferId);
-      if (latest?.sourceTxHash) updatedTransfer = latest;
-      else if (latest) {
-        await store.transitionTreasuryTransfer({
-          expected: latest,
-          next: {
-            ...latest,
-            errorCode: 'TREASURY_SUBMISSION_UNCERTAIN',
-            updatedAt: nowIso,
-            history: [...latest.history, { status: 'submission_uncertain', at: nowIso }],
-          },
-        });
-      }
-    }
-    if (!updatedTransfer) {
-      await store.recordAuditEvent({
-        workspaceId: transfer.workspaceId,
-        actorUserId: transfer.customerId,
-        category: 'treasury',
-        action: 'treasury.submission_uncertain',
-        targetType: 'treasury_transfer',
-        targetId: transfer.transferId,
-      });
-      return c.json(
-        {
-          ok: false,
-          code: 'TREASURY_SUBMISSION_UNCERTAIN',
-          budgetConsumed: true,
-          error: 'Submission is unverified. Do not submit again. Await a signed receipt.',
-        },
-        502
-      );
-    }
-    if (updatedTransfer.status === 'failed' || updatedTransfer.status === 'failed_stranded') {
-      return c.json(
-        {
-          ok: false,
-          code: updatedTransfer.errorCode,
-          transfer: formatTreasuryTransferView(updatedTransfer),
-        },
-        502
-      );
-    }
-
-    await store.recordAuditEvent({
-      workspaceId: transfer.workspaceId,
-      actorUserId: authRes.auth.actorId,
-      category: 'treasury',
-      action: 'treasury.transfer_submitted',
-      targetType: 'treasury_transfer',
-      targetId: updatedTransfer.transferId,
-      metadata: {
-        rail: updatedTransfer.rail,
-        sourceTxHash: updatedTransfer.sourceTxHash,
-        amountUsdCents: updatedTransfer.amountUsdCents,
-      },
-    });
-
+function refused(c: Context, error: unknown) {
+  if (isProviderNotConfiguredError(error))
     return c.json(
       {
-        ok: true,
-        transfer: formatTreasuryTransferView(updatedTransfer),
-        policy: formatTreasuryPolicyView(consumed.policy),
-        sourceTxHash: updatedTransfer.sourceTxHash,
-        externalMessageId: updatedTransfer.externalMessageId,
+        ok: false,
+        code: 'PROVIDER_NOT_CONFIGURED',
+        provider: error.provider,
+        missingEnvVars: [...error.missingEnvVars],
+        error: error.message,
       },
-      200
+      503
     );
-  });
-
-  return {
-    async onTransfer(event: ConfirmedWalletTransfer, env?: TreasuryWorkerEnv) {
-      await walletTreasuryEvent(await resolveStore(env), event, nowFn());
-    },
-    async onRemoval(event: WalletTransferRemoval, env?: TreasuryWorkerEnv) {
-      await walletTreasuryEvent(await resolveStore(env), event, nowFn());
-    },
-  };
+  if (error instanceof ToolExecutionError)
+    return c.json({ ok: false, code: error.code, error: error.message }, error.status);
+  throw error;
 }
 
 export function createTreasuryApp(options: CreateTreasuryAppOptions = {}) {

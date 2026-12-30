@@ -267,7 +267,6 @@ describe('canonical tool catalog invariants', () => {
           amountMinor: '100000000',
           destinationAddress: '0x1111111111111111111111111111111111111111',
           preferredRail: 'layerzero',
-          mode: 'token_transfer',
         },
         treasuryRead.inputSchema
       )
@@ -304,10 +303,6 @@ describe('canonical tool catalog invariants', () => {
           amountMinor: '5000000',
           destinationAddress: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
           preferredRail: 'axelar',
-          mode: 'its_transfer',
-          itsTokenId: '0x' + 'ab'.repeat(32),
-          finalityPreference: 'fast',
-          summary: 'Rebalance ITS token to Stellar treasury',
           locale: 'en-US',
         },
         stageTreasury.inputSchema

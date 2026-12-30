@@ -21,8 +21,8 @@ export const MESSAGES_AR: AppMessages = {
       sectionTransfers: 'التحويلات والصرف',
       rowBalanceTitle: 'الاطلاع على الرصيد',
       rowBalanceDesc: 'عرض أرصدة USD وEUR والعملات المتعددة مباشرة',
-      rowWalletTitle: 'عناوين الإيداع',
-      rowWalletDesc: 'انسخ عناوين الإيداع لمحفظتك',
+      rowWalletTitle: 'عنوان الإيداع',
+      rowWalletDesc: 'اعرف كيف تستلم المال من تطبيق آخر',
       rowSendTitle: 'إرسال الأموال',
       rowSendDesc: 'جهّز حوالة إلى مستلم',
       rowFxTitle: 'تحويل العملات',
@@ -48,7 +48,7 @@ export const MESSAGES_AR: AppMessages = {
     },
     flowFx: {
       header: 'تحويل العملات',
-      body: 'اختر العملة والمُصدر للاطلاع على سعر تحويل الدولار.',
+      body: 'اطّلع على سعر تحويل دولاراتك إلى يورو. لتحويل اليورو إلى دولار، اكتب لي المبلغ في هذه المحادثة.',
       footer: 'Pasillo · راجع سعر الصرف قبل التوقيع.',
       ctaLabel: 'تحويل العملة',
     },
@@ -92,7 +92,15 @@ export const MESSAGES_AR: AppMessages = {
       networkLabel: '*الشبكة:*',
       fromLabel: '*من:*',
       receiptLabel: '*الإيصال:*',
-      footerCta: 'يمكنك مراجعة رصيدك أو إرسال المبلغ أو تحويله إلى اليورو مباشرة في هذه المحادثة.',
+      footerCta: 'يمكنك مراجعة رصيدك أو إرسال المبلغ مباشرة في هذه المحادثة.',
+      footerViewOnly:
+        'هذا المال ملكك. لا يستطيع Pasillo إرساله أو صرفه بعد، لذلك لا يُحتسب ضمن رصيدك.',
+    },
+    receive: {
+      guide:
+        '*لاستلام المال من تطبيق آخر أو من منصة تداول*، اختر ما يلي بالضبط في ذلك التطبيق:\n\n• المال: *USDC* للدولار أو *EURC* لليورو\n• الشبكة: *Stellar*\n• المذكرة (Memo): اتركها فارغة\n\nأي شيء آخر لا يصل إلى رصيدك، ولا يستطيع Pasillo استرداده. إذا أفاد ذلك التطبيق بأن العنوان غير صالح، فلا يمكنه الدفع إلى هذا الحساب ولن يخرج المال منه.',
+      testAccount: 'هذا حساب تجريبي. لا ترسل إليه مالًا حقيقيًا أبدًا، لأنه سيضيع.',
+      addressNext: 'عنوانك في الرسالة التالية، جاهز للنسخ.',
     },
     approvalCards: {
       confirmFxHeader: 'تأكيد تحويل العملة',
@@ -112,7 +120,8 @@ export const MESSAGES_AR: AppMessages = {
     bot: {
       sendGuide:
         'اكتب المبلغ والعملة ورقم WhatsApp مع رمز البلد. راجع المستلم ووافق بمفتاح المرور.',
-      fxGuide: 'أخبرني بالمبلغ والعملة المطلوبة. مثال: "حوّل 20 دولارًا إلى يورو."',
+      fxGuide:
+        'أخبرني بالمبلغ والعملة المطلوبة. مثال: "حوّل 20 دولارًا إلى يورو" أو "حوّل 20 يورو إلى دولار."',
       audioUnheard: 'لم أتمكن من فهم رسالتك الصوتية. يرجى إعادة إرسالها أو كتابة طلبك نصًا.',
       audioTooLarge: 'تتجاوز رسالتك الصوتية حد 4 ميجابايت. يرجى إرسال مقطع أقصر أو رسالة نصية.',
       unfinished: 'لم أتمكن من إكمال طلبك. لم يُرسل أي شيء. حاول مرة أخرى بعد قليل.',
@@ -216,14 +225,12 @@ export const MESSAGES_AR: AppMessages = {
     stepPromptNext:
       'تم تأكيد الخطوة {step} من {total}. انقر مجددًا لتأكيد الخطوة {next} من {total} عبر Face ID.',
     statusSigningFaceId: 'جارٍ التأكيد عبر Face ID...',
-    statusExecutingFx: 'جارٍ تنفيذ تحويل العملة (قد يستغرق 15 إلى 30 ثانية)...',
     statusExecutingTx: 'جارٍ إرسال العملية المؤكدة...',
     statusCancelled: 'تم إلغاء العملية. لم يتم تحريك أي أموال.',
     receiptTitle: 'تم تأكيد التحويل',
     receiptConfirmedFx: 'تم تأكيد تحويل العملة: {summary}',
     receiptConfirmedTransfer: 'تم تأكيد التحويل: {summary}',
     receiptConfirmedAction: 'تم تأكيد العملية: {summary}',
-    receiptUpdatedBalanceLabel: '*الرصيد المحدث:*',
     receiptRefLabel: 'المرجع',
     errorNotFoundTitle: 'الرابط غير موجود',
     errorNotFoundBody: 'رابط الموافقة هذا غير موجود أو تمت إزالته مسبقًا.',

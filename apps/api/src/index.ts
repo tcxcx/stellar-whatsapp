@@ -1,6 +1,7 @@
 export { MerchantCallbacks } from './merchant/callbacks';
 import { type ApiWorkerEnv, createApiApp, evaluateActiveFxRateAlerts } from './app';
 export { ClaimReturns } from './approval/claim-expiry';
+export { CctpTransfers } from './cctp-transfers';
 import { PaymentWatcher } from './approval/payment-checks';
 export { WalletEvents } from './wallet-events';
 export { MerchantReports } from './merchant/reports';
@@ -56,7 +57,6 @@ export {
   toCashflowNetwork,
 } from './cashflow';
 export { createDiditKycClient, type DiditFetch, signDiditWebhookV2 } from './didit';
-export { createFxApp, type FxWorkerEnv, getFxHealthPayload, mountFxRoutes } from './fx/routes';
 export { createMcpApp, getMcpHealthPayload, type McpRouteEnv, mountMcpRoutes } from './mcp/routes';
 export {
   createMerchantApp,
@@ -90,8 +90,6 @@ export {
   type CreateTreasuryAppOptions,
   type MountTreasuryRoutesOptions,
   type TreasuryHealthPayload,
-  type TreasurySourceSubmitResult,
-  type TreasurySourceSubmitter,
   type TreasuryWorkerEnv,
   verifyTreasuryRequestAuth,
 } from './treasury';

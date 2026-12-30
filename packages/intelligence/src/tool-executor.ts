@@ -47,7 +47,6 @@ import {
   type ApprovalStatus,
   type BeneficiaryDeliveryRail,
   type BeneficiaryRecord,
-  deployedArcAddress,
   type CustomerWalletRecord,
   effectiveTreasuryDailySpentUsdCents,
   effectiveTreasuryWeeklySpentUsdCents,
@@ -78,6 +77,7 @@ import {
 } from '@stellar-whatsapp/harness';
 import {
   formatLocaleMoney,
+  formatMoneyWithCode,
   formatTemplate,
   getLocaleBundle,
   getMessages,
@@ -87,7 +87,6 @@ import {
 import { MAX_SEATS, type Bill, type Receipt } from '@stellar-whatsapp/nearby';
 import {
   isPolicyLooseningChange,
-  selectTreasuryBridgeRail,
   TREASURY_ASSET_SYMBOLS,
   TREASURY_BRIDGE_RAILS,
   TREASURY_CHAIN_IDS,
@@ -96,8 +95,6 @@ import {
   type TreasuryBridgeRail,
   type TreasuryChainId,
   type TreasuryPolicyConfig,
-  type TreasuryPolicyDenialCode,
-  type TreasuryTransferMode,
   type TreasuryTransferStatus,
 } from '@stellar-whatsapp/wallet-core';
 import {
@@ -139,9 +136,7 @@ import {
 } from './stellar-tools';
 import {
   buildTreasuryApprovalUiSpec,
-  buildTreasuryQuoteUiSpec,
   buildTreasuryStatusUiSpec,
-  buildTreasuryTrackUiSpec,
   formatTreasuryWhatsAppCard,
   TREASURY_PLAN_UI_RESOURCE_URI,
   type TreasuryPolicyChangeRow,
@@ -149,6 +144,7 @@ import {
 } from './treasury-ui';
 import {
   readWalletBalanceContext,
+  unavailableAccounts,
   readWalletInsights,
   WALLET_INSIGHTS_UI_RESOURCE_URI,
   type WalletInsightsFocus,
@@ -226,8 +222,6 @@ export async function withMemoryBackend<T>(
 
 export type LiveFxRateLookup = (input: {
   readonly fromCurrency: string;
-  readonly fromAsset?: string;
-  readonly fromAddress?: string;
   readonly toCurrency: string;
   readonly amountMajor: string;
 }) => Promise<number | undefined>;
@@ -250,7 +244,6 @@ export interface LiveCustomerWalletBalances {
   readonly wallet: CustomerWalletRecord | null;
   readonly stellarNetwork: StellarNetwork;
   readonly stellarExplorerUrl?: string;
-  readonly arcExplorerUrl?: string;
   readonly usdcContractAddress?: string;
   readonly totalUsdCents: number;
   readonly totalEurCents: number;
@@ -356,7 +349,6 @@ export interface ToolRemittanceEstimate extends ToolRemittanceInput {
   readonly receiveAmountCents: number;
   readonly fxRate: string;
   readonly expiresAt: string;
-  readonly requiresStableFx: boolean;
 }
 
 export interface CashProvider {
@@ -374,6 +366,18 @@ export interface CashAvailability extends CashProvider {
     withdraw: { minimumCents: number | null; maximumCents: number | null } | null;
     estimates: boolean;
   } | null;
+}
+
+export interface TreasuryTransferRequest {
+  readonly workspaceId: string;
+  readonly sourceChain: TreasuryChainId;
+  readonly destinationChain: TreasuryChainId;
+  readonly asset: TreasuryAssetSymbol;
+  readonly amountMinor?: string;
+  readonly amountUsdCents?: number;
+  /** The treasury's own account on the destination when it is left out. */
+  readonly destinationAddress?: string;
+  readonly preferredRail?: 'auto' | TreasuryBridgeRail;
 }
 
 export interface ToolExecutorCapabilities {
@@ -420,9 +424,7 @@ export interface ToolExecutorCapabilities {
   readonly canSubmitStellar?: (wallet: CustomerWalletRecord) => boolean;
   readonly swapPairs?: (
     wallet: CustomerWalletRecord
-  ) => Promise<
-    readonly { fromCurrency: string; toCurrency: string; toAsset: string; issuer: string }[]
-  >;
+  ) => Promise<readonly { fromCurrency: string; toCurrency: string }[]>;
   readonly receiptLinks?: (
     settlement: RemittanceSettlementRecord
   ) => Promise<{ receiptPngUrl: string; receiptSvgUrl: string }>;
@@ -460,42 +462,21 @@ export interface ToolExecutorCapabilities {
     readonly workspaceId: string;
     readonly environment: 'testnet' | 'mainnet';
   }) => Promise<readonly TreasuryRailReadinessView[]>;
-  readonly quoteTreasuryTransfer?: (input: {
-    readonly workspaceId: string;
-    readonly actorId: string;
-    readonly sourceChain: TreasuryChainId;
-    readonly destinationChain: TreasuryChainId;
-    readonly asset: TreasuryAssetSymbol;
-    readonly amountMinor?: string;
-    readonly amountUsdCents?: number;
-    readonly destinationAddress: string;
-    readonly preferredRail?: 'auto' | TreasuryBridgeRail;
-    readonly mode?: TreasuryTransferMode;
-    readonly itsTokenId?: string;
-    readonly finalityPreference?: 'fast' | 'standard';
-  }) => Promise<Record<string, unknown>>;
+  readonly quoteTreasuryTransfer?: (
+    input: TreasuryTransferRequest
+  ) => Promise<Record<string, unknown>>;
   readonly trackTreasuryTransfer?: (input: {
     readonly workspaceId: string;
     readonly transferId?: string;
     readonly sourceTxHash?: string;
   }) => Promise<Record<string, unknown>>;
-  readonly stageTreasuryTransfer?: (input: {
-    readonly workspaceId: string;
-    readonly actorId: string;
-    readonly idempotencyKey: string;
-    readonly sourceChain: TreasuryChainId;
-    readonly destinationChain: TreasuryChainId;
-    readonly asset: TreasuryAssetSymbol;
-    readonly amountMinor?: string;
-    readonly amountUsdCents?: number;
-    readonly destinationAddress: string;
-    readonly preferredRail?: 'auto' | TreasuryBridgeRail;
-    readonly mode?: TreasuryTransferMode;
-    readonly itsTokenId?: string;
-    readonly finalityPreference?: 'fast' | 'standard';
-    readonly summary?: string;
-    readonly locale?: string;
-  }) => Promise<Record<string, unknown>>;
+  readonly stageTreasuryTransfer?: (
+    input: TreasuryTransferRequest & {
+      readonly actorId: string;
+      readonly idempotencyKey: string;
+      readonly locale?: string;
+    }
+  ) => Promise<Record<string, unknown>>;
   readonly stageTreasuryPolicy?: (input: {
     readonly workspaceId: string;
     readonly actorId: string;
@@ -650,9 +631,7 @@ function sanitizeFiatCurrency(raw: string | undefined, fallback = 'USD'): string
 }
 
 function formatMoneyAmount(cents: number, currency: string): string {
-  const code = sanitizeFiatCurrency(currency);
-  const prefix = code === 'EUR' ? '€' : code === 'GBP' ? '£' : code === 'USD' ? '$' : '';
-  return `${prefix}${getCachedDecimalFormatter('en-US').format(cents / 100)} ${code}`;
+  return formatMoneyWithCode(cents, sanitizeFiatCurrency(currency), 'en');
 }
 
 function maskAccountLast4(accountNumber: string | null | undefined): string | undefined {
@@ -861,7 +840,7 @@ async function resolveBalancesForContext(
 }
 
 export function requireAvailableBalances(live: LiveCustomerWalletBalances) {
-  if (live.walletLinked && live.rpcErrors?.length)
+  if (unavailableAccounts(live).includes('primary') && !live.balances.length)
     throw new ProviderNotConfiguredError(
       'WALLET_BALANCES',
       [],
@@ -890,26 +869,8 @@ const TREASURY_CHAIN_ID_SET: ReadonlySet<string> = new Set(TREASURY_CHAIN_IDS);
 const TREASURY_ASSET_SYMBOL_SET: ReadonlySet<string> = new Set(TREASURY_ASSET_SYMBOLS);
 const TREASURY_BRIDGE_RAIL_SET: ReadonlySet<string> = new Set(TREASURY_BRIDGE_RAILS);
 const TREASURY_TRANSFER_STATUS_SET: ReadonlySet<string> = new Set(TREASURY_TRANSFER_STATUSES);
-const TREASURY_TRANSFER_MODE_SET: ReadonlySet<string> = new Set([
-  'token_transfer',
-  'its_transfer',
-  'gmp_contract_call',
-]);
 const TREASURY_POSITIVE_UINT_RE = /^[1-9]\d*$/;
 const TREASURY_UNSIGNED_INT_RE = /^\d+$/;
-
-const TREASURY_FORBIDDEN_DENIAL_CODES: ReadonlySet<TreasuryPolicyDenialCode> = new Set([
-  'DENY_POLICY_UNCONFIGURED',
-  'DENY_POLICY_DISABLED',
-  'DENY_KILL_SWITCH_ENGAGED',
-  'DENY_PHONE_ONLY_AUTH',
-  'DENY_STRONG_AUTH_REQUIRED',
-  'DENY_RAIL_NOT_ALLOWED',
-  'DENY_CHAIN_NOT_ALLOWED',
-  'DENY_ASSET_NOT_ALLOWED',
-  'DENY_DESTINATION_NOT_ALLOWLISTED',
-  'DENY_EXTERNAL_DESTINATION_FORBIDDEN',
-]);
 
 function isTreasuryChainId(value: string): value is TreasuryChainId {
   return TREASURY_CHAIN_ID_SET.has(value);
@@ -925,14 +886,6 @@ function isTreasuryBridgeRail(value: string): value is TreasuryBridgeRail {
 
 function isTreasuryTransferStatus(value: string): value is TreasuryTransferStatus {
   return TREASURY_TRANSFER_STATUS_SET.has(value);
-}
-
-function isTreasuryTransferMode(value: string): value is TreasuryTransferMode {
-  return TREASURY_TRANSFER_MODE_SET.has(value);
-}
-
-function statusForTreasuryDenialCode(code: TreasuryPolicyDenialCode): 400 | 403 {
-  return TREASURY_FORBIDDEN_DENIAL_CODES.has(code) ? 403 : 400;
 }
 
 function isPendingApprovalCandidate(value: unknown): value is PendingApprovalRecord {
@@ -1016,186 +969,53 @@ function formatTreasuryTransferSummary(record: TreasuryTransferStoreRecord) {
   };
 }
 
-function resolveDefaultTreasuryRailReadiness(
+async function treasuryRailReadiness(
   ctx: ToolExecutorContext,
   environment: 'testnet' | 'mainnet'
-): readonly TreasuryRailReadinessView[] {
-  const liveBridgesWired = Boolean(
-    ctx.capabilities?.quoteTreasuryTransfer && ctx.capabilities?.stageTreasuryTransfer
+): Promise<readonly TreasuryRailReadinessView[]> {
+  const { workspaceId, capabilities } = ctx;
+  return (
+    (await capabilities?.resolveTreasuryRailReadiness?.({ workspaceId, environment })) ??
+    TREASURY_BRIDGE_RAILS.map((rail) => ({ rail, ready: false, reason: 'Not connected.' }))
   );
-  return [
-    {
-      rail: 'cctp',
-      ready: liveBridgesWired,
-      reason: liveBridgesWired
-        ? `CCTP V2 native USDC burn-and-mint ready on ${environment}.`
-        : `CCTP V2 (${environment}) bridge capability not wired (configure STELLAR_SOROBAN_RPC_URL and IRIS_API_BASE_URL).`,
-    },
-    {
-      rail: 'layerzero',
-      ready: environment === 'mainnet' && liveBridgesWired,
-      reason:
-        environment === 'testnet'
-          ? 'LayerZero V2 USDT0 OFT is undeployed on Stellar Testnet; mainnet only.'
-          : liveBridgesWired
-            ? 'LayerZero V2 USDT0 OFT ready on Stellar Mainnet.'
-            : 'LayerZero V2 (mainnet) bridge capability not wired (configure STELLAR_SOROBAN_RPC_URL and EVM RPCs).',
-    },
-    {
-      rail: 'axelar',
-      ready: liveBridgesWired,
-      reason: liveBridgesWired
-        ? `Axelar ITS and GMP ready on ${environment} (${environment === 'mainnet' ? 'stellar' : 'stellar-2026-q1-2'}).`
-        : `Axelar ITS/GMP (${environment}) bridge capability not wired (configure STELLAR_SOROBAN_RPC_URL and Axelar gas service).`,
-    },
-  ];
+}
+
+function treasuryNotConnected() {
+  return new ProviderNotConfiguredError(
+    'TREASURY',
+    ['CCTP_TRANSFERS'],
+    'Treasury transfers are not connected here.'
+  );
 }
 
 function parseTreasuryRouteArgs(
-  args: Record<string, unknown>,
-  requireAll: boolean
-): {
-  readonly sourceChain?: TreasuryChainId;
-  readonly destinationChain?: TreasuryChainId;
-  readonly asset?: TreasuryAssetSymbol;
-  readonly amountMinor?: string;
-  readonly amountUsdCents?: number;
-  readonly destinationAddress?: string;
-  readonly preferredRail?: 'auto' | TreasuryBridgeRail;
-  readonly mode?: TreasuryTransferMode;
-  readonly itsTokenId?: string;
-  readonly finalityPreference?: 'fast' | 'standard';
-} {
-  const rawSourceChain = requireAll
-    ? asRequiredString(args['sourceChain'], 'sourceChain')
-    : asOptionalString(args['sourceChain']);
-  let sourceChain: TreasuryChainId | undefined;
-  if (rawSourceChain !== undefined) {
-    if (!isTreasuryChainId(rawSourceChain)) {
-      throw new ToolExecutionError(
-        `Unsupported sourceChain "${rawSourceChain}".`,
-        400,
-        'INVALID_ARGS'
-      );
-    }
-    sourceChain = rawSourceChain;
+  args: Record<string, unknown>
+): Omit<TreasuryTransferRequest, 'workspaceId'> {
+  function known<T extends string>(name: string, value: string, is: (value: string) => value is T) {
+    if (is(value)) return value;
+    throw new ToolExecutionError(`Unsupported ${name} "${value}".`, 400, 'INVALID_ARGS');
   }
-
-  const rawDestChain = requireAll
-    ? asRequiredString(args['destinationChain'], 'destinationChain')
-    : asOptionalString(args['destinationChain']);
-  let destinationChain: TreasuryChainId | undefined;
-  if (rawDestChain !== undefined) {
-    if (!isTreasuryChainId(rawDestChain)) {
-      throw new ToolExecutionError(
-        `Unsupported destinationChain "${rawDestChain}".`,
-        400,
-        'INVALID_ARGS'
-      );
-    }
-    destinationChain = rawDestChain;
-  }
-
-  const rawAsset = requireAll
-    ? asRequiredString(args['asset'], 'asset')
-    : asOptionalString(args['asset']);
-  let asset: TreasuryAssetSymbol | undefined;
-  if (rawAsset !== undefined) {
-    if (!isTreasuryAssetSymbol(rawAsset)) {
-      throw new ToolExecutionError(
-        `Unsupported treasury asset "${rawAsset}".`,
-        400,
-        'INVALID_ARGS'
-      );
-    }
-    asset = rawAsset;
-  }
-
-  const destinationAddress = requireAll
-    ? asRequiredString(args['destinationAddress'], 'destinationAddress')
-    : asOptionalString(args['destinationAddress']);
-
-  const rawAmountMinor = args['amountMinor'];
-  let amountMinor: string | undefined;
-  if (rawAmountMinor !== undefined) {
-    if (
-      typeof rawAmountMinor !== 'string' ||
-      !TREASURY_POSITIVE_UINT_RE.test(rawAmountMinor.trim())
-    ) {
-      throw new ToolExecutionError(
-        'amountMinor must be a positive unsigned integer string.',
-        400,
-        'INVALID_AMOUNT'
-      );
-    }
-    amountMinor = rawAmountMinor.trim();
-  }
-
-  const rawAmountUsdCents = args['amountUsdCents'];
-  let amountUsdCents: number | undefined;
-  if (rawAmountUsdCents !== undefined) {
-    if (
-      typeof rawAmountUsdCents !== 'number' ||
-      !Number.isSafeInteger(rawAmountUsdCents) ||
-      rawAmountUsdCents <= 0
-    ) {
-      throw new ToolExecutionError(
-        'amountUsdCents must be a positive safe integer.',
-        400,
-        'INVALID_AMOUNT'
-      );
-    }
-    amountUsdCents = rawAmountUsdCents;
-  }
-
-  const rawPreferredRail = asOptionalString(args['preferredRail']);
-  let preferredRail: 'auto' | TreasuryBridgeRail | undefined;
-  if (rawPreferredRail !== undefined) {
-    if (rawPreferredRail !== 'auto' && !isTreasuryBridgeRail(rawPreferredRail)) {
-      throw new ToolExecutionError(
-        `Unsupported preferredRail "${rawPreferredRail}".`,
-        400,
-        'INVALID_ARGS'
-      );
-    }
-    preferredRail = rawPreferredRail;
-  }
-
-  const rawMode = asOptionalString(args['mode']);
-  let mode: TreasuryTransferMode | undefined;
-  if (rawMode !== undefined) {
-    if (!isTreasuryTransferMode(rawMode)) {
-      throw new ToolExecutionError(`Unsupported treasury mode "${rawMode}".`, 400, 'INVALID_ARGS');
-    }
-    mode = rawMode;
-  }
-
-  const rawFinality = asOptionalString(args['finalityPreference']);
-  let finalityPreference: 'fast' | 'standard' | undefined;
-  if (rawFinality !== undefined) {
-    if (rawFinality !== 'fast' && rawFinality !== 'standard') {
-      throw new ToolExecutionError(
-        `Unsupported finalityPreference "${rawFinality}". Expected "fast" or "standard".`,
-        400,
-        'INVALID_ARGS'
-      );
-    }
-    finalityPreference = rawFinality;
-  }
-
-  const itsTokenId = asOptionalString(args['itsTokenId']);
-
+  const chain = (name: string) =>
+    known(name, asRequiredString(args[name], name), isTreasuryChainId);
+  const { amountMinor, amountUsdCents } = args;
+  if (
+    amountMinor !== undefined &&
+    (typeof amountMinor !== 'string' || !TREASURY_POSITIVE_UINT_RE.test(amountMinor.trim()))
+  )
+    throw new ToolExecutionError(
+      'amountMinor must be a positive unsigned integer string.',
+      400,
+      'INVALID_AMOUNT'
+    );
+  const rail = asOptionalString(args['preferredRail']) ?? 'auto';
   return {
-    ...(sourceChain !== undefined ? { sourceChain } : {}),
-    ...(destinationChain !== undefined ? { destinationChain } : {}),
-    ...(asset !== undefined ? { asset } : {}),
-    ...(amountMinor !== undefined ? { amountMinor } : {}),
-    ...(amountUsdCents !== undefined ? { amountUsdCents } : {}),
-    ...(destinationAddress !== undefined ? { destinationAddress } : {}),
-    ...(preferredRail !== undefined ? { preferredRail } : {}),
-    ...(mode !== undefined ? { mode } : {}),
-    ...(itsTokenId !== undefined ? { itsTokenId } : {}),
-    ...(finalityPreference !== undefined ? { finalityPreference } : {}),
+    sourceChain: chain('sourceChain'),
+    destinationChain: chain('destinationChain'),
+    asset: known('asset', asOptionalString(args['asset']) ?? 'USDC', isTreasuryAssetSymbol),
+    amountMinor: amountMinor?.trim(),
+    amountUsdCents: typeof amountUsdCents === 'number' ? amountUsdCents : undefined,
+    destinationAddress: asOptionalString(args['destinationAddress']),
+    preferredRail: rail === 'auto' ? rail : known('preferredRail', rail, isTreasuryBridgeRail),
   };
 }
 
@@ -1509,10 +1329,6 @@ const walletPair = {
 const swapRequest = z.strictObject({
   delegationId: walletId.optional(),
   action: z.literal('swap').optional(),
-  toAsset: z
-    .string()
-    .regex(/^[A-Z0-9]{2,16}$/)
-    .optional(),
   ...walletPair,
   amountCents: fiatAmount.amountCents,
 });
@@ -2312,12 +2128,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
           : 0,
       };
 
-      const railReadiness = ctx.capabilities?.resolveTreasuryRailReadiness
-        ? await ctx.capabilities.resolveTreasuryRailReadiness({
-            workspaceId: ctx.workspaceId,
-            environment,
-          })
-        : resolveDefaultTreasuryRailReadiness(ctx, environment);
+      const railReadiness = await treasuryRailReadiness(ctx, environment);
 
       const policyView = policy ? formatTreasuryPolicyResponse(policy) : null;
       const recentTransfers = transfers.map(formatTreasuryTransferSummary);
@@ -2356,130 +2167,12 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     }
 
     if (rawAction === 'quote') {
-      const route = parseTreasuryRouteArgs(args, true);
-      const sourceChain = route.sourceChain!;
-      const destinationChain = route.destinationChain!;
-      const asset = route.asset!;
-      const destinationAddress = route.destinationAddress!;
-
-      const policy = await ctx.store.getTreasuryPolicy(ctx.workspaceId);
-      const selection = selectTreasuryBridgeRail({
-        sourceChain,
-        destinationChain,
-        asset,
-        ...(route.mode ? { mode: route.mode } : {}),
-        ...(route.preferredRail ? { preferredRail: route.preferredRail } : {}),
-        ...(policy ? { policy: storePolicyToCorePolicy(policy) } : {}),
-      });
-      if (!selection.ok) {
-        throw new ToolExecutionError(
-          selection.reason,
-          statusForTreasuryDenialCode(selection.code),
-          selection.code
-        );
-      }
-
-      if (!ctx.capabilities?.quoteTreasuryTransfer) {
-        throw new ProviderNotConfiguredError(
-          'TREASURY_BRIDGE_RAILS',
-          ['STELLAR_SOROBAN_RPC_URL', 'IRIS_API_BASE_URL'],
-          'Live cross-chain treasury bridge quoting is not configured in this runtime.'
-        );
-      }
-
-      const delegated = await ctx.capabilities.quoteTreasuryTransfer({
-        workspaceId: ctx.workspaceId,
-        actorId: ctx.actorId,
-        sourceChain,
-        destinationChain,
-        asset,
-        ...(route.amountMinor !== undefined ? { amountMinor: route.amountMinor } : {}),
-        ...(route.amountUsdCents !== undefined ? { amountUsdCents: route.amountUsdCents } : {}),
-        destinationAddress,
-        ...(route.preferredRail !== undefined ? { preferredRail: route.preferredRail } : {}),
-        ...(route.mode !== undefined ? { mode: route.mode } : {}),
-        ...(route.itsTokenId !== undefined ? { itsTokenId: route.itsTokenId } : {}),
-        ...(route.finalityPreference !== undefined
-          ? { finalityPreference: route.finalityPreference }
-          : {}),
-      });
-
-      const rawQuote =
-        typeof delegated['quote'] === 'object' && delegated['quote'] !== null
-          ? (delegated['quote'] as Record<string, unknown>)
-          : delegated;
-      const selectedRailCandidate = asOptionalString(rawQuote['selectedRail']);
-      const selectedRail: TreasuryBridgeRail =
-        selectedRailCandidate && isTreasuryBridgeRail(selectedRailCandidate)
-          ? selectedRailCandidate
-          : selection.rail;
-      const quoteModeCandidate = asOptionalString(rawQuote['mode']);
-      const quoteMode: TreasuryTransferMode =
-        quoteModeCandidate && isTreasuryTransferMode(quoteModeCandidate)
-          ? quoteModeCandidate
-          : selection.mode;
-      const rawPolicyDecision =
-        typeof rawQuote['policyDecision'] === 'object' && rawQuote['policyDecision'] !== null
-          ? (rawQuote['policyDecision'] as {
-              readonly allowed?: boolean;
-              readonly code?: string;
-              readonly reasons?: readonly string[];
-            })
-          : null;
-
-      const quoteUiInput = {
-        executionAvailable: rawQuote['executionAvailable'] === true,
-        ...(asOptionalString(rawQuote['quoteId'])
-          ? { quoteId: asOptionalString(rawQuote['quoteId']) }
-          : {}),
-        selectedRail,
-        mode: quoteMode,
-        sourceChain,
-        destinationChain,
-        asset,
-        ...((asOptionalString(rawQuote['amountMinor']) ?? route.amountMinor)
-          ? { amountMinor: asOptionalString(rawQuote['amountMinor']) ?? route.amountMinor }
-          : {}),
-        amountUsdCents:
-          typeof rawQuote['amountUsdCents'] === 'number'
-            ? rawQuote['amountUsdCents']
-            : (route.amountUsdCents ?? null),
-        bridgeFeeUsdCents:
-          typeof rawQuote['bridgeFeeUsdCents'] === 'number' ? rawQuote['bridgeFeeUsdCents'] : null,
-        nativeGasFeeStroopsOrWei: asOptionalString(rawQuote['nativeGasFeeStroopsOrWei']) ?? null,
-        estimatedSeconds:
-          typeof rawQuote['estimatedSeconds'] === 'number' ? rawQuote['estimatedSeconds'] : null,
-        expiresAt: asOptionalString(rawQuote['expiresAt']) ?? null,
-        ...(rawPolicyDecision && typeof rawPolicyDecision.allowed === 'boolean'
-          ? {
-              policyDecision: {
-                allowed: rawPolicyDecision.allowed,
-                ...(rawPolicyDecision.code ? { code: rawPolicyDecision.code } : {}),
-                ...(Array.isArray(rawPolicyDecision.reasons)
-                  ? { reasons: rawPolicyDecision.reasons.map(String) }
-                  : {}),
-              },
-            }
-          : {}),
-        warnings: Array.isArray(rawQuote['warnings'])
-          ? rawQuote['warnings'].map(String)
-          : selection.warnings,
-      };
-
+      const quote = ctx.capabilities?.quoteTreasuryTransfer;
+      if (!quote) throw treasuryNotConnected();
+      const { workspaceId } = ctx;
       return {
-        ...delegated,
+        ...(await quote({ workspaceId, ...parseTreasuryRouteArgs(args) })),
         action: 'quote',
-        selectedRail,
-        warnings: quoteUiInput.warnings,
-        uiSpec: delegated['uiSpec'] ?? buildTreasuryQuoteUiSpec(quoteUiInput),
-        whatsappCard:
-          delegated['whatsappCard'] ??
-          formatTreasuryWhatsAppCard({ kind: 'quote', quote: quoteUiInput }),
-        _meta: delegated['_meta'] ?? {
-          ui: {
-            resourceUri: TREASURY_PLAN_UI_RESOURCE_URI,
-          },
-        },
       };
     }
 
@@ -2493,113 +2186,10 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       );
     }
 
-    if (ctx.capabilities?.trackTreasuryTransfer) {
-      const delegated = await ctx.capabilities.trackTreasuryTransfer({
-        workspaceId: ctx.workspaceId,
-        ...(transferId ? { transferId } : {}),
-        ...(sourceTxHash ? { sourceTxHash } : {}),
-      });
-      const rawTransfer =
-        typeof delegated['transfer'] === 'object' && delegated['transfer'] !== null
-          ? (delegated['transfer'] as Record<string, unknown>)
-          : null;
-      const trackRailCandidate = rawTransfer ? asOptionalString(rawTransfer['rail']) : undefined;
-      const trackView =
-        rawTransfer && trackRailCandidate && isTreasuryBridgeRail(trackRailCandidate)
-          ? {
-              id:
-                asOptionalString(rawTransfer['id']) ??
-                asOptionalString(rawTransfer['transferId']) ??
-                transferId ??
-                'transfer',
-              rail: trackRailCandidate,
-              status: asOptionalString(rawTransfer['status']) ?? 'source_submitted',
-              sourceChain: asOptionalString(rawTransfer['sourceChain']) ?? 'stellar-testnet',
-              destinationChain: asOptionalString(rawTransfer['destinationChain']) ?? 'arc-testnet',
-              asset: asOptionalString(rawTransfer['asset']) ?? 'USDC',
-              amountMinor: asOptionalString(rawTransfer['amountMinor']) ?? '0',
-              sourceTxHash: asOptionalString(rawTransfer['sourceTxHash']) ?? null,
-              destinationTxHash: asOptionalString(rawTransfer['destinationTxHash']) ?? null,
-              explorerUrl: asOptionalString(rawTransfer['explorerUrl']) ?? null,
-            }
-          : null;
-
-      return {
-        ...delegated,
-        action: 'track',
-        liveTrackingAvailable: delegated['liveTrackingAvailable'] ?? true,
-        ...(delegated['uiSpec']
-          ? {}
-          : trackView
-            ? {
-                uiSpec: buildTreasuryTrackUiSpec({
-                  transfer: trackView,
-                  liveTrackingAvailable: true,
-                }),
-              }
-            : {}),
-        ...(delegated['whatsappCard']
-          ? {}
-          : trackView
-            ? {
-                whatsappCard: formatTreasuryWhatsAppCard({
-                  kind: 'track',
-                  transfer: trackView,
-                  liveTrackingAvailable: true,
-                }),
-              }
-            : {}),
-        _meta: delegated['_meta'] ?? {
-          ui: {
-            resourceUri: TREASURY_PLAN_UI_RESOURCE_URI,
-          },
-        },
-      };
-    }
-
-    let found: TreasuryTransferStoreRecord | null = null;
-    if (transferId) {
-      const record = await ctx.store.getTreasuryTransfer(transferId);
-      if (record && record.workspaceId === ctx.workspaceId) {
-        found = record;
-      }
-    } else if (sourceTxHash) {
-      const normalizedNeedle = sourceTxHash.toLowerCase();
-      const all = await ctx.store.listTreasuryTransfers(ctx.workspaceId, { limit: 200 });
-      found =
-        all.find(
-          (item) =>
-            item.sourceTxHash !== null &&
-            (item.sourceTxHash === sourceTxHash ||
-              item.sourceTxHash.toLowerCase() === normalizedNeedle)
-        ) ?? null;
-    }
-
-    if (!found) {
-      throw new ToolExecutionError(
-        'Treasury transfer not found in workspace ledger.',
-        404,
-        'TREASURY_TRANSFER_NOT_FOUND'
-      );
-    }
-
-    const summary = formatTreasuryTransferSummary(found);
-    return {
-      action: 'track',
-      liveTrackingAvailable: false,
-      transfer: summary,
-      uiSpec: buildTreasuryTrackUiSpec({ transfer: summary, liveTrackingAvailable: false }),
-      whatsappCard: formatTreasuryWhatsAppCard({
-        kind: 'track',
-        transfer: summary,
-        liveTrackingAvailable: false,
-      }),
-      _meta: {
-        ui: {
-          resourceUri: TREASURY_PLAN_UI_RESOURCE_URI,
-        },
-      },
-    };
+    const track = ctx.capabilities?.trackTreasuryTransfer;
+    if (!track) throw treasuryNotConnected();
+    const { workspaceId } = ctx;
+    return { ...(await track({ workspaceId, transferId, sourceTxHash })), action: 'track' };
   },
 
   async 'wallet.stage_treasury'(ctx, args) {
@@ -2644,7 +2234,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       const policyView = formatTreasuryPolicyResponse(updated);
       const dailySpentUsdCents = effectiveTreasuryDailySpentUsdCents(updated, nowIso);
       const weeklySpentUsdCents = effectiveTreasuryWeeklySpentUsdCents(updated, nowIso);
-      const railReadiness = resolveDefaultTreasuryRailReadiness(ctx, updated.environment);
+      const railReadiness = await treasuryRailReadiness(ctx, updated.environment);
 
       return {
         action: 'kill_switch',
@@ -2829,7 +2419,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
                 updated.maxWeeklyVolumeUsdCents - weeklySpentUsdCents
               ),
             },
-            railReadiness: resolveDefaultTreasuryRailReadiness(ctx, updated.environment),
+            railReadiness: await treasuryRailReadiness(ctx, updated.environment),
             recentTransfers: [],
           }),
           whatsappCard: formatTreasuryWhatsAppCard({
@@ -2932,173 +2522,17 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       };
     }
 
-    const currentPolicy = await ctx.store.getTreasuryPolicy(ctx.workspaceId);
-    if (currentPolicy?.killSwitchEngaged) {
-      throw new ToolExecutionError(
-        'Cross-chain treasury kill switch is engaged; all transfers are frozen.',
-        403,
-        'DENY_KILL_SWITCH_ENGAGED'
-      );
-    }
-    if (currentPolicy && !currentPolicy.enabled) {
-      throw new ToolExecutionError(
-        'Cross-chain treasury policy is disabled.',
-        403,
-        'DENY_POLICY_DISABLED'
-      );
-    }
-
-    const hasPartialRouteArgs =
-      args['sourceChain'] !== undefined ||
-      args['destinationChain'] !== undefined ||
-      args['asset'] !== undefined;
-
-    let preselectedRail: TreasuryBridgeRail | undefined;
-    let preselectedWarnings: readonly string[] = [];
-
-    if (hasPartialRouteArgs) {
-      const partialRoute = parseTreasuryRouteArgs(args, false);
-      if (partialRoute.sourceChain && partialRoute.destinationChain && partialRoute.asset) {
-        const selection = selectTreasuryBridgeRail({
-          sourceChain: partialRoute.sourceChain,
-          destinationChain: partialRoute.destinationChain,
-          asset: partialRoute.asset,
-          ...(partialRoute.mode ? { mode: partialRoute.mode } : {}),
-          ...(partialRoute.preferredRail ? { preferredRail: partialRoute.preferredRail } : {}),
-          ...(currentPolicy ? { policy: storePolicyToCorePolicy(currentPolicy) } : {}),
-        });
-        if (!selection.ok) {
-          throw new ToolExecutionError(
-            selection.reason,
-            statusForTreasuryDenialCode(selection.code),
-            selection.code
-          );
-        }
-        preselectedRail = selection.rail;
-        preselectedWarnings = selection.warnings;
-      }
-    }
-
-    if (!ctx.capabilities?.stageTreasuryTransfer) {
-      throw new ProviderNotConfiguredError(
-        'TREASURY_BRIDGE_RAILS',
-        ['STELLAR_SOROBAN_RPC_URL', 'IRIS_API_BASE_URL'],
-        'Live cross-chain treasury bridge staging is not configured in this runtime.'
-      );
-    }
-
-    const idempotencyKey = asRequiredString(args['idempotencyKey'], 'idempotencyKey');
-    const route = parseTreasuryRouteArgs(args, true);
-    const sourceChain = route.sourceChain!;
-    const destinationChain = route.destinationChain!;
-    const asset = route.asset!;
-    const destinationAddress = route.destinationAddress!;
-    const summary = asOptionalString(args['summary']);
-    const locale = asOptionalString(args['locale']);
-
-    if (!preselectedRail) {
-      const selection = selectTreasuryBridgeRail({
-        sourceChain,
-        destinationChain,
-        asset,
-        ...(route.mode ? { mode: route.mode } : {}),
-        ...(route.preferredRail ? { preferredRail: route.preferredRail } : {}),
-        ...(currentPolicy ? { policy: storePolicyToCorePolicy(currentPolicy) } : {}),
-      });
-      if (!selection.ok) {
-        throw new ToolExecutionError(
-          selection.reason,
-          statusForTreasuryDenialCode(selection.code),
-          selection.code
-        );
-      }
-      preselectedRail = selection.rail;
-      preselectedWarnings = selection.warnings;
-    }
-
-    const delegated = await ctx.capabilities.stageTreasuryTransfer({
+    const stage = ctx.capabilities?.stageTreasuryTransfer;
+    if (!stage) throw treasuryNotConnected();
+    const staged = await stage({
       workspaceId: ctx.workspaceId,
       actorId: ctx.actorId,
-      idempotencyKey,
-      sourceChain,
-      destinationChain,
-      asset,
-      ...(route.amountMinor !== undefined ? { amountMinor: route.amountMinor } : {}),
-      ...(route.amountUsdCents !== undefined ? { amountUsdCents: route.amountUsdCents } : {}),
-      destinationAddress,
-      ...(route.preferredRail !== undefined ? { preferredRail: route.preferredRail } : {}),
-      ...(route.mode !== undefined ? { mode: route.mode } : {}),
-      ...(route.itsTokenId !== undefined ? { itsTokenId: route.itsTokenId } : {}),
-      ...(route.finalityPreference !== undefined
-        ? { finalityPreference: route.finalityPreference }
-        : {}),
-      ...(summary !== undefined ? { summary } : {}),
-      ...(locale !== undefined ? { locale } : {}),
+      idempotencyKey: asRequiredString(args['idempotencyKey'], 'idempotencyKey'),
+      ...parseTreasuryRouteArgs(args),
+      locale: asOptionalString(args['locale']),
     });
-
-    const stagedApproval = isPendingApprovalCandidate(delegated['approval'])
-      ? delegated['approval']
-      : null;
-    if (stagedApproval) {
-      ctx.onApprovalStaged?.(stagedApproval);
-    }
-
-    const railCandidate = asOptionalString(delegated['rail']);
-    const finalRail: TreasuryBridgeRail =
-      railCandidate && isTreasuryBridgeRail(railCandidate) ? railCandidate : preselectedRail;
-    const amountDisplay = stagedApproval
-      ? formatMoneyAmount(stagedApproval.amountCents, stagedApproval.currency)
-      : route.amountUsdCents !== undefined
-        ? formatMoneyAmount(route.amountUsdCents, 'USD')
-        : `${route.amountMinor ?? '0'} ${asset}`;
-
-    return {
-      ...delegated,
-      action: 'transfer',
-      rail: finalRail,
-      requiresPasskey: true,
-      uiSpec:
-        delegated['uiSpec'] ??
-        (stagedApproval
-          ? buildTreasuryApprovalUiSpec({
-              approvalId: stagedApproval.id,
-              actionType: stagedApproval.actionType,
-              summary: stagedApproval.summary,
-              amountDisplay,
-              sourceChannel: stagedApproval.sourceChannel,
-              status: stagedApproval.status,
-              rail: finalRail,
-              sourceChain,
-              destinationChain,
-              asset,
-              ...(asOptionalString(delegated['transferId'])
-                ? { transferId: asOptionalString(delegated['transferId']) }
-                : {}),
-              warnings: preselectedWarnings,
-            })
-          : undefined),
-      whatsappCard:
-        delegated['whatsappCard'] ??
-        (stagedApproval
-          ? formatTreasuryWhatsAppCard({
-              kind: 'approval',
-              approvalId: stagedApproval.id,
-              actionType: stagedApproval.actionType,
-              summary: stagedApproval.summary,
-              amountDisplay,
-              rail: finalRail,
-              sourceChain,
-              destinationChain,
-              asset,
-              warnings: preselectedWarnings,
-            })
-          : undefined),
-      _meta: delegated['_meta'] ?? {
-        ui: {
-          resourceUri: 'ui://pasillo/approval-preview',
-        },
-      },
-    };
+    if (isPendingApprovalCandidate(staged['approval'])) ctx.onApprovalStaged?.(staged['approval']);
+    return { ...staged, action: 'transfer' };
   },
 
   async 'whatsapp.get_summary'(ctx, args) {
@@ -3233,29 +2667,28 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         wallet: null,
         balances: [],
         accounts: [],
+        unavailableAccounts: [],
         savingsBalanceCents: 0,
         unquotedCurrencies: [],
         totalDisplayUsdCents: 0,
       };
     }
     const value = await readWalletBalanceContext(live, ctx.capabilities?.fetchLiveFxRate);
-    const arcAddress = deployedArcAddress(live.wallet);
     return {
       available: true,
       wallet: {
         customerId: live.wallet.customerId,
         stellarAddress: live.wallet.stellarAddress,
-        ...(arcAddress ? { arcAddress, arcDeployed: true } : {}),
         deployed: live.wallet.stellarDeployed,
         network: live.stellarNetwork,
         ...(live.stellarExplorerUrl ? { explorerUrl: live.stellarExplorerUrl } : {}),
-        ...(arcAddress && live.arcExplorerUrl ? { arcExplorerUrl: live.arcExplorerUrl } : {}),
       },
       balances: live.currencies.map((entry) => ({
         currency: entry.currency,
         availableCents: entry.availableCents,
       })),
       accounts: value.accounts,
+      unavailableAccounts: value.unavailableAccounts,
       savingsBalanceCents: value.savingsVaultsUsdCents,
       unquotedCurrencies: value.unquotedCurrencies,
       totalDisplayUsdCents: value.totalNetWorthUsdCents,
@@ -3617,21 +3050,17 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         },
       };
     }
-    const { fromCurrency, toCurrency, toAsset, amountCents, delegationId } = parseWalletArgs(
+    const { fromCurrency, toCurrency, amountCents, delegationId } = parseWalletArgs(
       swapRequest,
       args
     );
-    if (fromCurrency !== 'USD' || fromCurrency === toCurrency)
+    if (fromCurrency === toCurrency)
       throw new ToolExecutionError('Choose a supported conversion pair.', 400, 'UNSUPPORTED_PAIR');
     const wallet = await paymentOwner(ctx);
     const pairs = await ctx.capabilities?.swapPairs?.(wallet);
-    const selected = pairs?.find(
-      (pair) =>
-        pair.fromCurrency === fromCurrency &&
-        pair.toCurrency === toCurrency &&
-        (toAsset === undefined || pair.toAsset === toAsset)
-    );
-    if (!selected) {
+    if (
+      !pairs?.some((pair) => pair.fromCurrency === fromCurrency && pair.toCurrency === toCurrency)
+    ) {
       throw new ToolExecutionError(
         'This currency pair is unavailable.',
         503,
@@ -3640,20 +3069,13 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     }
     const staged = await stageWalletAction(ctx, 'cctp_convert', {
       actionType: 'multicurrency_fx_convert',
-      summary:
-        'Convert ' +
-        formatMoneyAmount(amountCents, fromCurrency) +
-        ' to ' +
-        toCurrency +
-        ' · ' +
-        selected.issuer,
+      summary: 'Convert ' + formatMoneyAmount(amountCents, fromCurrency) + ' to ' + toCurrency,
       amountCents,
       currency: fromCurrency,
       payload: {
         kind: 'multicurrency_fx_convert',
         fromCurrency,
         toCurrency,
-        toAsset: selected.toAsset,
         amountCents,
         ...(delegationId ? { preparationId: delegationId } : {}),
       },
@@ -3708,6 +3130,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         totalAvailableCents: 0,
         mainAccountAvailableCents: 0,
         accounts: [],
+        unavailableAccounts: [],
         savingsBalanceCents: 0,
         currencies: [],
         updatedAt: live.updatedAt,
@@ -3721,16 +3144,16 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         'INVALID_ARGS'
       );
     }
-    const totalAvailableCents = selected?.availableCents ?? 0;
     const value = await readWalletBalanceContext(live);
+    const unread = value.unavailableAccounts;
+    const available = unread.includes('primary') ? null : (selected?.availableCents ?? 0);
     return {
       walletLinked: true,
       primaryCurrency,
-      totalAvailableCents,
+      totalAvailableCents: available,
       accounts: value.accounts,
-      mainAccountAvailableCents:
-        value.accounts.find((row) => row.account === 'primary' && row.currency === primaryCurrency)
-          ?.availableCents ?? 0,
+      unavailableAccounts: unread,
+      mainAccountAvailableCents: available,
       savingsBalanceCents: value.savingsVaultsUsdCents,
       currencies: live.currencies,
       updatedAt: live.updatedAt,
@@ -5282,6 +4705,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       liquidBalanceCents: insights.balanceContext.liquidValueUsdCents,
       currencies: insights.balanceContext.currencies,
       accounts: insights.balanceContext.accounts,
+      unavailableAccounts: insights.balanceContext.unavailableAccounts,
       savingsBalanceCents: insights.balanceContext.savingsVaultsUsdCents,
       weeklySpendingCents: insights.current7d.netSpendingUsdCents,
       spendingDeltaPct:

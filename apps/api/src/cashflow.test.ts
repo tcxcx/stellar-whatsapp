@@ -23,6 +23,7 @@ import {
 import { EVM_PINNED_CONTRACTS } from '@stellar-whatsapp/wallet-evm';
 import {
   createStellarWalletAdapter,
+  STELLAR_EXCHANGE_ROUTERS,
   STELLAR_PINNED_CONTRACTS,
   STELLAR_YIELD_VAULTS,
   type StellarRelayerProxy,
@@ -32,6 +33,7 @@ import {
   type WhatsAppInteractiveReplyPayload,
 } from '@stellar-whatsapp/whatsapp';
 import { createSqliteBackedD1Shim } from '../../../packages/db/src/d1-test-shim';
+import { exchangeWorld } from '../../../packages/wallet-stellar/src/testing/exchange-world';
 import { type ApiWorkerEnv, createApiApp } from './app';
 import {
   processGoldskyCashflowWebhookBatch,
@@ -41,7 +43,7 @@ import {
   recordProtocolCashflowEvent,
 } from './cashflow';
 import { parseGoldskyDepositWebhookPayload } from './deposits';
-import { ARC_TESTNET_FX_ESCROW } from './fx/stablefx';
+import { ARC_TESTNET_FX_ESCROW } from './fx/stablefx/registry';
 
 const TEST_HMAC_SECRET = 'cashflow-test-hmac-secret-0123456789';
 const TEST_AUTH_SECRET = 'cashflow-test-auth-secret-0123456789';
@@ -56,6 +58,8 @@ const EXTERNAL_STELLAR = 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4MMV24WQ
 const ALICE_ARC = '0x1111111111111111111111111111111111111111';
 const BOB_ARC = '0x2222222222222222222222222222222222222222';
 const EXTERNAL_ARC = '0x9999888877776666555544443333222211110000';
+/** Where Arc logs every dollar movement, with 18 decimals. */
+const ARC_SYSTEM_LOG = '0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE';
 const DEFINDEX_VAULT = STELLAR_YIELD_VAULTS['stellar-testnet'][0]!.contractId;
 
 const ANCHOR_DATE = new Date('2026-12-26T18:00:00.000Z');
@@ -614,17 +618,17 @@ describe('event-driven cashflow ingestion, insights endpoint, and MCP App resour
       log_index: '0x5',
       block_number: 500,
       block_timestamp: ANCHOR_MS / 1000,
-      address: EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress,
+      address: ARC_SYSTEM_LOG,
       from: ALICE_ARC,
       to: BOB_ARC,
-      amount_minor: '1500000',
+      amount_minor: '1500000000000000000',
       _gs_op: 'i',
     };
     const removal = { ...row, _gs_op: 'd' };
     const payload = {
       data: [
         row,
-        { ...row, log_index: 6, amount_minor: '2000000' },
+        { ...row, log_index: 6, amount_minor: '2000000000000000000' },
         { ...row, log_index: 7, transaction_successful: false },
         { ...row, log_index: 8, asset: 'EURC' },
         { ...row, log_index: 9, address: EXTERNAL_ARC },
@@ -829,7 +833,7 @@ describe('event-driven cashflow ingestion, insights endpoint, and MCP App resour
       {
         event_id: 'gs-arc-swap-6',
         network: 'arc-testnet',
-        address: EVM_PINNED_CONTRACTS.networks['arc-testnet'].usdcAddress,
+        address: ARC_SYSTEM_LOG,
         from: ALICE_ARC,
         to: ARC_TESTNET_FX_ESCROW,
         amount: '300.00',
@@ -2006,33 +2010,16 @@ describe('event-driven cashflow ingestion, insights endpoint, and MCP App resour
       expect(persistedEur?.amountUsdCents).toBeNull();
       expect(persistedEur?.fxSource).toBe('unquoted');
 
-      let invalidRate = true;
-      const quoteRequests: unknown[] = [];
+      const world = exchangeWorld({
+        pools: [{ usd: 11_000_000_000_000n, eur: 10_000_000_000_000n }],
+      });
+      world.offline = true;
       const liveFxApp = createApiApp({
         hmacSecret: TEST_HMAC_SECRET,
         authSessionSecret: TEST_AUTH_SECRET,
-        liveRpc: false,
+        liveRpc: true,
+        fetchImpl: world.fetchImpl,
         now: () => ANCHOR_DATE,
-        fxService: {
-          async fetch(input, init) {
-            const request = await new Request(input, init).json();
-            quoteRequests.push(request);
-            return Response.json({
-              ok: true,
-              quote: {
-                providerId: 'arc-dex',
-                chainId: 5042002,
-                settlementNetwork: 'arc-testnet',
-                fromAsset: 'EURC',
-                toAsset: 'USDC',
-                fromAmount: '50',
-                toAmount: '55.00',
-                rate: invalidRate ? '1.10oops' : '1.10',
-                expiresAt: new Date(ANCHOR_MS + 60_000).toISOString(),
-              },
-            });
-          },
-        },
       });
       const readWithQuote = () =>
         liveFxApp.request(
@@ -2048,14 +2035,8 @@ describe('event-driven cashflow ingestion, insights endpoint, and MCP App resour
           env
         );
       expect((await readWithQuote()).status).toBe(503);
-      invalidRate = false;
+      world.offline = false;
       const liveStrictRes = await readWithQuote();
-      expect(quoteRequests[0]).toMatchObject({
-        chainId: 5042002,
-        fromAsset: 'EURC',
-        toAsset: 'USDC',
-        fromAmount: '50.00',
-      });
       expect(liveStrictRes.status).toBe(200);
       const liveStrictBody = (await liveStrictRes.json()) as {
         insights: {
@@ -2438,7 +2419,7 @@ describe('event-driven cashflow ingestion, insights endpoint, and MCP App resour
             : input.sessionKind === 'yield_withdraw'
               ? 'yield_withdraw'
               : input.sessionKind === 'cctp_convert'
-                ? 'cross_chain_cctp_rebalance'
+                ? 'currency_exchange'
                 : 'anchor_cashout',
         asset: 'USDC',
         assetDecimals: 7,
@@ -2555,11 +2536,11 @@ describe('event-driven cashflow ingestion, insights endpoint, and MCP App resour
       amountCents: 6_000,
       nonce: 'nonce_wd_1',
     });
-    const cctp = await runApproval({
+    const unsignedExchange = await runApproval({
       sessionKind: 'cctp_convert',
-      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+      recipientAddress: STELLAR_EXCHANGE_ROUTERS['stellar-testnet'],
       amountCents: 8_000,
-      nonce: 'nonce_cctp_1',
+      nonce: 'nonce_exchange_1',
     });
     const cashout = await runApproval({
       sessionKind: 'anchor_cashout',
@@ -2586,7 +2567,7 @@ describe('event-driven cashflow ingestion, insights endpoint, and MCP App resour
       provenance: 'yield_vault',
       amountUsdCents: 6_000,
     });
-    expect(cctp).toBeNull();
+    expect(unsignedExchange).toBeNull();
     expect(merchantEvents.some((row) => row.kind === 'swap_neutral')).toBe(false);
     expect(merchantEvents.find((e) => e.txHash === cashout!.submission.txHash)).toMatchObject({
       kind: 'spending_outflow',

@@ -2,7 +2,7 @@ import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
 import { webhookAccess } from './webhooks';
 import { linkedWhatsAppIdentity } from '../whatsapp-template';
 import { walletPolicy, resolveEffectiveWalletPolicy, limitView } from '../approval/limits';
-import { fxAlertViews } from '@stellar-whatsapp/intelligence';
+import { fxAlertViews, unavailableAccounts } from '@stellar-whatsapp/intelligence';
 import {
   ownsAnchorSession,
   merchantChargePage,
@@ -17,7 +17,6 @@ import {
 import { readVerification } from './verification';
 import { fiat } from './contract';
 import {
-  deployedArcAddress,
   refundRetryAt,
   merchantReceiptDelivery,
   type MerchantChargeRecord,
@@ -221,8 +220,6 @@ export async function getWalletFeatures(
   const rampProviders = tools.cashProviders?.(wallet) ?? [];
   const needsExchange =
     !action ||
-    action.kind === 'swap' ||
-    action.kind === 'quote' ||
     (action.kind === 'permission' &&
       action.terms.allowedActions.some((name) => name.endsWith('fx_convert')));
   const vaults = canSubmit && enabled ? (savings?.vaults ?? []) : [];
@@ -232,7 +229,7 @@ export async function getWalletFeatures(
     requestCurrencies: enabled ? [...fiat.options] : [],
     merchantWebhooks: !action && (await webhookAccess(ctx)),
     merchantCurrencies: secret ? [...fiat.options] : [],
-    swapPairs: enabled && canSubmit && needsExchange ? (await ctx.swaps()).swapPairs : [],
+    swapPairs: enabled && needsExchange ? await ctx.swaps().swapPairs() : [],
     rampProviders,
     vaults,
     verification: !!(secret && tools.startKycSession),
@@ -367,14 +364,9 @@ export async function walletOverview(
       nowIso: now.toISOString(),
     }),
     capabilities: available,
-    accounts: [
-      { network, address: wallet.stellarAddress },
-      ...(deployedArcAddress(wallet)
-        ? [{ network: wallet.arcNetwork, address: wallet.arcAddress }]
-        : []),
-    ],
+    accounts: [{ network, address: wallet.stellarAddress }],
     balances:
-      live.walletLinked && !live.rpcErrors?.length
+      live.walletLinked && !unavailableAccounts(live).includes('primary')
         ? live.balances.map(({ currency, assetCode, network: source, availableCents }) => ({
             currency,
             assetCode,

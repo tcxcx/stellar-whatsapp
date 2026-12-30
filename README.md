@@ -21,17 +21,17 @@ signed-out state and authenticated screens.
 - **Connect.** Open `/wallet/`, start the WhatsApp conversation and redeem a
   single-use login code. New account registration uses an owner passkey.
   The signed-out page has no example balance, transaction history or contacts.
-- **Check funds.** Home separates the amount available in the main account
-  from the combined portfolio. Partial prices stay marked. Activity and
+- **Check funds.** Home shows what the main account can use. Money that Pasillo
+  can only show is listed apart. Partial prices stay marked. Activity and
   insights show confirmed movements, weekly spending and savings rate.
 - **Send or request.** Start with a phone number, wallet or link. Confirm the
   actual recipient and funding source. Payment links use escrow. A request
   lets the payer decide whether to pay. The customer can review previous
   approvals, claim status and receipts.
-- **Convert.** Review a live offer from Stellar USDC into an available Arc
-  asset. Check the issuer, fees, expiry and minimum received before signing.
-  [Provider configuration](./docs/architecture/STABLEFX-ACCESS-AND-FX-ENGINE.md)
-  determines which routes are available. An FX alert only sends a notice.
+- **Convert.** Change dollars into euros and back. Check what leaves, the least
+  that arrives, the fee and the expiry before signing.
+  [Which currencies work](./docs/architecture/CURRENCY-EXCHANGE.md) depends on a
+  way back. An FX alert only sends a notice.
 - **Accept payments.** A merchant can issue a charge, QR, payment code or
   link, review checkout status and request a refund. Sales and payout views
   use persisted records. A report schedule requires explicit opt-in.

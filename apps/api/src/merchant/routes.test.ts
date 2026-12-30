@@ -284,7 +284,7 @@ describe('Deuna-style Merchant POS HTTP APIs and Checkout', () => {
     expect(html).not.toContain('<img src=x onerror=alert(2)>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).toContain('&lt;img src=x onerror=alert(2)&gt;');
-    expect(html).toContain('€89.00 EUR');
+    expect(html).toContain('€89,00 EUR');
     expect(html).not.toContain('id="amount-input"');
     expect(html).not.toContain(`/v1/merchant/charges/${charge.id}/pay`);
     expect(html).toContain('href="web+stellar:pay?');
@@ -627,7 +627,7 @@ describe('Deuna-style Merchant POS HTTP APIs and Checkout', () => {
     expect(sentWhatsApp).toHaveLength(1);
     const waAlert = sentWhatsApp[0]!;
     expect(waAlert.to).toBe('593991234567');
-    expect(waAlert.body).toContain('Monto: *$25.00 USD*');
+    expect(waAlert.body).toContain('Monto: *$25,00 USD*');
     expect(waAlert.body).toContain('Concepto: *Café y bolón*');
     expect(waAlert.body).toContain('Sucursal/Caja: *sucursal-norte/caja-01*');
     expect(waAlert.body).toContain(`Referencia: *${charge.id}*`);

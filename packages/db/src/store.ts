@@ -1800,9 +1800,11 @@ export type ConsumeTreasuryPolicyBudgetResult =
       readonly reason: ConsumeTreasuryPolicyBudgetFailureReason;
     };
 
-export interface ReleaseTreasuryPolicyBudgetPreBurnInput {
+export interface CloseTreasuryTransferInput {
   readonly workspaceId: string;
   readonly transferId: string;
+  readonly status: 'failed' | 'expired';
+  readonly errorCode: string;
   readonly nowIso?: string;
 }
 
@@ -2022,10 +2024,6 @@ export interface HarnessStore {
   getFxConversion(conversionId: string): Promise<FxConversionStoreRecord | null>;
   getFxConversionByIdempotencyKey(idempotencyKey: string): Promise<FxConversionStoreRecord | null>;
   listFxConversions(limit?: number): Promise<FxConversionStoreRecord[]>;
-  listSubmittingFxConversions(
-    arcWalletAddress: string,
-    sinceIso: string
-  ): Promise<FxConversionStoreRecord[]>;
   listFxConversionsByTxHash(txHash: string): Promise<FxConversionStoreRecord[]>;
   upsertCustomerCompliance(input: UpsertCustomerComplianceInput): Promise<CustomerComplianceRecord>;
   getCustomerCompliance(customerId: string): Promise<CustomerComplianceRecord | null>;
@@ -2233,16 +2231,16 @@ export interface HarnessStore {
   consumeTreasuryPolicyBudget(
     input: ConsumeTreasuryPolicyBudgetInput
   ): Promise<ConsumeTreasuryPolicyBudgetResult>;
-  releaseTreasuryPolicyBudgetPreBurn(
-    input: ReleaseTreasuryPolicyBudgetPreBurnInput
-  ): Promise<boolean>;
+  /**
+   * Ends a transfer that provably moved no money and gives its budget back in the same write.
+   * Answers null when the transfer had already ended.
+   */
+  closeTreasuryTransfer(
+    input: CloseTreasuryTransferInput
+  ): Promise<TreasuryTransferStoreRecord | null>;
   saveTreasuryTransfer(input: SaveTreasuryTransferInput): Promise<TreasuryTransferStoreRecord>;
   transitionTreasuryTransfer(
     input: TreasuryTransferTransition
-  ): Promise<TreasuryTransferStoreRecord | null>;
-  getTreasuryTransferByTransaction(
-    network: string,
-    txHash: string
   ): Promise<TreasuryTransferStoreRecord | null>;
   getTreasuryTransfer(transferId: string): Promise<TreasuryTransferStoreRecord | null>;
   getTreasuryTransferByIdempotencyKey(

@@ -773,7 +773,8 @@
   font: 425 clamp(26px, 9cqw, 48px)/1.1 var(--dots);
   letter-spacing: -0.026em;
 }
-.w-hero .w-value small {
+.w-hero .w-value small,
+.w-number small {
   font:
     580 0.5em Manrope,
     sans-serif;
@@ -809,7 +810,7 @@
     500 14px/1.5 ui-monospace,
     monospace;
 }
-.w-group .w-address .w-secondary {
+.w-group .w-address :is(.w-submit, .w-secondary) {
   margin: 0;
   width: 100%;
 }

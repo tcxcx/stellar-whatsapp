@@ -1,8 +1,17 @@
-import { StrKey, rpc, hash, TransactionBuilder, type Transaction } from '@stellar/stellar-sdk';
+import {
+  Address,
+  StrKey,
+  rpc,
+  hash,
+  TransactionBuilder,
+  type Transaction,
+  type xdr,
+} from '@stellar/stellar-sdk';
 import type { SubmittedTransactionResult } from '@stellar-whatsapp/wallet-core';
 import {
   getStellarNetworkContracts,
   MAX_RESOURCE_FEE_STROOPS,
+  STELLAR_EXCHANGE_ROUTERS,
   type StellarNetwork,
 } from './constants';
 
@@ -10,6 +19,20 @@ export function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+/**
+ * An exchange loads the router and a pool on top of the token, and after a quiet time it also pays
+ * their rent. Everything else keeps the lower ceiling.
+ */
+export function maxResourceFeeStroops(func: xdr.HostFunction | undefined): bigint {
+  const target =
+    func?.type === 'hostFunctionTypeInvokeContract' && func.invokeContract.contractAddress;
+  return target &&
+    target.type === 'scAddressTypeContract' &&
+    Object.values(STELLAR_EXCHANGE_ROUTERS).includes(Address.fromScAddress(target).toString())
+    ? 5n * MAX_RESOURCE_FEE_STROOPS
+    : MAX_RESOURCE_FEE_STROOPS;
 }
 
 export function assembleSorobanSubmission(
@@ -22,13 +45,17 @@ export function assembleSorobanSubmission(
   if (rpc.Api.isSimulationRestore(simulation) || !simulation.result) {
     throw new Error('Soroban RPC simulation did not produce an executable invocation.');
   }
+  const [operation] = transaction.operations;
+  const ceiling = maxResourceFeeStroops(
+    operation?.type === 'invokeHostFunction' ? operation.func : undefined
+  );
   const fee = BigInt(simulation.minResourceFee);
-  if (fee < 0n || fee > MAX_RESOURCE_FEE_STROOPS) {
+  if (fee < 0n || fee > ceiling) {
     throw new Error('SECURITY_BLOCK: Invalid Soroban simulation resource fee.');
   }
   const assembled = rpc.assembleTransaction(transaction, simulation).build();
   const resourceFee = BigInt(assembled.fee) - BigInt(transaction.fee);
-  if (resourceFee < fee || resourceFee > MAX_RESOURCE_FEE_STROOPS) {
+  if (resourceFee < fee || resourceFee > ceiling) {
     throw new Error('SECURITY_BLOCK: Invalid assembled Soroban resource fee.');
   }
   return assembled;

@@ -8,9 +8,8 @@ import { accountRuleNonce } from './account-rule';
 import { createSqliteHarnessStore } from '@stellar-whatsapp/db/sqlite';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
 import { createApiApp } from '../app';
+import { cctpTerms, startCctpTransfer } from '../cctp';
 import { signServiceRequest } from '../service-auth';
-import { testEurSwap, testQuoteReply } from '../testing/swap-quote';
-import { swapNonce } from '../fx/quote';
 import { stageWithdrawalInstruction } from '../testing/anchor-instruction';
 import {
   Account,
@@ -24,7 +23,6 @@ import { enrollmentBody, browserRegistration } from './registration-fixture';
 import { describe, expect, test } from 'bun:test';
 import {
   createMemoryHarnessStore,
-  DEMO_USER_ID,
   DEMO_WORKSPACE_ID,
   type HarnessStore,
   hashSecretToken,
@@ -33,20 +31,16 @@ import {
   bytesToBase64Url,
   type CanonicalTransferIntent,
   computeIntentHash,
-  type WalletAccountRecord,
 } from '@stellar-whatsapp/wallet-core';
-import { createEvmWalletAdapter, ERC20_TRANSFER_EVENT_TOPIC } from '@stellar-whatsapp/wallet-evm';
 import {
   createStellarWalletAdapter,
   createOpenZeppelinChannelsRelayerProxy,
   listStellarYieldVaults,
   STELLAR_PINNED_CONTRACTS,
   type StellarRelayerProxy,
-  StellarRelayRefused,
 } from '@stellar-whatsapp/wallet-stellar';
 import { Hono } from 'hono';
 import { createDiditKycClient, type DiditKycClient, type ScreenTransactionInput } from '../didit';
-import { mountFxRoutes, type FxWorkerEnv } from '../fx/routes';
 import {
   assertFiatCustomerCopy,
   createWalletApprovalApp as createRawWalletApprovalApp,
@@ -132,13 +126,6 @@ function createTestStellarRelayer(): StellarRelayerProxy {
       };
     },
   };
-}
-
-function createTestArcAdapter() {
-  return createEvmWalletAdapter({
-    fetchImpl: TEST_CHAIN_RPC_FETCH,
-    resolveAccount: async () => '0x2222222222222222222222222222222222222222',
-  });
 }
 
 function createTestStellarAdapter() {
@@ -363,15 +350,18 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       };
       const whatsappUserId = '15550104010';
       let duringLookup: (() => Promise<void>) | undefined;
+      const stellar = createTestStellarAdapter();
       const app = createWalletApprovalApp({
         store,
-        evmAdapter: createEvmWalletAdapter({
-          fetchImpl: TEST_CHAIN_RPC_FETCH,
-          resolveAccount: async () => {
-            await duringLookup?.();
-            return '0x2222222222222222222222222222222222222222';
+        stellarAdapter: {
+          ...stellar,
+          async createAccount(input) {
+            const race = duringLookup;
+            duringLookup = undefined;
+            await race?.();
+            return stellar.createAccount(input);
           },
-        }),
+        },
       });
       const register = (overrides: Record<string, unknown>) =>
         app.request('/v1/accounts/register', {
@@ -385,37 +375,32 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
             ...overrides,
           }),
         });
-      const arc = { family: 'evm', network: 'arc-testnet' };
       try {
         duringLookup = async () => {
           expect((await register({})).status).toBe(201);
         };
         expect(
-          (await register({ ...arc, passkey: { ...passkey, credentialId: 'losing-account' } }))
-            .status
+          (await register({ passkey: { ...passkey, credentialId: 'losing-account' } })).status
         ).toBe(409);
         const initial = await store.getCustomerWallet(customerId);
-        expect(initial).toMatchObject({
-          passkeyCredentialId: passkey.credentialId,
-          arcAddress: '',
-        });
+        expect(initial).toMatchObject({ passkeyCredentialId: passkey.credentialId });
         duringLookup = async () => {
           expect(
             await store.updateCustomerWalletPasskeyCounter(customerId, 9, passkey.credentialId)
           ).toBe(true);
         };
-        expect((await register(arc)).status).toBe(409);
+        const renamed = { displayName: 'Ana' };
+        expect((await register(renamed)).status).toBe(409);
         expect(await store.getCustomerWallet(customerId)).toMatchObject({
-          arcAddress: '',
+          displayName: null,
           passkeyCounter: 9,
         });
 
-        duringLookup = undefined;
-        expect((await register(arc)).status).toBe(201);
+        expect((await register(renamed)).status).toBe(201);
         const linked = await store.getCustomerWallet(customerId);
         expect(linked).toMatchObject({
+          ...renamed,
           stellarAddress: initial!.stellarAddress,
-          arcAddress: '0x2222222222222222222222222222222222222222',
           passkeyCounter: 9,
         });
         for (const claim of [
@@ -907,13 +892,13 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       expect(html).toContain('Confirmar con huella o Face ID');
       if (!paying) expect(html).toContain('Cancelar envío');
       expect(html).toContain('Envías');
-      expect(html).toContain('$200.00 USD');
+      expect(html).toContain('$200,00 USD');
       if (paying) expect(html).toContain('tu mamá');
       else {
         expect(html).toContain('Comisión estimada');
-        expect(html).toContain('$0.00 USD');
+        expect(html).toContain('$0,00 USD');
         expect(html).toContain('tu mamá recibe');
-        expect(html).not.toContain('$199.20 USD');
+        expect(html).not.toContain('$199,20 USD');
         expect(html).toContain('MoneyGram Access · Quito, Ecuador');
       }
       const grant = htmlRes.headers.get('set-cookie');
@@ -2593,641 +2578,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(replayBeforeRestart.status).toBe(409);
   });
 
-  test.each([
-    'stable',
-    'busy relayer',
-    'price change',
-    'redelivered allowance',
-    'lost allowance',
-    'lost burn',
-  ] as const)(
-    'waits for mint and settlement before approving a two-step conversion with %s',
-    async (scenario) => {
-      const store = createMemoryHarnessStore();
-      await store.seedDemoWorkspace();
-      const hmacSecret = 'pasillo-fx-approval-hmac-secret-32-chars!!';
-      const evmAdapter = createTestArcAdapter();
-      const fxApp = new Hono<{ Bindings: FxWorkerEnv }>();
-      const mintHash = '0x' + 'ab'.repeat(32);
-      const tradeHash = '0x' + 'cd'.repeat(32);
-      let priceMoved = true;
-      let freshPrices = 0;
-      let replayAllowance: (() => Promise<void>) | undefined;
-      let mints = 0;
-      const fxRoutes = mountFxRoutes(fxApp, {
-        onConfirmed: (input) => approvalRoutes.onConversionReceipt(input, false),
-        onReversed: (input) => approvalRoutes.onConversionReceipt(input, true),
-        bridgeAdapter: {
-          async submitBurn(input) {
-            if (!input.existingTxHash) throw new Error('No signed burn');
-            return { txHash: input.existingTxHash, status: 'submitted' };
-          },
-          async fetchAttestation() {
-            return { attestationHash: '0x' + '1'.repeat(64), cctpNonce: '42' };
-          },
-          async mintDestination() {
-            mints++;
-            return { txHash: mintHash, status: 'submitted' };
-          },
-          async unwindToSource() {
-            throw new Error('No unwind configured');
-          },
-        },
-        store,
-        chainId: 5042002,
-        hmacSecret,
-        dexApiUrl: 'https://dex.arc.test',
-        fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-          const url = String(input);
-          if (url.endsWith('/quote')) {
-            const body = JSON.parse(String(init?.body ?? '{}')) as { fromAmount?: string };
-            const amt = Number.parseFloat(body.fromAmount ?? '200');
-            if (!priceMoved && freshPrices++ > 0) {
-              if (scenario === 'price change') priceMoved = true;
-              const replay = replayAllowance;
-              replayAllowance = undefined;
-              await replay?.();
-            }
-            const out = (amt * (priceMoved ? 0.88 : 0.92)).toFixed(2);
-            return Response.json({
-              quoteId: 'sfx_q_dex_cctp_test',
-              toAmount: out,
-              minAmountOut: (amt * (priceMoved ? 0.87 : 0.91)).toFixed(2),
-              rate: '0.920000',
-              feeAmount: '0.30',
-              expiresAt: new Date(Date.now() + 60_000).toISOString(),
-            });
-          }
-          if (url.endsWith('/swap')) {
-            return Response.json({
-              tradeId: 'dex_t_cctp_test',
-              status: 'settled',
-              amountOut: '184.00',
-              txHash: tradeHash,
-            });
-          }
-          return new Response('not found', { status: 404 });
-        }) as typeof fetch,
-      });
-      const sentReceipts: Array<{ to: string; body: string }> = [];
-
-      const appStage = createWalletApprovalApp({
-        evmAdapter,
-        store,
-        fxService: {
-          fetch: (input, init) => {
-            const req = input instanceof Request ? input : new Request(input, init);
-            return Promise.resolve(fxApp.fetch(req));
-          },
-        },
-        origin: 'https://approve.pasillo.app',
-        rpId: 'approve.pasillo.app',
-      });
-
-      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-        'sign',
-        'verify',
-      ]);
-      const spki = bytesToBase64Url(
-        new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
-      );
-
-      const onboardSessionRes = await appStage.request('/v1/onboarding/sessions', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-        body: JSON.stringify({
-          customerId: 'cust_cctp_eur',
-          workspaceId: DEMO_WORKSPACE_ID,
-          whatsappUserId: '593994445566',
-          displayName: 'Mateo',
-        }),
-      });
-      const onboardSession = (await onboardSessionRes.json()) as {
-        sessionId: string;
-        token: string;
-      };
-      const onboardCompleteRes = await appStage.request(
-        `/v1/onboarding/${onboardSession.sessionId}/complete`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: await enrollmentBody(appStage, onboardSession.sessionId, {
-            token: onboardSession.token,
-            passkey: {
-              credentialId: bytesToBase64Url(new TextEncoder().encode('cred_mateo_cctp')),
-              publicKeySpkiBase64Url: spki,
-              rpId: 'approve.pasillo.app',
-            },
-          }),
-        }
-      );
-      expect(onboardCompleteRes.status).toBe(200);
-      await enableReceipts(store, 'cust_cctp_eur');
-      const { wallet } = (await onboardCompleteRes.json()) as {
-        wallet: { stellarAddress: string; arcAddress: string };
-      };
-
-      const pendingApproval = await store.stageApproval({
-        workspaceId: DEMO_WORKSPACE_ID,
-        createdByUserId: DEMO_USER_ID,
-        actionType: 'wallet.cctp_convert',
-        summary: 'Cambiar $200.00 USD a euros en tu cuenta Pasillo',
-        amountCents: 20_000,
-        currency: 'USD',
-        payload: { fromCurrency: 'USD', toCurrency: 'EUR', amountCents: 20_000 },
-        sourceChannel: 'whatsapp',
-      });
-
-      const prepStellar = createTestStellarAdapter();
-      const reviewedSwap = testEurSwap(wallet.arcAddress, 200);
-      const intent: CanonicalTransferIntent = {
-        intentId: 'wint_cctp_eur_200',
-        customerId: 'cust_cctp_eur',
-        lane: 'customer_self_custody',
-        actionKind: 'cross_chain_cctp_rebalance',
-        family: 'stellar',
-        network: 'stellar-testnet',
-        walletAddress: wallet.stellarAddress,
-        asset: 'USDC',
-        assetDecimals: 7,
-        recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
-        beneficiaryId: 'ben_self_eur',
-        amountMinor: '2000000000',
-        feeMinor: '8000000',
-        displayCurrency: 'USD',
-        displayAmountCents: 20_000,
-        displayFeeCents: 80,
-        nonce: await swapNonce('wint_cctp_eur_200', reviewedSwap),
-        expiresAt: reviewedSwap.expiresAt,
-        createdAt: new Date().toISOString(),
-      };
-
-      const preparedCctp = await prepStellar.prepareCctpBurnSteps({
-        account: {
-          accountId: 'swa_mateo',
-          customerId: 'cust_cctp_eur',
-          lane: 'customer_self_custody',
-          family: 'stellar',
-          network: 'stellar-testnet',
-          address: wallet.stellarAddress,
-          contractVersion: 'oz-stellar-accounts@0.8.0',
-          codeHashOrWasmHash: STELLAR_PINNED_CONTRACTS.accountWasmHashV080,
-          primaryPasskeyId: bytesToBase64Url(new TextEncoder().encode('cred_mateo_cctp')),
-          recoveryGuardianIds: [],
-          deployed: true,
-          createdAt: new Date().toISOString(),
-        },
-        intent,
-        arcRecipientAddress: wallet.arcAddress,
-      });
-      const simulation = await prepStellar.simulateTransaction({ prepared: preparedCctp });
-
-      const mismatch = await appStage.request('/v1/approvals/intents', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          customerId: 'cust_cctp_eur',
-          workspaceId: DEMO_WORKSPACE_ID,
-          sessionKind: 'cctp_convert',
-          recipientDisplayName: 'Mateo',
-          bankDisplayName: 'Pasillo',
-          destinationCity: 'Zona Euro',
-          prepared: preparedCctp,
-          simulation,
-          steps: preparedCctp.steps,
-          conversionMetadata: { ...reviewedSwap, minReceiveAmount: '1.00' },
-        }),
-      });
-      expect(await mismatch.json()).toMatchObject({ code: 'QUOTE_MISMATCH' });
-      const stageRes = await appStage.request('/v1/approvals/intents', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-        body: JSON.stringify({
-          customerId: 'cust_cctp_eur',
-          approvalId: pendingApproval.id,
-          workspaceId: DEMO_WORKSPACE_ID,
-          channelThreadId: '593994445566',
-          sessionKind: 'cctp_convert',
-          recipientDisplayName: 'tu saldo en euros',
-          bankDisplayName: 'Cuenta multimoneda Pasillo',
-          destinationCity: 'Zona Euro',
-          prepared: {
-            intent: preparedCctp.intent,
-            intentHash: preparedCctp.intentHash,
-            unsignedPayload: preparedCctp.unsignedPayload,
-            payloadEncoding: preparedCctp.payloadEncoding,
-            sponsorMode: preparedCctp.sponsorMode,
-          },
-          simulation,
-          steps: preparedCctp.steps,
-          conversionMetadata: reviewedSwap,
-        }),
-      });
-      expect(stageRes.status).toBe(201);
-      const staged = (await stageRes.json()) as { intentId: string; token: string };
-
-      const appAuthorize = new Hono<{ Bindings: WalletApprovalEnv }>();
-      const relayer = createTestStellarRelayer();
-      const envelopes: ReturnType<typeof stellarEnvelope>[] = [];
-      let broadcasts = 0;
-      let busy = scenario === 'busy relayer';
-      const lostStep = scenario === 'lost allowance' ? 1 : scenario === 'lost burn' ? 2 : 0;
-      const secret = crypto.randomUUID();
-      const approvalRoutes = mountApprovalRoutes(appAuthorize, {
-        evmAdapter,
-        sessionSecret: () => secret,
-        stellarAdapter: createStellarWalletAdapter({
-          defaultSignatureExpirationLedger: 6_500_000,
-          fetchImpl: TEST_CHAIN_RPC_FETCH,
-          relayerProxy: lostStep
-            ? createOpenZeppelinChannelsRelayerProxy({
-                allowCctpContracts: true,
-                apiKey: 'testing',
-                baseUrl: 'https://relay.example',
-                fetchImpl: (async (_url, init) => {
-                  const envelope = stellarEnvelope(JSON.parse(String(init?.body)).params);
-                  envelopes.push(envelope);
-                  broadcasts++;
-                  if (broadcasts === lostStep)
-                    throw new DOMException('Lost response', 'TimeoutError');
-                  return Response.json({
-                    success: true,
-                    data: { hash: envelope.hash, status: 'confirmed' },
-                  });
-                }) as typeof fetch,
-              })
-            : {
-                ...relayer,
-                async submitHostFunction(input) {
-                  if (busy) {
-                    busy = false;
-                    await input.beforeBroadcast?.('f'.repeat(64));
-                    throw new StellarRelayRefused('POOL_CAPACITY');
-                  }
-                  broadcasts++;
-                  return relayer.submitHostFunction!(input);
-                },
-              },
-        }),
-        fetchImpl: TEST_CHAIN_RPC_FETCH,
-        store,
-        fxService: {
-          fetch: (input, init) => {
-            const req = input instanceof Request ? input : new Request(input, init);
-            return Promise.resolve(fxApp.fetch(req));
-          },
-        },
-        origin: 'https://approve.pasillo.app',
-        rpId: 'approve.pasillo.app',
-        whatsappConfig: {
-          whatsappAccessToken: 'wa_test_token',
-          whatsappPhoneNumberId: '100200300',
-        },
-        sendWhatsAppReceiptImpl: async (input) => {
-          sentReceipts.push({ to: input.to, body: input.body });
-          return {
-            ok: true,
-            status: 200,
-            messageId: 'wamid.cctp.receipt.1',
-            responseBody: { messages: [{ id: 'wamid.cctp.receipt.1' }] },
-          };
-        },
-      });
-
-      const prepareRes = await appAuthorize.request(
-        `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
-      );
-      expect(prepareRes.status).toBe(200);
-      const preparedPayload = (await prepareRes.json()) as {
-        ok: boolean;
-        sessionKind: string;
-        steps: Array<{ stepIndex: number; kind: string; challengeBase64Url: string }>;
-        hasRegisteredPasskey: boolean;
-      };
-      expect(preparedPayload.ok).toBe(true);
-      expect(preparedPayload.sessionKind).toBe('cctp_convert');
-      expect(preparedPayload).toMatchObject({
-        customerView: {
-          feeAmountCents: 30,
-          receiveAmountCents: 18400,
-          receiveCurrency: 'EUR',
-          minReceiveAmount: reviewedSwap.minReceiveAmount,
-          feeAmount: reviewedSwap.feeAmount,
-          rate: reviewedSwap.rate,
-        },
-      });
-      expect(preparedPayload.hasRegisteredPasskey).toBe(true);
-      expect(preparedPayload.steps).toHaveLength(2);
-      expect(preparedPayload.steps[0]?.kind).toBe('usdc_approve');
-      expect(preparedPayload.steps[1]?.kind).toBe('cctp_deposit_for_burn');
-
-      const htmlRes = await appAuthorize.request(
-        `/approve/${staged.intentId}?token=${encodeURIComponent(staged.token)}`
-      );
-      expect(htmlRes.status).toBe(200);
-      const html = await htmlRes.text();
-      expect(html).toContain('Confirmar cambio de divisa');
-      expect(html).toContain('stepProofs');
-      expect(() => assertFiatCustomerCopy(stripTagsAndAssets(html))).not.toThrow();
-      const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-      expect(scriptMatch?.[1]).toBeDefined();
-      expect(() => new Function(scriptMatch?.[1] ?? '')).not.toThrow();
-
-      let signCount = 0;
-      const signedRequest = async () => {
-        const fresh = await appAuthorize.request(
-          `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
-        );
-        const { steps } = (await fresh.json()) as typeof preparedPayload;
-        const sign = async (challenge: string) => ({
-          credentialId: bytesToBase64Url(new TextEncoder().encode('cred_mateo_cctp')),
-          ...(await signPasskeyAssertion({
-            privateKey: kp.privateKey,
-            challenge,
-            origin: 'https://approve.pasillo.app',
-            rpId: 'approve.pasillo.app',
-            signCount: ++signCount,
-            format: 'der',
-          })),
-        });
-        const allowance = await sign(steps[0]!.challengeBase64Url);
-        const burn = await sign(steps[1]!.challengeBase64Url);
-        return new Request(`http://localhost/v1/approvals/${staged.intentId}/authorize`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            token: staged.token,
-            customerId: 'cust_cctp_eur',
-            decision: 'approved',
-            passkeyProof: allowance,
-            stepProofs: [allowance, burn],
-          }),
-        });
-      };
-      let authReq = await signedRequest();
-      const declined = await appAuthorize.fetch(authReq.clone(), {
-        STABLEFX_HMAC_SECRET: hmacSecret,
-      });
-      expect(declined.status).toBe(409);
-      expect(await declined.json()).toMatchObject({ code: 'QUOTE_UNAVAILABLE' });
-      expect((await store.getWalletApprovalSession(staged.intentId))?.consumedAt).toBeNull();
-      priceMoved = false;
-      if (busy) {
-        const refused = await appAuthorize.fetch(authReq, { STABLEFX_HMAC_SECRET: hmacSecret });
-        expect(refused.status).toBe(503);
-        expect(await refused.json()).toMatchObject({ ok: false, retry: true });
-        expect(broadcasts).toBe(0);
-        authReq = await signedRequest();
-      }
-      if (scenario === 'redelivered allowance') {
-        replayAllowance = async () => {
-          const allowance = (await store.getWalletApprovalSession(staged.intentId))!
-            .executionResult!;
-          const receipt = {
-            network: 'stellar-testnet' as const,
-            txHash: String(allowance['txHash']),
-            blockOrLedger: Number(allowance['blockOrLedger']),
-            status: 'confirmed' as const,
-          };
-          await Promise.all([
-            approvalRoutes.onTransactionFinality(receipt, { STABLEFX_HMAC_SECRET: hmacSecret }),
-            approvalRoutes.onTransactionFinality(receipt, { STABLEFX_HMAC_SECRET: hmacSecret }),
-          ]);
-        };
-      }
-      const authRes = await appAuthorize.fetch(authReq, {
-        STABLEFX_HMAC_SECRET: hmacSecret,
-      });
-      if (lostStep) {
-        expect(broadcasts).toBe(lostStep);
-        expect(authRes.status).toBe(503);
-        const unconfirmed = (await store.getWalletApprovalSession(staged.intentId))!
-          .executionResult!;
-        expect(unconfirmed['status']).toBe('broadcast_uncertain');
-        expect(unconfirmed['txHash']).toBeUndefined();
-        expect(JSON.stringify(unconfirmed)).not.toContain('signedAuthEntryXdrBase64');
-        const push = (proof: ReturnType<typeof stellarEnvelope>) =>
-          approvalRoutes.onTransactionFinality(
-            {
-              network: 'stellar-testnet',
-              txHash: proof.hash,
-              blockOrLedger: proof.ledger,
-              status: 'confirmed',
-              envelopeXdr: proof.envelope_xdr,
-            },
-            { STABLEFX_HMAC_SECRET: hmacSecret }
-          );
-        if (lostStep === 2) {
-          await push(envelopes[0]!);
-          expect(
-            (await store.getWalletApprovalSession(staged.intentId))?.executionResult?.['status']
-          ).toBe('broadcast_uncertain');
-        }
-        await push(envelopes[lostStep - 1]!);
-        await push(envelopes[lostStep - 1]!);
-      }
-      if (scenario === 'redelivered allowance' || lostStep) {
-        if (!lostStep) expect(authRes.status).toBe(202);
-        const restored = (await store.getWalletApprovalSession(staged.intentId))?.executionResult;
-        expect(restored?.['status']).toBe('awaiting_conversion');
-        expect(restored?.['stepSubmissions']).toMatchObject([
-          { kind: 'usdc_approve' },
-          { kind: 'cctp_deposit_for_burn' },
-        ]);
-        expect((await store.getCustomerWallet('cust_cctp_eur'))?.passkeyCounter).toBe(2);
-        expect(broadcasts).toBe(2);
-        expect(sentReceipts).toHaveLength(0);
-        return;
-      }
-      if (scenario === 'price change') {
-        const ceremonyCookie = htmlRes.headers.get('set-cookie')!.split(';')[0]!;
-        const read = await appAuthorize.request('/v1/ceremonies/' + staged.intentId + '/status', {
-          headers: { cookie: ceremonyCookie },
-        });
-        expect(await read.json()).toEqual({ ok: true, status: 'reauthorization_required' });
-        expect(authRes.status).toBe(409);
-        expect(await authRes.json()).toMatchObject({ code: 'REAUTHORIZATION_REQUIRED' });
-        expect(
-          (await store.getWalletApprovalSession(staged.intentId))?.executionResult
-        ).toMatchObject({
-          status: 'reauthorization_required',
-          stepSubmissions: [{ kind: 'usdc_approve', status: 'confirmed' }],
-        });
-        expect((await store.getCustomerWallet('cust_cctp_eur'))?.passkeyCounter).toBe(1);
-        expect(sentReceipts).toHaveLength(0);
-        const allowance = (await store.getWalletApprovalSession(staged.intentId))!.executionResult!;
-        const legacy = { ...allowance, status: 'applying', projectionId: undefined };
-        await store.updateWalletApprovalSessionExecution(staged.intentId, legacy, allowance);
-        const receipt = {
-          network: 'stellar-testnet' as const,
-          txHash: String(allowance['txHash']),
-          blockOrLedger: Number(allowance['blockOrLedger']),
-          status: 'confirmed' as const,
-        };
-        await Promise.all([
-          approvalRoutes.onTransactionFinality(receipt),
-          approvalRoutes.onTransactionFinality(receipt),
-        ]);
-        expect(
-          (await store.getWalletApprovalSession(staged.intentId))?.executionResult
-        ).toMatchObject({
-          status: 'broadcast_uncertain',
-          stepSubmissions: [{ kind: 'usdc_approve' }],
-        });
-        expect((await store.getCustomerWallet('cust_cctp_eur'))?.passkeyCounter).toBe(1);
-        expect(broadcasts).toBe(1);
-        return;
-      }
-      expect(authRes.status).toBe(202);
-      const authJson = (await authRes.json()) as {
-        ok: boolean;
-        status: string;
-        submission: { txHash: string; status: string };
-        stepSubmissions: Array<{ kind: string; txHash: string }>;
-        fxConversion: { conversionId: string; status: string; toAsset: string };
-      };
-      expect(authJson).toMatchObject({
-        ok: true,
-        status: 'awaiting_conversion',
-        submission: { status: 'confirmed' },
-        fxConversion: { status: 'mint_submitted', toAsset: 'EURC' },
-      });
-      expect(authJson.stepSubmissions.map((step) => step.kind)).toEqual([
-        'usdc_approve',
-        'cctp_deposit_for_burn',
-      ]);
-      expect(authJson.submission.txHash).toBe(authJson.stepSubmissions[1]!.txHash);
-      expect(
-        await store.listWalletCashflowByTransaction({
-          network: 'stellar-testnet',
-          txHash: authJson.submission.txHash,
-        })
-      ).toMatchObject([{ kind: 'swap_neutral', category: 'fx_swap', provenance: 'fx_conversion' }]);
-      const stored = await store.getFxConversion(authJson.fxConversion.conversionId);
-      expect(stored?.payload).toMatchObject({
-        sourceBurnTxHash: authJson.submission.txHash,
-        authorizationRef: staged.intentId,
-        syntheticAssetIssued: false,
-      });
-      const handoff = (await store.getWalletApprovalSession(staged.intentId))!.executionResult!;
-      await store.updateWalletApprovalSessionExecution(
-        staged.intentId,
-        { ...handoff, fxConversion: undefined },
-        handoff
-      );
-      await approvalRoutes.onTransactionFinality(
-        {
-          network: 'stellar-testnet',
-          status: 'confirmed',
-          txHash: authJson.submission.txHash,
-          blockOrLedger: 6_500_002,
-        },
-        { STABLEFX_HMAC_SECRET: hmacSecret }
-      );
-      const recovered = (await store.getWalletApprovalSession(staged.intentId))!.executionResult!;
-      expect(recovered['fxConversion']).toMatchObject({
-        conversionId: authJson.fxConversion.conversionId,
-      });
-      expect(broadcasts).toBe(2);
-      expect(mints).toBe(1);
-      const history = async () =>
-        (
-          await walletActivity({
-            store,
-            wallet: { customerId: 'cust_cctp_eur', workspaceId: DEMO_WORKSPACE_ID },
-            now: new Date(),
-          })
-        )?.activity;
-      const exchange = {
-        kind: 'exchange',
-        flow: 'self',
-        amountCents: -20_000,
-        currency: 'USD',
-        received: { amountCents: 18_400, currency: 'EUR' },
-        rate: '0.92',
-        feeCents: 30,
-      };
-      const estimate = await history();
-      expect(estimate).toMatchObject([{ ...exchange, status: 'waiting' }]);
-      expect((await store.getPendingApproval(pendingApproval.id))?.status).toBe('pending');
-      expect(sentReceipts).toHaveLength(0);
-      expect(
-        await fxRoutes.onTransfer({
-          network: 'arc-testnet',
-          txHash: mintHash,
-          logIndex: 9,
-          blockOrLedger: 120,
-          asset: 'USDC',
-          amountMinor: '200000000',
-          senderAddress: null,
-          recipientAddress: wallet.arcAddress,
-        })
-      ).toBe(1);
-      expect(sentReceipts).toHaveLength(0);
-      expect((await store.getPendingApproval(pendingApproval.id))?.status).toBe('pending');
-      const trade = {
-        network: 'arc-testnet',
-        txHash: tradeHash,
-        logIndex: 5,
-        blockOrLedger: 121,
-        asset: 'EURC',
-        amountMinor: '184000000',
-        senderAddress: '0x' + '3'.repeat(40),
-        recipientAddress: wallet.arcAddress,
-      } as const;
-      expect(await fxRoutes.onTransfer(trade)).toBe(1);
-      expect(await fxRoutes.onTransfer(trade)).toBe(0);
-      expect(sentReceipts).toHaveLength(0);
-      expect(
-        await fxRoutes.onTransfer({
-          ...trade,
-          logIndex: 4,
-          asset: 'USDC',
-          amountMinor: '200000000',
-          senderAddress: wallet.arcAddress,
-          recipientAddress: trade.senderAddress,
-        })
-      ).toBe(1);
-      expect((await store.getPendingApproval(pendingApproval.id))?.status).toBe('approved');
-      expect(
-        (await store.getWalletApprovalSession(staged.intentId))?.executionResult
-      ).toMatchObject({
-        status: 'approved',
-        fxConversion: { actualReceivedAmount: '184.00', toAsset: 'EURC', txHash: tradeHash },
-      });
-      expect(await history()).toEqual([
-        { ...estimate![0]!, status: 'completed', state: 'confirmed', receiptDelivery: 'accepted' },
-      ]);
-      const persistedWallet = await store.getCustomerWallet('cust_cctp_eur');
-      expect(persistedWallet?.passkeyCounter).toBe(signCount);
-      expect(persistedWallet?.holdings).toHaveLength(0);
-      expect(sentReceipts[0]?.body).not.toContain('**');
-      expect(sentReceipts).toHaveLength(1);
-      expect(sentReceipts[0]?.to).toBe('593994445566');
-      expect(sentReceipts[0]?.body).toContain('EUR');
-      expect(() => assertFiatCustomerCopy(sentReceipts[0]?.body ?? '')).not.toThrow();
-      const removal = { network: 'arc-testnet', txHash: tradeHash, removed: true } as const;
-      expect(await fxRoutes.onTransfer(removal)).toBe(1);
-      expect(await fxRoutes.onTransfer(removal)).toBe(0);
-      await approvalRoutes.onTransactionFinality({
-        network: 'stellar-testnet',
-        status: 'confirmed',
-        txHash: authJson.submission.txHash,
-        blockOrLedger: 6_500_002,
-      });
-      expect(
-        (await store.getWalletApprovalSession(staged.intentId))?.executionResult?.['status']
-      ).toBe('reversed');
-      expect(await history()).toMatchObject([{ ...exchange, status: 'failed', state: 'reversed' }]);
-      const events = (await store.listAuditEvents(DEMO_WORKSPACE_ID)).filter(
-        (event) => event.targetId === staged.intentId && event.category === 'wallet_approval'
-      );
-      expect(events.filter((e) => e.action === 'approval.cctp_convert.approved')).toHaveLength(1);
-      expect(events.filter((e) => e.action === 'approval.cctp_convert.reversed')).toHaveLength(1);
-      expect(sentReceipts).toHaveLength(1);
-    }
-  );
-
   test('fails closed with 403 DIDIT_TRANSACTION_DECLINED before broadcast and persists screening verdict', async () => {
     const store = createMemoryHarnessStore();
     await store.upsertCustomerCompliance({
@@ -3929,290 +3279,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     }
   );
 
-  test('screens cctp_convert with wallet displayName fallback and category finance, and renders resilient 2-step Face ID retry UX', async () => {
-    const store = createMemoryHarnessStore();
-    await store.seedDemoWorkspace();
-    const capturedScreeningInputs: ScreenTransactionInput[] = [];
-    const baseDidit = createDiditKycClient({});
-    const spyDidit: DiditKycClient = {
-      ...baseDidit,
-      async screenTransaction(input) {
-        capturedScreeningInputs.push(input);
-        return {
-          transactionId: input.transactionId,
-          status: 'APPROVED',
-          score: 3,
-          ruleRuns: [],
-          screenedAt: '2026-12-25T20:00:00.000Z',
-        };
-      },
-    };
-
-    const app = createWalletApprovalApp({
-      evmAdapter: createTestArcAdapter(),
-      onFxRequest: async (req) =>
-        req.path === '/v1/fx/quote'
-          ? testQuoteReply(reviewedSwap)
-          : {
-              ok: true,
-              status: 202,
-              data: { conversion: { conversionId: 'conv_didit', status: 'attestation_pending' } },
-            },
-      store,
-      diditClient: spyDidit,
-      origin: 'https://approve.pasillo.app',
-      rpId: 'approve.pasillo.app',
-    });
-
-    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-      'sign',
-      'verify',
-    ]);
-    const spki = bytesToBase64Url(
-      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
-    );
-
-    const onboardRes = await app.request('/v1/onboarding/sessions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-      body: JSON.stringify({
-        customerId: 'cust_cctp_didit',
-        workspaceId: DEMO_WORKSPACE_ID,
-        whatsappUserId: '593995556677',
-        displayName: 'Tomás Cordero',
-      }),
-    });
-    const onboard = (await onboardRes.json()) as { sessionId: string; token: string };
-    const credId = bytesToBase64Url(new TextEncoder().encode('cred_tomas_cctp'));
-    const completeRes = await app.request(`/v1/onboarding/${onboard.sessionId}/complete`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: await enrollmentBody(app, onboard.sessionId, {
-        token: onboard.token,
-        passkey: {
-          credentialId: credId,
-          publicKeySpkiBase64Url: spki,
-          rpId: 'approve.pasillo.app',
-        },
-      }),
-    });
-    expect(completeRes.status).toBe(200);
-    const { wallet } = (await completeRes.json()) as {
-      wallet: { stellarAddress: string; arcAddress: string };
-    };
-
-    const prepStellar = createTestStellarAdapter();
-    const reviewedSwap = testEurSwap(wallet.arcAddress, 5);
-    const intent: CanonicalTransferIntent = {
-      intentId: 'wint_cctp_didit_5',
-      customerId: 'cust_cctp_didit',
-      lane: 'customer_self_custody',
-      actionKind: 'cross_chain_cctp_rebalance',
-      family: 'stellar',
-      network: 'stellar-testnet',
-      walletAddress: wallet.stellarAddress,
-      asset: 'USDC',
-      assetDecimals: 7,
-      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
-      beneficiaryId: 'ben_self_eur_didit',
-      amountMinor: '50000000',
-      feeMinor: '0',
-      displayCurrency: 'USD',
-      displayAmountCents: 500,
-      displayFeeCents: 0,
-      nonce: await swapNonce('wint_cctp_didit_5', reviewedSwap),
-      expiresAt: reviewedSwap.expiresAt,
-      createdAt: new Date().toISOString(),
-    };
-    const preparedCctp = await prepStellar.prepareCctpBurnSteps({
-      account: {
-        accountId: 'swa_tomas',
-        customerId: 'cust_cctp_didit',
-        lane: 'customer_self_custody',
-        family: 'stellar',
-        network: 'stellar-testnet',
-        address: wallet.stellarAddress,
-        contractVersion: 'oz-stellar-accounts@0.8.0',
-        codeHashOrWasmHash: STELLAR_PINNED_CONTRACTS.accountWasmHashV080,
-        primaryPasskeyId: credId,
-        recoveryGuardianIds: [],
-        deployed: true,
-        createdAt: new Date().toISOString(),
-      },
-      intent,
-      arcRecipientAddress: wallet.arcAddress,
-    });
-    const simulation = await prepStellar.simulateTransaction({ prepared: preparedCctp });
-
-    const stageRes = await app.request('/v1/approvals/intents', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-      body: JSON.stringify({
-        customerId: 'cust_cctp_didit',
-        workspaceId: DEMO_WORKSPACE_ID,
-        sessionKind: 'cctp_convert',
-        recipientDisplayName: 'tu saldo en euros',
-        bankDisplayName: 'Cuenta multimoneda Pasillo',
-        destinationCity: 'Zona Euro',
-        prepared: {
-          intent: preparedCctp.intent,
-          intentHash: preparedCctp.intentHash,
-          unsignedPayload: preparedCctp.unsignedPayload,
-          payloadEncoding: preparedCctp.payloadEncoding,
-          sponsorMode: preparedCctp.sponsorMode,
-        },
-        simulation,
-        steps: preparedCctp.steps,
-        conversionMetadata: reviewedSwap,
-      }),
-    });
-    expect(stageRes.status).toBe(201);
-    const staged = (await stageRes.json()) as { intentId: string; token: string };
-
-    const htmlRes = await app.request(
-      `/approve/${staged.intentId}?token=${encodeURIComponent(staged.token)}`
-    );
-    expect(htmlRes.status).toBe(200);
-    const html = await htmlRes.text();
-    const review = stripTagsAndAssets(html);
-    expect(review).toContain('5,00 USD');
-    expect(review).toContain('4,60 EUR');
-    expect(review).toContain('4,577 EUR');
-    expect(review).toContain('0,0075 USD');
-    expect(review).toContain('1 USD = 0,92 EUR');
-    expect(review).toContain('Vence');
-    expect(html).toContain('/wallet/banknotes/EUR.webp');
-    expect(html).toContain('/wallet/banknotes/USD.svg');
-    expect(html).toContain('/wallet/banknotes/EUR.svg');
-    expect(review).not.toContain(reviewedSwap.toAsset);
-    expect(review).not.toContain(reviewedSwap.fromAsset);
-    expect(html).toContain('cachedStepProofs');
-    expect(html).toContain('Toca de nuevo para confirmar el paso ');
-    expect(html).toContain('Confirmar paso ');
-    expect(html).toContain('Confirmando con Face ID...');
-    expect(html).toContain('Procesando el cambio');
-    expect(html).toContain('DIDIT_TRANSACTION_DECLINED');
-    expect(html).not.toContain('USDC');
-    expect(() => assertFiatCustomerCopy(stripTagsAndAssets(html))).not.toThrow();
-
-    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
-    expect(scriptMatch?.[1]).toBeDefined();
-
-    const elements: Record<string, FakeDomElement> = {
-      'approve-btn': makeFakeDomElement('Confirmar con huella o Face ID'),
-      'cancel-btn': makeFakeDomElement('Cancelar operación'),
-      'status-box': makeFakeDomElement('', true),
-      'error-box': makeFakeDomElement('', true),
-      'receipt-box': makeFakeDomElement('', true),
-      'receipt-summary': makeFakeDomElement(''),
-      'cancelled-box': makeFakeDomElement('', true),
-    };
-
-    const prepareRes = await app.request(
-      `/v1/approvals/${staged.intentId}/prepare?token=${encodeURIComponent(staged.token)}`
-    );
-    expect(prepareRes.status).toBe(200);
-    const prepPayload = (await prepareRes.json()) as {
-      steps: Array<{ stepIndex: number; kind: string; challengeBase64Url: string }>;
-    };
-
-    const rawStep0 = await signPasskeyAssertion({
-      privateKey: kp.privateKey,
-      challenge: prepPayload.steps[0]!.challengeBase64Url,
-      origin: 'https://approve.pasillo.app',
-      rpId: 'approve.pasillo.app',
-      signCount: 1,
-      format: 'der',
-    });
-    const rawStep1 = await signPasskeyAssertion({
-      privateKey: kp.privateKey,
-      challenge: prepPayload.steps[1]!.challengeBase64Url,
-      origin: 'https://approve.pasillo.app',
-      rpId: 'approve.pasillo.app',
-      signCount: 2,
-      format: 'der',
-    });
-
-    const credIdBuf = decodeBase64UrlToBuffer(credId);
-    let credGetCalls = 0;
-    const fakeNavigator = {
-      credentials: {
-        async get() {
-          credGetCalls += 1;
-          if (credGetCalls === 1) {
-            return {
-              rawId: credIdBuf,
-              response: {
-                clientDataJSON: decodeBase64UrlToBuffer(rawStep0.clientDataJSONBase64Url),
-                authenticatorData: decodeBase64UrlToBuffer(rawStep0.authenticatorDataBase64Url),
-                signature: decodeBase64UrlToBuffer(rawStep0.signatureBase64Url),
-              },
-            };
-          }
-          if (credGetCalls === 2) {
-            const err = new Error('The operation is not allowed.');
-            err.name = 'NotAllowedError';
-            throw err;
-          }
-          return {
-            rawId: credIdBuf,
-            response: {
-              clientDataJSON: decodeBase64UrlToBuffer(rawStep1.clientDataJSONBase64Url),
-              authenticatorData: decodeBase64UrlToBuffer(rawStep1.authenticatorDataBase64Url),
-              signature: decodeBase64UrlToBuffer(rawStep1.signatureBase64Url),
-            },
-          };
-        },
-      },
-    };
-    const fakeWindow = {
-      PublicKeyCredential: FakePublicKeyCredential,
-      location: { search: `?token=${encodeURIComponent(staged.token)}` },
-    };
-    const fakeDocument = {
-      getElementById(id: string) {
-        return elements[id];
-      },
-    };
-    const scriptRunner = new Function(
-      'window',
-      'document',
-      'navigator',
-      'fetch',
-      scriptMatch?.[1] ?? ''
-    );
-    scriptRunner(fakeWindow, fakeDocument, fakeNavigator, (input: string, init?: RequestInit) =>
-      app.request(input, init)
-    );
-
-    const onClick = elements['approve-btn']!.handlers['click']!;
-    await onClick();
-    expect(credGetCalls).toBe(2);
-    expect(elements['status-box']!.hidden).toBe(false);
-    expect(elements['status-box']!.textContent).toBe(
-      'Paso 1 de 2 confirmado. Toca de nuevo para confirmar el paso 2 de 2 con Face ID.'
-    );
-    expect(elements['approve-btn']!.textContent).toBe('Confirmar paso 2 de 2 con Face ID');
-    expect(elements['approve-btn']!.disabled).toBe(false);
-    expect(elements['error-box']!.hidden).toBe(true);
-
-    await onClick();
-    expect(credGetCalls).toBe(3);
-    expect(elements['receipt-box']!.hidden).toBe(true);
-    expect(elements['error-box']!.hidden).toBe(true);
-    expect(elements['status-box']!.hidden).toBe(false);
-
-    expect(capturedScreeningInputs).toHaveLength(1);
-    expect(capturedScreeningInputs[0]).toMatchObject({
-      transactionId: 'wint_cctp_didit_5',
-      customerId: 'cust_cctp_didit',
-      category: 'finance',
-      subjectFullName: 'Tomás Cordero',
-      amount: 5,
-      currency: 'USD',
-    });
-  });
-
   test('localizes onboarding, approval, error, legal pages, and receipts across 4 locales (en, es, pt, ar) with Arabic RTL and BiDi isolation', async () => {
     const store = createMemoryHarnessStore();
     const sentReceipts: Array<{ to: string; body: string }> = [];
@@ -4360,7 +3426,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     const ptFallbackHtml = await walletFallbackRes.text();
     expect(ptFallbackHtml).toContain('<html lang="pt" dir="ltr">');
     expect(ptFallbackHtml).toContain('Confirmar transferência');
-    expect(ptFallbackHtml).toContain('<span dir="ltr">$50.00 USD</span>');
+    expect(ptFallbackHtml).toContain('<span dir="ltr">$50,00 USD</span>');
     expect(() => assertFiatCustomerCopy(stripTagsAndAssets(ptFallbackHtml))).not.toThrow();
 
     const arRes = await app.request(
@@ -5220,7 +4286,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       expect(depHtmlRes.status).toBe(200);
       const depHtml = await depHtmlRes.text();
       expect(depHtml).toContain('Confirmar depósito de ahorro');
-      expect(depHtml).toContain('$100.00 USD');
+      expect(depHtml).toContain('$100,00 USD');
       expect(depHtml).not.toContain('5.20%');
       expect(depHtml).toContain(vault.name);
       expect(
@@ -5458,7 +4524,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(claimApproveHtmlRes.status).toBe(200);
     const claimApproveHtml = await claimApproveHtmlRes.text();
     expect(claimApproveHtml).toContain('Confirmar enlace de pago');
-    expect(claimApproveHtml).toContain('$25.00 USD');
+    expect(claimApproveHtml).toContain('$25,00 USD');
     expect(() => assertFiatCustomerCopy(stripTagsAndAssets(claimApproveHtml))).not.toThrow();
 
     const claimPrepRes = await app.request(
@@ -5575,7 +4641,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     const ptPayHtml = await ptPayPageRes.text();
     expect(ptPayHtml).toContain('<html lang="pt" dir="ltr">');
     expect(ptPayHtml).toContain('Pasillo · Solicitação de pagamento');
-    expect(ptPayHtml).toContain('<span dir="ltr">$45.00 USD</span>');
+    expect(ptPayHtml).toContain('<span dir="ltr">$45,00 USD</span>');
     expect(ptPayHtml).toContain('Valentina');
     expect(ptPayHtml).toContain('Revisar pagamento');
     expect(ptPayHtml).toContain('/wallet/?lang=pt#pay?id=preq_dinner_1');
@@ -5642,7 +4708,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(anchorHtmlRes.status).toBe(200);
     const anchorHtml = await anchorHtmlRes.text();
     expect(anchorHtml).toContain('Confirmar retiro local');
-    expect(anchorHtml).toContain('$75.00 USD');
+    expect(anchorHtml).toContain('$75,00 USD');
     expect(() => assertFiatCustomerCopy(stripTagsAndAssets(anchorHtml))).not.toThrow();
 
     const anchorPrepRes = await app.request(
@@ -6137,7 +5203,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     const esPayHtml = await esPayRes.text();
     expect(esPayHtml).toContain('Solicitud de pago');
     expect(esPayHtml).toContain('Lucía');
-    expect(esPayHtml).toContain('$125.00 USD');
+    expect(esPayHtml).toContain('$125,00 USD');
     expect(esPayHtml).toContain('Medio de entrega');
     expect(esPayHtml).toContain('Depósito bancario');
     expect(esPayHtml).toContain('Revisar pago');
@@ -6279,8 +5345,8 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       simulationVerified: false,
     });
     expect(pageHtml).toContain('Envíos semanales');
-    expect(pageHtml).toContain('$25.00 USD');
-    expect(pageHtml).toContain('$100.00 USD');
+    expect(pageHtml).toContain('$25,00 USD');
+    expect(pageHtml).toContain('$100,00 USD');
     expect(() => assertFiatCustomerCopy(stripTagsAndAssets(pageHtml))).not.toThrow();
 
     const noPasskeyRes = await app.request(`/v1/approvals/${staged.intentId}/authorize`, {
@@ -6338,273 +5404,217 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(updatedDel?.contextRuleId).toBeNull();
   });
 
-  const arcApprovalTime = () => new Date('2026-12-26T05:00:00Z');
-  test.each([
-    'before',
-    'after',
-    'verified',
-    'rejected',
-    'offline',
-    'stale',
-    'rotated',
-    'relay',
-  ] as const)('Arc passkey transfers require matched settlement evidence, %s', async (scenario) => {
+  test('the second account opens for nobody and pays nobody, because an outside key would control it', async () => {
     const store = createMemoryHarnessStore();
-    const now = arcApprovalTime;
-    const network = 'arc-testnet' as const;
-    const customerId = 'customer_arc';
+    const now = () => new Date('2026-12-26T05:00:00Z');
     const origin = 'https://approve.pasillo.app';
     const rpId = 'approve.pasillo.app';
     const env = {
       STELLAR_NETWORK: 'stellar-testnet',
-      ARC_SUBMITTER_URL: 'https://relay.invalid',
+      ARC_SUBMITTER_URL: 'https://relay.example.org',
       ARC_SUBMITTER_TOKEN: 'test-only',
-    } as const;
-    const key = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-      'sign',
-      'verify',
-    ]);
-    const publicKeySpkiBase64Url = bytesToBase64Url(
-      new Uint8Array(await crypto.subtle.exportKey('spki', key.publicKey))
-    );
-    const credentialId = 'cred_arc_customer';
-    const walletAddress = '0x' + '2'.repeat(40);
-    const recipientAddress = '0x' + '3'.repeat(40);
-    const txHash = '0x' + 'bc'.repeat(32);
-    const blockHash = '0x' + 'af'.repeat(32);
-    const location = { transactionHash: txHash, blockHash, blockNumber: '0x64' };
-    const event = {
-      network,
-      txHash,
-      blockHash,
-      blockOrLedger: 100,
-      logIndex: 3,
-      occurredAtMs: now().getTime(),
-      senderAddress: walletAddress,
-      recipientAddress,
-      amountMinor: '1250000',
-      amountDisplayCents: 125,
-      asset: 'USDC' as const,
-      currency: 'USD' as const,
+      ARC_SPONSOR_PRIVATE_KEY: '0x' + '1'.repeat(64),
     };
-    const receipt = {
-      network,
-      txHash,
-      blockHash,
-      blockOrLedger: 100,
-      status: 'confirmed' as const,
-    };
-    let rpcStatus: 'rejected' | 'offline' | 'success' = 'success';
-    let resolvedAddress = walletAddress;
-    let submissions = 0;
-    const synchronized = scenario === 'before' || scenario === 'rotated';
-    const fetchImpl = Object.assign(
-      async (url: RequestInfo | URL, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body));
-        if (String(url).startsWith(env.ARC_SUBMITTER_URL)) {
-          if (body.action === 'resolve_account') {
-            const linked = await store.getCustomerWallet(customerId);
-            if (linked && scenario === 'stale')
-              await store.updateCustomerWalletPasskeyCounter(customerId, 5, credentialId);
-            if (linked && scenario === 'rotated')
-              await store.upsertCustomerWallet({ ...linked, passkeyCredentialId: 'replacement' });
-            return Response.json({ network, address: resolvedAddress, customerId, credentialId });
-          }
-          expect(body.action).toBe('submit_transaction');
-          submissions++;
-          if (scenario === 'relay') throw new Error('relay disconnected');
-          return Response.json({
-            network,
-            txHash,
-            intentHash: body.intentHash,
-            status: scenario === 'verified' ? 'confirmed' : 'submitted',
-          });
-        }
-        if (body.method === 'eth_call' && rpcStatus === 'rejected')
-          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x' + '0'.repeat(64) });
-        if (body.method === 'eth_call' && rpcStatus === 'offline')
-          return new Response(null, { status: 503 });
-        if (body.method === 'eth_getTransactionReceipt')
-          return Response.json({
-            jsonrpc: '2.0',
-            id: 1,
-            result: {
-              ...location,
-              status: '0x1',
-              logs: [
-                {
-                  ...location,
-                  address: '0x3600000000000000000000000000000000000000',
-                  logIndex: '0x3',
-                  removed: false,
-                  topics: [
-                    ERC20_TRANSFER_EVENT_TOPIC,
-                    '0x' + walletAddress.slice(2).padStart(64, '0'),
-                    '0x' + recipientAddress.slice(2).padStart(64, '0'),
-                  ],
-                  data: '0x' + (1_250_000).toString(16).padStart(64, '0'),
-                },
-              ],
-            },
-          });
-        return TEST_CHAIN_RPC_FETCH(url, init);
-      },
-      { preconnect: () => {} }
-    );
-    const app = createWalletApprovalApp({ store, now, origin, rpId, fetchImpl });
-    const post = (path: string, body: unknown, config: Partial<typeof env> = env) =>
+    const asked: string[] = [];
+    const app = createWalletApprovalApp({
+      store,
+      now,
+      origin,
+      rpId,
+      stellarAdapter: createTestStellarAdapter(),
+      fetchImpl: Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          asked.push(input instanceof Request ? input.url : String(input));
+          return TEST_CHAIN_RPC_FETCH(input, init);
+        },
+        { preconnect: () => {} }
+      ),
+    });
+    const post = (path: string, body: unknown) =>
       app.request(
         path,
         {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-          body: JSON.stringify(body),
+          body: typeof body === 'string' ? body : JSON.stringify(body),
         },
-        config
+        env
       );
-    const register = {
-      network,
+    const closed = { ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' };
+    const key = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ]);
+    const passkey = {
+      credentialId: bytesToBase64Url(new TextEncoder().encode('second-account-owner')),
+      publicKeySpkiBase64Url: bytesToBase64Url(
+        new Uint8Array(await crypto.subtle.exportKey('spki', key.publicKey))
+      ),
+      rpId,
+    };
+
+    const start = await post('/v1/onboarding/sessions', {
+      customerId: 'new_customer',
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '15550104030',
+    });
+    const enrollment = (await start.json()) as { sessionId: string; token: string };
+    const opened = await post(
+      '/v1/onboarding/' + enrollment.sessionId + '/complete',
+      await enrollmentBody(app, enrollment.sessionId, { token: enrollment.token, passkey })
+    );
+    expect(opened.status).toBe(200);
+    const newCustomer = await store.getCustomerWallet('new_customer');
+    expect(newCustomer).toMatchObject({
+      stellarDeployed: true,
+      arcAddress: '',
+      arcDeployed: false,
+    });
+
+    const customerId = 'earlier_customer';
+    const refused = await post('/v1/accounts/register', {
       customerId,
       family: 'evm',
-      passkey: { credentialId, rpId, publicKeySpkiBase64Url, counter: synchronized ? 2 : 0 },
-    };
-    const registration = await post('/v1/accounts/register', register);
-    expect(registration.status).toBe(201);
-    const { account } = (await registration.json()) as { account: WalletAccountRecord };
+      network: 'arc-testnet',
+      passkey,
+    });
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual(closed);
+    expect(await store.getCustomerWallet(customerId)).toBeNull();
+
+    const walletAddress = '0x' + '2'.repeat(40);
+    await store.upsertCustomerWallet({
+      customerId,
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '15550104031',
+      displayName: null,
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: '',
+      stellarDeployed: false,
+      arcNetwork: 'arc-testnet',
+      arcAddress: walletAddress,
+      arcDeployed: true,
+      passkeyCredentialId: passkey.credentialId,
+      passkeyPublicKeySpki: passkey.publicKeySpkiBase64Url,
+      passkeyRpId: rpId,
+      passkeyCounter: 0,
+      holdings: [],
+    });
     const intent: CanonicalTransferIntent = {
-      intentId: 'reviewed_arc_payment',
+      intentId: 'second_account_payment',
       customerId,
       lane: 'customer_self_custody',
       actionKind: 'p2p_fiat_transfer',
       family: 'evm',
-      network,
+      network: 'arc-testnet',
       walletAddress,
-      recipientAddress,
-      asset: event.asset,
+      recipientAddress: '0x' + '3'.repeat(40),
+      asset: 'USDC',
       assetDecimals: 6,
-      amountMinor: event.amountMinor,
-      displayAmountCents: event.amountDisplayCents,
-      displayCurrency: event.currency,
+      amountMinor: '1250000',
+      displayAmountCents: 125,
+      displayCurrency: 'USD',
       displayFeeCents: 0,
       feeMinor: '0',
       nonce: 'one',
       beneficiaryId: 'recipient',
-      expiresAt: new Date(now().getTime() + 300000).toISOString(),
+      expiresAt: new Date(now().getTime() + 300_000).toISOString(),
       createdAt: now().toISOString(),
     };
-    const prepared = await createEvmWalletAdapter({ now }).prepareTransaction({ account, intent });
-    const stage = (config: Partial<typeof env> = env, transaction = prepared) =>
-      post(
-        '/v1/approvals/intents',
-        {
-          customerId,
-          prepared: transaction,
-          recipientDisplayName: 'Ana',
-          bankDisplayName: 'Pasillo',
-        },
-        config
-      );
-    if (scenario === 'after') {
-      const noRelay = { STELLAR_NETWORK: env.STELLAR_NETWORK };
-      const unavailable = await post('/v1/accounts/register', register, noRelay);
-      expect(unavailable.status).toBe(503);
-      expect(await unavailable.json()).toMatchObject({ code: 'EVM_SUBMITTER_NOT_CONFIGURED' });
-      resolvedAddress = recipientAddress;
-      expect((await post('/v1/accounts/register', register)).status).toBe(409);
-      resolvedAddress = '0x' + '0'.repeat(40);
-      expect((await post('/v1/accounts/register', register)).status).toBe(503);
-      resolvedAddress = walletAddress;
-      expect((await store.getCustomerWallet(customerId))?.arcAddress).toBe(walletAddress);
-      expect((await stage(noRelay)).status).toBe(503);
-      const otherAddress = '0x' + '5'.repeat(40);
-      const other = await createEvmWalletAdapter({ now }).prepareTransaction({
-        account: { ...account, address: otherAddress },
-        intent: { ...intent, walletAddress: otherAddress },
-      });
-      expect((await stage(env, other)).status).toBe(403);
-      rpcStatus = 'offline';
-      expect((await stage()).status).toBe(503);
-      rpcStatus = 'rejected';
-      expect((await stage()).status).toBe(422);
-      expect(await store.getWalletApprovalSession(intent.intentId)).toBeNull();
-      rpcStatus = 'success';
-    }
-    const staged = await stage();
-    expect(staged.status).toBe(201);
-    const { token } = (await staged.json()) as { token: string };
-    const path = '/v1/approvals/' + intent.intentId;
-    const challenge = (await (
-      await app.request(path + '/prepare?token=' + encodeURIComponent(token), {}, env)
-    ).json()) as { webAuthnChallenge: string };
-    expect(challenge).toMatchObject({ validation: 'first_step', simulationVerified: false });
+    const prepared = {
+      intent,
+      intentHash: await computeIntentHash(intent),
+      unsignedPayload: '{}',
+      payloadEncoding: 'erc4337-userop-json',
+      sponsorMode: 'arc-usdc-paymaster',
+    };
+    const names = { recipientDisplayName: 'Ana', bankDisplayName: 'Pasillo' };
+    const staged = await post('/v1/approvals/intents', { customerId, prepared, ...names });
+    expect(staged.status).toBe(503);
+    expect(await staged.json()).toEqual(closed);
+    expect(await store.getWalletApprovalSession(intent.intentId)).toBeNull();
+
+    const token = 'a'.repeat(48);
+    await store.saveWalletApprovalSession({
+      intentId: intent.intentId,
+      approvalId: null,
+      workspaceId: DEMO_WORKSPACE_ID,
+      customerId,
+      sessionKind: 'transfer',
+      tokenHash: new Bun.CryptoHasher('sha256').update(token).digest('hex'),
+      channelThreadId: null,
+      ...names,
+      destinationCity: 'Ana',
+      prepared: { ...prepared, riskLevel: 'low' },
+      simulation: {
+        ok: true,
+        coverage: 'first_step',
+        intentHash: prepared.intentHash,
+        estimatedFeeStroopsOrWei: '1',
+        sponsorAbsorbsGas: false,
+        expectedBalanceDeltaMinor: '-' + intent.amountMinor,
+        warnings: [],
+        simulatedAt: now().toISOString(),
+      },
+      steps: [],
+      executionResult: null,
+      locale: null,
+      expiresAt: intent.expiresAt,
+      consumedAt: null,
+      createdAt: now().toISOString(),
+    });
     const proof = await signPasskeyAssertion({
       privateKey: key.privateKey,
-      challenge: challenge.webAuthnChallenge,
+      challenge: prepared.intentHash,
       origin,
       rpId,
-      signCount: synchronized ? 0 : 5,
+      signCount: 1,
       format: 'der',
     });
-    if (scenario === 'before') await app.onTransactionFinality(receipt, env);
-    if (scenario === 'rejected' || scenario === 'offline') rpcStatus = scenario;
-    const authorize = () =>
-      post(path + '/authorize', {
-        customerId,
-        token,
-        decision: 'approved',
-        passkeyProof: { credentialId, ...proof },
+    const approved = await post('/v1/approvals/' + intent.intentId + '/authorize', {
+      customerId,
+      token,
+      decision: 'approved',
+      passkeyProof: { credentialId: passkey.credentialId, ...proof },
+    });
+    expect(approved.status).toBe(503);
+    expect(await approved.json()).toEqual(closed);
+    expect(await store.getWalletApprovalSession(intent.intentId)).toMatchObject({
+      consumedAt: null,
+      executionResult: null,
+    });
+    expect(asked.filter((url) => url.startsWith(env.ARC_SUBMITTER_URL))).toEqual([]);
+
+    // The transport that crosses networks refuses too, before it has sent or saved anything.
+    const transfers = { idFromName: () => 'id', get: () => ({ fetch: globalThis.fetch }) };
+    for (const [from, to] of [
+      ['stellar-testnet', 'arc-testnet'],
+      ['arc-testnet', 'stellar-testnet'],
+    ] as const) {
+      const address = {
+        'stellar-testnet': newCustomer!.stellarAddress,
+        'arc-testnet': walletAddress,
+      };
+      const terms = await cctpTerms({
+        id: 'exchange:' + from,
+        purpose: 'exchange',
+        from,
+        to,
+        sender: address[from],
+        recipient: address[to],
+        amount: '20000000',
+        maxFee: '130000',
+        finality: 2000,
       });
-    const approved = await authorize();
-    const history = () => store.listWalletCashflowByTransaction({ network, txHash });
-    const execution = async () =>
-      (await store.getWalletApprovalSession(intent.intentId))?.executionResult;
-    if (scenario === 'relay') {
-      expect(approved.status).toBe(503);
-      expect(await approved.json()).toEqual({ ok: false, code: 'EVM_SUBMISSION_UNAVAILABLE' });
-      expect(await execution()).toMatchObject({ status: 'unverified' });
-      expect(await history()).toHaveLength(0);
-      expect((await authorize()).ok).toBe(false);
-      expect(submissions).toBe(1);
-      return;
+      const refused = await startCctpTransfer({ ...env, CCTP_TRANSFERS: transfers }, terms, {
+        by: 'worker',
+        before: Date.now() + 60_000,
+      }).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ missingEnvVars: expect.arrayContaining(['CCTP_SIGNER']) });
     }
-    if (scenario === 'stale' || scenario === 'rotated') {
-      expect(approved.status).toBe(409);
-      expect(await approved.json()).toMatchObject({ code: 'PASSKEY_CHANGED' });
-      expect(submissions).toBe(0);
-      expect(await history()).toHaveLength(0);
-      return;
-    }
-    if (scenario === 'rejected' || scenario === 'offline') {
-      expect(approved.status).toBe(scenario === 'rejected' ? 422 : 503);
-      expect(submissions).toBe(0);
-      expect(await history()).toHaveLength(0);
-      return;
-    }
-    expect(approved.status).toBe(scenario === 'verified' ? 200 : 202);
-    expect((await store.getCustomerWallet(customerId))?.passkeyCounter).toBe(synchronized ? 2 : 5);
-    const restarted = createWalletApprovalApp({ store, now, origin, rpId, fetchImpl });
-    if (scenario !== 'verified') {
-      await restarted.onTransactionFinality(receipt, env);
-      await restarted.onConfirmedTransfer({ ...event, amountMinor: '1' }, env);
-      expect(await history()).toHaveLength(0);
-      expect(await execution()).toMatchObject({ status: 'submitted' });
-    } else {
-      expect(await execution()).toMatchObject({ status: 'approved', logIndex: 3, blockHash });
-      expect(await history()).toHaveLength(1);
-    }
-    await Promise.all([
-      restarted.onConfirmedTransfer(event, env),
-      restarted.onConfirmedTransfer(event, env),
-    ]);
-    expect(await history()).toHaveLength(1);
-    expect(await execution()).toMatchObject({ status: 'approved', logIndex: 3, blockHash });
-    await store.tombstoneWalletCashflowEvents({ ...event, reorgedAtIso: now().toISOString() });
-    await restarted.onTransferRemoval(event, env);
-    expect(await execution()).toMatchObject({ status: 'reversed' });
-    expect(submissions).toBe(1);
   });
 
-  test('forwards /v1/kyc/start to RAMP with fail-closed 503 PROVIDER_NOT_CONFIGURED and uses ARC_RPC_URL for EVM mode', async () => {
+  test('forwards /v1/kyc/start to RAMP with fail-closed 503 PROVIDER_NOT_CONFIGURED', async () => {
     const store = createMemoryHarnessStore();
     const appNoRamp = createWalletApprovalApp({ store });
 
@@ -6649,75 +5659,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       code: 'PROVIDER_NOT_CONFIGURED',
       provider: 'DIDIT_KYC',
     });
-
-    const rpcCalls: Array<{ url: string; method: string }> = [];
-    const appWithRpcSpy = createWalletApprovalApp({
-      store,
-      fetchImpl: (async (input: string | URL | Request, init?: RequestInit) => {
-        const url =
-          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (url.startsWith('https://relay.invalid')) {
-          expect(JSON.parse(String(init?.body))).toMatchObject({
-            action: 'resolve_account',
-            network: 'arc-testnet',
-            customerId: 'cust_arc_rpc_check',
-          });
-          return Response.json({
-            network: 'arc-testnet',
-            customerId: 'cust_arc_rpc_check',
-            credentialId: 'cred_arc_rpc_1',
-            address: '0x2222222222222222222222222222222222222222',
-          });
-        }
-        const parsed = JSON.parse(String(init?.body ?? '{}')) as { method?: string };
-        rpcCalls.push({ url, method: parsed.method ?? '' });
-        if (parsed.method === 'eth_chainId')
-          return Response.json({ jsonrpc: '2.0', id: 1, result: '0x4cef52' });
-        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: '0x60016000' }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }) as typeof fetch,
-    });
-    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-      'sign',
-      'verify',
-    ]);
-    const spki = bytesToBase64Url(
-      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
-    );
-    const evmRegReq = new Request('http://localhost/v1/accounts/register', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        customerId: 'cust_arc_rpc_check',
-        workspaceId: DEMO_WORKSPACE_ID,
-        family: 'evm',
-        network: 'arc-testnet',
-        passkey: {
-          credentialId: 'cred_arc_rpc_1',
-          publicKeySpkiBase64Url: spki,
-          rpId: 'approve.pasillo.app',
-        },
-      }),
-    });
-    const evmRegRes = await appWithRpcSpy.fetch(evmRegReq, {
-      ARC_RPC_URL: 'https://rpc-custom.invalid',
-      ARC_SUBMITTER_URL: 'https://relay.invalid',
-      ARC_SUBMITTER_TOKEN: 'test',
-    });
-    expect(evmRegRes.status).toBe(201);
-    const evmRegJson = (await evmRegRes.json()) as {
-      ok: boolean;
-      account: { deployed: boolean; address: string };
-    };
-    expect(evmRegJson.ok).toBe(true);
-    expect(evmRegJson.account.address).toBe('0x2222222222222222222222222222222222222222');
-    expect(evmRegJson.account.deployed).toBe(true);
-    expect(rpcCalls).toEqual([
-      { url: 'https://rpc-custom.invalid', method: 'eth_chainId' },
-      { url: 'https://rpc-custom.invalid', method: 'eth_getCode' },
-    ]);
   });
 
   test('INV-25: concurrent double POST /v1/approvals/:intentId/authorize executes on-chain submitter exactly once and returns 409 for loser', async () => {
@@ -7101,13 +6042,12 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(await replayAuthRes.json()).toMatchObject({ ok: false, code: 'DENY_NONCE_REPLAYED' });
   });
 
-  test('INV-25: enforces live rolling 24h daily spend across transfers, merges wallet.onchainPolicy, and permits stellar-mainnet and arc-mainnet', async () => {
+  test('INV-25: enforces live rolling 24h daily spend across transfers, merges wallet.onchainPolicy, and permits stellar-mainnet', async () => {
     const store = createMemoryHarnessStore();
     const nowMs = Date.parse('2026-12-26T12:00:00.000Z');
     const nowFn = () => new Date(nowMs);
     const prepAdapter = createTestStellarAdapter();
     const app = createWalletApprovalApp({
-      evmAdapter: createTestArcAdapter(),
       store,
       now: nowFn,
       origin: 'https://approve.pasillo.app',
@@ -7117,7 +6057,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
         maxDailyVolumeCents: 25_000,
         dailySpentCents: 0,
         requirePasskeyAboveCents: 5_000,
-        allowedNetworks: ['stellar-testnet', 'stellar-mainnet', 'arc-testnet', 'arc-mainnet'],
+        allowedNetworks: ['stellar-testnet', 'stellar-mainnet'],
       },
     });
 
@@ -7146,26 +6086,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(regMainnetRes.status).toBe(201);
     const { account: stellarMainnetAccount } = (await regMainnetRes.json()) as {
       account: { address: string; codeHashOrWasmHash: string };
-    };
-
-    const regArcMainnetRes = await app.request('/v1/accounts/register', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-      body: JSON.stringify({
-        customerId: 'cust_inv25_daily',
-        workspaceId: DEMO_WORKSPACE_ID,
-        family: 'evm',
-        network: 'arc-mainnet',
-        passkey: {
-          credentialId: 'cred_inv25_daily',
-          publicKeySpkiBase64Url: spki,
-          rpId: 'approve.pasillo.app',
-        },
-      }),
-    });
-    expect(regArcMainnetRes.status).toBe(201);
-    const { account: arcMainnetAccount } = (await regArcMainnetRes.json()) as {
-      account: WalletAccountRecord;
     };
 
     await store.saveRemittanceSettlement({
@@ -7202,64 +6122,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       createdAt: new Date(nowMs - 60 * 60 * 1000).toISOString(),
       updatedAt: new Date(nowMs - 60 * 60 * 1000).toISOString(),
     });
-
-    const arcMainnetIntent: CanonicalTransferIntent = {
-      intentId: 'wint_arc_mainnet_ok',
-      customerId: 'cust_inv25_daily',
-      lane: 'customer_self_custody',
-      actionKind: 'p2p_fiat_transfer',
-      family: 'evm',
-      network: 'arc-mainnet',
-      walletAddress: arcMainnetAccount.address,
-      asset: 'USDC',
-      assetDecimals: 6,
-      recipientAddress: '0x1111111111111111111111111111111111111111',
-      beneficiaryId: 'ben_arc_main',
-      amountMinor: '50000000',
-      feeMinor: '0',
-      displayCurrency: 'USD',
-      displayAmountCents: 5_000,
-      displayFeeCents: 0,
-      nonce: 'arc_mainnet_nonce_1',
-      expiresAt: new Date(nowMs + 300_000).toISOString(),
-      createdAt: nowFn().toISOString(),
-    };
-    const arcMainnetHash = await computeIntentHash(arcMainnetIntent);
-    const evmMainnet = createEvmWalletAdapter({
-      now: nowFn,
-      fetchImpl: TEST_CHAIN_RPC_FETCH,
-    });
-    const defaultPolicyApp = createWalletApprovalApp({
-      evmAdapter: evmMainnet,
-      store,
-      now: nowFn,
-      origin: 'https://approve.pasillo.app',
-      rpId: 'approve.pasillo.app',
-    });
-    const stageArcMainnetRes = await defaultPolicyApp.request('/v1/approvals/intents', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-      body: JSON.stringify({
-        customerId: 'cust_inv25_daily',
-        recipientDisplayName: 'Ana Mainnet',
-        bankDisplayName: 'Pasillo',
-        destinationCity: 'Quito',
-        prepared: await evmMainnet.prepareTransaction({
-          account: arcMainnetAccount,
-          intent: arcMainnetIntent,
-        }),
-        simulation: {
-          ok: true,
-          intentHash: arcMainnetHash,
-          estimatedFeeStroopsOrWei: '0',
-          sponsorAbsorbsGas: true,
-          expectedBalanceDeltaMinor: '-50000000',
-          warnings: [],
-          simulatedAt: nowFn().toISOString(),
-        },
-      }),
-    });
-    expect(stageArcMainnetRes.status).toBe(201);
 
     const stellarMainnetWallet = {
       accountId: 'swa_inv25_main',
@@ -7627,10 +6489,9 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(stepSubmitCalls).toBe(0);
   });
 
-  test('mountApprovalRoutes with skipSharedRoutes skips shared routes and dispatches onFxRequest/onRampRequest in-process without HTTP hops', async () => {
+  test('mountApprovalRoutes with skipSharedRoutes skips shared routes and dispatches onRampRequest in-process without HTTP hops', async () => {
     const store = createMemoryHarnessStore();
     const hostApp = new Hono<{ Bindings: WalletApprovalEnv }>();
-    const fxInProcessCalls: Array<{ path: string; body?: Record<string, unknown> }> = [];
     const rampInProcessCalls: Array<{ path: string; body?: Record<string, unknown> }> = [];
 
     hostApp.get('/health', (c) =>
@@ -7639,33 +6500,10 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
 
     mountApprovalRoutes(hostApp, {
       origin: 'https://approve.pasillo.app',
-      evmAdapter: createTestArcAdapter(),
       store,
       skipSharedRoutes: true,
       stellarAdapter: createTestStellarAdapter(),
       fetchImpl: TEST_CHAIN_RPC_FETCH,
-      onFxRequest: async (req) => {
-        if (req.path === '/v1/fx/quote') return testQuoteReply(reviewedSwap);
-        fxInProcessCalls.push({ path: req.path, body: req.body });
-        if (req.path === '/v1/fx/conversions') {
-          return {
-            ok: true,
-            status: 201,
-            data: { conversion: { conversionId: 'conv_inproc_1', toAsset: 'EURC' } },
-          };
-        }
-        return {
-          ok: true,
-          status: 200,
-          data: {
-            conversion: {
-              conversionId: 'conv_inproc_1',
-              status: 'attestation_pending',
-              toAsset: 'EURC',
-            },
-          },
-        };
-      },
       onRampRequest: async (req) => {
         rampInProcessCalls.push({ path: req.path, body: req.body });
         return {
@@ -7710,152 +6548,6 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     });
     expect(rampInProcessCalls).toEqual([
       { path: '/v1/kyc/didit/session', body: { customerId: 'cust_inproc_kyc' } },
-    ]);
-
-    const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
-      'sign',
-      'verify',
-    ]);
-    const spki = bytesToBase64Url(
-      new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
-    );
-    const onbStart = await hostApp.request('/v1/onboarding/sessions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-      body: JSON.stringify({ customerId: 'cust_inproc_fx', displayName: 'Elena' }),
-    });
-    const onb = (await onbStart.json()) as { sessionId: string; token: string };
-    const onbDone = await hostApp.request(`/v1/onboarding/${onb.sessionId}/complete`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: await enrollmentBody(hostApp, onb.sessionId, {
-        token: onb.token,
-        passkey: {
-          credentialId: bytesToBase64Url(new TextEncoder().encode('cred_inproc_fx')),
-          publicKeySpkiBase64Url: spki,
-          rpId: 'approve.pasillo.app',
-        },
-      }),
-    });
-    const { wallet } = (await onbDone.json()) as {
-      wallet: { stellarAddress: string; arcAddress: string };
-    };
-    const prepStellar = createTestStellarAdapter();
-    const reviewedSwap = testEurSwap(wallet.arcAddress, 100);
-    const fxIntent: CanonicalTransferIntent = {
-      intentId: 'wint_inproc_fx_1',
-      customerId: 'cust_inproc_fx',
-      lane: 'customer_self_custody',
-      actionKind: 'cross_chain_cctp_rebalance',
-      family: 'stellar',
-      network: 'stellar-testnet',
-      walletAddress: wallet.stellarAddress,
-      asset: 'USDC',
-      assetDecimals: 7,
-      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
-      beneficiaryId: 'ben_self_eur',
-      amountMinor: '1000000000',
-      feeMinor: '0',
-      displayCurrency: 'USD',
-      displayAmountCents: 10_000,
-      displayFeeCents: 0,
-      nonce: await swapNonce('wint_inproc_fx_1', reviewedSwap),
-      expiresAt: reviewedSwap.expiresAt,
-      createdAt: new Date().toISOString(),
-    };
-    const preparedCctp = await prepStellar.prepareCctpBurnSteps({
-      account: {
-        accountId: 'swa_inproc_fx',
-        customerId: 'cust_inproc_fx',
-        lane: 'customer_self_custody',
-        family: 'stellar',
-        network: 'stellar-testnet',
-        address: wallet.stellarAddress,
-        contractVersion: 'oz-stellar-accounts@0.8.0',
-        codeHashOrWasmHash: STELLAR_PINNED_CONTRACTS.accountWasmHashV080,
-        primaryPasskeyId: bytesToBase64Url(new TextEncoder().encode('cred_inproc_fx')),
-        recoveryGuardianIds: [],
-        deployed: true,
-        createdAt: new Date().toISOString(),
-      },
-      intent: fxIntent,
-      arcRecipientAddress: wallet.arcAddress,
-    });
-    const fxSim = await prepStellar.simulateTransaction({ prepared: preparedCctp });
-    const stageFxRes = await hostApp.request('/v1/approvals/intents', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-workspace-id': DEMO_WORKSPACE_ID },
-      body: JSON.stringify({
-        customerId: 'cust_inproc_fx',
-        sessionKind: 'cctp_convert',
-        recipientDisplayName: 'tu saldo en euros',
-        bankDisplayName: 'Cuenta Pasillo',
-        destinationCity: 'Zona Euro',
-        prepared: {
-          intent: preparedCctp.intent,
-          intentHash: preparedCctp.intentHash,
-          unsignedPayload: preparedCctp.unsignedPayload,
-          payloadEncoding: preparedCctp.payloadEncoding,
-          sponsorMode: preparedCctp.sponsorMode,
-        },
-        simulation: fxSim,
-        steps: preparedCctp.steps,
-        conversionMetadata: reviewedSwap,
-      }),
-    });
-    expect(stageFxRes.status).toBe(201);
-    const stagedFx = (await stageFxRes.json()) as { intentId: string; token: string };
-    const prepFxRes = await hostApp.request(
-      `/v1/approvals/${stagedFx.intentId}/prepare?token=${encodeURIComponent(stagedFx.token)}`
-    );
-    const prepFx = (await prepFxRes.json()) as {
-      steps: Array<{ challengeBase64Url: string }>;
-    };
-    const [s0, s1] = await Promise.all([
-      signPasskeyAssertion({
-        privateKey: kp.privateKey,
-        challenge: prepFx.steps[0]!.challengeBase64Url,
-        origin: 'https://approve.pasillo.app',
-        rpId: 'approve.pasillo.app',
-        signCount: 1,
-        format: 'der',
-      }),
-      signPasskeyAssertion({
-        privateKey: kp.privateKey,
-        challenge: prepFx.steps[1]!.challengeBase64Url,
-        origin: 'https://approve.pasillo.app',
-        rpId: 'approve.pasillo.app',
-        signCount: 2,
-        format: 'der',
-      }),
-    ]);
-    const authFxRes = await hostApp.request(`/v1/approvals/${stagedFx.intentId}/authorize`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        token: stagedFx.token,
-        customerId: 'cust_inproc_fx',
-        decision: 'approved',
-        passkeyProof: {
-          credentialId: bytesToBase64Url(new TextEncoder().encode('cred_inproc_fx')),
-          ...s0,
-        },
-        stepProofs: [
-          { credentialId: bytesToBase64Url(new TextEncoder().encode('cred_inproc_fx')), ...s0 },
-          { credentialId: bytesToBase64Url(new TextEncoder().encode('cred_inproc_fx')), ...s1 },
-        ],
-      }),
-    });
-    expect(authFxRes.status).toBe(202);
-    expect(await authFxRes.json()).toMatchObject({ status: 'awaiting_conversion' });
-    expect(fxInProcessCalls[0]?.body).toMatchObject({
-      authorizationRef: stagedFx.intentId,
-      idempotencyKey: 'conv_' + stagedFx.intentId,
-    });
-    expect(fxInProcessCalls[0]?.body?.['sourceBurnTxHash']).toMatch(/^[a-f0-9]{64}$/i);
-    expect(fxInProcessCalls.map((call) => call.path)).toEqual([
-      '/v1/fx/conversions',
-      '/v1/fx/conversions/conv_inproc_1/advance',
     ]);
   });
 
@@ -8070,7 +6762,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       expect(authJson.referenceCode).toBeDefined();
       expect(sentReceipts).toHaveLength(1);
       const receiptBody = sentReceipts[0]!.body;
-      expect(receiptBody).toContain('*$100.00 USD*');
+      expect(receiptBody).toContain('*$100,00 USD*');
       expect(receiptBody).toContain('*Elena Vera*');
       expect(receiptBody).toContain(`Referencia: *${authJson.referenceCode}*`);
       expect(receiptBody).not.toContain('**');

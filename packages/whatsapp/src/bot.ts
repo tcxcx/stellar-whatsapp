@@ -204,9 +204,7 @@ export interface ChannelBotDeps {
   readonly swapPairs?: (owner: {
     workspaceId: string;
     customerId: string;
-  }) => Promise<
-    readonly { fromCurrency: string; toCurrency: string; toAsset: string; issuer: string }[]
-  >;
+  }) => Promise<readonly { fromCurrency: string; toCurrency: string }[]>;
   readonly recentTransferAmounts?: (owner: {
     workspaceId: string;
     customerId: string;
@@ -492,10 +490,7 @@ function mapActionToTurnMessage(
     case 'approvals':
       return bot.queryApprovals;
     case 'quick_amount': {
-      const formatted =
-        formatFiatMinorUnits(parsedAction.amountCents, parsedAction.currency, 'en-US') +
-        ' ' +
-        parsedAction.currency;
+      const formatted = formatFiatMinorUnits(parsedAction.amountCents, parsedAction.currency, 'en');
       if (lang === 'es') return 'Quiero enviar ' + formatted + '.';
       if (lang === 'pt') return 'Quero enviar ' + formatted + '.';
       if (lang === 'ar') return 'أريد إرسال ' + formatted + '.';
@@ -943,10 +938,7 @@ export function createChannelBot(deps: ChannelBotDeps): ChannelBot {
           .catch(() => []);
         const destinations = pairs
           ?.filter((p) => p.fromCurrency === 'USD')
-          .map(({ toCurrency, toAsset, issuer }) => ({
-            id: toCurrency + ':' + toAsset,
-            title: toCurrency + ' · ' + issuer,
-          }));
+          .map(({ toCurrency }) => ({ id: toCurrency, title: toCurrency }));
         if (!destinations?.length) {
           const reply: OutboundChannelReply = {
             channel: message.channel,

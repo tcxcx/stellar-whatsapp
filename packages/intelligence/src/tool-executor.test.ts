@@ -260,7 +260,6 @@ describe('canonical tool-executor', () => {
             destinationCountry,
             receiveCurrency: 'USD',
             fxRate: '1',
-            requiresStableFx: false,
             countryName: 'Ecuador',
             expiresAt: '2026-12-25T10:45:00Z',
           };
@@ -1149,57 +1148,26 @@ describe('canonical tool-executor', () => {
     expect(staged).toHaveLength(1);
   });
 
-  test('wallet.treasury_read reads policy, rolls UTC caps, rejects deprecated/testnet-USDT0 routes, fails closed with 503 when unconfigured, delegates live quotes, and tracks D1 transfers', async () => {
+  test('wallet.treasury_read shows the policy and what is left of each limit, and writes nothing', async () => {
     const { ctx } = await createBaseContext({
       now: () => new Date('2026-12-26T15:00:00.000Z'),
     });
     const auditsBefore = await ctx.store.listAuditEvents(ctx.workspaceId);
 
     const emptyStatus = await executeCanonicalTool(ctx, 'wallet.treasury_read', {});
-    expect(emptyStatus['action']).toBe('status');
-    expect(emptyStatus['configured']).toBe(false);
-    expect(emptyStatus['policy']).toBeNull();
-    expect(emptyStatus['recentTransfers']).toEqual([]);
-    expect(emptyStatus['_meta']).toEqual({ ui: { resourceUri: TREASURY_PLAN_UI_RESOURCE_URI } });
-    expect(
-      (emptyStatus['railReadiness'] as Array<{ rail: string; ready: boolean }>).map((r) => r.rail)
-    ).toEqual(['cctp', 'layerzero', 'axelar']);
+    expect(emptyStatus).toMatchObject({
+      action: 'status',
+      configured: false,
+      policy: null,
+      recentTransfers: [],
+      railReadiness: [
+        { rail: 'cctp', ready: false },
+        { rail: 'layerzero', ready: false },
+        { rail: 'axelar', ready: false },
+      ],
+      _meta: { ui: { resourceUri: TREASURY_PLAN_UI_RESOURCE_URI } },
+    });
     expect(emptyStatus['whatsappCard'] as string).toContain('*Treasury Status*');
-    expect(emptyStatus['whatsappCard'] as string).not.toContain('**');
-    expect(emptyStatus['whatsappCard'] as string).not.toContain('|');
-
-    const destEvm = '0x1111111111111111111111111111111111111111';
-    await expect(
-      executeCanonicalTool(ctx, 'wallet.treasury_read', {
-        action: 'quote',
-        sourceChain: 'stellar-testnet',
-        destinationChain: 'arc-testnet',
-        asset: 'USDT0',
-        destinationAddress: destEvm,
-      })
-    ).rejects.toMatchObject({ status: 400, code: 'DENY_LZ_USDT0_TESTNET_UNDEPLOYED' });
-
-    await expect(
-      executeCanonicalTool(ctx, 'wallet.treasury_read', {
-        action: 'quote',
-        sourceChain: 'arc-testnet',
-        destinationChain: 'stellar-testnet',
-        asset: 'USDC',
-        preferredRail: 'layerzero',
-        destinationAddress: Keypair.random().publicKey(),
-      })
-    ).rejects.toMatchObject({ status: 400, code: 'DENY_LZ_PATHWAY_DEPRECATED' });
-
-    await expect(
-      executeCanonicalTool(ctx, 'wallet.treasury_read', {
-        action: 'quote',
-        sourceChain: 'stellar-testnet',
-        destinationChain: 'base-sepolia',
-        asset: 'USDC',
-        amountMinor: '100000000',
-        destinationAddress: destEvm,
-      })
-    ).rejects.toMatchObject({ status: 503, code: 'PROVIDER_NOT_CONFIGURED' });
 
     await ctx.store.upsertTreasuryPolicy({
       expectedPolicyVersion: 0,
@@ -1209,9 +1177,9 @@ describe('canonical tool-executor', () => {
       enabled: true,
       killSwitchEngaged: false,
       allowedRails: ['cctp'],
-      allowedChains: ['stellar-testnet', 'base-sepolia'],
+      allowedChains: ['stellar-testnet', 'arc-testnet'],
       allowedAssets: ['USDC'],
-      allowedDestinations: [destEvm],
+      allowedDestinations: ['0x1111111111111111111111111111111111111111'],
       maxSingleTransferUsdCents: 25_000,
       maxDailyVolumeUsdCents: 100_000,
       dailySpentUsdCents: 40_000,
@@ -1221,140 +1189,104 @@ describe('canonical tool-executor', () => {
       spentWeekUtcIso: '2026-W52',
       updatedByUserId: ctx.actorId,
     });
-
-    await expect(
-      executeCanonicalTool(ctx, 'wallet.treasury_read', {
-        action: 'quote',
-        sourceChain: 'stellar-testnet',
-        destinationChain: 'base-sepolia',
-        asset: 'USDC',
-        preferredRail: 'axelar',
-        destinationAddress: destEvm,
-      })
-    ).rejects.toMatchObject({ status: 403, code: 'DENY_RAIL_NOT_ALLOWED' });
-
-    const savedTransfer = await ctx.store.saveTreasuryTransfer({
+    await ctx.store.saveTreasuryTransfer({
       workspaceId: ctx.workspaceId,
       customerId: ctx.actorId,
       idempotencyKey: 'idem_trf_read_1',
       rail: 'cctp',
       status: 'attesting_or_verifying',
       sourceChain: 'stellar-testnet',
-      destinationChain: 'base-sepolia',
+      destinationChain: 'arc-testnet',
       asset: 'USDC',
       sourceAddress: Keypair.random().publicKey(),
-      destinationAddress: destEvm,
+      destinationAddress: '0x1111111111111111111111111111111111111111',
       amountSourceMinor: '100000000',
       expectedDestinationMinor: '10000000',
       amountUsdCents: 1_000,
-      sourceTxHash: '0xabcdef1234567890',
+      sourceTxHash: 'ab'.repeat(32),
       quote: {},
       preparedPayload: {},
       quoteExpiresAt: '2026-12-26T16:00:00.000Z',
     });
 
-    const liveReadCtx: ToolExecutorContext = {
+    const status = await executeCanonicalTool(
+      {
+        ...ctx,
+        capabilities: {
+          resolveTreasuryRailReadiness: async ({ environment }) => [
+            { rail: 'cctp', ready: true, reason: `Ready on ${environment}` },
+          ],
+        },
+      },
+      'wallet.treasury_read',
+      { action: 'status', rail: 'cctp' }
+    );
+    expect(status).toMatchObject({
+      configured: true,
+      usage: {
+        dailySpentUsdCents: 0,
+        dailyRemainingUsdCents: 100_000,
+        weeklySpentUsdCents: 90_000,
+        weeklyRemainingUsdCents: 210_000,
+      },
+      railReadiness: [{ rail: 'cctp', ready: true, reason: 'Ready on testnet' }],
+    });
+    expect(status['recentTransfers']).toHaveLength(1);
+    expect(await ctx.store.listAuditEvents(ctx.workspaceId)).toHaveLength(auditsBefore.length);
+  });
+
+  test('treasury quotes and tracking come from the connected treasury, and fail closed without one', async () => {
+    const { ctx } = await createBaseContext();
+    const route = { sourceChain: 'stellar-testnet', destinationChain: 'arc-testnet' };
+    const quote = { action: 'quote', ...route, amountUsdCents: 1_000 };
+    const track = { action: 'track', transferId: 'trf_1' };
+    for (const args of [quote, track])
+      await expect(executeCanonicalTool(ctx, 'wallet.treasury_read', args)).rejects.toMatchObject({
+        status: 503,
+        code: 'PROVIDER_NOT_CONFIGURED',
+      });
+
+    const asked: unknown[] = [];
+    const connected: ToolExecutorContext = {
       ...ctx,
       capabilities: {
-        resolveTreasuryRailReadiness: async ({ environment }) => [
-          { rail: 'cctp', ready: true, reason: `Live Iris v2 active (${environment})` },
-          { rail: 'layerzero', ready: false, reason: 'Testnet USDT0 undeployed' },
-          { rail: 'axelar', ready: true, reason: 'Axelar testnet gas service ready' },
-        ],
-        quoteTreasuryTransfer: async (input) => ({
-          quote: {
-            quoteId: 'qt_cctp_001',
-            selectedRail: 'cctp',
-            mode: 'token_transfer',
-            sourceChain: input.sourceChain,
-            destinationChain: input.destinationChain,
-            asset: input.asset,
-            amountMinor: input.amountMinor ?? '100000000',
-            amountUsdCents: 1_000,
-            bridgeFeeUsdCents: 50,
-            nativeGasFeeStroopsOrWei: '100000',
-            estimatedSeconds: 20,
-            policyDecision: { allowed: true, reasons: [] },
-            expiresAt: '2026-12-26T15:10:00.000Z',
-          },
-        }),
-        trackTreasuryTransfer: async ({ transferId }) => ({
-          transfer: {
-            id: transferId ?? savedTransfer.transferId,
-            rail: 'cctp',
-            status: 'completed',
-            sourceChain: 'stellar-testnet',
-            destinationChain: 'base-sepolia',
-            asset: 'USDC',
-            amountMinor: '100000000',
-            sourceTxHash: '0xabcdef1234567890',
-            destinationTxHash: '0x9999999999999999',
-          },
-        }),
+        quoteTreasuryTransfer: async (input) => {
+          asked.push(input);
+          return { quote: { bridgeFeeUsdCents: 2 }, whatsappCard: '*Quote*' };
+        },
+        trackTreasuryTransfer: async (input) => {
+          asked.push(input);
+          return { transfer: { status: 'completed' } };
+        },
       },
     };
-
-    const configuredStatus = await executeCanonicalTool(liveReadCtx, 'wallet.treasury_read', {
-      action: 'status',
-      rail: 'cctp',
-    });
-    expect(configuredStatus['configured']).toBe(true);
-    expect(configuredStatus['usage']).toEqual({
-      dailySpentUsdCents: 0,
-      dailyRemainingUsdCents: 100_000,
-      weeklySpentUsdCents: 90_000,
-      weeklyRemainingUsdCents: 210_000,
-    });
-    expect((configuredStatus['recentTransfers'] as unknown[]).length).toBe(1);
-    expect(
-      (configuredStatus['railReadiness'] as Array<{ rail: string; ready: boolean }>)[0]?.ready
-    ).toBe(true);
-
-    const liveQuote = await executeCanonicalTool(liveReadCtx, 'wallet.treasury_read', {
+    expect(await executeCanonicalTool(connected, 'wallet.treasury_read', quote)).toEqual({
       action: 'quote',
-      sourceChain: 'stellar-testnet',
-      destinationChain: 'base-sepolia',
-      asset: 'USDC',
-      amountMinor: '100000000',
-      destinationAddress: destEvm,
+      quote: { bridgeFeeUsdCents: 2 },
+      whatsappCard: '*Quote*',
     });
-    expect(liveQuote['action']).toBe('quote');
-    expect(liveQuote['selectedRail']).toBe('cctp');
-    expect((liveQuote['warnings'] as string[]).length).toBeGreaterThan(0);
-    expect(liveQuote['_meta']).toEqual({ ui: { resourceUri: TREASURY_PLAN_UI_RESOURCE_URI } });
-    expect(liveQuote['whatsappCard'] as string).toContain('*Treasury Transfer Quote*');
-    expect(liveQuote['whatsappCard'] as string).not.toContain('**');
-
-    const storedTrackById = await executeCanonicalTool(ctx, 'wallet.treasury_read', {
+    expect(await executeCanonicalTool(connected, 'wallet.treasury_read', track)).toEqual({
       action: 'track',
-      transferId: savedTransfer.transferId,
+      transfer: { status: 'completed' },
     });
-    expect(storedTrackById['liveTrackingAvailable']).toBe(false);
-    expect((storedTrackById['transfer'] as { status: string }).status).toBe(
-      'attesting_or_verifying'
-    );
+    expect(asked).toMatchObject([
+      { workspaceId: ctx.workspaceId, ...route, asset: 'USDC', amountUsdCents: 1_000 },
+      { workspaceId: ctx.workspaceId, transferId: 'trf_1' },
+    ]);
 
-    const storedTrackByHash = await executeCanonicalTool(ctx, 'wallet.treasury_read', {
-      action: 'track',
-      sourceTxHash: '0xABCDEF1234567890',
-    });
-    expect((storedTrackByHash['transfer'] as { id: string }).id).toBe(savedTransfer.transferId);
-
-    const liveTrack = await executeCanonicalTool(liveReadCtx, 'wallet.treasury_read', {
-      action: 'track',
-      transferId: savedTransfer.transferId,
-    });
-    expect(liveTrack['liveTrackingAvailable']).toBe(true);
-    expect((liveTrack['transfer'] as { status: string }).status).toBe('completed');
-
+    for (const [change, code] of [
+      [{ destinationChain: 'moon-testnet' }, 'INVALID_ARGS'],
+      [{ asset: 'DOGE' }, 'INVALID_ARGS'],
+      [{ preferredRail: 'wormhole' }, 'INVALID_ARGS'],
+      [{ amountUsdCents: 0 }, 'INVALID_ARGS'],
+      [{ amountMinor: '-5' }, 'INVALID_AMOUNT'],
+    ] as const)
+      await expect(
+        executeCanonicalTool(connected, 'wallet.treasury_read', { ...quote, ...change })
+      ).rejects.toMatchObject({ status: 400, code });
     await expect(
-      executeCanonicalTool(ctx, 'wallet.treasury_read', {
-        action: 'track',
-        transferId: 'trf_missing',
-      })
-    ).rejects.toMatchObject({ status: 404, code: 'TREASURY_TRANSFER_NOT_FOUND' });
-
-    expect((await ctx.store.listAuditEvents(ctx.workspaceId)).length).toBe(auditsBefore.length);
+      executeCanonicalTool(connected, 'wallet.treasury_read', { action: 'track' })
+    ).rejects.toMatchObject({ status: 400, code: 'INVALID_ARGS' });
   });
 
   test('wallet.stage_treasury enforces readOnly, immediate kill_switch, HITL policy loosening vs freeze, and fail-closed transfer staging', async () => {
@@ -1398,17 +1330,6 @@ describe('canonical tool-executor', () => {
       '*Emergency Treasury Kill Switch Engaged*'
     );
     expect(firstKill['whatsappCard'] as string).not.toContain('**');
-
-    await expect(
-      executeCanonicalTool(ctx, 'wallet.stage_treasury', {
-        action: 'transfer',
-        idempotencyKey: 'idem_blocked_killed',
-        sourceChain: 'stellar-testnet',
-        destinationChain: 'base-sepolia',
-        asset: 'USDC',
-        destinationAddress: destEvm,
-      })
-    ).rejects.toMatchObject({ status: 403, code: 'DENY_KILL_SWITCH_ENGAGED' });
 
     await ctx.store.upsertTreasuryPolicy({
       expectedPolicyVersion: 1,
@@ -1474,17 +1395,6 @@ describe('canonical tool-executor', () => {
     await expect(
       executeCanonicalTool(ctx, 'wallet.stage_treasury', {
         action: 'transfer',
-        idempotencyKey: 'idem_usdt0_testnet',
-        sourceChain: 'stellar-testnet',
-        destinationChain: 'base-sepolia',
-        asset: 'USDT0',
-        destinationAddress: destEvm,
-      })
-    ).rejects.toMatchObject({ status: 403, code: 'DENY_ASSET_NOT_ALLOWED' });
-
-    await expect(
-      executeCanonicalTool(ctx, 'wallet.stage_treasury', {
-        action: 'transfer',
         idempotencyKey: 'idem_no_provider',
         sourceChain: 'stellar-testnet',
         destinationChain: 'base-sepolia',
@@ -1513,6 +1423,7 @@ describe('canonical tool-executor', () => {
           idempotencyKey: input.idempotencyKey,
           rail: 'cctp',
           approval: stagedApprovalFromBridge,
+          whatsappCard: '*Treasury Approval Staged*',
           requiresPasskey: true,
         }),
       },
@@ -1534,7 +1445,6 @@ describe('canonical tool-executor', () => {
     expect(delegatedTransfer['requiresPasskey']).toBe(true);
     expect(staged.some((a) => a.id === stagedApprovalFromBridge.id)).toBe(true);
     expect(delegatedTransfer['whatsappCard'] as string).toContain('*Treasury Approval Staged*');
-    expect(delegatedTransfer['whatsappCard'] as string).not.toContain('**');
 
     const policyAfterStage = await ctx.store.getTreasuryPolicy(ctx.workspaceId);
     expect(policyAfterStage?.dailySpentUsdCents).toBe(0);
@@ -1612,7 +1522,8 @@ describe('canonical tool-executor', () => {
         bridgeFeeUsdCents: 25,
         estimatedSeconds: 30,
         policyDecision: { allowed: true, reasons: [] },
-        warnings: ['Base Sepolia has asymmetric L1 finality.'],
+        executionAvailable: false,
+        warnings: ['Quote only. The treasury account cannot pay the network fee.'],
       })
     );
     assertValidSpec(
@@ -1633,12 +1544,7 @@ describe('canonical tool-executor', () => {
         ],
       })
     );
-    assertValidSpec(
-      buildTreasuryTrackUiSpec({
-        transfer: sampleTransfer,
-        liveTrackingAvailable: false,
-      })
-    );
+    assertValidSpec(buildTreasuryTrackUiSpec({ transfer: sampleTransfer }));
 
     const cards = [
       formatTreasuryWhatsAppCard({
@@ -1666,11 +1572,7 @@ describe('canonical tool-executor', () => {
           policyDecision: { allowed: true },
         },
       }),
-      formatTreasuryWhatsAppCard({
-        kind: 'track',
-        transfer: sampleTransfer,
-        liveTrackingAvailable: false,
-      }),
+      formatTreasuryWhatsAppCard({ kind: 'track', transfer: sampleTransfer }),
       formatTreasuryWhatsAppCard({
         kind: 'approval',
         approvalId: 'apr_ui_1',

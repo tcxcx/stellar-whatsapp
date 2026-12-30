@@ -1,14 +1,4 @@
-import {
-  Account,
-  Address,
-  BASE_FEE,
-  Contract,
-  nativeToScVal,
-  scValToNative,
-  StrKey,
-  TransactionBuilder,
-  xdr,
-} from '@stellar/stellar-sdk';
+import { Address, nativeToScVal, scValToNative, StrKey, type xdr } from '@stellar/stellar-sdk';
 import {
   findPinnedStellarYieldVault,
   getStellarNetworkContracts,
@@ -16,7 +6,7 @@ import {
   type StellarNetwork,
   type StellarYieldVaultDescriptor,
 } from './constants';
-import { callSorobanJsonRpc, type StellarFetch } from './stellar-rpc';
+import { readStellarContract, readStellarTransfer, type StellarFetch } from './stellar-rpc';
 
 export interface ReadStellarVaultBalanceInput {
   readonly network: StellarNetwork;
@@ -40,7 +30,6 @@ export type ReadStellarVaultBalanceResult = VaultOwner &
     | { readonly ok: false; readonly deployed: false; readonly reason: string }
   );
 
-const READ_ONLY_PUBLIC_KEY = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
 const BLEND_V2_RATE_SCALAR = 1_000_000_000_000n;
 
 export function listStellarYieldVaults(
@@ -85,39 +74,15 @@ export async function readStellarVaultBalance(
   if (!StrKey.isValidContract(ownerAddress) && !StrKey.isValidEd25519PublicKey(ownerAddress))
     return failure('invalid_owner_address');
 
-  const net = getStellarNetworkContracts(network);
-  const rpcUrl = input.sorobanRpcUrl?.trim() || net.sorobanRpcUrl;
-  if (!URL.canParse(rpcUrl) || new URL(rpcUrl).protocol !== 'https:')
-    return failure('invalid_rpc_url');
-  const contract = new Contract(pinned.contractId);
+  const { contractId } = pinned;
   const address = new Address(ownerAddress).toScVal();
   let ledger: number | undefined;
   async function read(method: string, ...args: xdr.ScVal[]): Promise<unknown> {
-    const tx = new TransactionBuilder(new Account(READ_ONLY_PUBLIC_KEY, '0'), {
-      fee: BASE_FEE,
-      networkPassphrase: net.networkPassphrase,
-    })
-      .addOperation(contract.call(method, ...args))
-      .setTimeout(30)
-      .build();
-    const result = await callSorobanJsonRpc<{
-      latestLedger: number;
-      error?: unknown;
-      restorePreamble?: unknown;
-      results?: { xdr: string }[];
-    }>(input.fetchImpl ?? fetch, rpcUrl, 'simulateTransaction', { transaction: tx.toXdr() });
-    if (result.error || result.restorePreamble) throw new Error('vault_not_deployed_or_reverted');
-    if (
-      !Number.isSafeInteger(result.latestLedger) ||
-      result.latestLedger <= 0 ||
-      result.results?.length !== 1 ||
-      typeof result.results[0]?.xdr !== 'string'
-    )
-      throw new Error('malformed_balance_response');
-    if (ledger !== undefined && ledger !== result.latestLedger)
-      throw new Error('inconsistent_ledger');
-    ledger = result.latestLedger;
-    return scValToNative(xdr.ScVal.fromXdr(result.results[0].xdr, 'base64'));
+    const answer = await readStellarContract(input, contractId, method, ...args);
+    if (!answer) throw new Error('vault_not_deployed_or_reverted');
+    if (ledger !== undefined && ledger !== answer.ledger) throw new Error('inconsistent_ledger');
+    ledger = answer.ledger;
+    return scValToNative(answer.value);
   }
 
   try {
@@ -190,7 +155,8 @@ export async function readStellarVaultBalance(
       [
         'vault_not_deployed_or_reverted',
         'inconsistent_ledger',
-        'malformed_balance_response',
+        'malformed_contract_response',
+        'invalid_rpc_url',
       ].includes(reason)
         ? reason
         : 'rpc_unavailable'
@@ -206,62 +172,10 @@ export async function readStellarVaultTransfer(
   }
 ): Promise<{ amountMinor: string; ledger: number } | null> {
   const vault = findPinnedStellarYieldVault(input.network, input.vaultAddress);
-  const net = getStellarNetworkContracts(input.network);
-  if (!vault || vault.assetContractId !== net.usdcSac || !/^[a-f0-9]{64}$/i.test(input.txHash))
-    return null;
-  const rpc = input.sorobanRpcUrl?.trim() || net.sorobanRpcUrl;
-  if (!URL.canParse(rpc) || new URL(rpc).protocol !== 'https:') return null;
-  try {
-    const result = await callSorobanJsonRpc<{
-      status: string;
-      txHash: string;
-      ledger: number;
-      resultMetaXdr: string;
-    }>(input.fetchImpl ?? fetch, rpc, 'getTransaction', { hash: input.txHash });
-    if (
-      result.status !== 'SUCCESS' ||
-      result.txHash.toLowerCase() !== input.txHash.toLowerCase() ||
-      !Number.isSafeInteger(result.ledger) ||
-      result.ledger <= 0 ||
-      (input.ledger !== undefined && input.ledger !== result.ledger)
-    )
-      return null;
-    const meta = xdr.TransactionMeta.fromXdr(result.resultMetaXdr, 'base64');
-    const events =
-      meta.type === 'v4'
-        ? meta.v4.operations.flatMap((op) => op.events)
-        : meta.type === 'v3'
-          ? (meta.v3.sorobanMeta?.events ?? [])
-          : [];
-    const [from, to] =
-      input.action === 'deposit'
-        ? [input.ownerAddress, vault.contractId]
-        : [vault.contractId, input.ownerAddress];
-    let amount: bigint | undefined;
-    for (const event of events) {
-      if (
-        event.type.name !== 'contract' ||
-        !event.contractId ||
-        StrKey.encodeContract(event.contractId.toBytes()) !== vault.assetContractId
-      )
-        continue;
-      const { topics, data } = event.body.v0;
-      if (
-        topics[0]?.type !== 'scvSymbol' ||
-        scValToNative(topics[0]) !== 'transfer' ||
-        topics[1]?.type !== 'scvAddress' ||
-        scValToNative(topics[1]) !== from ||
-        topics[2]?.type !== 'scvAddress' ||
-        scValToNative(topics[2]) !== to
-      )
-        continue;
-      const decoded: unknown = scValToNative(data);
-      const raw = record(decoded) ? decoded['amount'] : decoded;
-      if (amount !== undefined || !nonNegative(raw) || raw === 0n) return null;
-      amount = raw;
-    }
-    return amount ? { amountMinor: amount.toString(), ledger: result.ledger } : null;
-  } catch {
-    return null;
-  }
+  if (vault?.assetContractId !== getStellarNetworkContracts(input.network).usdcSac) return null;
+  const [from, to] =
+    input.action === 'deposit'
+      ? [input.ownerAddress, vault.contractId]
+      : [vault.contractId, input.ownerAddress];
+  return readStellarTransfer({ ...input, token: vault.assetContractId, from, to });
 }

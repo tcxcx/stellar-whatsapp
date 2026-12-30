@@ -21,8 +21,8 @@ export const MESSAGES_PT: AppMessages = {
       sectionTransfers: 'Envios e câmbio',
       rowBalanceTitle: 'Ver saldo',
       rowBalanceDesc: 'Veja seus saldos em USD, EUR e outras moedas ao vivo',
-      rowWalletTitle: 'Endereços de depósito',
-      rowWalletDesc: 'Copie os endereços de depósito da sua carteira',
+      rowWalletTitle: 'Endereço de depósito',
+      rowWalletDesc: 'Veja como receber dinheiro de outro app',
       rowSendTitle: 'Enviar dinheiro',
       rowSendDesc: 'Prepare um envio para um destinatário',
       rowFxTitle: 'Converter moeda',
@@ -48,7 +48,7 @@ export const MESSAGES_PT: AppMessages = {
     },
     flowFx: {
       header: 'Converter moeda',
-      body: 'Escolha a moeda e o emissor para cotar a conversão de dólares.',
+      body: 'Veja quantos euros você recebe pelos seus dólares. Para converter euros em dólares, me diga o valor aqui no chat.',
       footer: 'Pasillo · Confira a cotação antes de assinar.',
       ctaLabel: 'Converter',
     },
@@ -93,8 +93,16 @@ export const MESSAGES_PT: AppMessages = {
       networkLabel: '*Rede:*',
       fromLabel: '*Origem:*',
       receiptLabel: '*Comprovante:*',
-      footerCta:
-        'Você já pode consultar seu saldo, enviar esse valor ou converter para euros aqui no chat.',
+      footerCta: 'Você já pode consultar seu saldo ou enviar esse valor aqui no chat.',
+      footerViewOnly:
+        'Este dinheiro é seu. O Pasillo ainda não consegue enviá-lo nem trocá-lo, por isso ele não entra no seu saldo.',
+    },
+    receive: {
+      guide:
+        '*Para receber dinheiro de outro app ou de uma corretora*, escolha exatamente isto nesse app:\n\n• Dinheiro: *USDC* para dólares ou *EURC* para euros\n• Rede: *Stellar*\n• Memo: deixe em branco\n\nQualquer outra coisa não chega ao seu saldo, e o Pasillo não consegue recuperá-la. Se esse app disser que o endereço não é válido, ele não consegue pagar esta conta e o dinheiro não sai de lá.',
+      testAccount:
+        'Esta é uma conta de teste. Nunca envie dinheiro real para ela, porque ele seria perdido.',
+      addressNext: 'Seu endereço está na próxima mensagem, pronto para copiar.',
     },
     approvalCards: {
       confirmFxHeader: 'Confirmar conversão',
@@ -114,7 +122,8 @@ export const MESSAGES_PT: AppMessages = {
     bot: {
       sendGuide:
         'Digite o valor, a moeda e o número de WhatsApp com o código do país. Confira os dados e aprove com sua chave de acesso.',
-      fxGuide: 'Me diga o valor e a moeda desejada. Exemplo: "Converter $20 para euros."',
+      fxGuide:
+        'Me diga o valor e a moeda desejada. Exemplo: "Converter $20 para euros" ou "Converter 20 euros para dólares."',
       audioUnheard:
         'Não consegui entender seu áudio. Envie novamente ou escreva o que você precisa.',
       audioTooLarge:
@@ -227,14 +236,12 @@ export const MESSAGES_PT: AppMessages = {
     stepPromptNext:
       'Etapa {step} de {total} confirmada. Toque novamente para confirmar a etapa {next} de {total} com Face ID.',
     statusSigningFaceId: 'Confirmando com Face ID...',
-    statusExecutingFx: 'Executando conversão (pode levar de 15 a 30 segundos)...',
     statusExecutingTx: 'Enviando operação confirmada...',
     statusCancelled: 'Operação cancelada. Nenhum valor foi movimentado.',
     receiptTitle: 'Transferência confirmada',
     receiptConfirmedFx: 'Conversão confirmada: {summary}',
     receiptConfirmedTransfer: 'Transferência confirmada: {summary}',
     receiptConfirmedAction: 'Operação confirmada: {summary}',
-    receiptUpdatedBalanceLabel: '*Saldo atualizado:*',
     receiptRefLabel: 'Referência',
     errorNotFoundTitle: 'Link não encontrado',
     errorNotFoundBody: 'Este link de aprovação não existe ou já foi removido.',
