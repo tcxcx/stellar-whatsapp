@@ -318,10 +318,13 @@ export class ChannelOnboardingCore {
       ? resolveLanguageCode(locale, 'en')
       : detectMessageLocale(message.text, 'en');
     const otp = getMessages(resolvedLocale, 'en').whatsapp.otp;
-    const activeIdentity = await this.store.getActiveChannelIdentity(
+    const identity = await this.store.getActiveChannelIdentity(
       message.channel,
       message.externalUserId
     );
+    // A number that only typed STOP has an identity but no workspace.
+    const activeIdentity =
+      identity && (await this.store.getWorkspace(identity.workspaceId)) ? identity : null;
 
     if (!activeIdentity) {
       if (SIX_DIGIT_OTP_RE.test(trimmed)) {

@@ -1,13 +1,22 @@
+import { type ActivityFilter, activityPage } from '@stellar-whatsapp/activity';
 import {
+  type GuestView,
+  type HostView,
   meetingReply,
   type MeetingCommand,
   type MeetingView,
   type nearbyRecipient,
+  receiptReply,
+  type SplitCommand,
+  splitReply,
+  splitsReply,
 } from '@stellar-whatsapp/nearby';
 import { z } from 'zod';
 import type { Amount } from './meeting/machine';
 
 const TIMEOUT_MS = 15_000;
+/** The server tries one reader and then another. */
+const READING_MS = 30_000;
 const failure = z.looseObject({ code: z.string() });
 const session = z.looseObject({ connected: z.boolean() });
 const publicConfig = z.looseObject({ whatsappNumber: z.string().nullish() });
@@ -20,6 +29,52 @@ const overview = z.looseObject({
   capabilities: z.looseObject({ sendCurrencies: z.array(z.enum(['USD', 'EUR'])) }),
 });
 export type Overview = z.infer<typeof overview>;
+
+/** The server's instants as milliseconds on this phone's clock, which may be minutes off. */
+type Deadline = 'expiresAt' | 'letGoAt';
+type Local<T> = T extends string ? number : T;
+type OnThisPhone<T> = T extends readonly (infer Item)[]
+  ? readonly OnThisPhone<Item>[]
+  : T extends object
+    ? { readonly [K in keyof T]: K extends Deadline ? Local<T[K]> : OnThisPhone<T[K]> }
+    : T;
+export type Meeting = OnThisPhone<MeetingView>;
+export type HostSplit = OnThisPhone<HostView>;
+export type GuestSplit = OnThisPhone<GuestView>;
+export type Split = HostSplit | GuestSplit;
+
+const isDeadline = (key: string): key is Deadline => key === 'expiresAt' || key === 'letGoAt';
+function onThisPhone<T>(value: T, local: (instant: string) => number): OnThisPhone<T>;
+function onThisPhone(value: unknown, local: (instant: string) => number): unknown {
+  if (Array.isArray(value)) return value.map((item) => onThisPhone(item, local));
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      isDeadline(key) && typeof item === 'string' ? local(item) : onThisPhone(item, local),
+    ])
+  );
+}
+
+/**
+ * The server read its clock somewhere between the question and the answer, so a slow reply says
+ * little about it. What every reply allows is kept, and together they soon agree on the difference.
+ */
+export function followClock() {
+  let least = Number.NEGATIVE_INFINITY;
+  let most = Number.POSITIVE_INFINITY;
+  return (serverNow: string, askedAt: number, heardAt: number) => {
+    const now = Date.parse(serverNow);
+    const from = askedAt - now;
+    const to = heardAt - now;
+    // Somebody set one of the clocks, so what was known before is about another time.
+    const isReset = from > most || to < least;
+    least = isReset ? from : Math.max(least, from);
+    most = isReset ? to : Math.min(most, to);
+    const ahead = (least + most) / 2;
+    return (instant: string) => Date.parse(instant) + ahead;
+  };
+}
 
 export class ApiError extends Error {
   constructor(
@@ -43,10 +98,22 @@ export function parseOrigin(raw: unknown): string | null {
   return url.protocol === 'https:' ? url.origin : null;
 }
 
-export function createApi(origin: string, fetchImpl: typeof fetch = fetch) {
-  async function call<T>(path: string, reply: z.ZodType<T>, init: RequestInit = {}): Promise<T> {
+const jsonOf = (response: Response): Promise<unknown> => response.json().catch(() => null);
+
+export function createApi(
+  origin: string,
+  fetchImpl: typeof fetch = fetch,
+  /** This phone's clock. It is compared with the server's on every reply. */
+  clock: () => number = Date.now
+) {
+  async function reach<T>(
+    path: string,
+    read: (response: Response) => Promise<T>,
+    init: RequestInit = {},
+    timeout = TIMEOUT_MS
+  ): Promise<T> {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
+    const timer = setTimeout(() => abort.abort(), timeout);
     try {
       const response = await fetchImpl(origin + path, {
         ...init,
@@ -54,32 +121,48 @@ export function createApi(origin: string, fetchImpl: typeof fetch = fetch) {
         cache: 'no-store',
         signal: abort.signal,
         // The API accepts wallet writes only from its own origin. A native request has none.
-        headers: { ...init.headers, Accept: 'application/json', Origin: origin },
+        headers: { Accept: 'application/json', ...init.headers, Origin: origin },
       });
-      const body: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        const known = failure.safeParse(body);
-        const fallback = response.status === 401 ? 'NOT_CONNECTED' : 'UNAVAILABLE';
-        throw new ApiError(
-          known.success ? known.data.code : fallback,
-          response.status,
-          known.success
-        );
-      }
-      return reply.parse(body);
+      if (response.ok) return await read(response);
+      const known = failure.safeParse(await jsonOf(response));
+      const fallback = response.status === 401 ? 'NOT_CONNECTED' : 'UNAVAILABLE';
+      throw new ApiError(
+        known.success ? known.data.code : fallback,
+        response.status,
+        known.success
+      );
     } finally {
       clearTimeout(timer);
     }
   }
+  const call = <T>(path: string, reply: z.ZodType<T>, init?: RequestInit, timeout?: number) =>
+    reach(path, async (response) => reply.parse(await jsonOf(response)), init, timeout);
   const post = (body: unknown, headers: Record<string, string> = {}): RequestInit => ({
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
+  const clockAt = followClock();
   const review = z.looseObject({
     intentId: z.string().min(1),
     approvalUrl: z.url().refine((url) => new URL(url).origin === origin),
   });
+  async function timed<T extends { now: string }>(
+    path: string,
+    reply: z.ZodType<T>,
+    init?: RequestInit
+  ): Promise<OnThisPhone<T>> {
+    const askedAt = clock();
+    const answer = await call(path, reply, init);
+    return onThisPhone(answer, clockAt(answer.now, askedAt, clock()));
+  }
+  const meetingCall = (path: string, init?: RequestInit): Promise<Meeting> =>
+    timed(path, meetingReply, init).then(({ meeting }) => meeting);
+  const splitCall = (path: string, init?: RequestInit): Promise<Split> =>
+    timed(path, splitReply, init).then(({ split }) => split);
+  /** Stages a review. The approval page and its passkey decide whether money moves. */
+  const stage = (action: object, key: string) =>
+    call('/v1/wallet/actions', review, post(action, { 'Idempotency-Key': key }));
 
   return {
     connect: (code: string) => call('/v1/wallet/session', session, post({ code })),
@@ -91,23 +174,43 @@ export function createApi(origin: string, fetchImpl: typeof fetch = fetch) {
         ? whatsappNumber.replace('+', '')
         : null;
     },
-    async meeting(command: MeetingCommand): Promise<MeetingView> {
-      return (await call('/v1/wallet/nearby', meetingReply, post(command))).meeting;
-    },
-    async readMeeting(id: string): Promise<MeetingView> {
-      return (await call(`/v1/wallet/nearby/${id}`, meetingReply)).meeting;
-    },
-    /** Stages a review. The approval page and its passkey decide whether money moves. */
+    meeting: (command: MeetingCommand) => meetingCall('/v1/wallet/nearby', post(command)),
+    readMeeting: (id: string) => meetingCall(`/v1/wallet/nearby/${id}`),
     prepare(meetingId: string, amount: Amount, key: string) {
       const recipient: z.infer<typeof nearbyRecipient> = { kind: 'nearby', meetingId };
-      return call(
-        '/v1/wallet/actions',
-        review,
-        post(
-          { kind: 'send', currency: amount.currency, amountCents: amount.cents, recipient },
-          { 'Idempotency-Key': key }
-        )
-      );
+      const { currency, cents } = amount;
+      return stage({ kind: 'send', currency, amountCents: cents, recipient }, key);
+    },
+    split: (command: SplitCommand) => splitCall('/v1/wallet/splits', post(command)),
+    readSplit: (id: string) => splitCall(`/v1/wallet/splits/${id}`),
+    /** The ones that are still open, for this person's own bills and the ones they were asked for. */
+    splits: () => timed('/v1/wallet/splits', splitsReply).then(({ splits }) => splits),
+    /** Sends the photo only to be read. Nothing keeps it. */
+    readReceipt: (photo: Uint8Array<ArrayBuffer>) =>
+      call(
+        '/v1/wallet/receipts',
+        receiptReply,
+        { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: photo },
+        READING_MS
+      ).then(({ receipt }) => receipt),
+    /** Something this person was asked for, or a review they left open. */
+    review: ({ kind, id }: { kind: 'pay' | 'approval'; id: string }, key: string) =>
+      stage({ kind: kind === 'pay' ? 'pay_request' : 'retry_approval', id }, key),
+    activity: (filter: ActivityFilter, cursor?: string) =>
+      call(
+        '/v1/wallet/activity?' + new URLSearchParams({ ...filter, ...(cursor ? { cursor } : {}) }),
+        activityPage
+      ),
+    activityFile: (filter: ActivityFilter, timeZone: string) =>
+      reach(
+        '/v1/wallet/activity.csv?' + new URLSearchParams({ ...filter, timeZone, locale: 'en' }),
+        (response) => response.text(),
+        { headers: { Accept: 'text/csv' } }
+      ),
+    /** A page of the wallet, or null when the address belongs to somebody else. */
+    pageOf(path: string) {
+      const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
+      return url?.origin === origin ? url.href : null;
     },
     cancelApproval: (id: string, key: string) =>
       call(

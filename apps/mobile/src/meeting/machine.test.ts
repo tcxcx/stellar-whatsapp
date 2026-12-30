@@ -1,11 +1,9 @@
 import { expect, test } from 'bun:test';
-import { meetingView, type MeetingView } from '@stellar-whatsapp/nearby';
-import { fuse } from '../drop/feel';
-import { GUESS } from './closeness';
+import type { Meeting } from '../api';
 import {
   type Effect,
   type Event,
-  pullFor,
+  holdFor,
   radioFor,
   START,
   type State,
@@ -14,16 +12,14 @@ import {
 } from './machine';
 
 const now = Date.parse('2026-12-20T00:00:00Z');
-const expiresAt = '2026-12-20T00:01:00.000Z';
+const expiresAt = now + 60_000;
+const letGoAt = now + 900;
 const meetingId = 'nm_00000000-0000-4000-8000-000000000001';
 const beacon = '0123456789abcdef01234567';
-const other = 'ffffffffffffffffffffffff';
 const person = { name: 'Maya', phoneEnding: '99' };
 const base = { meetingId, expiresAt };
 type Loose<T> = T extends unknown ? Omit<T, 'meetingId' | 'expiresAt'> : never;
-const view = (value: Loose<MeetingView>) => meetingView.parse({ ...base, ...value });
-const NEAR = GUESS.closeDbm + 6;
-const FAR = GUESS.farDbm - 10;
+const view = (value: Loose<Meeting>): Meeting => ({ ...base, ...value });
 
 function play(events: readonly (Event | ((state: State) => Event))[], from: State = START) {
   const effects: Effect[] = [];
@@ -35,14 +31,11 @@ function play(events: readonly (Event | ((state: State) => Event))[], from: Stat
   }
   return { state, effects };
 }
-const heard = (at: number, rssi = NEAR, who = beacon): Event => ({
-  type: 'heard',
-  beacon: who,
-  rssi,
-  now: now + at,
-});
+const near: Event = { type: 'near', nearest: { kind: 'one', beacon } };
+const alone: Event = { type: 'near', nearest: { kind: 'none' } };
+const crowd: Event = { type: 'near', nearest: { kind: 'crowd' } };
 const seen =
-  (meeting: MeetingView) =>
+  (meeting: Meeting) =>
   (state: State): Event => ({
     type: 'view',
     run: state.run,
@@ -50,10 +43,10 @@ const seen =
   });
 const look: Event[] = [
   { type: 'send', currency: 'USD' },
-  { type: 'pick', cents: 2_500 },
+  { type: 'pick', amount: { cents: 2_500, currency: 'USD' } },
   { type: 'look' },
 ];
-const joined = [...look, heard(0), heard(700)];
+const joined = [...look, near];
 const choosing = [
   ...joined,
   seen(view({ role: 'sender', state: 'choosing', person, choices: [111, 222, 333] })),
@@ -73,56 +66,93 @@ const approving = [...ready, { type: 'approve', key: 'key-one' } as Event, prepa
 const paying = (
   role: 'sender' | 'receiver',
   payment: 'reviewing' | 'submitted' | 'confirmed' | 'stopped'
-) => view({ role, state: 'paying', person: null, payment, amountCents: 2_500, currency: 'USD' });
+) =>
+  view({
+    role,
+    state: 'paying',
+    person: null,
+    payment,
+    amountCents: 2_500,
+    currency: 'USD',
+    letGoAt: payment === 'confirmed' ? letGoAt : null,
+  });
+const received = [
+  { type: 'receive' } as Event,
+  seen(view({ role: 'receiver', state: 'open', beacon })),
+];
+const showing = [...received, seen(view({ role: 'receiver', state: 'matching', number: 222 }))];
 const left = (effects: Effect[]) =>
   effects.some((effect) => effect.do === 'command' && effect.command.op === 'leave');
 
-test('one close phone is joined once it has stayed close', () => {
-  expect(play([...look, heard(0), heard(200)]).state.at).toBe('looking');
+test('the one phone beside this one is joined', () => {
+  expect(play([...look, alone]).state.at).toBe('looking');
   const { state, effects } = play(joined);
   expect(state.at).toBe('joining');
   expect(effects).toEqual([{ do: 'command', run: state.run, command: { op: 'join', beacon } }]);
 });
 
-test('a distant phone is never joined', () => {
-  const far = Array.from({ length: 50 }, (_, i) => heard(i * 200, FAR));
-  expect(play([...look, ...far]).state.at).toBe('looking');
-});
-
 test('two close phones ask for space instead of choosing one', () => {
-  const both = [heard(0), heard(100, NEAR, other), heard(900), heard(950, NEAR, other)];
-  const { state, effects } = play([...look, ...both]);
+  const { state, effects } = play([...look, crowd]);
   expect(state).toMatchObject({ at: 'looking', crowded: true });
   expect(effects).toEqual([]);
-  const alone = play([heard(4_000), { type: 'tick', now: now + 5_200 }], state);
-  expect(alone.state.at).toBe('joining');
+  expect(play([near], state).state.at).toBe('joining');
 });
 
-test('moving apart before the approval leaves the meeting and sends nothing', () => {
-  for (const before of [choosing, ready]) {
-    const { state, effects } = play([
-      ...before,
-      ...[1, 2, 3, 4, 5, 6].map((i) => heard(700 + i * 100, FAR - 20)),
-    ]);
-    expect(state).toMatchObject({ at: 'stopped', why: 'moved_apart' });
-    expect(left(effects)).toBe(true);
-    expect(effects.some((effect) => effect.do === 'prepare')).toBe(false);
+test('lifting a phone to read the number never ends a meeting, on either side', () => {
+  for (const before of [choosing, ready, showing]) {
+    const { state } = play(before);
+    const quiet = [alone, { type: 'tick', now: now + 50_000 } as Event, alone];
+    const later = play(quiet, state);
+    expect(later.state).toBe(state);
+    expect(later.effects).toEqual([]);
   }
 });
 
-test('a brief dip in strength does not end the meeting', () => {
-  expect(play([...ready, heard(800, FAR), heard(900), heard(1_000)]).state.at).toBe('review');
+test('both phones can feel each other from the first moment until the review', () => {
+  const says = (events: Parameters<typeof play>[0]) => radioFor(play(events).state, beacon);
+  const sender = { hear: 'person', say: { kind: 'echo', beacon } } as const;
+  const receiver = { hear: 'echo', say: { kind: 'person', beacon } } as const;
+  for (const at of [look, joined, choosing, ready]) expect(says(at)).toEqual(sender);
+  for (const at of [received, showing]) expect(says(at)).toEqual(receiver);
+  expect(radioFor(play(look).state, null)).toEqual({ hear: 'person', say: null });
+  expect(says(approving)).toBeNull();
 });
 
-test('losing the signal counts as moving apart', () => {
-  const { state } = play([...ready, { type: 'tick', now: now + 700 + GUESS.lostMs }]);
-  expect(state).toMatchObject({ at: 'stopped', why: 'moved_apart' });
+test('at rest the phone feels for a table, and a radio that is off is no trouble there', () => {
+  const { state } = play([]);
+  expect(radioFor(state, beacon)).toEqual({ hear: 'table', say: { kind: 'echo', beacon } });
+  expect(step(state, { type: 'radio', problem: 'off' })).toEqual([state, []]);
 });
 
-test('distance no longer matters once the approval sheet is open', () => {
-  const { state } = play([...approving, heard(900, -100), { type: 'tick', now: now + 50_000 }]);
-  expect(state.at).toBe('approving');
-  expect(radioFor(state).mode).toBe('off');
+test('the lava holds on harder with each step the two people take', () => {
+  const holds = [look, joined, choosing, ready, approving].map((at) => holdFor(play(at).state));
+  expect(holds).toEqual([...holds].sort((a, b) => a - b));
+  expect(holds[0]).toBe(0);
+  expect(holds.at(-1)).toBe(1);
+  const matched = [...showing, seen(view({ role: 'receiver', state: 'ready', person }))];
+  expect(holdFor(play(showing).state)).toBeLessThan(1);
+  expect(holdFor(play(matched).state)).toBe(1);
+});
+
+test('the drops are still linked when the money leaves, on both phones', () => {
+  const sent = play([...approving, seen(paying('sender', 'confirmed'))]).state;
+  const got = play([...showing, seen(paying('receiver', 'confirmed'))]).state;
+  expect([sent.at, got.at]).toEqual(['sent', 'received']);
+  expect([holdFor(sent), holdFor(got)]).toEqual([1, 1]);
+});
+
+test('both phones keep showing the number they matched', () => {
+  expect(play(ready).state).toMatchObject({ at: 'review', number: 222 });
+  expect(play(approving).state).toMatchObject({ at: 'approving', number: 222 });
+  const matched = play([
+    ...showing,
+    seen(view({ role: 'receiver', state: 'ready', person })),
+  ]).state;
+  expect(matched).toMatchObject({ at: 'showing', number: 222, matched: true });
+  expect(play([seen(paying('receiver', 'reviewing'))], matched).state).toMatchObject({
+    at: 'incoming',
+    number: 222,
+  });
 });
 
 test('closing the sheet proves nothing, and only a confirmed payment is sent', () => {
@@ -131,8 +161,10 @@ test('closing the sheet proves nothing, and only a confirmed payment is sent', (
   expect(play([seen(paying('sender', 'reviewing'))], closed.state).state.at).toBe('approving');
   const submitted = play([seen(paying('sender', 'submitted'))], closed.state).state;
   expect(submitted.at).toBe('settling');
-  expect(play([{ type: 'cancel' }], submitted).state.at).toBe('settling');
-  expect(play([seen(paying('sender', 'confirmed'))], submitted).state.at).toBe('sent');
+  expect(play([seen(paying('sender', 'confirmed'))], submitted).state).toMatchObject({
+    at: 'sent',
+    letGoAt,
+  });
   expect(play([seen(paying('sender', 'stopped'))], closed.state).state).toMatchObject({
     at: 'stopped',
     why: 'not_approved',
@@ -154,12 +186,12 @@ test('a retry reuses the key after a lost reply, and takes a new one after a ref
   expect(keysAfter(true)).toEqual(['key-one', 'key-two']);
 });
 
-test('an approval that arrives after the phones moved apart is cancelled', () => {
+test('an approval that arrives after the sender gave up is cancelled', () => {
   const run = play(ready).state.run;
   const { state, effects } = play([
     ...ready,
     { type: 'approve', key: 'key-one' },
-    { type: 'tick', now: now + 700 + GUESS.lostMs },
+    { type: 'cancel' },
     { type: 'prepared', run, intentId: 'late', approvalUrl: 'https://wallet.example/approve/late' },
   ]);
   expect(state.at).toBe('stopped');
@@ -191,46 +223,30 @@ test('a wrong number ends the meeting', () => {
   expect(state).toMatchObject({ at: 'stopped', role: 'sender', why: 'number_mismatch' });
 });
 
-test('the receiver can stop waiting for a review, but not for an approved payment', () => {
-  const open = play([
-    { type: 'receive' },
-    seen(view({ role: 'receiver', state: 'open', beacon })),
-  ]).state;
-  const reviewing = play([seen(paying('receiver', 'reviewing'))], open).state;
-  const [home, effects] = step(reviewing, { type: 'cancel' });
-  expect(home.at).toBe('home');
-  expect(effects).toEqual([]);
-  const approved = play([seen(paying('receiver', 'submitted'))], open).state;
-  expect(step(approved, { type: 'cancel' })[0]).toBe(approved);
+test('anyone can close a waiting screen, and that touches no payment', () => {
+  const settling = play([...approving, seen(paying('sender', 'submitted'))]).state;
+  const reviewing = play([...showing, seen(paying('receiver', 'reviewing'))]).state;
+  const approved = play([...showing, seen(paying('receiver', 'submitted'))]).state;
+  for (const state of [settling, reviewing, approved]) {
+    const [home, effects] = step(state, { type: 'cancel' });
+    expect(home.at).toBe('home');
+    expect(effects).toEqual([]);
+  }
 });
 
-test('the receiver advertises only while open, and has the money only when it is confirmed', () => {
-  const open = play([
-    { type: 'receive' },
-    seen(view({ role: 'receiver', state: 'open', beacon })),
-  ]).state;
-  expect(radioFor(open)).toEqual({ mode: 'advertise', beacon });
-  const matching = play(
-    [seen(view({ role: 'receiver', state: 'matching', number: 222 }))],
-    open
-  ).state;
-  expect(matching).toMatchObject({ at: 'showing', number: 222 });
-  expect(radioFor(matching).mode).toBe('off');
-  const waiting = play([seen(paying('receiver', 'submitted'))], matching).state;
+test('the receiver has the money only when it is confirmed', () => {
+  const waiting = play([...showing, seen(paying('receiver', 'submitted'))]).state;
   expect(waiting).toMatchObject({ at: 'incoming', approved: true });
   expect(watchedMeeting(waiting)).toBe(meetingId);
   expect(play([seen(paying('receiver', 'confirmed'))], waiting).state).toMatchObject({
     at: 'received',
     amount: { cents: 2_500, currency: 'USD' },
+    letGoAt,
   });
 });
 
 test('an open meeting expires on this phone even if no message arrives', () => {
-  const open = [
-    { type: 'receive' } as Event,
-    seen(view({ role: 'receiver', state: 'open', beacon })),
-    { type: 'tick', now: now + 60_000 } as Event,
-  ];
+  const open = [...received, { type: 'tick', now: now + 60_000 } as Event];
   expect(play(open).state).toMatchObject({ at: 'stopped', role: 'receiver', why: 'expired' });
 });
 
@@ -240,60 +256,32 @@ test('losing Bluetooth stops a search, and does not interrupt an approval', () =
   expect(play([...approving, off]).state.at).toBe('approving');
 });
 
-test('a magnet at full pull, with no phone heard, moves the drop and nothing else', () => {
-  const looking = play(look).state;
-  const full = {
-    pull: 1,
-    presence: 1,
-    toward: { x: 1, y: 0 },
-    pos: null,
-    spread: 0,
-    approachSpeed: 0,
-    strength: 900,
-    tooClose: true,
-  };
-  expect(fuse(pullFor(looking), full, { x: 195, y: 304 }).x).toBeCloseTo(1, 6);
-  const later = play(
-    Array.from({ length: 40 }, (_, i): Event => ({ type: 'tick', now: now + i * 500 })),
-    looking
-  );
-  expect(later.state).toEqual(looking);
-  expect(later.effects).toEqual([]);
-});
-
 test('trying Bluetooth again returns to the same amount, or to receiving', () => {
   const off: Event = { type: 'radio', problem: 'failed' };
   const sending = play([...look, off, { type: 'retry_radio' }]).state;
   expect(sending).toMatchObject({ at: 'looking', amount: { cents: 2_500 } });
-  const open = seen(view({ role: 'receiver', state: 'open', beacon }));
-  const again = play([{ type: 'receive' }, open, off, { type: 'retry_radio' }]);
+  const again = play([...received, off, { type: 'retry_radio' }]);
   expect(again.state.at).toBe('opening');
 });
 
 test('the deadline comes from the server and moves when it does', () => {
-  const later = '2026-12-20T00:03:00.000Z';
+  const later = now + 180_000;
   const moved = { ...view({ role: 'sender', state: 'ready', person }), expiresAt: later };
-  const { state } = play([
-    ...ready,
-    seen(moved),
-    heard(119_000),
-    { type: 'tick', now: now + 119_500 },
-  ]);
-  expect(state).toMatchObject({ at: 'review', expiresAt: Date.parse(later) });
+  const { state } = play([...ready, seen(moved), { type: 'tick', now: now + 119_500 }]);
+  expect(state).toMatchObject({ at: 'review', expiresAt: later });
 });
 
 test('a receiver that leaves too late still learns the real result', () => {
-  const showing = play([
-    { type: 'receive' },
-    seen(view({ role: 'receiver', state: 'open', beacon })),
+  const matched = play([
+    ...received,
     seen(view({ role: 'receiver', state: 'ready', person })),
   ]).state;
   const reply = (payment: 'reviewing' | 'confirmed'): Event => ({
     type: 'view',
-    run: showing.run,
+    run: matched.run,
     meeting: paying('receiver', payment),
   });
-  const stopped = play([{ type: 'cancel' }], showing);
+  const stopped = play([{ type: 'cancel' }], matched);
   expect(stopped.state.at).toBe('stopped');
   expect(left(stopped.effects)).toBe(true);
   const resumed = step(stopped.state, reply('reviewing'))[0];

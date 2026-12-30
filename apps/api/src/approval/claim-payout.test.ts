@@ -1,3 +1,4 @@
+import type { ActivityPage } from '@stellar-whatsapp/activity';
 import { enableReceipts } from '../testing/receipts';
 import { claimCode } from './claim-code';
 import { computeIntentHash } from '@stellar-whatsapp/wallet-core';
@@ -221,6 +222,14 @@ test.each([
       };
       const senderCookie = await login('sender', '15550100400', sender);
       const cookie = await login('recipient', '15550100401', recipient);
+      const linkHistory = async (session: string) => {
+        const response = await makeApp().request(
+          '/v1/wallet/activity?kind=link',
+          { headers: { origin, cookie: session } },
+          env
+        );
+        return ((await response.json()) as ActivityPage).activity;
+      };
       const code =
         mode === 'direct' || mode.endsWith('funding_rebid')
           ? claimCode(env.APPROVAL_CONTINUATION_SECRET, {
@@ -539,14 +548,10 @@ test.each([
             blockOrLedger: 547,
           },
         ]);
-        const activity = await makeApp().request(
-          '/v1/wallet/activity',
-          { headers: { origin, cookie: senderCookie } },
-          env
-        );
-        expect(await activity.json()).toMatchObject({
-          activity: [{ kind: 'link_hold', direction: 'self', amountCents: 520, reversed: false }],
-        });
+        expect(await linkHistory(senderCookie)).toMatchObject([
+          { status: 'waiting', flow: 'out', amountCents: -520 },
+        ]);
+        expect(await linkHistory(cookie)).toEqual([]);
       }
       if (returning) {
         expect((await expire(Date.now())).status).toBe(409);
@@ -895,10 +900,14 @@ test.each([
             amountDisplayCents: 520,
           },
         ]);
+        expect(await linkHistory(senderCookie)).toMatchObject([
+          { status: 'returned', flow: 'self', amountCents: 520 },
+        ]);
         expect((await expire(later)).status).toBe(409);
         await push({ removed: true });
         expect(await rows()).toEqual([]);
         expect((await store.getClaimablePaymentLink('link'))?.status).toBe('return_reversed');
+        expect(await linkHistory(senderCookie)).toMatchObject([{ status: 'waiting' }]);
         expect((await expire(later)).status).toBe(409);
         await push({ ledger: 567 });
         expect((await store.getClaimablePaymentLink('link'))?.status).toBe('returned');
@@ -911,11 +920,18 @@ test.each([
         'spending_outflow',
       ]);
       expect(notifications).toEqual(['15550100401']);
+      const gave = await linkHistory(senderCookie);
+      const claimed = { status: 'completed', reference: gave[0]?.reference };
+      expect(gave).toMatchObject([{ ...claimed, flow: 'out', amountCents: -520 }]);
+      expect(await linkHistory(cookie)).toMatchObject([
+        { ...claimed, flow: 'in', amountCents: 520 },
+      ]);
       expect(await (await checkPreview()).json()).toMatchObject({ status: 'claimed' });
       expect((await redeem(cookie)).status).toBe(409);
       expect((await push({ removed: true })).status).toBe(200);
       expect(await rows()).toHaveLength(0);
       expect((await store.getClaimablePaymentLink('link'))?.status).toBe('reversed');
+      expect(await linkHistory(cookie)).toMatchObject([{ status: 'failed' }]);
       expect(sent).toHaveLength(1);
     } finally {
       close();

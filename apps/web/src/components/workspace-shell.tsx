@@ -17,6 +17,7 @@ import {
   formatLocaleTime,
   getLocaleBundle,
   LOCALE_CATALOG,
+  MESSAGE_FAILURES,
   MESSAGE_REVIEW,
   resolveLanguageCode,
   SUPPORTED_LANGUAGE_CODES,
@@ -368,7 +369,7 @@ export function WorkspaceShell({
         const assistantMessage: ChatMessage = {
           id: `ast_${crypto.randomUUID().slice(0, 8)}`,
           role: 'assistant',
-          text: payload.text || payload.error || localeBundle.messages.whatsapp.bot.emptyFallback,
+          text: payload.text || payload.error || localeBundle.messages.whatsapp.bot.unfinished,
           uiSpec: isUiSpec(payload.uiSpec) ? payload.uiSpec : undefined,
           traceId: payload.traceId,
           walletSections: payload.walletSections,
@@ -414,12 +415,12 @@ export function WorkspaceShell({
         const review = MESSAGE_REVIEW[activeLocale];
         if (outcome.delivery === 'accepted' || outcome.delivery === 'declined')
           setApprovalNotice(review[outcome.delivery]);
-        else if (!response.ok)
+        else if (!response.ok) {
+          const failure = MESSAGE_FAILURES[outcome.code ?? ''];
           setApprovalNotice(
-            outcome.code === 'WHATSAPP_SUBMISSION_UNCONFIRMED'
-              ? review.failed
-              : localeBundle.messages.approval.errorGeneric
+            failure ? review[failure] : localeBundle.messages.approval.errorGeneric
           );
+        }
         await refreshWorkspace();
       } catch {
         setApprovalNotice(localeBundle.messages.approval.errorGeneric);

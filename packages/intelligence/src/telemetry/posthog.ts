@@ -116,6 +116,10 @@ export interface CaptureDirectToolCallInput {
   readonly fetchImpl?: typeof fetch;
 }
 
+/** WhatsApp messages carry what a photo or document says after the customer's own words. */
+const withoutAttachment = (message: string) =>
+  message.replace(/\[Attached document OCR: [\s\S]*/, '[attachment]');
+
 function resolvePostHogConfig(override?: {
   readonly projectToken?: string;
   readonly host?: string;
@@ -221,7 +225,7 @@ export function capturePostHogAiGeneration(input: CaptureAiGenerationInput): Pro
       $ai_is_error: Boolean(input.isError),
       ...(input.errorMessage ? { $ai_error: scrubPii(input.errorMessage) } : {}),
       ...(input.inputPreview
-        ? { $ai_input_preview: scrubPii(input.inputPreview).slice(0, 500) }
+        ? { $ai_input_preview: scrubPii(withoutAttachment(input.inputPreview)).slice(0, 500) }
         : {}),
       ...(input.outputPreview
         ? { $ai_output_preview: scrubPii(input.outputPreview).slice(0, 500) }

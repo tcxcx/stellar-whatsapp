@@ -30,34 +30,15 @@ import { parseStoredApprovalSession } from '../approval/routes';
 import { sharedClaimCode, claimUrl, matchesClaimCode } from '../approval/claim-code';
 import { addressedPhone } from '../approval/claims';
 import { resolveLiveCustomerBalances } from '../balances';
-import { receiptState, walletActivity } from '@stellar-whatsapp/intelligence';
+import { receiptState } from '@stellar-whatsapp/intelligence';
 import { readCustomerWalletInsights } from '../cashflow';
-import {
-  walletCashPage,
-  cashSummary,
-  cashTimeline,
-  type ActivityQuery,
-} from '@stellar-whatsapp/intelligence';
+import { walletCashPage, cashSummary, cashTimeline } from '@stellar-whatsapp/intelligence';
+import { activity, payableRequests } from './activity';
 import { readAnchorWithdrawal } from '../ramp/settlement';
 import { readContacts } from './contacts';
 import type { WalletAction, WalletCharge, WalletChargePage, WalletView } from './contract';
 import type { WalletContext } from './context';
 import { WalletFailure } from './operations';
-
-export async function activity(ctx: WalletContext, query: ActivityQuery = {}) {
-  const page = await walletActivity(ctx, query);
-  if (!page) throw new WalletFailure('INVALID_CURSOR', 400);
-  if ('id' in query && !page.activity.length) throw new WalletFailure('RECEIPT_UNAVAILABLE', 404);
-  return {
-    ...page,
-    activity: page.activity.map((row) => ({
-      ...row,
-      receiptUrl: row.referenceCode
-        ? '/v1/wallet/receipts/' + encodeURIComponent(row.referenceCode) + '.png'
-        : undefined,
-    })),
-  };
-}
 
 export async function cashHistory(
   ctx: WalletContext,
@@ -227,6 +208,8 @@ export async function approvalView(ctx: WalletContext, record: WalletApprovalSes
   };
 }
 
+const payingRequest = z.object({ actionMetadata: z.object({ requestId: z.string() }) });
+
 export async function getWalletFeatures(
   ctx: WalletContext,
   savings?: WalletSavings,
@@ -294,6 +277,7 @@ export async function walletOverview(
   const [
     stats,
     page,
+    requests,
     available,
     contacts,
     sessions,
@@ -315,6 +299,7 @@ export async function walletOverview(
       fetchLiveFxRate: ctx.tools.fetchLiveFxRate,
     }),
     activity(ctx),
+    payableRequests(ctx),
     getWalletFeatures(ctx, live.savings),
     readContacts(ctx),
     store.listWalletApprovalSessions(customerId, undefined, now.toISOString()),
@@ -337,6 +322,12 @@ export async function walletOverview(
   const approvals = (await Promise.all(sessions.map((row) => approvalView(ctx, row)))).filter(
     (row) => row !== null
   );
+  // A payment that waits for the passkey is already one of the approvals.
+  const underway = new Set(
+    sessions
+      .filter((row) => walletApprovalState(row, now) === 'pending')
+      .map((row) => payingRequest.safeParse(row.prepared).data?.actionMetadata.requestId)
+  );
   const wrappedLinks = new Map<string, string>();
   for (const session of sessions) {
     const result = session.executionResult;
@@ -358,7 +349,8 @@ export async function walletOverview(
     },
     profile: {
       receiptOptIn: noticeIdentity
-        ? noticeIdentity.receiptOptIn && !noticeIdentity.optedOutAt
+        ? !noticeIdentity.optedOutAt &&
+          (noticeIdentity.receiptOptIn || !noticeIdentity.receiptChoiceAt)
         : null,
       name: wallet.displayName,
       phone: wallet.whatsappUserId!,
@@ -393,6 +385,7 @@ export async function walletOverview(
     insights: stats.insights,
     insightsSpec: stats.uiSpec,
     ...page,
+    requests: requests.filter((line) => !underway.has(line.next?.id)),
     approvals,
     ...charges,
     links: await Promise.all(

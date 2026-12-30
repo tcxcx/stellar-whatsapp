@@ -7,8 +7,10 @@ import type {
 } from '@stellar-whatsapp/wallet-core';
 import {
   StellarRelayQueued,
+  StellarRelayRefused,
   getStellarNetworkContracts,
   type BeforeStellarBroadcast,
+  renewStellarAuthorization,
   type StellarWalletAdapter,
   type StellarNetwork,
 } from '@stellar-whatsapp/wallet-stellar';
@@ -35,6 +37,7 @@ type AttemptOutcome =
   | { kind: 'queued'; receipt?: FinalityEvent }
   | {
       kind: 'preflight';
+      record: WalletApprovalSessionRecord;
       code: 'SIMULATION_FAILED' | 'SIMULATION_UNAVAILABLE' | 'STELLAR_RELAYER_NOT_CONFIGURED';
     }
   | {
@@ -181,14 +184,19 @@ export async function submitStellarApproval(input: ApprovalAttempt): Promise<Att
       };
       submitted = await stellar.submitTransaction(request);
       signCount = counter();
-    } else return { kind: 'preflight', code: 'SIMULATION_FAILED' };
+    } else return { kind: 'preflight', record, code: 'SIMULATION_FAILED' };
   } catch (error) {
-    if (journal) return (await recordQueuedRelay(store, journal, error)) ?? { kind: 'uncertain' };
+    const refused = error instanceof StellarRelayRefused ? error.code : undefined;
+    if (journal && !refused)
+      return (await recordQueuedRelay(store, journal, error)) ?? { kind: 'uncertain' };
     const reason = error instanceof Error ? error.message : '';
     return {
       kind: 'preflight',
+      record: journal ?? record,
       code:
-        reason === 'SOROBAN_SIMULATION_REJECTED'
+        reason === 'SOROBAN_SIMULATION_REJECTED' ||
+        refused === 'SIMULATION_FAILED' ||
+        refused === 'SIMULATION_SIGNED_AUTH_VALIDATION_FAILED'
           ? 'SIMULATION_FAILED'
           : reason.startsWith('STELLAR_RELAYER_NOT_CONFIGURED')
             ? 'STELLAR_RELAYER_NOT_CONFIGURED'
@@ -207,6 +215,34 @@ export async function submitStellarApproval(input: ApprovalAttempt): Promise<Att
     submitted,
     stepSubmissions: withStepReceipt(session, submitted, stepSubmissions, signCount),
   };
+}
+
+/** Offers the same link again. Only for an attempt that certainly never reached the network. */
+export async function reopenApproval(
+  store: HarnessStore,
+  { record, prepared, steps }: ParsedApprovalSession,
+  now: Date
+) {
+  const nowIso = now.toISOString();
+  if (record.expiresAt <= nowIso || prepared.intent.expiresAt <= nowIso) return false;
+  if (record.approvalId) {
+    const approval = await store.getPendingApproval(record.approvalId);
+    if (approval?.status !== 'pending' || approval.expiresAt <= nowIso) return false;
+  }
+  let renewed: ReturnType<typeof renewStellarAuthorization>;
+  try {
+    renewed = renewStellarAuthorization(prepared, steps);
+  } catch {
+    return false;
+  }
+  await store.saveWalletApprovalSession({
+    ...record,
+    prepared: { ...record.prepared, unsignedPayload: renewed.unsignedPayload },
+    steps: renewed.steps.map((step) => ({ ...step })),
+    consumedAt: null,
+    executionResult: null,
+  });
+  return true;
 }
 
 export async function matchUnconfirmedBroadcast(input: {

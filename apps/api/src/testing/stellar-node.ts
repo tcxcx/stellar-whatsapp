@@ -51,6 +51,8 @@ export function stellarNode({ minTemporaryTtl = 720 } = {}) {
     accounts,
     latestLedger,
     offline: false,
+    /** Why the relay turns a payment down before it sends anything. */
+    refusal: undefined as string | undefined,
     /** Holds every simulation back until it settles, like a node that answers slowly. */
     slow: undefined as Promise<void> | undefined,
     oldestLedgerCloseTime: Math.floor(startedAt / 1000) - 604_800,
@@ -140,6 +142,7 @@ export function stellarNode({ minTemporaryTtl = 720 } = {}) {
       if (!job) return { success: false, error: 'Transaction not found' };
       return { success: true, data: { transactionId, status: job.status, hash: job.hash } };
     }
+    if (node.refusal) return { success: false, error: 'refused', data: { code: node.refusal } };
     const tx = invocation(
       xdr.HostFunction.fromXdr(params.func, 'base64'),
       params.auth.map((entry) => xdr.SorobanAuthorizationEntry.fromXdr(entry, 'base64'))

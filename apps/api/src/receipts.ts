@@ -575,7 +575,7 @@ export async function deliverSettlementReceiptNotification(
       };
     }
 
-    if (imageResult.classification?.code !== META_WINDOW_EXPIRED_CODE) {
+    if (!channel.consented || imageResult.classification?.code !== META_WINDOW_EXPIRED_CODE) {
       await store.recordAuditEvent({
         workspaceId: settlement.workspaceId,
         actorUserId: settlement.customerId,

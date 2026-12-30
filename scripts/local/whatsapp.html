@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WhatsApp on this Mac</title>
+  <style>
+    body {
+      margin: 0 auto;
+      max-width: 34rem;
+      padding: 1rem;
+      font: 16px/1.45 system-ui;
+      background: #efeae2;
+      color: #111b21;
+    }
+    form {
+      display: flex;
+      gap: 0.5rem;
+      margin: 0.5rem 0;
+    }
+    input {
+      flex: 1;
+      min-width: 0;
+    }
+    input,
+    button {
+      font: inherit;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid #c9c4bb;
+      border-radius: 0.6rem;
+      background: #fff;
+    }
+    button {
+      cursor: pointer;
+    }
+    li {
+      margin: 0.4rem 0;
+      padding: 0.6rem 0.8rem;
+      border-radius: 0.8rem;
+      background: #fff;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    li.person {
+      margin-left: 4rem;
+      background: #d9fdd3;
+    }
+    li button {
+      display: block;
+      width: 100%;
+      margin-top: 0.4rem;
+    }
+    li img {
+      max-width: 100%;
+    }
+    ol {
+      list-style: none;
+      padding: 0;
+    }
+    #problem {
+      color: #b3261e;
+    }
+  </style>
+  <form id="who">
+    <input name="phone" aria-label="Phone with country code" value="+593991110001" required />
+    <input name="name" aria-label="Name" value="Ana" required />
+    <button name="fund" type="button">Add 25 test dollars</button>
+  </form>
+  <ol id="chat" aria-live="polite"></ol>
+  <p id="problem" role="alert"></p>
+  <form id="write">
+    <input name="text" aria-label="Message" placeholder="hola" autocomplete="off" required />
+    <button>Send</button>
+  </form>
+  <script type="module">
+    const { who, write, chat, problem } = Object.fromEntries(
+      ['who', 'write', 'chat', 'problem'].map((id) => [id, document.getElementById(id)])
+    );
+    const person = () => Object.fromEntries(new FormData(who));
+    let shown = '';
+
+    async function post(path, body) {
+      problem.textContent = '';
+      const response = await fetch(path, {
+        method: 'POST',
+        body: JSON.stringify({ ...person(), ...body }),
+      });
+      if (!response.ok) problem.textContent = (await response.json()).error.message;
+      await show();
+    }
+
+    function bubble({ from, text, link, image, choices = [], formToken }) {
+      const item = document.createElement('li');
+      item.className = from;
+      item.append(text);
+      if (image && !image.startsWith('http')) {
+        const picture = new Image();
+        picture.src = '/media/' + image;
+        item.prepend(picture);
+      }
+      if (link) {
+        const anchor = document.createElement('a');
+        Object.assign(anchor, { href: link, textContent: link, target: '_blank', rel: 'noopener' });
+        item.append(document.createElement('br'), anchor);
+      }
+      for (const choose of choices) {
+        const button = document.createElement('button');
+        button.textContent = choose.title;
+        button.onclick = () => post('/say', { choose });
+        item.append(button);
+      }
+      if (formToken) {
+        const form = document.createElement('form');
+        form.innerHTML =
+          '<input name="recipient_phone" placeholder="+593…" required><input name="amount" placeholder="10.00" required><button>Send</button>';
+        form.onsubmit = (event) => {
+          event.preventDefault();
+          const fields = Object.fromEntries(new FormData(form));
+          post('/say', { form: { flow_token: formToken, currency: 'USD', ...fields } });
+        };
+        item.append(form);
+      }
+      return item;
+    }
+
+    async function show() {
+      const { phone } = person();
+      const messages = await (await fetch('/messages?phone=' + encodeURIComponent(phone))).text();
+      if (messages === shown) return;
+      shown = messages;
+      chat.replaceChildren(...JSON.parse(messages).map(bubble));
+      scrollTo(0, document.body.scrollHeight);
+    }
+
+    write.onsubmit = (event) => {
+      event.preventDefault();
+      const text = write.text.value;
+      write.reset();
+      post('/say', { text });
+    };
+    who.fund.onclick = () => post('/fund', { dollars: 25 });
+    for (;;) {
+      await show().catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  </script>
+</html>

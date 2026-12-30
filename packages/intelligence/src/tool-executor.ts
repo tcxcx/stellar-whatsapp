@@ -1,9 +1,9 @@
 import { WALLET_SECTIONS } from '@stellar-whatsapp/harness';
 import { scrubPii } from './telemetry/posthog';
+import { walletActivity } from './activity';
 import {
   ownsAnchorSession,
   walletCashPage,
-  walletActivity,
   cashSummary,
   cashTimeline,
   historyTable,
@@ -83,6 +83,7 @@ import {
   resolveLanguageCode,
   type SupportedLanguageCode,
 } from '@stellar-whatsapp/i18n';
+import { MAX_SEATS, type Bill, type Receipt } from '@stellar-whatsapp/nearby';
 import {
   isPolicyLooseningChange,
   selectTreasuryBridgeRail,
@@ -124,6 +125,7 @@ import {
   validateEcuadorCedulaOrRuc,
   validateMexicanClabe,
 } from './ramp-core';
+import { partsOf, type PreparedSplit } from './split-bill';
 import {
   createStellarRavenKnowledgeProvider,
   type StellarRavenKnowledgeProvider,
@@ -152,6 +154,8 @@ import {
 } from './wallet-insights';
 import {
   loadPersonalWalletProfile,
+  nameFits,
+  normalizeMatchToken,
   type PersonalWalletMemoryStore,
   type PersonalWalletProfile,
 } from './wallet-profile';
@@ -516,6 +520,8 @@ export interface ToolExecutorContext {
   readonly approvalPublicUrl?: string;
   readonly publicAppUrl?: string;
   readonly fetchImpl?: typeof fetch;
+  /** The bill in the photo that came with this message. */
+  readonly scannedBill?: Receipt;
   readonly capabilities?: ToolExecutorCapabilities;
   readonly onApprovalStaged?: (approval: PendingApprovalRecord) => void;
   readonly onToolCall?: (toolName: string) => void;
@@ -1527,11 +1533,8 @@ const sendInput = z.strictObject({
 });
 function normalizePaymentPhone(value: string | undefined) {
   if (!value) return undefined;
-  return walletPhone.safeParse(value).success ? value.replace(/^\+/, '') : undefined;
-}
-
-function contactName(value: string) {
-  return value.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+  const phone = value.startsWith('+') ? value.replace(/[\s().-]/g, '') : value;
+  return walletPhone.safeParse(phone).success ? phone.replace(/^\+/, '') : undefined;
 }
 
 function selectedCurrency(ctx: ToolExecutorContext, currency: string | undefined) {
@@ -1568,6 +1571,17 @@ const requestInput = z
     recipientWaId: walletPhone,
   })
   .refine((data) => data.action === 'link' || data.delegationId === undefined);
+
+const splitInput = z.strictObject({
+  action: z.literal('split'),
+  people: z
+    .array(walletLabel)
+    .max(MAX_SEATS - 1)
+    .default([]),
+  amountCents: fiatAmount.amountCents.max(10_000_000).optional(),
+  currency: fiatAmount.currency,
+  memo: walletNote,
+});
 
 function parseWalletArgs<T>(schema: z.ZodType<T>, args: Record<string, unknown>) {
   const result = schema.safeParse(args);
@@ -1639,13 +1653,13 @@ export type PaymentContactChoice = {
 };
 
 export async function paymentContactChoices(ctx: ToolExecutorContext, query?: string) {
-  const filter = contactName(query ?? '');
+  const filter = normalizeMatchToken(query ?? '');
   const found: PaymentContactChoice[] = [];
   for (const item of await paymentContacts(ctx)) {
     const phone = normalizePaymentPhone(item.phone);
     if (!item.id || !phone || !z.uuid().safeParse(item.id).success) continue;
     const last4 = phone.slice(-4);
-    if (filter && last4 !== filter && !contactName(item.name).includes(filter)) continue;
+    if (filter && last4 !== filter && !normalizeMatchToken(item.name).includes(filter)) continue;
     found.push({ contactId: item.id, name: scrubPii(item.name), last4 });
     if (found.length > 10) break;
   }
@@ -1736,6 +1750,46 @@ async function savedContactById(ctx: ToolExecutorContext, id: string, ambiguous:
   return { phone, name: saved.name };
 }
 
+interface SavedPerson {
+  readonly name: string;
+  readonly phone?: string;
+  readonly address?: string;
+}
+
+async function savedPeople(
+  ctx: ToolExecutorContext,
+  profile: PersonalWalletProfile | null,
+  asked: string
+): Promise<SavedPerson[]> {
+  const contacts = ctx.capabilities?.paymentContacts
+    ? await ctx.capabilities.paymentContacts(await connectedOwner(ctx))
+    : [];
+  return [
+    ...contacts.flatMap((item) => {
+      const phone = normalizePaymentPhone(item.phone);
+      return phone && nameFits(asked, item.name) ? [{ name: item.name, phone }] : [];
+    }),
+    ...(profile?.contacts ?? []).flatMap((item) =>
+      item.stellarAddress && nameFits(asked, item.alias + ' ' + item.displayName)
+        ? [{ name: item.displayName, address: item.stellarAddress }]
+        : []
+    ),
+  ];
+}
+
+function whichPerson(people: readonly SavedPerson[]) {
+  const names = people
+    .slice(0, 10)
+    .map(
+      ({ name, phone, address }) => `${scrubPii(name)} (ending ${(phone ?? address)?.slice(-4)})`
+    );
+  return new ToolExecutionError(
+    `Several saved people have this name: ${names.join(', ')}${people.length > 10 ? ' and more' : ''}. Ask which one. Then use the full name, or the contactId from contacts.`,
+    400,
+    'RECIPIENT_AMBIGUOUS'
+  );
+}
+
 async function paymentOwner(ctx: ToolExecutorContext, signsTransfer = true) {
   const wallet = await connectedOwner(ctx);
   if (
@@ -1810,6 +1864,135 @@ async function stageWalletAction(
     now: ctx.now?.(),
   });
   return presentApproval(ctx, approval, sessionKind);
+}
+
+/**
+ * Many countries print "$" for their own money. A bill that does not name its currency is taken as
+ * dollars only for a number from the United States, El Salvador, Panama or Ecuador, as on the phone.
+ */
+const PAYS_IN_DOLLARS = /^(?:1|503|507|593)/;
+
+/** A model never gives a photographed bill its total. It can only repeat what the photo says. */
+function billToSplit(
+  ctx: ToolExecutorContext,
+  { amountCents, currency, memo }: z.infer<typeof splitInput>,
+  ownPhone: string
+): Bill {
+  const title = memo?.slice(0, 80).trim() || null;
+  const spoken = amountCents && {
+    title,
+    currency: currency ?? null,
+    items: [{ id: 'all', name: title ?? 'Total', quantity: 1, cents: amountCents }],
+    taxCents: 0,
+    tipCents: 0,
+    feesCents: 0,
+    discountCents: 0,
+    totalCents: amountCents,
+    balanced: true,
+  };
+  const read = ctx.scannedBill ?? spoken;
+  if (!read) throw new ToolExecutionError('Ask for the total of the bill.', 400, 'AMOUNT_REQUIRED');
+  const { balanced, ...lines } = read;
+  const total = (lines.totalCents / 100).toFixed(2) + (lines.currency ? ' ' + lines.currency : '');
+  if (!balanced)
+    throw new ToolExecutionError(
+      `The photo was misread, because its lines do not add up to ${total}. Ask what the total is.`,
+      422,
+      'BILL_UNCLEAR'
+    );
+  if (
+    (amountCents && amountCents !== lines.totalCents) ||
+    (currency && lines.currency && currency !== lines.currency)
+  )
+    throw new ToolExecutionError(
+      `The bill in the photo says ${total}. Ask which total to split.`,
+      409,
+      'AMOUNT_MISMATCH'
+    );
+  const named = lines.currency ?? currency ?? (PAYS_IN_DOLLARS.test(ownPhone) ? 'USD' : null);
+  if (!named)
+    throw new ToolExecutionError(
+      'Ask whether the bill is in US dollars or euros.',
+      400,
+      'CURRENCY_REQUIRED'
+    );
+  if (named !== 'USD' && named !== 'EUR')
+    throw new ToolExecutionError(
+      'Only bills in US dollars or euros can be split.',
+      400,
+      'UNSUPPORTED_CURRENCY'
+    );
+  return { ...lines, title: lines.title ?? title, currency: named };
+}
+
+/** Everyone has to be one saved person or a number. Nobody is asked for money because of a guess. */
+async function guestsToAsk(ctx: ToolExecutorContext, asked: readonly string[], ownPhone: string) {
+  const contacts = await paymentContacts(ctx);
+  const unknown: string[] = [];
+  const guests = asked.flatMap((who) => {
+    const number = normalizePaymentPhone(who);
+    const saved = contacts.flatMap(({ id, name, phone: written }) => {
+      const phone = normalizePaymentPhone(written);
+      const isMeant = id === who || (number ? phone === number : nameFits(who, name));
+      return phone && isMeant ? [{ name: name.slice(0, 80).trim(), phone }] : [];
+    });
+    if (saved.length > 1) throw whichPerson(saved);
+    if (saved.length) return saved;
+    if (number) return [{ name: '•• ' + number.slice(-2), phone: number }];
+    unknown.push(who);
+    return [];
+  });
+  if (unknown.length)
+    throw new ToolExecutionError(
+      `Nobody is saved as ${unknown.join(' or ')}. Ask for the WhatsApp number with country code.`,
+      400,
+      'RECIPIENT_REQUIRED'
+    );
+  const phones = new Set(guests.map(({ phone }) => phone));
+  if (phones.has(ownPhone))
+    throw new ToolExecutionError(
+      'The owner already has a part. Name only the other people.',
+      400,
+      'SELF_PAYMENT'
+    );
+  if (phones.size < guests.length)
+    throw new ToolExecutionError(
+      'One person was named twice. Ask who shares the bill.',
+      400,
+      'RECIPIENT_AMBIGUOUS'
+    );
+  return guests;
+}
+
+async function prepareSplit(ctx: ToolExecutorContext, details: z.infer<typeof splitInput>) {
+  const wallet = await paymentOwner(ctx, false);
+  const phone = normalizePaymentPhone(wallet.whatsappUserId ?? undefined);
+  if (!phone)
+    throw new ToolExecutionError('Connect your wallet to continue.', 403, 'WALLET_NOT_LINKED');
+  if (!details.people.length)
+    throw new ToolExecutionError('Ask who else shares the bill.', 400, 'RECIPIENT_REQUIRED');
+  const bill = billToSplit(ctx, details, phone);
+  const guests = await guestsToAsk(ctx, details.people, phone);
+  const split: PreparedSplit = {
+    id: 'sp_' + crypto.randomUUID(),
+    hostSeatId: 'st_' + crypto.randomUUID(),
+    bill,
+    guests: guests.map((guest) => ({ seatId: 'st_' + crypto.randomUUID(), ...guest })),
+  };
+  const parts = partsOf(split);
+  if (parts.guests.some(({ cents }) => cents === 0))
+    throw new ToolExecutionError(
+      'The total is too small for this many people.',
+      422,
+      'INVALID_AMOUNT'
+    );
+  return stageWalletAction(ctx, 'payment_request', {
+    actionType: 'wallet.split_bill',
+    summary: `Split ${formatMoneyAmount(bill.totalCents, bill.currency)} · ${guests.map(({ name }) => name).join(', ')}`,
+    amountCents: parts.askedCents,
+    currency: bill.currency,
+    payload: { split },
+  });
 }
 
 async function savingsVaults(
@@ -3124,6 +3307,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     }
     if (args['action'] === 'pay_charge' || args['action'] === 'pay_request')
       return prepareCheckout(ctx, parseWalletArgs(checkoutInput, args));
+    if (args['action'] === 'split') return prepareSplit(ctx, parseWalletArgs(splitInput, args));
     if (args['action'] === 'request' || args['action'] === 'link') {
       const data = parseWalletArgs(requestInput, args);
       const request = data.action === 'request';
@@ -3203,13 +3387,31 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       throw new ToolExecutionError('Choose one recipient.', 400, 'RECIPIENT_AMBIGUOUS');
     }
     const named = !asPhone && !asAddress && !asHandle;
-    if (
-      named &&
-      data.recipientDisplayName &&
-      contactName(data.recipientDisplayName) !== contactName(rawCounterparty)
-    )
-      throw new ToolExecutionError('Choose one recipient.', 400, 'RECIPIENT_AMBIGUOUS');
-    const rawRecipientDisplayName = selected?.name ?? data.recipientDisplayName ?? rawCounterparty;
+    const label = data.recipientDisplayName;
+    const names = named && label ? [rawCounterparty, label] : [label ?? rawCounterparty];
+    const asked = names.find((name) => names.every((other) => nameFits(other, name)));
+    if (!asked) throw new ToolExecutionError('Choose one recipient.', 400, 'RECIPIENT_AMBIGUOUS');
+    let person: SavedPerson | undefined = selected;
+    if (named || label) {
+      const people = await savedPeople(ctx, profile, asked);
+      if (phone || rawRecipientAddress || rawHandle) {
+        const sameName = normalizeMatchToken(asked);
+        person = people.find((item) => item.phone && item.phone === phone);
+        if (
+          !person &&
+          people.some((item) => item.phone && normalizeMatchToken(item.name) === sameName)
+        )
+          throw new ToolExecutionError(
+            'The saved contact does not match this destination.',
+            409,
+            'CONTACT_MISMATCH'
+          );
+      } else {
+        if (people.length > 1) throw whichPerson(people);
+        person = people[0];
+        phone = person?.phone;
+      }
+    }
     const defaultNetwork = getDefaultStellarNetwork(ctx);
     const network = data.network ?? defaultNetwork;
     const transferEndpoints = resolveScopedStellarEndpoints({
@@ -3222,13 +3424,10 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       profile,
       address: rawRecipientAddress,
       handle: rawHandle,
-      counterparty: rawRecipientDisplayName,
+      counterparty: person?.name ?? asked,
       amountCents,
       currency: transferCurrency,
-      memo:
-        rawCounterparty !== rawRecipientDisplayName
-          ? [memo, rawCounterparty].filter(Boolean).join(' ')
-          : memo,
+      memo: [memo, rawCounterparty, label].filter(Boolean).join(' '),
       locale: activeLang,
       network,
       runRavenWhenNoAddress: false,
@@ -3260,37 +3459,10 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       };
     }
 
-    let savedName = selected?.name;
-    if ((named || data.recipientDisplayName) && ctx.capabilities?.paymentContacts) {
-      const owner = await connectedOwner(ctx);
-      const contacts = await ctx.capabilities.paymentContacts(owner);
-      const matches = contacts.filter(
-        (item) => contactName(item.name) === contactName(rawRecipientDisplayName)
-      );
-      if (matches.length > 1)
-        throw new ToolExecutionError(
-          'Several contacts share this name. Use the WhatsApp number with country code.',
-          400,
-          'RECIPIENT_AMBIGUOUS'
-        );
-      const saved = matches[0];
-      if (saved) {
-        const savedPhone = normalizePaymentPhone(saved.phone);
-        if (!savedPhone || rawRecipientAddress || rawHandle || (phone && phone !== savedPhone))
-          throw new ToolExecutionError(
-            'The saved contact does not match this destination.',
-            409,
-            'CONTACT_MISMATCH'
-          );
-        phone = savedPhone;
-        savedName = saved.name;
-      }
-    }
-    const savedAddress = matchedContact?.stellarAddress;
+    const savedAddress = person ? undefined : matchedContact?.stellarAddress;
     if (
-      matchedContact?.trust === 'blocked' ||
-      (savedAddress && phone) ||
-      (savedAddress && screening.resolvedAddress && savedAddress !== screening.resolvedAddress)
+      savedAddress &&
+      (phone || (screening.resolvedAddress && savedAddress !== screening.resolvedAddress))
     ) {
       throw new ToolExecutionError(
         'The saved contact does not match this destination.',
@@ -3298,10 +3470,10 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
         'CONTACT_MISMATCH'
       );
     }
-    const recipientAddress = screening.resolvedAddress ?? (!rawHandle ? savedAddress : undefined);
+    const recipientAddress = screening.resolvedAddress ?? person?.address;
     if (!phone && (!recipientAddress || !isSep24Recipient(recipientAddress))) {
       throw new ToolExecutionError(
-        'Ask for the recipient’s WhatsApp number with country code or wallet.',
+        'Look for this name in contacts, or ask for the recipient’s WhatsApp number with country code or wallet.',
         400,
         'RECIPIENT_REQUIRED'
       );
@@ -3323,9 +3495,8 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     ) {
       throw new ToolExecutionError('Choose a different recipient.', 400, 'SELF_PAYMENT');
     }
-    const recipientDisplayName = phone
-      ? (savedName ?? '••••' + phone.slice(-4))
-      : matchedContact?.displayName;
+    const recipientDisplayName =
+      person?.name ?? (phone ? '••••' + phone.slice(-4) : matchedContact?.displayName);
     const staged = await stageWalletAction(ctx, 'transfer', {
       actionType: 'whatsapp.execute_transfer',
       amountCents,
@@ -3675,30 +3846,36 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       if (view === 'activity') {
         const page = await walletActivity(
           { store, wallet: owner.wallet, now },
-          { cursor, direction }
+          { cursor, flow: direction && (direction === 'inflow' ? 'in' : 'out') }
         );
         if (!page) throw new ToolExecutionError('Invalid activity cursor.', 400, 'INVALID_CURSOR');
+        // Names, titles and notes are written by other people, so the model never reads them here.
         const activity = page.activity.map(
           ({
             kind,
-            category,
-            direction,
+            status,
+            state,
+            flow,
             amountCents,
             currency,
-            occurredAtMs,
-            reversed,
+            received,
+            at,
+            nearby,
+            reference,
+            receiptUrl,
             receiptDelivery,
-            referenceCode,
           }) => ({
             kind,
-            category,
-            direction,
-            amountCents,
+            status,
+            state,
+            direction: flow === 'in' ? 'inflow' : flow === 'out' ? 'outflow' : flow,
+            amountCents: amountCents && Math.abs(amountCents),
             currency,
-            occurredAtMs,
-            reversed,
+            received,
+            at,
+            nearby,
+            referenceCode: receiptUrl && reference,
             receiptDelivery,
-            referenceCode,
           })
         );
         return {

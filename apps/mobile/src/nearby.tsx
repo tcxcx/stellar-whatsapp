@@ -1,8 +1,7 @@
 import * as Haptics from 'expo-haptics';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
   BackHandler,
-  Image,
   Linking,
   Platform,
   Pressable,
@@ -13,14 +12,20 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { Api, Overview } from './api';
+import { newKey } from './approval';
 import { money } from './dots';
-import { Drop } from './drop/drop';
-import { useMagnet } from './drop/magnet';
-import { DROP_RADIUS, homeOf } from './drop/scene';
-import { type Event, pullFor, roleOf, type State } from './meeting/machine';
-import { newKey, useMeeting } from './meeting/use-meeting';
-import { wordsFor } from './meeting/words';
-import { Button, color, Copy, font, Keypad, Title } from './ui';
+import { useAwake } from './awake';
+import { useMagnet } from './lava/magnet';
+import { Lava } from './lava/room';
+import { homeOf, scaleOf } from './lava/scene';
+import { RADIUS } from './lava/shape';
+import { Logo } from './logo';
+import type { Signals } from './meeting/closeness';
+import { type Event, holdFor, roleOf, type State } from './meeting/machine';
+import { useMeeting } from './meeting/use-meeting';
+import { crossingWords, wordsFor } from './meeting/words';
+import { NumberPill } from './pill';
+import { Button, color, Copy, CURRENCIES, font, Keypad, Panel, Row, Tabs } from './ui';
 
 const arrive = () =>
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -31,26 +36,35 @@ type NearbyProps = {
   readonly onSignedOut: () => void;
   readonly onPaid: () => void;
   readonly onTuning?: () => void;
+  readonly onSplit: () => void;
+  readonly onTables: (heard: Signals, now: number) => void;
+  readonly onHistory: () => void;
+  /** Bills that are still open. They show only while nothing else is going on. */
+  readonly children?: ReactNode;
 };
-export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyProps) {
-  const [state, send] = useMeeting(api, onSignedOut);
+export function Nearby(props: NearbyProps) {
+  const { api, overview, onSignedOut, onPaid, onTuning } = props;
+  const { state, send, closeness } = useMeeting(api, onSignedOut, props.onTables);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const role = roleOf(state);
   // The kit takes its zero when it starts, so it starts while the phones are still apart.
   const inFlow = role !== null && state.at !== 'stopped';
   const { tooClose, ...magnet } = useMagnet(inFlow);
+  useAwake(inFlow);
 
-  const joined = state.at === 'choosing' || state.at === 'review' || state.at === 'showing';
+  const hold = holdFor(state);
   useEffect(() => {
-    if (joined) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-  }, [joined]);
+    if (hold > 0) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+  }, [hold]);
   const paid = state.at === 'sent' || state.at === 'received';
   const refresh = useRef(onPaid);
   refresh.current = onPaid;
+  // Someone may close the screen before the payment is confirmed, so going home checks too.
+  const settled = paid || (state.at === 'home' && state.run > 0);
   useEffect(() => {
-    if (paid) refresh.current();
-  }, [paid]);
+    if (settled) refresh.current();
+  }, [settled]);
   useEffect(() => {
     if (state.at === 'home') return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -67,66 +81,68 @@ export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyP
   useEffect(() => {
     if (!paid) setArrived(false);
   }, [paid]);
-  // The neck and the crossing drop pass through the space the logo uses.
-  const logo = !(state.at === 'approving' || state.at === 'settling' || (paid && !arrived));
+  const crossing = paid && !arrived;
+  const letGoAt = 'letGoAt' in state ? state.letGoAt : null;
+  const number = !paid && 'number' in state ? state.number : null;
 
-  const [title, line] = wordsFor(state);
-  const below = height - homeOf(0, height).y - DROP_RADIUS;
+  const [title, line] = crossing ? crossingWords[role ?? 'sender'] : wordsFor(state);
+  const below = height - homeOf(0, height).y - RADIUS * scaleOf(height);
   const amount = role === 'sender' || paid ? ('amount' in state ? state.amount : null) : null;
 
   return (
     <View style={styles.screen}>
-      <Drop
-        // A new attempt starts from rest. The same attempt keeps one drop from start to finish.
-        key={role ?? 'home'}
+      <Lava
         role={role === 'receiver' ? 'receiver' : 'sender'}
         amount={amount}
-        pull={pullFor(state)}
-        landing={role === 'receiver' && !(state.at === 'showing' && state.number !== null)}
+        closeness={closeness}
+        hold={hold}
+        landing={role === 'receiver' && state.at !== 'stopped'}
         magnet={magnet}
-        strained={state.at === 'approving' || state.at === 'settling' || state.at === 'incoming'}
-        confirmed={paid}
+        letGoAt={letGoAt}
         onArrive={onArrive}
       />
-      <Pressable
-        accessibilityRole="image"
-        accessibilityLabel="Pasillo"
-        onLongPress={onTuning}
-        style={[styles.brand, { top: insets.top + 8, opacity: logo ? 1 : 0 }]}
-      >
-        <Image source={require('../assets/brand.png')} style={styles.lockup} resizeMode="contain" />
-      </Pressable>
-      {state.at === 'showing' && state.number !== null ? (
-        <Text
-          style={[styles.number, { top: homeOf(0, height).y - 60 }]}
-          accessibilityLabel={`Your number is ${[...String(state.number)].join(' ')}`}
+      <Logo closeness={closeness} linked={paid ? !arrived : hold > 0} onLongPress={onTuning} />
+      {state.at === 'home' ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="History"
+          hitSlop={12}
+          onPress={props.onHistory}
+          style={[styles.history, { top: insets.top + 18 }]}
         >
-          {state.number}
-        </Text>
+          <Text style={styles.historyLabel} maxFontSizeMultiplier={1.3}>
+            History
+          </Text>
+        </Pressable>
       ) : null}
-      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-        <View style={styles.words} accessibilityLiveRegion="polite">
-          <Title>{title}</Title>
-          {line ? <Copy>{line}</Copy> : null}
-          {tooClose ? (
-            <Copy style={styles.warning}>Move the magnet a little farther away.</Copy>
-          ) : null}
-        </View>
+      {number !== null ? (
+        <NumberPill number={number} matched={hold === 1} top={insets.top + 8} />
+      ) : null}
+      <Panel
+        title={title}
+        line={line}
+        warning={tooClose ? 'Move the magnet a little farther away.' : null}
+      >
+        {state.at === 'home' ? props.children : null}
         <Actions
           state={state}
+          crossing={crossing}
           send={send}
           overview={overview}
-          rowHeight={Math.min(56, Math.max(40, (below - insets.bottom - 200) / 4))}
+          onSplit={props.onSplit}
+          rowHeight={Math.min(56, Math.max(40, (below - insets.bottom - 250) / 4))}
         />
-      </View>
+      </Panel>
     </View>
   );
 }
 
 function Actions(props: {
   readonly state: State;
+  readonly crossing: boolean;
   readonly send: (event: Event) => void;
   readonly overview: Overview;
+  readonly onSplit: () => void;
   readonly rowHeight: number;
 }) {
   const { state, send, overview } = props;
@@ -134,17 +150,20 @@ function Actions(props: {
   switch (state.at) {
     case 'home': {
       const currencies = overview.capabilities.sendCurrencies;
+      // Whatever they have most of is the likeliest thing to send.
+      const [first] = [...currencies].sort(
+        (a, b) => (available(overview, b) ?? 0) - (available(overview, a) ?? 0)
+      );
       return (
         <>
           <Copy>{have(overview, currencies)}</Copy>
-          {currencies.map((currency) => (
-            <Button
-              key={currency}
-              label={currencies.length > 1 ? `Send ${NAMES[currency]}` : 'Send'}
-              onPress={() => send({ type: 'send', currency })}
-            />
-          ))}
-          <Button kind="quiet" label="Receive" onPress={() => send({ type: 'receive' })} />
+          {first ? (
+            <Button label="Send" onPress={() => send({ type: 'send', currency: first })} />
+          ) : null}
+          <Row>
+            <Button kind="quiet" label="Receive" onPress={() => send({ type: 'receive' })} />
+            <Button kind="quiet" label="Split a bill" onPress={props.onSplit} />
+          </Row>
         </>
       );
     }
@@ -152,23 +171,29 @@ function Actions(props: {
       const { cents, currency } = state.amount;
       const most = available(overview, currency);
       const tooMuch = most !== null && cents > most;
+      const pick = (amount: typeof state.amount) => send({ type: 'pick', amount });
       return (
         <>
+          {overview.capabilities.sendCurrencies.length > 1 ? (
+            <Tabs
+              options={CURRENCIES}
+              value={currency}
+              onChange={(next) => pick({ cents, currency: next })}
+            />
+          ) : null}
           <Keypad
             cents={cents}
             rowHeight={props.rowHeight}
-            onChange={(next) => send({ type: 'pick', cents: next })}
+            onChange={(next) => pick({ cents: next, currency })}
           />
-          <View style={styles.row}>
-            <View style={styles.grow}>{cancel}</View>
-            <View style={styles.grow}>
-              <Button
-                label={tooMuch ? 'More than you have' : 'Next'}
-                disabled={cents === 0 || tooMuch}
-                onPress={() => send({ type: 'look' })}
-              />
-            </View>
-          </View>
+          <Row>
+            {cancel}
+            <Button
+              label={tooMuch ? 'Not enough' : 'Next'}
+              disabled={cents === 0 || tooMuch}
+              onPress={() => send({ type: 'look' })}
+            />
+          </Row>
         </>
       );
     }
@@ -191,21 +216,21 @@ function Actions(props: {
     case 'choosing':
       return (
         <>
-          <View style={styles.row}>
+          <Row>
             {state.choices.map((number) => (
               <Button
                 key={number}
                 kind="choice"
                 label={String(number)}
-                disabled={state.answered}
+                disabled={state.answer !== null}
                 onPress={() => send({ type: 'answer', number })}
               />
             ))}
-          </View>
+          </Row>
           <Button
             kind="quiet"
             label="None of these"
-            disabled={state.answered}
+            disabled={state.answer !== null}
             onPress={() => send({ type: 'answer', number: null })}
           />
         </>
@@ -229,14 +254,22 @@ function Actions(props: {
         </>
       );
     case 'settling':
-      return null;
+      return <Button kind="quiet" label="Close" onPress={() => send({ type: 'cancel' })} />;
     case 'incoming':
-      return state.approved ? null : (
-        <Button kind="quiet" label="Stop waiting" onPress={() => send({ type: 'cancel' })} />
+      return (
+        <Button
+          kind="quiet"
+          label={state.approved ? 'Close' : 'Stop waiting'}
+          onPress={() => send({ type: 'cancel' })}
+        />
       );
     case 'sent':
     case 'received':
-      return <Button label="Done" onPress={() => send({ type: 'done' })} />;
+      return props.crossing ? (
+        <Button kind="quiet" label="Close" onPress={() => send({ type: 'done' })} />
+      ) : (
+        <Button label="Done" onPress={() => send({ type: 'done' })} />
+      );
     case 'stopped':
       return <Button label="Start again" onPress={() => send({ type: 'done' })} />;
     default:
@@ -256,39 +289,27 @@ function openSettings(problem: 'off' | 'denied' | 'location_off') {
   opened.catch(() => {});
 }
 
-const NAMES = { USD: 'dollars', EUR: 'euros' } as const;
 /** Null while the server has no fresh balance. It checks again when the payment is prepared. */
 function available(overview: Overview, currency: 'USD' | 'EUR') {
   const held = overview.balances?.filter((balance) => balance.currency === currency);
   return held ? held.reduce((sum, balance) => sum + balance.availableCents, 0) : null;
 }
 function have(overview: Overview, currencies: readonly ('USD' | 'EUR')[]) {
-  const amounts = currencies.flatMap((currency) => {
+  const held = currencies.flatMap((currency) => {
     const cents = available(overview, currency);
-    return cents === null ? [] : [money(cents, currency)];
+    return cents === null ? [] : [{ cents, currency }];
   });
+  const some = held.filter(({ cents }) => cents > 0);
+  const amounts = (some.length ? some : held.slice(0, 1)).map((held) =>
+    money(held.cents, held.currency)
+  );
   return amounts.length
     ? `You have ${amounts.join(' and ')}.`
     : 'Your balance is not available right now.';
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: color.night },
-  brand: { position: 'absolute', alignSelf: 'center' },
-  lockup: { width: 108, height: 45 },
-  number: {
-    position: 'absolute',
-    alignSelf: 'center',
-    color: color.cloud,
-    fontFamily: font.strong,
-    fontSize: 104,
-    lineHeight: 120,
-    letterSpacing: 4,
-    fontVariant: ['tabular-nums'],
-  },
-  panel: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 24, gap: 12 },
-  words: { gap: 8, paddingBottom: 12 },
-  warning: { color: color.warning },
-  row: { flexDirection: 'row', gap: 12 },
-  grow: { flex: 1 },
+  screen: { flex: 1 },
+  history: { position: 'absolute', right: 24 },
+  historyLabel: { color: color.iris, fontFamily: font.strong, fontSize: 15, lineHeight: 24 },
 });

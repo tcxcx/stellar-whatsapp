@@ -1,5 +1,15 @@
 import type { WhatsAppInteractiveReplyPayload } from './adapters/whatsapp';
 
+const DAY_SECONDS = 86_400;
+
+/** Meta redelivers for up to seven days. The extra day covers a last attempt that runs late. */
+export const WHATSAPP_REDELIVERY_SECONDS = 8 * DAY_SECONDS;
+
+/** A lease has to outlive every delivery that is still accepted, or an old one could run twice. */
+export function replayLeaseSeconds(acceptedAgeSeconds?: number) {
+  return (acceptedAgeSeconds || WHATSAPP_REDELIVERY_SECONDS) + DAY_SECONDS;
+}
+
 export interface WebhookReplayStore {
   markIfFresh(messageId: string, ttlSeconds: number, nowMs: number): Promise<boolean>;
 }

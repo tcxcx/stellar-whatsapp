@@ -21,7 +21,8 @@
     "@stellar-whatsapp/db": "workspace:*",
     "@stellar-whatsapp/harness": "workspace:*",
     "@stellar-whatsapp/i18n": "workspace:*",
-    "@stellar-whatsapp/intelligence": "workspace:*"
+    "@stellar-whatsapp/intelligence": "workspace:*",
+    "@stellar-whatsapp/nearby": "workspace:*"
   },
   "devDependencies": {
     "@types/bun": "latest",

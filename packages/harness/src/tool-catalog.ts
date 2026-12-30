@@ -232,7 +232,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
     name: 'whatsapp.stage_transfer',
     toolset: 'whatsapp',
     description:
-      'Stage a passkey payment. Send to one WhatsApp phone with country code, saved contact, handle or wallet. Link sends a claimable payment. Request asks for money. Pay an existing request or merchant by ID or payment code. Use amountCents for open charges only. Deposit into savings or withdraw by vaultId. Cancel an open outgoing request by requestId.',
+      'Stage a passkey payment. Send to one WhatsApp phone with country code, saved contact, handle or wallet. Link sends a claimable payment. Request asks for money. Pay an existing request or merchant by ID or payment code. Use amountCents for open charges only. Deposit into savings or withdraw by vaultId. Cancel an open outgoing request by requestId. Split a restaurant bill the owner paid equally with people, from its photo or a total. One approval asks each of them for their part.',
     readOnly: false,
     destructive: true,
     uiResourceUri: 'ui://pasillo/approval-preview',
@@ -248,6 +248,7 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
             'pay_request',
             'pay_charge',
             'cancel_request',
+            'split',
             'deposit',
             'withdraw',
           ],
@@ -260,13 +261,25 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
         },
         counterparty: {
           type: 'string',
-          description: 'Exact saved name, phone, wallet address or handle.',
+          description: 'Saved name as the owner says it, phone, wallet address or handle.',
         },
-        amountCents: { type: 'integer', minimum: 1, description: 'Amount in integer cents.' },
+        people: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Split only. The other people, never the owner. Each is a saved name as the owner says it, a phone with country code or a contactId.',
+        },
+        amountCents: {
+          type: 'integer',
+          minimum: 1,
+          description:
+            'Amount in integer cents. For split, the total in words. Omit it when this message has a photo.',
+        },
         currency: {
           type: 'string',
           enum: ['USD', 'EUR'],
-          description: 'Send, link or request currency.',
+          description:
+            'Send, link, request or split currency. For split, only if the owner says it.',
         },
         asset: {
           type: 'string',
@@ -292,7 +305,10 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
           enum: ['whatsapp_stellar_transfer'],
           description: 'Direct payment.',
         },
-        memo: { type: 'string', description: 'Optional payment note.' },
+        memo: {
+          type: 'string',
+          description: 'Optional payment note. For split, the place if the owner names one.',
+        },
         requestId: { type: 'string', description: 'Existing payment request.' },
         chargeId: { type: 'string', description: 'Merchant charge ID.' },
         paymentCode: { type: 'string', description: 'Six digits, including any leading zeroes.' },
@@ -305,11 +321,15 @@ export const CANONICAL_TOOL_CATALOG: readonly CanonicalToolDescriptor[] = [
       additionalProperties: false,
     },
     tsSignature:
-      'whatsapp.stage_transfer(args: { action?: "send"; delegationId?:string; amountCents: number; currency?: "USD" | "EUR"; counterparty?: string; contactId?:string; recipientWaId?: string; destinationAddress?: string; handle?: string; recipientDisplayName?: string; asset?: "USDC" | "EURC"; network?: "stellar-testnet" | "stellar-mainnet"; kind?: "whatsapp_stellar_transfer"; memo?: string } | { action: "request" | "link"; delegationId?:string; amountCents: number; currency?: "USD" | "EUR"; memo?: string; contactId?:string; recipientWaId?: string } | { action: "pay_request" | "cancel_request"; requestId: string } | { action: "pay_charge"; chargeId?: string; paymentCode?: string; amountCents?: number } | { action: "deposit" | "withdraw"; vaultId: string; amountCents: number }): Promise<{ approval?: { id: string; actionType: string; status: string }; blocked?: boolean; request?: {id:string; status:string} }>',
+      'whatsapp.stage_transfer(args: { action?: "send"; delegationId?:string; amountCents: number; currency?: "USD" | "EUR"; counterparty?: string; contactId?:string; recipientWaId?: string; destinationAddress?: string; handle?: string; recipientDisplayName?: string; asset?: "USDC" | "EURC"; network?: "stellar-testnet" | "stellar-mainnet"; kind?: "whatsapp_stellar_transfer"; memo?: string } | { action: "request" | "link"; delegationId?:string; amountCents: number; currency?: "USD" | "EUR"; memo?: string; contactId?:string; recipientWaId?: string } | { action: "split"; people: string[]; amountCents?: number; currency?: "USD" | "EUR"; memo?: string } | { action: "pay_request" | "cancel_request"; requestId: string } | { action: "pay_charge"; chargeId?: string; paymentCode?: string; amountCents?: number } | { action: "deposit" | "withdraw"; vaultId: string; amountCents: number }): Promise<{ approval?: { id: string; actionType: string; status: string }; blocked?: boolean; request?: {id:string; status:string} }>',
     intentTags: [
       'payment request',
       'cobrar',
       'solicitar',
+      'split the bill',
+      'dividir la cuenta',
+      'dividir a conta',
+      'تقسيم الفاتورة',
       'pagar',
       'payment code',
       'codigo de pago',

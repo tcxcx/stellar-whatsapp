@@ -55,6 +55,8 @@ interface Rule {
   readonly accounts?: { readonly when: string; readonly columns: readonly string[] };
   /** Rows whose money has not arrived. Nothing is erased while one names the customer. */
   readonly waiting?: Where;
+  /** The field that names the one person a row is about. It is hidden whatever it says. */
+  readonly person?: string;
   /** The transaction that a row records, for rows that hold a name and no id. */
   readonly transaction?: string;
   /** What other people saved or wrote themselves. Their rows are left alone. */
@@ -184,6 +186,14 @@ export const plan: Readonly<Record<string, Rule>> = {
     transaction: 'wallet_tx_hash',
   },
   session_delegations: { own: by('workspace_id', 'customer_id') },
+  // A shared bill goes with its host and everyone at its table. A guest only leaves their seat.
+  split_seats: {
+    own: (customer) =>
+      `split_id IN (SELECT id FROM splits WHERE ${by('host_customer_id')(customer)})`,
+    person: 'name',
+  },
+  splits: { own: by('host_customer_id') },
+  stellar_fee_payer_turns: { nobody: 'The accounts that pay the network fees. They are ours.' },
   stellar_receipt_bindings: { nobody: publicFacts },
   treasury_policies: { own: by('workspace_id', 'customer_id') },
   treasury_transfers: {
@@ -217,6 +227,7 @@ export const plan: Readonly<Record<string, Rule>> = {
   wallet_verification_links: { own: by('customer_id') },
   whatsapp_replay: { nobody: sealed },
   whatsapp_turn_history: { own: by('workspace_id', 'channel_thread_id'), theirWords: true },
+  whatsapp_usage: { nobody: 'Counts under a one-way hash. They are deleted after they reset.' },
   workspace_members: { own: by('workspace_id', 'user_id') },
   workspaces: { own: by('id') },
   yield_positions: { own: by('customer_id') },
@@ -469,7 +480,7 @@ async function inspect(db: CustomerDatabase, customer: Customer) {
         const changes = texts.flatMap((column) => {
           const value = row[column.name];
           if (typeof value !== 'string') return [];
-          const next = takeOut(column, value);
+          const next = column.name === plan[table]!.person ? HIDDEN : takeOut(column, value);
           return next === value ? [] : { column: column.name, value, next };
         });
         if (!changes[0]) continue;

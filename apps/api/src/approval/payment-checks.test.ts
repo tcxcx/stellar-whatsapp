@@ -1,4 +1,4 @@
-import { Asset, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
+import { Asset, Networks, type Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
 import { createD1HarnessStore, ensureD1Schema } from '@stellar-whatsapp/db';
 import {
   readStellarOutcome,
@@ -227,17 +227,46 @@ test('a dropped relay job ends even when the node is down for most of the time t
   expect(await f.status()).toEqual(released);
 });
 
+const approvalNonce = (tx: Transaction) =>
+  (tx.operations[0] as { auth: { credentials: { address: { nonce: bigint } } }[] }).auth[0]!
+    .credentials.address.nonce;
+
 test('a relay job whose approval was used is never declared failed', async () => {
   const f = await request({ relay: 'channels' });
   await f.approve();
-  const { auth } = f.node.jobs.get('job-1')!.tx.operations[0] as {
-    auth: { credentials: { address: { nonce: bigint } } }[];
-  };
-  f.node.useApproval(auth[0]!.credentials.address.nonce);
+  f.node.useApproval(approvalNonce(f.node.jobs.get('job-1')!.tx));
   await f.watcher.fireUntil(Date.now() + 9 * 24 * 60 * minutes);
   expect(await f.status()).toEqual(uncertain);
   expect(f.watcher.next()).toBeNull();
 });
+
+test.each([
+  ['paid', paid],
+  ['used but never named', uncertain],
+  ['never used', released],
+] as const)(
+  'a payment that the relay refused is approved again, sent once and ends right, %s',
+  async (end, expected) => {
+    const f = await request({ relay: 'channels' });
+    f.node.refusal = 'POOL_CAPACITY';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      expect(await (await f.approve()).json()).toMatchObject({ ok: false, retry: true });
+      expect(await f.status()).toEqual({ payment: 'waiting', request: 'open' });
+    }
+    await f.watcher.fire();
+    expect(await f.status()).toEqual({ payment: 'waiting', request: 'open' });
+    expect(f.node.sent).toHaveLength(0);
+
+    f.node.refusal = undefined;
+    expect((await f.approve()).status).toBe(202);
+    const job = f.node.jobs.get('job-1')!;
+    if (end === 'paid') job.hash = f.node.include(job.tx);
+    if (end === 'used but never named') f.node.useApproval(approvalNonce(job.tx));
+    await f.watcher.fireUntil(Date.now() + 9 * 24 * 60 * minutes);
+    expect(await f.status()).toEqual(expected);
+    expect(f.node.sent).toHaveLength(1);
+  }
+);
 
 test('a used approval is never called unused, whenever the ledger is asked', async () => {
   const node = stellarNode();
@@ -307,6 +336,12 @@ async function expiringLinks() {
   await ensureD1Schema(DB);
   const f = await pasillo({ DB });
   spyOn(globalThis, 'fetch').mockImplementation(f.node.fetchImpl);
+  // Returns take turns, and one that waits for its turn moves the clock like an alarm does.
+  const wait = (done: () => void, ms = 0) => {
+    setSystemTime(new Date(Date.now() + ms));
+    done();
+  };
+  spyOn(globalThis, 'setTimeout').mockImplementation(wait as typeof setTimeout);
   return {
     ...f,
     async gift(id?: string, amountCents?: number) {
@@ -346,16 +381,13 @@ test('links that expire together all come back, though one account returns them 
   const f = await expiringLinks();
   const ids = ['a', 'b', 'c', 'd'];
   for (const [i, id] of ids.entries()) await f.gift(id, 800 + i);
-  let seen = 0;
+  let landed = 0;
   while (f.watcher.next() !== null) {
-    // Returns sent at the same moment carry the same sequence number, so a ledger takes only one.
-    if (f.watcher.next()! > 0 && f.node.sent[seen]) {
-      f.node.include(f.node.sent[seen]!);
-      seen = f.node.sent.length;
-    }
     await f.watcher.fire();
+    if (f.node.sent[landed]) f.node.include(f.node.sent[landed++]!);
   }
   expect(await Promise.all(ids.map(f.status))).toEqual(ids.map(() => 'returned'));
+  expect(f.node.sent).toHaveLength(ids.length);
 });
 
 test('a return that the network keeps dropping is sent ever less often until it lands', async () => {

@@ -119,6 +119,8 @@ const required: Record<string, Row> = {
   merchant_charges: { status: 'paid' },
   remittance_settlements: { status: 'paid' },
   anchor_sessions: { status: 'completed' },
+  splits: { number: 123, state: 'requested', mode: 'equal' },
+  split_seats: { via: 'link', state: 'seated', paid_in_cash: 0 },
 };
 const theOther =
   /^(payer|claimed_by|referred|sender)_customer_id$|^recipient_hint$|^guardian_wa_id$/;
@@ -139,6 +141,9 @@ function fill(sqlite: Database, me: Person, other: Person) {
       if (fixed !== undefined) row[name] = fixed;
       else if (table === 'workspaces' && name === 'id') row[name] = me.workspaceId;
       else if (table === 'users' && name === 'id') row[name] = me.customerId;
+      else if (name === 'split_id') row[name] = `mark-of-${me.name}-splits-id`;
+      else if (name === 'newcomer_id') row[name] = other.customerId;
+      else if (table === 'split_seats' && name === 'phone') row[name] = other.phone;
       else if (name === 'workspace_id') row[name] = me.workspaceId;
       else if (name === 'session_key') row[name] = `${me.workspaceId}:${me.customerId}:batch`;
       else if (/(customer|user|actor)_id$/.test(name) && !/(whatsapp|external)_user/.test(name))
@@ -215,6 +220,10 @@ test('a customer leaves no trace, and nobody else loses anything', async () => {
       for (const [column, value] of Object.entries(before[table]![index]!)) {
         if (typeof value === 'string' && [ana.customerId, ana.phone].includes(value)) continue;
         if (/^(counterparty_label|recipient_display_name)$/.test(column)) continue;
+        if (table === 'split_seats' && column === 'name') {
+          expect(row[column]).toBe('•••');
+          continue;
+        }
         expect(row[column], `${table}.${column}`).toEqual(value);
       }
     });

@@ -14,6 +14,7 @@
 | Approval | A human decision about an intent. Submission and settlement have separate outcomes. |
 | Payment link | The sender funds escrow. A recipient who has the claim details redeems the payment. A confirmed payout or return closes it. |
 | Payment request | A request for another wallet to pay. Creating one does not move money. |
+| Split | A bill one person already paid and shares with the people at the table. Each guest's part is a payment request, and only that request says whether it was paid. |
 | Merchant charge | A merchant checkout identified by a link, QR or short code. Settlement requires a matching transfer to the merchant. A refund has its own proof. |
 | Ramp | A provider's interactive deposit or withdrawal session. Returning from the provider page does not establish settlement. |
 | Submission | A transaction handed to a network or relay. A queued submission can have a relay identifier before a transaction hash exists. |

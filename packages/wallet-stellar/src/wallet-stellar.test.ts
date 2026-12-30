@@ -42,8 +42,10 @@ import {
   deriveSmartAccountContractId,
   encodeEvmAddressToBytes32,
   encodeMuxedAccountAddress,
+  getStellarYieldVault,
   MAX_RESOURCE_FEE_STROOPS,
   normalizeP256SignatureLowS,
+  renewStellarAuthorization,
   spkiBase64UrlToUncompressedP256,
   STELLAR_PINNED_CONTRACTS,
   validateRelayerHostFunction,
@@ -1722,6 +1724,88 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
         },
       })
     ).rejects.toThrow('STELLAR_RELAYER_NOT_CONFIGURED');
+  });
+
+  test('a renewed authorization is the same operation prepared one ledger later', async () => {
+    const { spkiBase64Url } = await generatePasskeyFixture();
+    const expiresAt = '2026-12-25T20:00:00.000Z';
+    const at = async (defaultSignatureExpirationLedger: number) => {
+      const adapter = createStellarWalletAdapter({ defaultSignatureExpirationLedger });
+      const account = await adapter.createAccount({
+        customerId: 'cust_renewed',
+        network: 'stellar-testnet',
+        passkey: {
+          credentialId: bytesToBase64Url(new Uint8Array(24).fill(0x5d)),
+          publicKeySpkiBase64Url: spkiBase64Url,
+          rpId: 'approve.pasillo.app',
+          counter: 0,
+          createdAt: '2026-12-24T20:00:00.000Z',
+        },
+      });
+      const intent: CanonicalTransferIntent = {
+        intentId: 'wint_renewed',
+        customerId: 'cust_renewed',
+        lane: 'customer_self_custody',
+        actionKind: 'p2p_fiat_transfer',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        walletAddress: account.address,
+        asset: 'USDC',
+        assetDecimals: 7,
+        recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+        beneficiaryId: 'ben_renewed',
+        amountMinor: '250000000',
+        feeMinor: '0',
+        displayCurrency: 'USD',
+        displayAmountCents: 2_500,
+        displayFeeCents: 0,
+        nonce: 'nonce_renewed',
+        expiresAt,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      };
+      const step = { account, nonce: 'step_renewed', expiresAt };
+      return {
+        transfer: await adapter.prepareTransaction({ account, intent }),
+        swap: await adapter.prepareCctpBurnSteps({
+          account,
+          intent: {
+            ...intent,
+            actionKind: 'cross_chain_cctp_rebalance',
+            recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
+          },
+          arcRecipientAddress: '0x1234567890abcdef1234567890abcdef12345678',
+        }),
+        single: [
+          await adapter.prepareYieldVaultStep({
+            ...step,
+            vaultAddress: getStellarYieldVault('stellar-testnet', 'defindex')!.contractId,
+            action: 'deposit',
+            amountStroops: 250_000_000n,
+          }),
+          await adapter.prepareSpendingLimitRule({
+            ...step,
+            name: 'daily',
+            spendingLimitStroops: 1_000_000_000n,
+          }),
+        ],
+      };
+    };
+    const first = await at(6_500_000);
+    const later = await at(6_500_001);
+
+    const transfer = renewStellarAuthorization(first.transfer, []);
+    expect(transfer.unsignedPayload).toBe(later.transfer.unsignedPayload);
+    expect(transfer.unsignedPayload).not.toBe(first.transfer.unsignedPayload);
+    const { steps, unsignedPayload } = later.swap;
+    expect(renewStellarAuthorization(first.swap, first.swap.steps)).toEqual({
+      steps,
+      unsignedPayload,
+    });
+    first.single.forEach((step, index) => {
+      const renewed = renewStellarAuthorization(first.swap, [step]).steps[0]!;
+      expect(renewed).toEqual(later.single[index]!);
+      expect(renewed.authDigestBase64Url).not.toBe(step.authDigestBase64Url);
+    });
   });
 
   test('createStellarRelayerFromEnv selects OZ Channels first, then Soroban RPC, and defaults allowCctpContracts to true', async () => {

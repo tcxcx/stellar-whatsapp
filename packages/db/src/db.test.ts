@@ -1683,6 +1683,7 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           senderCustomerId: 'cust_ana',
           claimCodeHash: 'sha256_code_1',
           recipientHint: '+593999111222',
+          note: 'Cinema',
           assetCode: ' usdc ',
           amountCents: 2500,
           currency: ' usd ',
@@ -1697,6 +1698,7 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           kind: 'claimable_link',
           claimCodeHash: 'sha256_code_1',
           recipientHint: '+593999111222',
+          note: 'Cinema',
           assetCode: 'USDC',
           amountCents: 2500,
           currency: 'USD',
@@ -6031,6 +6033,24 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
     expect(effectiveTreasuryWeeklySpentUsdCents(policySpend, '2026-12-28T00:00:00.000Z')).toBe(0);
   });
 
+  test('0045 builds the same fee payer table as the runtime schema', async () => {
+    const migrated = new Database(':memory:');
+    const { d1, sqlite, close } = createSqliteBackedD1Shim();
+    try {
+      const file = new URL('../migrations/0045_fee_payer_turns.sql', import.meta.url);
+      migrated.exec(await Bun.file(file).text());
+      await ensureD1Schema(d1);
+      const table = (db: Database) => {
+        const query = "SELECT sql FROM sqlite_schema WHERE name='stellar_fee_payer_turns'";
+        return (db.query(query).get() as { sql: string }).sql.replace(/\s+/g, ' ');
+      };
+      expect(table(sqlite)).toBe(table(migrated));
+    } finally {
+      migrated.close();
+      close();
+    }
+  });
+
   test('0010_cross_chain_treasury.sql applies cleanly and idempotently on top of 0001-0009 migrations with constraints and indexes', async () => {
     const migrations = [
       '0001_initial.sql',
@@ -6336,13 +6356,12 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
     }
   });
 
-  test('0037 creates the same meeting table as the runtime schema and rejects impossible states', async () => {
+  test('0037 and 0038 build the same meeting table as the runtime schema and reject impossible states', async () => {
     const migrated = new Database(':memory:');
     const { d1, sqlite, close } = createSqliteBackedD1Shim();
     try {
-      migrated.exec(
-        await Bun.file(new URL('../migrations/0037_nearby_meetings.sql', import.meta.url)).text()
-      );
+      for (const name of ['0037_nearby_meetings', '0038_nearby_let_go'])
+        migrated.exec(await Bun.file(new URL(`../migrations/${name}.sql`, import.meta.url)).text());
       await ensureD1Schema(d1);
       const shape = (db: Database) =>
         (
@@ -6368,6 +6387,76 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
       expect(() => insert('ready', 'receiver')).toThrow();
       expect(() => insert('paying', 'sender')).toThrow();
       expect(() => insert('closed', 'sender')).toThrow();
+    } finally {
+      migrated.close();
+      close();
+    }
+  });
+
+  test('0044 builds the same split tables as the runtime schema and rejects impossible states', async () => {
+    const migrated = new Database(':memory:');
+    const { d1, sqlite, close } = createSqliteBackedD1Shim();
+    try {
+      migrated.exec(
+        await Bun.file(new URL('../migrations/0044_splits.sql', import.meta.url)).text()
+      );
+      await ensureD1Schema(d1);
+      const shape = (db: Database) =>
+        (
+          db
+            .query(
+              `SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL
+               AND tbl_name IN ('splits','split_seats') ORDER BY name`
+            )
+            .all() as Array<{ name: string; sql: string }>
+        ).map(({ name, sql }) => [name, sql.replace(/\s+/g, ' ')]);
+      expect(shape(migrated)).toHaveLength(5);
+      expect(shape(sqlite)).toEqual(shape(migrated));
+
+      const split = (state: string, mode: string | null) =>
+        migrated
+          .query(
+            `INSERT INTO splits
+              (id,host_customer_id,bill_json,beacon,invite_code,number,choices_json,state,mode,table_ends_at,created_at)
+            VALUES (?,'host','{}',?,?,421,'[421,500,600]',?,?,1,1)`
+          )
+          .run(crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), state, mode);
+      expect(() => split('gathering', null)).not.toThrow();
+      expect(() => split('closed', null)).not.toThrow();
+      expect(() => split('requested', 'items')).not.toThrow();
+      expect(() => split('requested', null)).toThrow();
+      expect(() => split('gathering', 'equal')).toThrow();
+
+      const seat = (over: Record<string, string | number | null>) => {
+        const row = {
+          id: crypto.randomUUID(),
+          split_id: 'table',
+          position: null,
+          phone: crypto.randomUUID(),
+          name: 'Leo',
+          via: 'link',
+          state: 'seated',
+          joined_at: 1,
+          ...over,
+        };
+        return migrated
+          .query(
+            `INSERT INTO split_seats (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`
+          )
+          .run(...Object.values(row));
+      };
+      expect(() => seat({ position: 0, via: 'host', share_cents: 10 })).not.toThrow();
+      expect(() => seat({ position: 1, share_cents: 10, request_id: 'r1' })).not.toThrow();
+      expect(() => seat({ state: 'matching' })).not.toThrow();
+      expect(() => seat({ position: null })).toThrow();
+      expect(() => seat({ position: 1 })).toThrow();
+      expect(() => seat({ position: 2, share_cents: 10, request_id: 'r1' })).toThrow();
+      expect(() => seat({ position: 3, request_id: 'r2' })).toThrow();
+      expect(() => seat({ position: 4, share_cents: 0, request_id: 'r3' })).toThrow();
+      expect(() => seat({ position: 5, share_cents: 1, request_id: 'r4', via: 'host' })).toThrow();
+      expect(() => seat({ position: 6, share_cents: 1, paid_in_cash: 1 })).toThrow();
+      expect(() => seat({ state: 'left', share_cents: 1 })).toThrow();
+      expect(() => seat({ state: 'removed', via: 'host' })).toThrow();
     } finally {
       migrated.close();
       close();

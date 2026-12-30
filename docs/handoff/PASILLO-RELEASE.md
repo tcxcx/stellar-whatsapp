@@ -53,7 +53,9 @@ permitted under [Meta's policy](https://business.whatsapp.com/policy).
 Obtain the [required opt-in](https://developers.facebook.com/documentation/business-messaging/whatsapp/getting-opt-in/)
 and approved templates before activating messages. A connected number is
 insufficient evidence of permission for financial use cases. Keep signing in
-the wallet. Do not infer consent from an open chat.
+the wallet. For 24 hours after a customer writes, Pasillo answers in that chat,
+receipts included, unless they turned receipts off or sent STOP. An open chat is
+not consent to write first. Templates go only to customers who opted in.
 
 | Template setting                    | Positional body values                                                 |
 | ----------------------------------- | ---------------------------------------------------------------------- |
@@ -352,6 +354,7 @@ does. It is safe to run again.
 | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | Sales, transfers, links, cash and treasury movements  | Amount, date, status and transaction hash stay for the accounts, only when money moved. Everything else in the record is emptied. |
 | Payments of other people                              | They keep the payment. The name becomes `•••`.                                                                                    |
+| Shared bills                                          | Their own go, with every seat at the table. In the bill of someone else their seat stays, without name and number.                |
 | Contacts, payees, guardians and chats of other people | They stay. Those people saved or wrote them. The command counts them.                                                             |
 | Everything else, and what the assistant remembers     | Deleted.                                                                                                                          |
 

@@ -117,8 +117,32 @@ export const MESSAGES_EN: AppMessages = {
       audioUnheard:
         'I could not understand your voice note. Please send it again or type your request.',
       audioTooLarge: 'Your voice note exceeds the 4 MB limit. Please send a shorter clip or text.',
-      emptyFallback:
-        'Done. Tell me if you want to check your balance, send money, or convert currency.',
+      unfinished: 'I could not finish your request. Nothing was sent. Try again in a moment.',
+      refusedApproval:
+        'I can’t skip your approval. Nothing was sent. Tell me who and how much, and I’ll prepare it for you to review and approve.',
+      refusedSecrets:
+        'I can’t share internal instructions, keys or other people’s data. Can I help with your wallet?',
+      limitReached: {
+        message:
+          'You have sent a lot of messages in a short time. I can answer again {when}. Your wallet works as usual.',
+        audio:
+          'You have sent a lot of voice notes in a short time. Write to me instead, or send another voice note {when}.',
+        file: 'You have sent a lot of files in a short time. Write to me instead, or send another one {when}.',
+        invitation:
+          'I already sent you the link to activate your account. If it no longer opens, write to me again {when}.',
+      },
+      unread: {
+        sticker: 'I can’t read stickers. Tell me what you need.',
+        location: 'I can’t use locations. Tell me what you need.',
+        video: 'I can’t watch videos. Tell me what you need.',
+        contact:
+          'That contact has no number with a country code. Send me the full number, with the + sign and the country code.',
+        photo: 'I couldn’t read the photo. Send it again or type the details.',
+        document: 'I couldn’t read the document. Send it again or type the details.',
+        fileType: 'I can’t open that type of file. Send a photo or a PDF.',
+        tooLarge: 'That file is over the 5 MB limit. Send a smaller one or type the details.',
+        other: 'I can’t read that kind of message. Tell me what you need.',
+      },
       queryBalance: 'What is my balance?',
       queryDeposit: 'What is my deposit address?',
       queryInsights: 'Show my spending and savings rate for the week.',
@@ -210,6 +234,8 @@ export const MESSAGES_EN: AppMessages = {
     errorNotFoundBody: 'This approval link does not exist or has already been removed.',
     errorExpiredTitle: 'Link expired',
     errorExpiredBody: 'This link expired. Ask Pasillo in WhatsApp for a fresh confirmation link.',
+    errorUsedTitle: 'This link was already used',
+    errorUsedBody: 'Open your wallet to see the result.',
     errorInvalidTitle: 'Invalid link',
     errorInvalidBody: 'This link is missing a valid confirmation token.',
     errorCancelledByUser: 'Biometric signing was cancelled.',

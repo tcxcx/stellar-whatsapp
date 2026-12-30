@@ -5,6 +5,7 @@ import {
   recordQueuedRelay,
   withStepReceipt,
   matchUnconfirmedBroadcast,
+  reopenApproval,
 } from './broadcast';
 import { recordPaymentCashflow } from './payment-cashflow';
 import {
@@ -50,7 +51,8 @@ import {
   stellarNetwork as selectedStellarNetwork,
   stellarRpcOptions,
 } from '../chain-config';
-import { issueCeremonyAccess, readCeremony } from './ceremony-status';
+import { ceremonyCopy } from './ceremony';
+import { ceremonyStatus, issueCeremonyAccess, readCeremony } from './ceremony-status';
 import type { WalletEventRooms } from '../wallet-events';
 import { reportFailure } from '../failures';
 import { canonicalIntent, intentProblem, authorizationOnly } from './intent';
@@ -61,6 +63,7 @@ import { matchesSwapApproval, protectedQuote } from './swap';
 import { configuredReferralReward, renderSavedReceipt, receiptLinks } from '../receipts';
 import { sealValue, approvalCardCopy } from './finality';
 import { connectWalletOwner } from '../wallet/identity';
+import { answerHost, openPrepared, type HostContext } from '../wallet/split';
 import {
   confirmAnchorWithdrawal,
   reserveAnchorWithdrawal,
@@ -94,6 +97,7 @@ import {
 } from '@stellar-whatsapp/i18n';
 import {
   assessStellarCounterpartyRisk,
+  splitIn,
   type StellarRavenKnowledgeProvider,
 } from '@stellar-whatsapp/intelligence';
 import {
@@ -127,6 +131,7 @@ import {
   type PreparedSorobanStep,
   type BeforeStellarBroadcast,
   type StellarOutcome,
+  StellarRelayRefused,
   type StellarWalletAdapter,
   STELLAR_ENVELOPE_SECONDS,
 } from '@stellar-whatsapp/wallet-stellar';
@@ -193,6 +198,7 @@ import {
   type ParsedApprovalSession,
   renderApprovalPageHtml,
   renderClaimPageHtml,
+  renderClosedLinkHtml,
   renderErrorPageHtml,
   renderLegalPageHtml,
   renderOnboardingPageHtml,
@@ -300,6 +306,10 @@ function isInternalLockSession(record: WalletApprovalSessionRecord): boolean {
     record.intentId.startsWith(CLAIM_REDEEM_LOCK_PREFIX) ||
     record.prepared['kind'] === 'claim_redemption_lock'
   );
+}
+
+function isCollected({ status }: ClaimablePaymentLinkRecord) {
+  return status === 'redeeming' || status === 'claimed';
 }
 
 function applyApprovalSecurityHeaders(c: Context, isPublicLegal = false): void {
@@ -818,6 +828,15 @@ export interface CreateWalletApprovalAppOptions {
   readonly enableTransactionMonitoring?: boolean;
   readonly onFxRequest?: InProcessServiceRequestHandler;
   readonly onRampRequest?: InProcessServiceRequestHandler;
+  readonly onWalletOpened?: (
+    wallet: CustomerWalletRecord,
+    env?: WalletApprovalEnv
+  ) => Promise<void>;
+  /** Where someone who approved a split hosts its table. */
+  readonly tableOf?: (
+    wallet: CustomerWalletRecord,
+    env?: WalletApprovalEnv
+  ) => Promise<HostContext | undefined>;
   readonly fxService?: ServiceFetcher;
   readonly rampService?: ServiceFetcher;
   readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
@@ -1333,10 +1352,7 @@ export function mountApprovalRoutes<
       );
     }
     if (session.consumedAt || session.expiresAt <= nowFn().toISOString()) {
-      return c.html(
-        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
-        409
-      );
+      return c.html(renderClosedLinkHtml(bundle, Boolean(session.consumedAt)), 409);
     }
 
     const challengeBase64Url =
@@ -1515,7 +1531,7 @@ export function mountApprovalRoutes<
         if (queued.receipt) await onTransactionFinality(queued.receipt, c.env);
         return c.json({ ok: true, status: 'deploying' }, 202);
       }
-      if (broadcasting !== consumed)
+      if (broadcasting !== consumed && !(error instanceof StellarRelayRefused))
         return c.json({ ok: false, code: 'UNVERIFIED_SUBMISSION' }, 503);
       await store.saveWalletApprovalSession({
         ...session,
@@ -1633,7 +1649,10 @@ export function mountApprovalRoutes<
       }
       wallet = linked;
     }
-    await connectWalletOwner(store, wallet);
+    await connectWalletOwner(store, wallet, session.createdAt);
+    await options
+      .onWalletOpened?.(wallet, env)
+      .catch(() => console.error('WALLET_INVITATION_UNRECORDED'));
     const completed = await store.updateWalletApprovalSessionExecution(
       sessionId,
       {
@@ -2202,6 +2221,13 @@ export function mountApprovalRoutes<
     );
   });
 
+  const usedApproval = (record: WalletApprovalSessionRecord) => ({
+    ok: false,
+    code: 'ALREADY_CONSUMED',
+    error: 'Approval intent expired or already consumed',
+    ...(record.consumedAt ? { status: ceremonyStatus(record, nowFn()) } : {}),
+  });
+
   app.get('/v1/approvals/:intentId/prepare', async (c) => {
     const intentId = c.req.param('intentId');
     const token = c.req.query('token')?.trim() ?? '';
@@ -2214,9 +2240,8 @@ export function mountApprovalRoutes<
     if (!constantTimeEqual(providedHash, record.tokenHash)) {
       return c.json({ ok: false, error: 'Invalid approval token' }, 401);
     }
-    if (record.consumedAt || record.expiresAt <= nowFn().toISOString()) {
-      return c.json({ ok: false, error: 'Approval link expired or already consumed' }, 409);
-    }
+    if (record.consumedAt || record.expiresAt <= nowFn().toISOString())
+      return c.json(usedApproval(record), 409);
     if (record.sessionKind === 'guardian_update') return c.json(recoveryUnavailable, 503);
 
     const parsedSession = parseStoredApprovalSession(record);
@@ -2342,7 +2367,12 @@ export function mountApprovalRoutes<
         401
       );
     }
-    if (record.consumedAt || record.expiresAt <= nowFn().toISOString()) {
+    if (record.consumedAt) {
+      const { details, signals } = ceremonyCopy(bundle.language);
+      const body = signals[ceremonyStatus(record, nowFn())];
+      return c.html(renderErrorPageHtml({ bundle, title: details, body }), 409);
+    }
+    if (record.expiresAt <= nowFn().toISOString()) {
       return c.html(
         renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
         409
@@ -2412,16 +2442,9 @@ export function mountApprovalRoutes<
     }
     const now = nowFn();
     const nowIso = now.toISOString();
-    if (record.consumedAt || record.expiresAt <= nowIso) {
-      return c.json(
-        {
-          ok: false,
-          code: 'ALREADY_CONSUMED',
-          error: 'Approval intent expired or already consumed',
-        },
-        409
-      );
-    }
+    if (record.consumedAt || record.expiresAt <= nowIso) return c.json(usedApproval(record), 409);
+    const lostRace = async () =>
+      c.json(usedApproval((await store.getWalletApprovalSession(intentId)) ?? record), 409);
 
     if (parsed.data.decision === 'rejected') {
       const consumed = await store.consumeWalletApprovalSession({
@@ -2430,16 +2453,7 @@ export function mountApprovalRoutes<
         nowIso,
         executionResult: { status: 'rejected', decidedAt: nowIso },
       });
-      if (!consumed) {
-        return c.json(
-          {
-            ok: false,
-            code: 'ALREADY_CONSUMED',
-            error: 'Approval intent expired or already consumed',
-          },
-          409
-        );
-      }
+      if (!consumed) return lostRace();
       if (record.approvalId) {
         const rejectedItem = await store.decideApproval({
           approvalId: record.approvalId,
@@ -2608,6 +2622,7 @@ export function mountApprovalRoutes<
             ok: false,
             code: 'DIDIT_SCREENING_UNAVAILABLE',
             error: 'Compliance monitoring service is unavailable.',
+            retry: true,
           },
           503
         );
@@ -2994,16 +3009,7 @@ export function mountApprovalRoutes<
         startedAt: nowIso,
       },
     });
-    if (!consumed) {
-      return c.json(
-        {
-          ok: false,
-          code: 'ALREADY_CONSUMED',
-          error: 'Approval intent expired or already consumed',
-        },
-        409
-      );
-    }
+    if (!consumed) return lostRace();
 
     if (intent.family === 'evm' && isDirectBroadcastBranch) {
       const accepted =
@@ -3227,13 +3233,16 @@ export function mountApprovalRoutes<
     if (outcome.kind === 'preflight') {
       const { code } = outcome;
       const { stepSubmissions } = input;
-      if (!(await failApproval(store, session, { code, stepSubmissions }, env)))
+      const attempt = { ...session, record: outcome.record };
+      if (!(await failApproval(store, attempt, { code, stepSubmissions }, env)))
         return Response.json(
           { ok: true, status: 'processing', intentId: record.intentId },
           { status: 202 }
         );
+      const retry = !stepSubmissions?.length && (await reopenApproval(store, session, nowFn()));
+      reportFailure('approval_not_sent', { intentId: record.intentId, code });
       return Response.json(
-        { ok: false, code },
+        { ok: false, code, retry },
         { status: code === 'SIMULATION_FAILED' ? 422 : 503 }
       );
     }
@@ -3350,6 +3359,7 @@ export function mountApprovalRoutes<
         {
           ok: false,
           code: 'TRANSACTION_FAILED',
+          retry: false,
           status: 'failed',
           intentId,
           submission: failure,
@@ -4443,7 +4453,12 @@ export function mountApprovalRoutes<
     if (!owner || owner.workspaceId !== record.workspaceId) return;
     const channel =
       record.sessionKind === 'onboarding' && owner.whatsappUserId === to
-        ? { kind: 'chat' as const, to, locale: resolveLanguageCode(owner.locale, 'es') }
+        ? {
+            kind: 'chat' as const,
+            to,
+            locale: resolveLanguageCode(owner.locale, 'es'),
+            consented: false,
+          }
         : await receiptChannel(store, owner, to, nowFn(), record.consumedAt ?? undefined);
     if (!channel) {
       await store.updateWalletApprovalSessionExecution(
@@ -4559,6 +4574,17 @@ export function mountApprovalRoutes<
       receiptBundle.language
     );
     const sendBold = waBold(sendLabel);
+    const notice = (text: string) => {
+      const body = formatWhatsAppMarkdown(sanitizeCustomerWarningText(text));
+      assertFiatCustomerCopy(body);
+      return sendApprovalNotice(store, env, record, channelThreadId, body, waConfig);
+    };
+    const split = splitIn(session.actionMetadata);
+    if (split) {
+      const host = wallet && { ...wallet, locale: receiptBundle.language };
+      const table = host && (await options.tableOf?.(host, env));
+      return table ? answerHost(table, split.id, notice) : undefined;
+    }
 
     let receiptBody: string;
     if (sessionKind === 'transfer') {
@@ -4619,9 +4645,7 @@ export function mountApprovalRoutes<
       });
     }
 
-    const safeReceiptBody = formatWhatsAppMarkdown(sanitizeCustomerWarningText(receiptBody));
-    assertFiatCustomerCopy(safeReceiptBody);
-    return sendApprovalNotice(store, env, record, channelThreadId, safeReceiptBody, waConfig);
+    return notice(receiptBody);
   }
 
   async function finishApproval({
@@ -4651,6 +4675,7 @@ export function mountApprovalRoutes<
     let persistedSettlement: RemittanceSettlementRecord | undefined;
     let qualifiedReferral: ReferralRecord | null = null;
     let persistedSessionDelegation: SessionDelegationRecord | undefined;
+    const split = splitIn(actionMetadata);
     const merchantSession =
       sessionKind === 'transfer' &&
       (Boolean(
@@ -4886,6 +4911,7 @@ export function mountApprovalRoutes<
         kind: 'claimable_link',
         claimCodeHash,
         recipientHint: addressedPhone(hint) ?? hint ?? null,
+        note: readNonEmptyString(actionMetadata?.['note']),
         assetCode: prepared.intent.asset,
         amountCents,
         currency: prepared.intent.displayCurrency,
@@ -4965,6 +4991,10 @@ export function mountApprovalRoutes<
         );
         return Response.json({ ok: false, code: 'DELEGATION_UNAVAILABLE' }, { status: 409 });
       }
+    } else if (split) {
+      const table = wallet && (await options.tableOf?.(wallet, env));
+      if (!table) throw new Error('SPLIT_UNAVAILABLE');
+      await openPrepared(table, split);
     } else if (sessionKind === 'payment_request') {
       const requestId =
         readNonEmptyString(actionMetadata?.['requestId']) ??
@@ -5012,10 +5042,8 @@ export function mountApprovalRoutes<
           senderCustomerId: record.customerId,
           kind: 'payment_request',
           claimCodeHash,
-          recipientHint:
-            readNonEmptyString(actionMetadata?.['recipientHint']) ??
-            readNonEmptyString(actionMetadata?.['payerName']) ??
-            record.recipientDisplayName,
+          recipientHint: readNonEmptyString(actionMetadata?.['recipientHint']),
+          note: readNonEmptyString(actionMetadata?.['note']),
           assetCode: prepared.intent.asset,
           amountCents: prepared.intent.displayAmountCents,
           currency: prepared.intent.displayCurrency,
@@ -5428,10 +5456,7 @@ export function mountApprovalRoutes<
       (link.kind === 'payment_request' ? link.status !== 'open' : link.status !== 'funded') ||
       link.expiresAt <= nowFn().toISOString()
     ) {
-      return c.html(
-        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
-        409
-      );
+      return c.html(renderClosedLinkHtml(bundle, isCollected(link)), 409);
     }
 
     return c.html(
@@ -5519,10 +5544,7 @@ export function mountApprovalRoutes<
       );
     }
     if (requestLink.status !== 'open' || requestLink.expiresAt <= nowFn().toISOString()) {
-      return c.html(
-        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
-        409
-      );
+      return c.html(renderClosedLinkHtml(bundle, isCollected(requestLink)), 409);
     }
 
     return c.html(

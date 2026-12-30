@@ -1,11 +1,14 @@
 import { isUiSpec, type UiSpec } from '@stellar-whatsapp/ui/json-render';
 import type { MerchantReport } from '../../../apps/api/src/merchant/reports';
 import type { MerchantReportCadence } from '@stellar-whatsapp/db';
+import type { MerchantHistoryQuery, ToolRemittanceEstimate } from '@stellar-whatsapp/intelligence';
 import type {
-  ActivityQuery,
-  MerchantHistoryQuery,
-  ToolRemittanceEstimate,
-} from '@stellar-whatsapp/intelligence';
+  ActivityEntry,
+  ActivityFilter,
+  ActivityLine,
+  ActivityPage,
+} from '../../../packages/activity/src';
+import { activityText } from '../../../packages/activity/src/text';
 
 import type { moneyGramTerms } from '../../../apps/api/src/ramp/estimate';
 export type CashTerms = Awaited<ReturnType<typeof moneyGramTerms>>;
@@ -15,7 +18,6 @@ import type {
   WebhookChange,
   WebhookSummary,
   WalletAction,
-  WalletActivity,
   WalletCharge,
   WalletChargePage,
   WalletView,
@@ -40,6 +42,7 @@ export interface Preview {
   status?: LinkStatus;
   id: string;
   label: string;
+  note?: string | null;
   amountCents: number | null;
   currency: string;
 }
@@ -225,6 +228,50 @@ export function parseMinor(raw: string, precision = 2) {
   if (fraction.length > precision) return null;
   const amount = Number(units + fraction.padEnd(precision, '0'));
   return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
+}
+
+/** What the customer picks. Both days are included, and they are days where the customer is. */
+export interface HistoryFilter extends Omit<ActivityFilter, 'from' | 'to'> {
+  firstDay?: string;
+  lastDay?: string;
+}
+
+function dayStart(day: string, later = 0) {
+  const [year = 0, month = 1, date = 1] = day.split('-').map(Number);
+  return new Date(year, month - 1, date + later).toISOString();
+}
+
+function historyParams({ firstDay, lastDay, ...query }: HistoryFilter & Record<string, unknown>) {
+  const params = new URLSearchParams();
+  const from = firstDay && dayStart(firstDay);
+  const to = lastDay && dayStart(lastDay, 1);
+  for (const [key, value] of Object.entries({ ...query, from, to }))
+    if (value) params.set(key, String(value));
+  return params;
+}
+
+/** The file holds everything the filter finds, however many pages that is on the screen. */
+export function historyFile(lang: Lang, filter: HistoryFilter = {}) {
+  const { timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  return '/v1/wallet/activity.csv?' + historyParams({ ...filter, locale: lang, timeZone });
+}
+
+function isLine(row: ActivityLine) {
+  const { kinds, statuses, flows } = activityText.en;
+  return (
+    typeof row?.id === 'string' &&
+    row.id !== '' &&
+    Number.isFinite(Date.parse(row.at)) &&
+    Object.hasOwn(kinds, row.kind) &&
+    Object.hasOwn(statuses, row.status) &&
+    Object.hasOwn(flows, row.flow) &&
+    (row.amountCents === null || Number.isSafeInteger(row.amountCents)) &&
+    (!row.received || Number.isSafeInteger(row.received.amountCents)) &&
+    typeof row.currency === 'string' &&
+    typeof row.reference === 'string' &&
+    (!row.receiptUrl ||
+      row.receiptUrl === '/v1/wallet/receipts/' + encodeURIComponent(row.reference) + '.png')
+  );
 }
 
 export type WalletApi = ReturnType<typeof walletApi>;
@@ -602,38 +649,22 @@ export function walletApi(
         throw new WalletError('UNEXPECTED_RESPONSE');
       return data;
     },
-    async page(query: ActivityQuery) {
-      const params = new URLSearchParams();
-      for (const [key, value] of Object.entries(query))
-        if (value !== undefined) params.set(key, value);
-      const { data } = await request<{
-        ok: true;
-        activity: WalletActivity[];
-        nextCursor: string | null;
-      }>(url + 'activity?' + params);
+    async page(query: { id: string } | (HistoryFilter & { cursor?: string })) {
+      const { data } = await request<ActivityPage & { ok: true }>(
+        url + 'activity?' + historyParams({ ...query })
+      );
+      const lines = (row: ActivityEntry) => [row, ...(row?.people ?? [])];
       if (
         data.ok !== true ||
         !Array.isArray(data.activity) ||
         (data.nextCursor !== null && typeof data.nextCursor !== 'string') ||
         data.activity.some(
           (row) =>
-            !row?.id ||
-            !validId.test(row.id) ||
-            typeof row.reversed !== 'boolean' ||
-            !Number.isSafeInteger(row.amountCents) ||
-            row.amountCents < 0 ||
-            !Number.isSafeInteger(row.occurredAtMs) ||
-            !['inflow', 'outflow', 'self'].includes(row.direction) ||
-            ('direction' in query && query.direction && row.direction !== query.direction) ||
-            (row.receiptUrl &&
-              (row.reversed ||
-                !row.referenceCode ||
-                row.receiptUrl !==
-                  '/v1/wallet/receipts/' + encodeURIComponent(row.referenceCode) + '.png'))
+            !lines(row).every(isLine) || ('flow' in query && query.flow && row.flow !== query.flow)
         ) ||
         ('id' in query &&
           (data.activity.length !== 1 ||
-            data.activity[0]?.id !== query.id ||
+            !lines(data.activity[0]!).some((row) => row.id === query.id) ||
             data.nextCursor !== null))
       )
         throw new WalletError('UNEXPECTED_RESPONSE');
@@ -678,6 +709,7 @@ export function walletApi(
         (kind !== 'code' && id !== data.id) ||
         !validId.test(data.id) ||
         typeof data.label !== 'string' ||
+        (data.note != null && typeof data.note !== 'string') ||
         !/^[A-Z]{3}$/.test(data.currency) ||
         (data.amountCents === null
           ? kind !== 'charge' && kind !== 'code'

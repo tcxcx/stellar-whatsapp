@@ -6,6 +6,7 @@ import {
 
 export async function testPasskey(credentialId: string) {
   const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
+  let uses = 0;
   return {
     credentialId,
     spki: spkiBase64Url,
@@ -15,6 +16,7 @@ export async function testPasskey(credentialId: string) {
         challengeBase64Url,
         rpId: new URL(origin).hostname,
         origin,
+        signCount: ++uses,
       });
       return {
         credentialId,

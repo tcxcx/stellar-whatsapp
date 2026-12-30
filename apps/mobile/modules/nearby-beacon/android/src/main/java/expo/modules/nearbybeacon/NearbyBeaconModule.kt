@@ -15,7 +15,9 @@ class NearbyBeaconModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("NearbyBeacon")
-    Events("onSighting", "onAccess")
+    Events("onSighting", "onAccess", "onScanFailed")
+
+    Function("isAllowed") { Beacon.isAllowed(context()) }
 
     AsyncFunction("requestAccess") { promise: Promise ->
       val permissions = appContext.permissions ?: throw Exceptions.PermissionsModuleNotFound()
@@ -55,10 +57,14 @@ class NearbyBeaconModule : Module() {
     }
   }
 
+  private fun context() =
+    (appContext.reactContext ?: throw Exceptions.ReactContextLost()).applicationContext
+
   private fun beacon(): Beacon = beacon ?: Beacon(
-    context = (appContext.reactContext ?: throw Exceptions.ReactContextLost()).applicationContext,
+    context = context(),
     onSighting = { uuid, rssi -> sendEvent("onSighting", mapOf("uuid" to uuid, "rssi" to rssi)) },
-    onAccess = { access -> sendEvent("onAccess", mapOf("access" to access.value)) }
+    onAccess = { access -> sendEvent("onAccess", mapOf("access" to access.value)) },
+    onScanFailed = { sendEvent("onScanFailed", emptyMap<String, Any>()) }
   ).also { beacon = it }
 
   private fun settle(promise: Promise, failure: BeaconFailure?) {
