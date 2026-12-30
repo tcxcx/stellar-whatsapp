@@ -30,7 +30,7 @@ import {
   stellarRpcOptions,
 } from './chain-config';
 import { publicOrigin } from './public-origin';
-import { readPaymentContacts } from './wallet/contacts';
+import { editContact, readPaymentContacts } from './wallet/contacts';
 import { readSavings } from './savings';
 import { walletSwapRuntime } from './wallet/swap';
 import { walletNetwork } from './wallet/context';
@@ -1261,6 +1261,19 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         if (!env?.DB || wallet.customerId !== actorId || wallet.workspaceId !== workspaceId)
           return [];
         return readPaymentContacts({ db: env.DB, wallet });
+      },
+      savePaymentContact: async (wallet, contact) => {
+        if (!env?.DB || wallet.customerId !== actorId || wallet.workspaceId !== workspaceId)
+          throw new ToolExecutionError('Contacts are unavailable.', 503, 'CONTACTS_UNAVAILABLE');
+        await editContact(
+          {
+            db: env.DB,
+            wallet,
+            now: nowFn(),
+            changed: (id = actorId) => env[walletChanges]?.customer(id),
+          },
+          { kind: 'save_contact', ...contact }
+        );
       },
       walletSettings: async (wallet) => {
         const policy = await resolveEffectiveWalletPolicy({

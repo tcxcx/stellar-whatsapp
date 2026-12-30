@@ -410,6 +410,10 @@ export interface ToolExecutorCapabilities {
   readonly paymentContacts?: (
     wallet: CustomerWalletRecord
   ) => Promise<readonly { id?: string; name: string; phone: string }[]>;
+  readonly savePaymentContact?: (
+    wallet: CustomerWalletRecord,
+    contact: { name: string; phone: string }
+  ) => Promise<void>;
   readonly resolveFxAlerts?: (
     wallet: CustomerWalletRecord
   ) => Promise<{ pairs: AlertPair[]; manageUrl: string } | null>;
@@ -1645,6 +1649,23 @@ async function paymentContacts(ctx: ToolExecutorContext) {
   if (!ctx.capabilities?.paymentContacts)
     throw new ToolExecutionError('Contacts are unavailable.', 503, 'CONTACTS_UNAVAILABLE');
   return ctx.capabilities.paymentContacts(wallet);
+}
+
+async function savePaymentContact(ctx: ToolExecutorContext, name: string, written: string) {
+  const phone = normalizePaymentPhone(written);
+  if (!phone)
+    throw new ToolExecutionError(
+      'Ask for the WhatsApp number with country code.',
+      400,
+      'INVALID_PHONE'
+    );
+  const wallet = await connectedOwner(ctx);
+  if (phone === normalizePaymentPhone(wallet.whatsappUserId ?? undefined))
+    throw new ToolExecutionError('This is the number of the owner.', 400, 'SELF_PAYMENT');
+  if (!ctx.capabilities?.savePaymentContact)
+    throw new ToolExecutionError('Contacts are unavailable.', 503, 'CONTACTS_UNAVAILABLE');
+  await ctx.capabilities.savePaymentContact(wallet, { name, phone });
+  return { name: scrubPii(name), last4: phone.slice(-4) };
 }
 
 export type PaymentContactChoice = {
@@ -4200,6 +4221,13 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
   async 'wallet.save_beneficiary'(ctx, args) {
     const customerId = getCustomerId(ctx);
     const fullName = asRequiredString(args['fullName'], 'fullName');
+    const alias = asOptionalString(args['alias']);
+    const phoneNumber = asOptionalString(args['phoneNumber']);
+    const contact =
+      ctx.scope === 'personal' && phoneNumber
+        ? await savePaymentContact(ctx, (alias ?? fullName).slice(0, 80).trim(), phoneNumber)
+        : undefined;
+    if (contact && !asOptionalString(args['payoutMethod'])) return { contact };
     const countryCode = asRequiredString(args['countryCode'], 'countryCode').toUpperCase();
     if (!/^[A-Z]{2}$/.test(countryCode)) {
       throw new ToolExecutionError(
@@ -4211,12 +4239,10 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
     const payoutMethod = asRequiredString(args['payoutMethod'], 'payoutMethod');
     const deliveryRail: BeneficiaryDeliveryRail = mapPayoutMethodToDeliveryRail(payoutMethod);
     const beneficiaryId = asOptionalString(args['beneficiaryId']);
-    const alias = asOptionalString(args['alias']);
     const bankName = asOptionalString(args['bankName']);
     const accountType = asOptionalString(args['accountType']);
     const accountNumber = asOptionalString(args['accountNumber']);
     const documentId = asOptionalString(args['documentId']);
-    const phoneNumber = asOptionalString(args['phoneNumber']);
     const city = asOptionalString(args['city']);
     const stellarAddress = asOptionalString(args['stellarAddress']);
 
@@ -4296,7 +4322,7 @@ export const CANONICAL_TOOL_HANDLERS: Readonly<Record<string, CanonicalToolHandl
       metadata: { countryCode, deliveryRail, channel: ctx.channel },
     });
 
-    return { beneficiary: projectBeneficiary(saved) };
+    return { beneficiary: projectBeneficiary(saved), ...(contact ? { contact } : {}) };
   },
 
   async 'wallet.get_kyc_status'(ctx) {

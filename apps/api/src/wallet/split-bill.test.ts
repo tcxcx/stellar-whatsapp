@@ -9,9 +9,14 @@ import { answerHost, openPrepared } from './split';
 type Deps = NonNullable<Parameters<typeof tableFixture>[0]>;
 type Model = NonNullable<NonNullable<Deps['modelConfig']>['customModel']>;
 
-/** Stands in for the model. It answers every message by calling the transfer tool with `says`. */
+/** Stands in for the model. It answers every message by splitting what `says` holds, or by making `call`. */
 async function chat() {
-  const model = { says: {} as object, prompt: '', answer: '' };
+  const model = {
+    says: {} as object,
+    call: undefined as { tool: string; args: object } | undefined,
+    prompt: '',
+    answer: '',
+  };
   const customModel: Model = {
     specificationVersion: 'v4',
     provider: 'test',
@@ -27,10 +32,12 @@ async function chat() {
                 type: 'tool-call',
                 toolCallId: 'call',
                 toolName: 'codemode_execute',
-                input: JSON.stringify({
-                  tool: 'whatsapp.stage_transfer',
-                  args: { action: 'split', ...model.says },
-                }),
+                input: JSON.stringify(
+                  model.call ?? {
+                    tool: 'whatsapp.stage_transfer',
+                    args: { action: 'split', ...model.says },
+                  }
+                ),
               },
             ]
           : [{ type: 'text', text: 'Here it is.' }],
@@ -342,6 +349,33 @@ test('a name that fits nobody or several people is asked about, never guessed', 
   expect(review.words).toEndWith(
     'Maya •• 77: *$15.00*\nMaya Soto •• 99: *$15.00*\n•• 88: *$15.00*\nYour part: *$15.00*'
   );
+});
+
+test('someone saved in the chat is in the wallet, and the next message can use the name', async () => {
+  using f = await chat();
+  const save = async (args: object) => {
+    f.model.call = { tool: 'wallet.save_beneficiary', args };
+    await f.text('ana', 'save this person');
+    f.model.call = undefined;
+    return f.model.answer;
+  };
+  const saved = await save({
+    fullName: 'Sam Rivera',
+    alias: 'Sammy',
+    phoneNumber: '+' + phones.sam,
+  });
+  expect(saved).toContain('Sammy');
+  expect(saved).not.toContain(phones.sam);
+  const { contacts } = await (await f.get('ana', 'overview')).json();
+  expect(contacts).toContainEqual(expect.objectContaining({ name: 'Sammy', phone: phones.sam }));
+
+  f.model.says = { people: ['Sammy'], amountCents: 4000, currency: 'USD' };
+  const { words } = said(await f.text('ana', 'split 40 with Sammy'));
+  expect(words).toContain(`Sammy •• ${phones.sam.slice(-2)}: *$20.00*`);
+
+  expect(await save({ fullName: 'Nobody', phoneNumber: '0991112222' })).toContain('country code');
+  expect(await save({ fullName: 'Me', phoneNumber: '+' + phones.ana })).toContain('the owner');
+  expect(await save({ fullName: 'Rosa' })).toContain('countryCode');
 });
 
 test('only other people, each of them once, can be asked', async () => {
