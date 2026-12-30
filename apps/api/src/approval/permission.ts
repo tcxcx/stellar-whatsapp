@@ -7,6 +7,8 @@ import {
 } from '@stellar-whatsapp/db';
 import { permissionHash, permissionTerms, scopeInput } from '@stellar-whatsapp/intelligence';
 import type { CanonicalTransferIntent } from '@stellar-whatsapp/wallet-core';
+import { STELLAR_EXCHANGE_ROUTERS } from '@stellar-whatsapp/wallet-stellar';
+import { walletOnNetwork } from '../chain-config';
 import { resolveWalletPayment } from '../wallet/payment';
 
 function ownerMatches(wallet: CustomerWalletRecord, row: SessionDelegationRecord, now: string) {
@@ -135,8 +137,9 @@ export async function resolvePreparation(input: {
       approval.actionType !== 'multicurrency_fx_convert' ||
       sessionKind !== 'cctp_convert' ||
       row.allowedCorridors.length ||
-      intent.actionKind !== 'cross_chain_cctp_rebalance' ||
-      intent.recipientAddress !== wallet.stellarAddress
+      intent.actionKind !== 'currency_exchange' ||
+      !walletOnNetwork(wallet) ||
+      intent.recipientAddress !== STELLAR_EXCHANGE_ROUTERS[wallet.stellarNetwork]
     )
       return null;
   } else if (row.scopeKind === 'remittance') {

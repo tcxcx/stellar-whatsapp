@@ -99,6 +99,68 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
   const stores = await createStoreMatrix();
 
   for (const { label, create } of stores) {
+    test(`${label}: only payments without a result and links that never came back count as open`, async () => {
+      const store = await create();
+      try {
+        const early = '2026-12-24T21:00:00.000Z';
+        const late = '2026-12-24T21:30:00.000Z';
+        const approve = (status: string | null, consumedAt: string | null = early) =>
+          store.saveWalletApprovalSession({
+            intentId: crypto.randomUUID(),
+            approvalId: null,
+            workspaceId: 'ws',
+            customerId: 'ana',
+            sessionKind: 'transfer',
+            tokenHash: 'hash',
+            channelThreadId: null,
+            recipientDisplayName: 'Beto',
+            bankDisplayName: 'Pasillo',
+            destinationCity: '',
+            prepared: {},
+            simulation: {},
+            steps: [],
+            executionResult: status ? { status } : null,
+            expiresAt: late,
+            consumedAt,
+          });
+        for (const status of ['approved', 'completed', 'failed', 'rejected', 'reversed'])
+          await approve(status);
+        await approve(null, null);
+        expect(await store.countOpenPayments(late)).toBe(0);
+        await approve('submitted');
+        await approve('broadcast_uncertain');
+        await approve('unverified');
+        await approve('submitted', late);
+        const link = (
+          id: string,
+          status: 'funded' | 'redeeming' | 'returned',
+          updatedAt: string,
+          expiresAt = late
+        ) =>
+          store.saveClaimablePaymentLink({
+            id,
+            senderCustomerId: 'ana',
+            workspaceId: 'ws',
+            claimCodeHash: id,
+            amountCents: 100,
+            currency: 'USD',
+            assetCode: 'USDC',
+            status,
+            expiresAt,
+            updatedAt,
+          });
+        await link('waiting', 'funded', early);
+        await link('came-back', 'returned', early, early);
+        await link('paying-out', 'redeeming', early);
+        await link('just-now', 'redeeming', late);
+        expect(await store.countOpenPayments(late)).toBe(4);
+        await link('never-came-back', 'funded', early, early);
+        expect(await store.countOpenPayments(late)).toBe(5);
+      } finally {
+        store.close?.();
+      }
+    });
+
     test(`${label}: a relay job joins only verified receipts for its own invocation and ledger`, async () => {
       const store = await create();
       try {
@@ -191,13 +253,24 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
 
         const codeHash = await hashSecretToken('123456', 'otp');
         const now = new Date();
-        await store.createChannelOtp({
+        const otp = {
           channel: 'whatsapp',
           externalUserId: 'wa_user_1',
           email: user.email,
           codeHash,
           expiresAt: new Date(now.getTime() + 60_000).toISOString(),
-        });
+          createdAt: now.toISOString(),
+          limit: 1,
+          since: new Date(now.getTime() - 60_000).toISOString(),
+        } as const;
+        const starts = await Promise.all([
+          store.createChannelOtp(otp),
+          store.createChannelOtp(otp),
+        ]);
+        expect(starts.filter(Boolean)).toHaveLength(1);
+        const elsewhere = { ...otp, externalUserId: 'wa_user_2' };
+        expect(await store.createChannelOtp(elsewhere)).toBe(true);
+        expect(await store.createChannelOtp({ ...elsewhere, since: otp.createdAt })).toBe(true);
 
         const bad = await store.verifyAndConsumeChannelOtp({
           channel: 'whatsapp',
@@ -1610,6 +1683,7 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           senderCustomerId: 'cust_ana',
           claimCodeHash: 'sha256_code_1',
           recipientHint: '+593999111222',
+          note: 'Cinema',
           assetCode: ' usdc ',
           amountCents: 2500,
           currency: ' usd ',
@@ -1624,6 +1698,7 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
           kind: 'claimable_link',
           claimCodeHash: 'sha256_code_1',
           recipientHint: '+593999111222',
+          note: 'Cinema',
           assetCode: 'USDC',
           amountCents: 2500,
           currency: 'USD',
@@ -4720,155 +4795,127 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
       }
     });
 
-    test(`${label}: releaseTreasuryPolicyBudgetPreBurn refunds when sourceTxHash is null, refuses once broadcast, and guards cross-day buckets`, async () => {
+    test(`${label}: closeTreasuryTransfer ends a transfer that moved nothing and gives its budget back once`, async () => {
       const store = await create();
       try {
+        const workspaceId = 'ws_close';
         await store.upsertTreasuryPolicy({
           expectedPolicyVersion: 0,
-          workspaceId: 'ws_preburn',
-          customerId: 'cust_preburn',
+          workspaceId,
+          customerId: 'cust_close',
           maxSingleTransferUsdCents: 100_000,
           maxDailyVolumeUsdCents: 200_000,
           maxWeeklyVolumeUsdCents: 500_000,
           updatedByUserId: 'usr_owner',
         });
-
-        const baseTransfer: SaveTreasuryTransferInput = {
-          transferId: 'trf_preburn_1',
-          workspaceId: 'ws_preburn',
-          customerId: 'cust_preburn',
-          idempotencyKey: 'idem_preburn_1',
-          rail: 'layerzero',
-          status: 'approved',
-          sourceChain: 'stellar-testnet',
-          destinationChain: 'arbitrum-sepolia',
-          asset: 'USDC',
-          sourceAddress: 'GPRE',
-          destinationAddress: '0x3333333333333333333333333333333333333333',
-          amountSourceMinor: '300000000',
-          expectedDestinationMinor: '299000000',
-          amountUsdCents: 30_000,
-          quote: { rail: 'layerzero' },
-          preparedPayload: { xdr: 'CCCC' },
-          quoteExpiresAt: '2026-12-31T00:00:00.000Z',
-          createdAt: '2026-12-25T10:00:00.000Z',
-          updatedAt: '2026-12-25T10:00:00.000Z',
+        const spent = async () => {
+          const policy = await store.getTreasuryPolicy(workspaceId);
+          return [policy?.dailySpentUsdCents, policy?.weeklySpentUsdCents];
         };
-        const trf1 = await store.saveTreasuryTransfer(baseTransfer);
+        const approve = (transferId: string, amountUsdCents: number) =>
+          store.saveTreasuryTransfer({
+            transferId,
+            workspaceId,
+            customerId: 'cust_close',
+            idempotencyKey: `idem_${transferId}`,
+            rail: 'cctp',
+            status: 'approved',
+            sourceChain: 'stellar-testnet',
+            destinationChain: 'arc-testnet',
+            asset: 'USDC',
+            sourceAddress: 'GCLOSE',
+            destinationAddress: '0x3333333333333333333333333333333333333333',
+            amountSourceMinor: String(amountUsdCents * 100_000),
+            expectedDestinationMinor: String(amountUsdCents * 10_000),
+            amountUsdCents,
+            approvalId: `apr_${transferId}`,
+            quote: {},
+            preparedPayload: {},
+            history: [{ status: 'approved', at: '2026-12-25T10:00:00.000Z' }],
+            quoteExpiresAt: '2026-12-31T00:00:00.000Z',
+          });
+        const consume = (transferId: string, amountUsdCents: number, nowIso: string) =>
+          store.consumeTreasuryPolicyBudget({
+            workspaceId,
+            transferId,
+            amountUsdCents,
+            submission: {
+              customerId: 'cust_close',
+              approvalId: `apr_${transferId}`,
+              policyVersion: 1,
+              termsHash: 'a'.repeat(64),
+            },
+            nowIso,
+          });
+        const close = (transferId: string, nowIso: string) =>
+          store.closeTreasuryTransfer({
+            workspaceId,
+            transferId,
+            status: 'failed',
+            errorCode: 'TREASURY_NEVER_SENT',
+            nowIso,
+          });
 
+        await approve('trf_lost', 30_000);
+        expect((await consume('trf_lost', 30_000, '2026-12-25T10:01:00.000Z')).ok).toBe(true);
+        const consumed = await store.getTreasuryTransfer('trf_lost');
+        if (!consumed) throw new Error('Expected the transfer');
+        const sent = await store.transitionTreasuryTransfer({
+          expected: consumed,
+          next: { ...consumed, status: 'source_submitted', sourceTxHash: 'f'.repeat(64) },
+        });
+        expect(sent?.status).toBe('source_submitted');
+        expect(await spent()).toEqual([30_000, 30_000]);
+
+        const closed = await close('trf_lost', '2026-12-25T10:05:00.000Z');
+        expect(closed).toMatchObject({
+          status: 'failed',
+          errorCode: 'TREASURY_NEVER_SENT',
+          budgetConsumed: false,
+          budgetDayUtcIso: null,
+          budgetWeekUtcIso: null,
+        });
+        expect(closed?.history.at(-1)).toEqual({
+          status: 'failed',
+          errorCode: 'TREASURY_NEVER_SENT',
+          at: '2026-12-25T10:05:00.000Z',
+        });
+        expect(closed?.history).toHaveLength(2);
+        expect(await spent()).toEqual([0, 0]);
+
+        await approve('trf_other', 15_000);
+        expect((await consume('trf_other', 15_000, '2026-12-25T10:06:00.000Z')).ok).toBe(true);
+        expect(await close('trf_lost', '2026-12-25T10:07:00.000Z')).toBeNull();
+        expect(await spent()).toEqual([15_000, 15_000]);
         expect(
-          await store.releaseTreasuryPolicyBudgetPreBurn({
-            workspaceId: 'ws_preburn',
-            transferId: trf1.transferId,
+          await store.closeTreasuryTransfer({
+            workspaceId: 'ws_someone_else',
+            transferId: 'trf_other',
+            status: 'failed',
+            errorCode: 'TREASURY_NEVER_SENT',
           })
-        ).toBe(false);
+        ).toBeNull();
+        expect(await spent()).toEqual([15_000, 15_000]);
 
-        const burn1 = await store.consumeTreasuryPolicyBudget({
-          workspaceId: 'ws_preburn',
-          transferId: trf1.transferId,
-          amountUsdCents: 30_000,
-          nowIso: '2026-12-25T10:01:00.000Z',
-        });
-        expect(burn1.ok).toBe(true);
+        await approve('trf_late', 20_000);
+        expect((await consume('trf_late', 20_000, '2026-12-25T23:59:50.000Z')).ok).toBe(true);
+        await approve('trf_next_day', 5_000);
+        expect((await consume('trf_next_day', 5_000, '2026-12-26T00:01:00.000Z')).ok).toBe(true);
+        expect((await close('trf_late', '2026-12-26T00:02:00.000Z'))?.status).toBe('failed');
+        expect(await spent()).toEqual([5_000, 20_000]);
 
-        const released = await store.releaseTreasuryPolicyBudgetPreBurn({
-          workspaceId: 'ws_preburn',
-          transferId: trf1.transferId,
-          nowIso: '2026-12-25T10:01:05.000Z',
-        });
-        expect(released).toBe(true);
-
+        await approve('trf_unused', 10_000);
         expect(
-          await store.releaseTreasuryPolicyBudgetPreBurn({
-            workspaceId: 'ws_preburn',
-            transferId: trf1.transferId,
-            nowIso: '2026-12-25T10:01:06.000Z',
+          await store.closeTreasuryTransfer({
+            workspaceId,
+            transferId: 'trf_unused',
+            status: 'expired',
+            errorCode: 'TREASURY_TOO_LATE',
           })
-        ).toBe(false);
-
-        const policyAfterRelease = await store.getTreasuryPolicy('ws_preburn');
-        expect(policyAfterRelease?.dailySpentUsdCents).toBe(0);
-        expect(policyAfterRelease?.weeklySpentUsdCents).toBe(0);
-        const transferAfterRelease = await store.getTreasuryTransfer(trf1.transferId);
-        expect(transferAfterRelease?.budgetConsumed).toBe(false);
-        expect(transferAfterRelease?.budgetDayUtcIso).toBeNull();
-        expect(transferAfterRelease?.budgetWeekUtcIso).toBeNull();
-
-        const burn2 = await store.consumeTreasuryPolicyBudget({
-          workspaceId: 'ws_preburn',
-          transferId: trf1.transferId,
-          amountUsdCents: 30_000,
-          nowIso: '2026-12-25T10:02:00.000Z',
-        });
-        expect(burn2.ok).toBe(true);
-
-        const submitted = await store.saveTreasuryTransfer({
-          ...trf1,
-          status: 'source_submitted',
-          sourceTxHash: '0xdeadbeef01',
-          updatedAt: '2026-12-25T10:02:05.000Z',
-        });
-        expect(submitted.budgetConsumed).toBe(true);
-        expect(submitted.budgetDayUtcIso).toBe('2026-12-25');
-        expect(submitted.budgetWeekUtcIso).toBe('2026-W52');
-
-        const refusedAfterBroadcast = await store.releaseTreasuryPolicyBudgetPreBurn({
-          workspaceId: 'ws_preburn',
-          transferId: trf1.transferId,
-          nowIso: '2026-12-25T10:02:10.000Z',
-        });
-        expect(refusedAfterBroadcast).toBe(false);
-        const policyStillCharged = await store.getTreasuryPolicy('ws_preburn');
-        expect(policyStillCharged?.dailySpentUsdCents).toBe(30_000);
-        expect(policyStillCharged?.weeklySpentUsdCents).toBe(30_000);
-
-        const trfFri = await store.saveTreasuryTransfer({
-          ...baseTransfer,
-          transferId: 'trf_fri_unbroadcast',
-          idempotencyKey: 'idem_fri_unbroadcast',
-          amountUsdCents: 20_000,
-        });
-        expect(
-          (
-            await store.consumeTreasuryPolicyBudget({
-              workspaceId: 'ws_preburn',
-              transferId: trfFri.transferId,
-              amountUsdCents: 20_000,
-              nowIso: '2026-12-25T23:59:50.000Z',
-            })
-          ).ok
-        ).toBe(true);
-
-        const trfSat = await store.saveTreasuryTransfer({
-          ...baseTransfer,
-          transferId: 'trf_sat_broadcast',
-          idempotencyKey: 'idem_sat_broadcast',
-          amountUsdCents: 15_000,
-        });
-        expect(
-          (
-            await store.consumeTreasuryPolicyBudget({
-              workspaceId: 'ws_preburn',
-              transferId: trfSat.transferId,
-              amountUsdCents: 15_000,
-              nowIso: '2026-12-26T00:01:00.000Z',
-            })
-          ).ok
-        ).toBe(true);
-
-        expect(
-          await store.releaseTreasuryPolicyBudgetPreBurn({
-            workspaceId: 'ws_preburn',
-            transferId: trfFri.transferId,
-            nowIso: '2026-12-26T00:02:00.000Z',
-          })
-        ).toBe(true);
-
-        const policyCrossDay = await store.getTreasuryPolicy('ws_preburn');
-        expect(policyCrossDay?.spentDayUtcIso).toBe('2026-12-26');
-        expect(policyCrossDay?.dailySpentUsdCents).toBe(15_000);
-        expect(policyCrossDay?.spentWeekUtcIso).toBe('2026-W52');
-        expect(policyCrossDay?.weeklySpentUsdCents).toBe(45_000);
+        ).toMatchObject({ status: 'expired', budgetConsumed: false });
+        expect(await spent()).toEqual([5_000, 20_000]);
+        await expect(approve('trf_unused', 10_000)).rejects.toThrow('TREASURY_SUBMISSION_LOCKED');
+        expect((await store.getTreasuryTransfer('trf_unused'))?.status).toBe('expired');
       } finally {
         store.close?.();
       }
@@ -5958,6 +6005,24 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
     expect(effectiveTreasuryWeeklySpentUsdCents(policySpend, '2026-12-28T00:00:00.000Z')).toBe(0);
   });
 
+  test('0045 builds the same fee payer table as the runtime schema', async () => {
+    const migrated = new Database(':memory:');
+    const { d1, sqlite, close } = createSqliteBackedD1Shim();
+    try {
+      const file = new URL('../migrations/0045_fee_payer_turns.sql', import.meta.url);
+      migrated.exec(await Bun.file(file).text());
+      await ensureD1Schema(d1);
+      const table = (db: Database) => {
+        const query = "SELECT sql FROM sqlite_schema WHERE name='stellar_fee_payer_turns'";
+        return (db.query(query).get() as { sql: string }).sql.replace(/\s+/g, ' ');
+      };
+      expect(table(sqlite)).toBe(table(migrated));
+    } finally {
+      migrated.close();
+      close();
+    }
+  });
+
   test('0010_cross_chain_treasury.sql applies cleanly and idempotently on top of 0001-0009 migrations with constraints and indexes', async () => {
     const migrations = [
       '0001_initial.sql',
@@ -6263,13 +6328,12 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
     }
   });
 
-  test('0037 creates the same meeting table as the runtime schema and rejects impossible states', async () => {
+  test('0037 and 0038 build the same meeting table as the runtime schema and reject impossible states', async () => {
     const migrated = new Database(':memory:');
     const { d1, sqlite, close } = createSqliteBackedD1Shim();
     try {
-      migrated.exec(
-        await Bun.file(new URL('../migrations/0037_nearby_meetings.sql', import.meta.url)).text()
-      );
+      for (const name of ['0037_nearby_meetings', '0038_nearby_let_go'])
+        migrated.exec(await Bun.file(new URL(`../migrations/${name}.sql`, import.meta.url)).text());
       await ensureD1Schema(d1);
       const shape = (db: Database) =>
         (
@@ -6295,6 +6359,76 @@ describe('@stellar-whatsapp/db stores (memory + sqlite + d1)', async () => {
       expect(() => insert('ready', 'receiver')).toThrow();
       expect(() => insert('paying', 'sender')).toThrow();
       expect(() => insert('closed', 'sender')).toThrow();
+    } finally {
+      migrated.close();
+      close();
+    }
+  });
+
+  test('0044 builds the same split tables as the runtime schema and rejects impossible states', async () => {
+    const migrated = new Database(':memory:');
+    const { d1, sqlite, close } = createSqliteBackedD1Shim();
+    try {
+      migrated.exec(
+        await Bun.file(new URL('../migrations/0044_splits.sql', import.meta.url)).text()
+      );
+      await ensureD1Schema(d1);
+      const shape = (db: Database) =>
+        (
+          db
+            .query(
+              `SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL
+               AND tbl_name IN ('splits','split_seats') ORDER BY name`
+            )
+            .all() as Array<{ name: string; sql: string }>
+        ).map(({ name, sql }) => [name, sql.replace(/\s+/g, ' ')]);
+      expect(shape(migrated)).toHaveLength(5);
+      expect(shape(sqlite)).toEqual(shape(migrated));
+
+      const split = (state: string, mode: string | null) =>
+        migrated
+          .query(
+            `INSERT INTO splits
+              (id,host_customer_id,bill_json,beacon,invite_code,number,choices_json,state,mode,table_ends_at,created_at)
+            VALUES (?,'host','{}',?,?,421,'[421,500,600]',?,?,1,1)`
+          )
+          .run(crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), state, mode);
+      expect(() => split('gathering', null)).not.toThrow();
+      expect(() => split('closed', null)).not.toThrow();
+      expect(() => split('requested', 'items')).not.toThrow();
+      expect(() => split('requested', null)).toThrow();
+      expect(() => split('gathering', 'equal')).toThrow();
+
+      const seat = (over: Record<string, string | number | null>) => {
+        const row = {
+          id: crypto.randomUUID(),
+          split_id: 'table',
+          position: null,
+          phone: crypto.randomUUID(),
+          name: 'Leo',
+          via: 'link',
+          state: 'seated',
+          joined_at: 1,
+          ...over,
+        };
+        return migrated
+          .query(
+            `INSERT INTO split_seats (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`
+          )
+          .run(...Object.values(row));
+      };
+      expect(() => seat({ position: 0, via: 'host', share_cents: 10 })).not.toThrow();
+      expect(() => seat({ position: 1, share_cents: 10, request_id: 'r1' })).not.toThrow();
+      expect(() => seat({ state: 'matching' })).not.toThrow();
+      expect(() => seat({ position: null })).toThrow();
+      expect(() => seat({ position: 1 })).toThrow();
+      expect(() => seat({ position: 2, share_cents: 10, request_id: 'r1' })).toThrow();
+      expect(() => seat({ position: 3, request_id: 'r2' })).toThrow();
+      expect(() => seat({ position: 4, share_cents: 0, request_id: 'r3' })).toThrow();
+      expect(() => seat({ position: 5, share_cents: 1, request_id: 'r4', via: 'host' })).toThrow();
+      expect(() => seat({ position: 6, share_cents: 1, paid_in_cash: 1 })).toThrow();
+      expect(() => seat({ state: 'left', share_cents: 1 })).toThrow();
+      expect(() => seat({ state: 'removed', via: 'host' })).toThrow();
     } finally {
       migrated.close();
       close();
@@ -6380,3 +6514,32 @@ function referralPayment(customerId: string, settlementId: string) {
     referenceCode: 'PAY-' + settlementId,
   };
 }
+
+test('counting open payments reads only small indexes, because anyone can open the health page', async () => {
+  const { d1, sqlite, close } = createSqliteBackedD1Shim();
+  try {
+    await ensureD1Schema(d1);
+    const queries: string[] = [];
+    const store = createD1HarnessStore({
+      ...d1,
+      prepare(query: string) {
+        queries.push(query);
+        return d1.prepare(query);
+      },
+    });
+    await store.countOpenPayments('2026-12-24T21:00:00.000Z');
+    const plan = sqlite.query('EXPLAIN QUERY PLAN ' + queries.at(-1)).all('', '', '') as {
+      detail: string;
+    }[];
+    const reads = plan
+      .map((step) => step.detail)
+      .filter((detail) => /SEARCH|SCAN [a-z]/.test(detail));
+    expect(reads).toEqual([
+      expect.stringContaining('USING INDEX idx_approval_open'),
+      expect.stringContaining('USING INDEX idx_claim_open'),
+      expect.stringContaining('USING COVERING INDEX idx_claim_due'),
+    ]);
+  } finally {
+    close();
+  }
+});

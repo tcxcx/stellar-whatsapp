@@ -23,6 +23,7 @@ import { addressedPhone, returnExpiredClaim } from '../approval/claims';
 import { readVerification } from './verification';
 import { editContact } from './contacts';
 import { payMeeting } from './nearby';
+import { askForTestMoney } from './test-money';
 import type { WalletAction } from './contract';
 import type { WalletContext } from './context';
 import { WalletFailure, type ActionSuccess, type Execution } from './operations';
@@ -38,6 +39,7 @@ export async function preview(ctx: WalletContext, kind: string, id: string, code
         ok: true,
         id: row.link.id,
         label: row.requester.displayName || 'Pasillo',
+        note: row.link.note,
         currency: row.link.currency,
         amountCents: row.link.amountCents,
       };
@@ -85,6 +87,7 @@ export async function preview(ctx: WalletContext, kind: string, id: string, code
           id,
           status: row.status,
           label: sender.displayName || 'Pasillo',
+          note: row.note,
           currency: row.currency,
           amountCents: row.amountCents,
         };
@@ -214,6 +217,10 @@ export async function executeWalletAction(
       ctx.changed();
       return { ok: true };
     }
+    case 'test_money':
+      if (!(await askForTestMoney(ctx))) throw new WalletFailure('TEST_MONEY_UNAVAILABLE');
+      ctx.changed();
+      return { ok: true };
     case 'save_contact':
     case 'remove_contact':
       return editContact(ctx, action);
@@ -551,21 +558,12 @@ export async function executeWalletAction(
       return { ok: true };
     }
     case 'quote': {
-      if (
-        !capabilities.swapPairs.some(
-          (p) =>
-            p.fromCurrency === action.fromCurrency &&
-            p.toCurrency === action.toCurrency &&
-            (action.toAsset === undefined || p.toAsset === action.toAsset)
-        )
-      )
-        return unavailable();
-      return { ok: true, quote: await (await ctx.swaps()).quote(action) };
+      if (!capabilities.permissions) return unavailable();
+      return { ok: true, quote: await ctx.swaps().quote(action) };
     }
     case 'swap': {
-      if (!capabilities.swapPairs.length) return unavailable();
-      const { lockQuote } = await ctx.swaps();
-      const quote = await lockQuote(action.quoteId).catch(paymentFailure);
+      if (!capabilities.permissions) return unavailable();
+      const quote = await ctx.swaps().lockQuote(action.quoteId).catch(paymentFailure);
       return stage(
         'multicurrency_fx_convert',
         'Currency exchange',

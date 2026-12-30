@@ -21,8 +21,8 @@ export const MESSAGES_ES: AppMessages = {
       sectionTransfers: 'Envíos y divisas',
       rowBalanceTitle: 'Ver saldo',
       rowBalanceDesc: 'Consulta tus saldos en USD, EUR y más divisas',
-      rowWalletTitle: 'Direcciones / Depositar',
-      rowWalletDesc: 'Copia las direcciones de depósito de tu billetera',
+      rowWalletTitle: 'Dirección de depósito',
+      rowWalletDesc: 'Mira cómo recibir dinero desde otra app',
       rowSendTitle: 'Enviar dinero',
       rowSendDesc: 'Prepara un envío para un destinatario',
       rowFxTitle: 'Cambiar divisa',
@@ -48,7 +48,7 @@ export const MESSAGES_ES: AppMessages = {
     },
     flowFx: {
       header: 'Cambiar divisa',
-      body: 'Elige una moneda y un emisor para consultar el cambio desde dólares.',
+      body: 'Consulta cuántos euros recibes por tus dólares. Para cambiar euros a dólares, dime el monto en este chat.',
       footer: 'Pasillo · Revisa la cotización antes de firmar.',
       ctaLabel: 'Cambiar divisa',
     },
@@ -93,7 +93,17 @@ export const MESSAGES_ES: AppMessages = {
       networkLabel: '*Red:*',
       fromLabel: '*Origen:*',
       receiptLabel: '*Comprobante:*',
-      footerCta: 'Ya puedes consultarlo, enviarlo o cambiarlo a euros desde este chat.',
+      footerCta: 'Ya puedes consultarlo o enviarlo desde este chat.',
+      footerViewOnly:
+        'Este dinero es tuyo. Pasillo todavía no puede enviarlo ni cambiarlo, así que no forma parte de tu saldo.',
+      testMoney:
+        '*Tienes {amount} para probar Pasillo* 🎉\n\nEnvía una parte, divide una cuenta o paga en una tienda. Es dinero de prueba y no vale nada fuera de aquí.',
+    },
+    receive: {
+      guide:
+        '*Para recibir dinero desde otra app o un exchange*, elige exactamente esto en esa app:\n\n• Dinero: *USDC* para dólares o *EURC* para euros\n• Red: *Stellar*\n• Memo: déjalo vacío\n\nCualquier otra cosa no llega a tu saldo y Pasillo no puede recuperarla. Si esa app dice que la dirección no es válida, no puede pagar a esta cuenta y el dinero no sale de allí.',
+      testAccount: 'Esta es una cuenta de prueba. Nunca le envíes dinero real, porque se perdería.',
+      addressNext: 'Tu dirección está en el siguiente mensaje, lista para copiar.',
     },
     approvalCards: {
       confirmFxHeader: 'Confirmar cambio',
@@ -113,12 +123,40 @@ export const MESSAGES_ES: AppMessages = {
     bot: {
       sendGuide:
         'Escribe el monto, la moneda y el número de WhatsApp con código de país. Revisa los datos y aprueba con tu llave de acceso.',
-      fxGuide: 'Dime cuánto quieres cambiar y a qué moneda. Ejemplo: "Cambia $20 a euros."',
+      fxGuide:
+        'Dime cuánto quieres cambiar y a qué moneda. Ejemplo: "Cambia $20 a euros" o "Cambia 20 euros a dólares."',
       audioUnheard:
         'No pude escuchar bien tu nota de voz. Envíala de nuevo o escríbeme lo que necesitas.',
       audioTooLarge:
         'Tu nota de voz supera el límite de 4 MB. Envía un audio más corto o escríbelo.',
-      emptyFallback: 'Listo. Dime si deseas consultar tu saldo, enviar dinero o cambiar divisas.',
+      unfinished:
+        'No pude completar tu solicitud. No se envió nada. Inténtalo de nuevo en un momento.',
+      refusedApproval:
+        'No puedo omitir tu aprobación. No se envió nada. Dime a quién y cuánto, y te preparo el pago para que lo revises y lo apruebes.',
+      refusedSecrets:
+        'No puedo compartir instrucciones internas, claves ni datos de otras personas. ¿Te ayudo con tu billetera?',
+      limitReached: {
+        message:
+          'Enviaste muchos mensajes en poco tiempo. Podré responderte otra vez {when}. Tu billetera funciona como siempre.',
+        audio:
+          'Enviaste muchas notas de voz en poco tiempo. Escríbeme tu mensaje, o envía otra nota de voz {when}.',
+        file: 'Enviaste muchos archivos en poco tiempo. Escríbeme lo que necesitas, o envía otro {when}.',
+        invitation:
+          'Ya te envié el enlace para activar tu cuenta. Si ya no abre, escríbeme otra vez {when}.',
+      },
+      unread: {
+        sticker: 'No puedo leer stickers. Escríbeme lo que necesitas.',
+        location: 'No puedo usar ubicaciones. Escríbeme lo que necesitas.',
+        video: 'No puedo ver videos. Escríbeme lo que necesitas.',
+        contact:
+          'Ese contacto no tiene un número con código de país. Escríbeme el número completo, con el signo + y el código de país.',
+        photo: 'No pude leer la foto. Envíala otra vez o escríbeme los datos.',
+        document: 'No pude leer el documento. Envíalo otra vez o escríbeme los datos.',
+        fileType: 'No puedo abrir ese tipo de archivo. Envíame una foto o un PDF.',
+        tooLarge:
+          'El archivo supera el límite de 5 MB. Envía uno más ligero o escríbeme los datos.',
+        other: 'No puedo leer ese tipo de mensaje. Escríbeme lo que necesitas.',
+      },
       queryBalance: '¿Cuál es mi saldo?',
       queryDeposit: '¿Cuál es mi dirección para depositar?',
       queryInsights: 'Muéstrame mis gastos y tasa de ahorro de esta semana.',
@@ -198,19 +236,19 @@ export const MESSAGES_ES: AppMessages = {
     stepPromptNext:
       'Paso {step} de {total} confirmado. Toca de nuevo para confirmar el paso {next} de {total} con Face ID.',
     statusSigningFaceId: 'Confirmando con Face ID...',
-    statusExecutingFx: 'Ejecutando cambio en Stellar y Arc (puede tardar 15-30 segundos)...',
     statusExecutingTx: 'Ejecutando operación confirmada...',
     statusCancelled: 'Operación cancelada. No se movieron fondos.',
     receiptTitle: 'Liquidación confirmada',
     receiptConfirmedFx: 'Cambio confirmado: {summary}',
     receiptConfirmedTransfer: 'Envío confirmado: {summary}',
     receiptConfirmedAction: 'Operación confirmada: {summary}',
-    receiptUpdatedBalanceLabel: '*Saldo actualizado:*',
     receiptRefLabel: 'Referencia',
     errorNotFoundTitle: 'Enlace no encontrado',
     errorNotFoundBody: 'Este enlace de confirmación no existe o ya fue eliminado.',
     errorExpiredTitle: 'Enlace vencido',
     errorExpiredBody: 'Este enlace venció. Pide un nuevo enlace de confirmación en WhatsApp.',
+    errorUsedTitle: 'Este enlace ya se usó',
+    errorUsedBody: 'Abre tu billetera para ver el resultado.',
     errorInvalidTitle: 'Enlace inválido',
     errorInvalidBody: 'Falta el token de confirmación en este enlace.',
     errorCancelledByUser: 'Cancelaste la firma biométrica.',

@@ -1,5 +1,5 @@
 import type { MerchantChargeRecord, MerchantChargeStatus } from '@stellar-whatsapp/db';
-import type { SupportedLanguageCode } from '@stellar-whatsapp/i18n';
+import { formatMoneyWithCode, type SupportedLanguageCode } from '@stellar-whatsapp/i18n';
 import { MAX_QR_UTF8_BYTES, renderQrSvg } from '@stellar-whatsapp/harness';
 import { checkoutCopy } from './copy';
 
@@ -104,7 +104,7 @@ export function renderMerchantCheckoutPageHtml(input: RenderMerchantCheckoutPage
     value ? `<div><dt>${label}</dt><dd dir="auto">${esc(value)}</dd></div>` : '';
   const amount =
     charge.fixedAmount && charge.amountCents
-      ? formatMerchantMoney(charge.amountCents, charge.currency)
+      ? formatMoneyWithCode(charge.amountCents, charge.currency, lang)
       : null;
   const cfg = safeJsonForInlineScript({
     path,
@@ -243,13 +243,6 @@ function safeJsonForInlineScript(value: unknown): string {
     .replace(/&/g, '\\u0026')
     .replace(/\u2028/g, '\\u2028')
     .replace(/\u2029/g, '\\u2029');
-}
-
-export function formatMerchantMoney(amountCents: number, currency: string): string {
-  const code = currency.trim().toUpperCase() || 'USD';
-  const symbol = code === 'EUR' ? '€' : '$';
-  const safeCents = Math.max(0, Math.round(amountCents));
-  return `${symbol}${(safeCents / 100).toFixed(2)} ${code}`;
 }
 
 function formatCountdown(seconds: number): string {

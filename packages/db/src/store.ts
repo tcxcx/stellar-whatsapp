@@ -541,6 +541,8 @@ export interface ClaimablePaymentLinkRecord {
   readonly kind: string;
   readonly claimCodeHash: string;
   readonly recipientHint: string | null;
+  /** Written by the sender or requester, and shown to the person on the other side. */
+  readonly note: string | null;
   readonly assetCode: string;
   readonly amountCents: number;
   readonly currency: string;
@@ -562,6 +564,7 @@ export interface SaveClaimablePaymentLinkInput {
   readonly kind?: string;
   readonly claimCodeHash: string;
   readonly recipientHint?: string | null;
+  readonly note?: string | null;
   readonly assetCode?: string;
   readonly amountCents: number;
   readonly currency?: string;
@@ -1518,8 +1521,79 @@ export interface ListWalletCashflowByTransactionInput extends WalletCashflowLoca
   readonly includeReorged?: boolean;
 }
 
+export type WalletHistorySource = 'approval' | 'link' | 'sale' | 'cash' | 'movement';
+
+/** The payment requests that ask each person at a table for their share. */
+export interface SplitRequests {
+  readonly splitId: string;
+  readonly title: string | null;
+  readonly requestIds: readonly string[];
+  /** Requests that ended because the person paid in cash. */
+  readonly cashRequestIds: readonly string[];
+}
+
+export interface WalletHistoryQuery {
+  readonly customerId: string;
+  readonly workspaceId: string;
+  /** Digits of the customer's own WhatsApp number. Requests sent to it are theirs to see. */
+  readonly phone: string | null;
+  readonly sources?: readonly WalletHistorySource[];
+  readonly ids?: readonly string[];
+  readonly after?: { readonly atMs: number; readonly id: string };
+  readonly limit: number;
+}
+
+type HistorySettlement = Pick<
+  RemittanceSettlementRecord,
+  'customerId' | 'status' | 'referenceCode'
+>;
+type HistoryDeposit = Pick<InboundDepositRecord, 'whatsappStatus' | 'notifiedAt'>;
+
+export type WalletHistoryRow = {
+  /** The source and the record's own id, such as `link:cpl_1`. */
+  readonly id: string;
+  /** When the money moved. Until it does, when the record was made. */
+  readonly atMs: number;
+  /** Another row owns this event and its status. */
+  readonly covered: boolean;
+} & (
+  | {
+      readonly source: 'approval';
+      readonly approval: WalletApprovalSessionRecord;
+      readonly conversionStatus: string | null;
+      /** Who gets the money back, when this is a shop's refund. */
+      readonly payerName: string | null;
+    }
+  | {
+      readonly source: 'link';
+      readonly link: ClaimablePaymentLinkRecord;
+      readonly ownerName: string | null;
+      readonly payerName: string | null;
+      readonly settlement: HistorySettlement | null;
+      readonly deposit: HistoryDeposit | null;
+      /** The payer's WhatsApp receipt, as their approval keeps it. */
+      readonly receipt: unknown;
+    }
+  | {
+      readonly source: 'sale';
+      readonly charge: MerchantChargeRecord;
+      readonly payerName: string | null;
+    }
+  | { readonly source: 'cash'; readonly cash: AnchorSessionRecord }
+  | {
+      readonly source: 'movement';
+      readonly movement: WalletCashflowEventRecord;
+      readonly settlement: HistorySettlement | null;
+      readonly deposit: HistoryDeposit | null;
+      /** From the approval of the person who sent it. */
+      readonly note: string | null;
+      readonly nearby: boolean;
+      /** The shop whose charge this paid or refunded. */
+      readonly shop: { readonly customerId: string; readonly name: string | null } | null;
+    }
+);
+
 export interface ListWalletCashflowEventsInput {
-  readonly id?: string;
   readonly displayDirection?: 'inflow' | 'outflow';
   readonly customerId: string;
   readonly workspaceId?: string;
@@ -1726,9 +1800,11 @@ export type ConsumeTreasuryPolicyBudgetResult =
       readonly reason: ConsumeTreasuryPolicyBudgetFailureReason;
     };
 
-export interface ReleaseTreasuryPolicyBudgetPreBurnInput {
+export interface CloseTreasuryTransferInput {
   readonly workspaceId: string;
   readonly transferId: string;
+  readonly status: 'failed' | 'expired';
+  readonly errorCode: string;
   readonly nowIso?: string;
 }
 
@@ -1777,13 +1853,17 @@ export interface HarnessStore {
     externalUserId: string,
     workspaceId: string
   ): Promise<boolean>;
+  /** False when this person already has `limit` codes newer than `since`. */
   createChannelOtp(input: {
     channel: ChannelKind;
     externalUserId: string;
     email: string;
     codeHash: string;
     expiresAt: string;
-  }): Promise<ChannelOtpRecord>;
+    createdAt: string;
+    limit: number;
+    since: string;
+  }): Promise<boolean>;
   verifyAndConsumeChannelOtp(input: {
     channel: ChannelKind;
     externalUserId: string;
@@ -1901,6 +1981,8 @@ export interface HarnessStore {
   ): Promise<WalletApprovalSessionRecord>;
   hasConsumedWalletNonce(customerId: string, nonce: string): Promise<boolean>;
   walletSpendSince(customerId: string, sinceIso: string): Promise<number | null>;
+  /** Counts payments and claims without a result, and unopened links not returned, since `before`. */
+  countOpenPayments(before: string): Promise<number>;
   getWalletApprovalSession(intentId: string): Promise<WalletApprovalSessionRecord | null>;
   getWalletApprovalForRequest(
     customerId: string,
@@ -1942,10 +2024,6 @@ export interface HarnessStore {
   getFxConversion(conversionId: string): Promise<FxConversionStoreRecord | null>;
   getFxConversionByIdempotencyKey(idempotencyKey: string): Promise<FxConversionStoreRecord | null>;
   listFxConversions(limit?: number): Promise<FxConversionStoreRecord[]>;
-  listSubmittingFxConversions(
-    arcWalletAddress: string,
-    sinceIso: string
-  ): Promise<FxConversionStoreRecord[]>;
   listFxConversionsByTxHash(txHash: string): Promise<FxConversionStoreRecord[]>;
   upsertCustomerCompliance(input: UpsertCustomerComplianceInput): Promise<CustomerComplianceRecord>;
   getCustomerCompliance(customerId: string): Promise<CustomerComplianceRecord | null>;
@@ -2134,15 +2212,10 @@ export interface HarnessStore {
     input: ListWalletCashflowByTransactionInput
   ): Promise<readonly WalletCashflowEventRecord[]>;
   isWalletCashflowRemoved(input: WalletCashflowLocation): Promise<boolean>;
-  activityReceipts(query: {
-    customerId: string;
-    workspaceId: string;
-    txHashes: readonly string[];
-  }): Promise<{
-    deposits: InboundDepositRecord[];
-    settlements: RemittanceSettlementRecord[];
-    approvals: Pick<WalletApprovalSessionRecord, 'intentId' | 'executionResult'>[];
-  }>;
+  /** The shared bills that these payment requests belong to. */
+  listSplitsOfRequests(requestIds: readonly string[]): Promise<readonly SplitRequests[]>;
+  /** Everything that happened in one wallet, newest first. Fewer rows than `limit` is the end. */
+  listWalletHistory(query: WalletHistoryQuery): Promise<readonly WalletHistoryRow[]>;
   listWalletCashflowEvents(
     input: ListWalletCashflowEventsInput
   ): Promise<readonly WalletCashflowEventRecord[]>;
@@ -2158,16 +2231,16 @@ export interface HarnessStore {
   consumeTreasuryPolicyBudget(
     input: ConsumeTreasuryPolicyBudgetInput
   ): Promise<ConsumeTreasuryPolicyBudgetResult>;
-  releaseTreasuryPolicyBudgetPreBurn(
-    input: ReleaseTreasuryPolicyBudgetPreBurnInput
-  ): Promise<boolean>;
+  /**
+   * Ends a transfer that provably moved no money and gives its budget back in the same write.
+   * Answers null when the transfer had already ended.
+   */
+  closeTreasuryTransfer(
+    input: CloseTreasuryTransferInput
+  ): Promise<TreasuryTransferStoreRecord | null>;
   saveTreasuryTransfer(input: SaveTreasuryTransferInput): Promise<TreasuryTransferStoreRecord>;
   transitionTreasuryTransfer(
     input: TreasuryTransferTransition
-  ): Promise<TreasuryTransferStoreRecord | null>;
-  getTreasuryTransferByTransaction(
-    network: string,
-    txHash: string
   ): Promise<TreasuryTransferStoreRecord | null>;
   getTreasuryTransfer(transferId: string): Promise<TreasuryTransferStoreRecord | null>;
   getTreasuryTransferByIdempotencyKey(

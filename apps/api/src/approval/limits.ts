@@ -98,7 +98,6 @@ export async function walletCharge(
       break;
     case 'transfer':
     case 'claimable_link':
-    case 'cctp_convert':
     case 'anchor_cashout':
     case 'yield_deposit':
       break;

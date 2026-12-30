@@ -12,7 +12,6 @@ import {
   nativeToScVal,
   scValToNative,
   StrKey,
-  Transaction,
   xdr,
 } from '@stellar/stellar-sdk';
 import { bytesToBase64Url, type CanonicalTransferIntent } from '@stellar-whatsapp/wallet-core';
@@ -42,8 +41,10 @@ import {
   deriveSmartAccountContractId,
   encodeEvmAddressToBytes32,
   encodeMuxedAccountAddress,
+  getStellarYieldVault,
   MAX_RESOURCE_FEE_STROOPS,
   normalizeP256SignatureLowS,
+  renewStellarAuthorization,
   spkiBase64UrlToUncompressedP256,
   STELLAR_PINNED_CONTRACTS,
   validateRelayerHostFunction,
@@ -1483,245 +1484,80 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     expect(submitted.txHash).toBe('a'.repeat(64));
   });
 
-  test('prepareCctpBurnSteps and submitSignedSorobanStep sign and relay approve + deposit_for_burn for Arc domain 26', async () => {
-    const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
-    const passkey = {
-      credentialId: bytesToBase64Url(new Uint8Array(24).fill(0x7c)),
-      publicKeySpkiBase64Url: spkiBase64Url,
-      rpId: 'approve.pasillo.app',
-      counter: 0,
-      createdAt: '2026-12-24T20:00:00.000Z',
-    };
-    const arcRecipient = '0x1234567890abcdef1234567890abcdef12345678';
-    const relayedCalls: Array<{ func: string; auth: string[] }> = [];
-
-    const relayerProxy = createOpenZeppelinChannelsRelayerProxy({
-      allowCctpContracts: false,
-      channelsClient: {
-        async submitSorobanTransaction(req) {
-          relayedCalls.push({ func: req.func, auth: [...req.auth] });
-          const idx = relayedCalls.length;
-          return {
-            hash: `${idx}`.repeat(64),
-            latestLedger: 6_500_200 + idx,
-            status: idx === 1 ? 'CONFIRMED' : 'PENDING',
-            transactionId: `cctp_tx_${idx}`,
-          };
-        },
-      },
-    });
-
-    const invocations: { xdr: string; auth: number; mode: string }[] = [];
-    const adapter = createStellarWalletAdapter({
-      fetchImpl: async (_url, init) => {
-        const body = JSON.parse(String(init?.body));
-        if (body.method !== 'simulateTransaction') throw new Error('Expected simulation');
-        const transaction = new Transaction(
-          body.params.transaction,
-          STELLAR_PINNED_CONTRACTS.testnet.networkPassphrase
-        );
-        const op = transaction.operations[0];
-        if (op?.type !== 'invokeHostFunction') throw new Error('No invocation');
-        invocations.push({
-          xdr: op.func.toXdr('base64'),
-          auth: op.auth?.length ?? 0,
-          mode: body.params.authMode,
-        });
-        return Response.json({
-          jsonrpc: '2.0',
-          id: body.id,
-          result: {
-            latestLedger: 6_499_950,
-            minResourceFee: '202345',
-            results: [{ xdr: xdr.ScVal.scvVoid().toXdr('base64') }],
-          },
-        });
-      },
-      defaultSignatureExpirationLedger: 6_500_000,
-      relayerProxy,
-    });
-    const account = await adapter.createAccount({
-      customerId: 'cust_cctp',
-      network: 'stellar-testnet',
-      passkey,
-    });
-
-    const intent: CanonicalTransferIntent = {
-      intentId: 'wint_cctp_1',
-      customerId: 'cust_cctp',
-      lane: 'customer_self_custody',
-      actionKind: 'cross_chain_cctp_rebalance',
-      family: 'stellar',
-      network: 'stellar-testnet',
-      walletAddress: account.address,
-      asset: 'USDC',
-      assetDecimals: 7,
-      recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter,
-      beneficiaryId: 'self_arc',
-      amountMinor: '2500000000',
-      feeMinor: '0',
-      displayCurrency: 'USD',
-      displayAmountCents: 25_000,
-      displayFeeCents: 0,
-      nonce: 'nonce_cctp_bundle_1',
-      expiresAt: '2026-12-25T20:00:00.000Z',
-      createdAt: '2026-12-24T20:00:00.000Z',
-    };
-
-    const bundle = await adapter.prepareCctpBurnSteps({
-      account,
-      intent,
-      arcRecipientAddress: arcRecipient,
-      maxFeeStroops: '100000',
-    });
-
-    expect(bundle.payloadEncoding).toBe('soroban-auth-xdr');
-    expect(bundle.sponsorMode).toBe('oz-channels');
-    expect(bundle.steps).toHaveLength(2);
-    const [approveStep, burnStep] = bundle.steps;
-    expect(await adapter.simulateTransaction({ prepared: bundle })).toMatchObject({
-      ok: true,
-      coverage: 'first_step',
-      expectedBalanceDeltaMinor: '0',
-      estimatedFeeStroopsOrWei: '202345',
-    });
-    expect(invocations).toEqual([{ xdr: approveStep.hostFunctionXdr, auth: 0, mode: 'record' }]);
-    for (const result of [
-      {},
-      { latestLedger: 5 },
-      { latestLedger: 6, minResourceFee: '1000', results: [] },
-      { latestLedger: 5, minResourceFee: '1000', results: [{ xdr: 'not xdr' }] },
-      { latestLedger: 5, minResourceFee: '-1', results: [{ xdr: 'AAAAAQ==' }] },
-      { latestLedger: 5, minResourceFee: '1000001', results: [{ xdr: 'AAAAAQ==' }] },
-      {
-        latestLedger: 5,
-        minResourceFee: '12',
-        results: [{ xdr: 'AAAAAQ==' }],
-        restorePreamble: {},
-      },
-      { error: 'unavailable' },
-      { latestLedger: 6500001, minResourceFee: '245', results: [{ xdr: 'AAAAAQ==' }] },
-    ]) {
-      const broken = createStellarWalletAdapter({
-        fetchImpl: async () => Response.json({ jsonrpc: '2.0', id: 1, result }),
-      });
-      expect((await broken.simulateTransaction({ prepared: bundle })).ok).toBeFalse();
-    }
-    expect(
-      (await adapter.simulateTransaction({ prepared: { ...bundle, unsignedPayload: '{}' } })).ok
-    ).toBeFalse();
-    expect(approveStep.kind).toBe('usdc_approve');
-    expect(approveStep.functionName).toBe('approve');
-    expect(approveStep.contractAddress).toBe(STELLAR_PINNED_CONTRACTS.testnet.usdcSac);
-    expect(burnStep.kind).toBe('cctp_deposit_for_burn');
-    expect(burnStep.functionName).toBe('deposit_for_burn');
-    expect(burnStep.contractAddress).toBe(STELLAR_PINNED_CONTRACTS.testnet.tokenMessengerMinter);
-    expect(burnStep.args['destinationDomain']).toBe(26);
-    expect(burnStep.args['maxFeeStroops']).toBe('100000');
-    expect(burnStep.args['minFinalityThreshold']).toBe(1000);
-    expect(burnStep.args['mintRecipientBytes32Hex']).toBe(
-      Buffer.from(encodeEvmAddressToBytes32(arcRecipient)).toString('hex')
-    );
-    expect(approveStep.authNonce).not.toBe(burnStep.authNonce);
-    expect(approveStep.authDigestBase64Url).not.toBe(burnStep.authDigestBase64Url);
-
-    const parsedBundle = JSON.parse(bundle.unsignedPayload) as {
-      scheme: string;
-      steps: unknown[];
-    };
-    expect(parsedBundle.scheme).toBe('cctp-v2-stellar-bundle');
-    expect(parsedBundle.steps).toHaveLength(2);
-
-    const approveAssertion = await signWebAuthnChallenge({
-      privateKey: keyPair.privateKey,
-      challengeBase64Url: approveStep.authDigestBase64Url,
-      rpId: 'approve.pasillo.app',
-      origin: 'https://approve.pasillo.app',
-      signCount: 1,
-      asDer: true,
-    });
-    const approveRes = await adapter.submitSignedSorobanStep({
-      network: 'stellar-testnet',
-      accountAddress: account.address,
-      intentHash: bundle.intentHash,
-      step: approveStep,
-      passkey,
-      proof: {
-        credentialId: passkey.credentialId,
-        clientDataJSONBase64Url: bytesToBase64Url(approveAssertion.clientDataBytes),
-        authenticatorDataBase64Url: bytesToBase64Url(approveAssertion.authData),
-        signatureBase64Url: bytesToBase64Url(approveAssertion.sig),
-        expectedOrigin: 'https://approve.pasillo.app',
-        expectedRpId: 'approve.pasillo.app',
-      },
-      estimatedResourceFeeStroops: '180000',
-    });
-    expect(approveRes.txHash).toBe('1'.repeat(64));
-    expect(approveRes.status).toBe('confirmed');
-    expect(approveRes.kind).toBe('usdc_approve');
-
-    const burnAssertion = await signWebAuthnChallenge({
-      privateKey: keyPair.privateKey,
-      challengeBase64Url: burnStep.authDigestBase64Url,
-      rpId: 'approve.pasillo.app',
-      origin: 'https://approve.pasillo.app',
-      signCount: 2,
-      asDer: false,
-    });
-    const burnRes = await adapter.submitSignedSorobanStep({
-      network: 'stellar-testnet',
-      accountAddress: account.address,
-      intentHash: bundle.intentHash,
-      step: burnStep,
-      passkey,
-      proof: {
-        credentialId: passkey.credentialId,
-        clientDataJSONBase64Url: bytesToBase64Url(burnAssertion.clientDataBytes),
-        authenticatorDataBase64Url: bytesToBase64Url(burnAssertion.authData),
-        signatureBase64Url: bytesToBase64Url(burnAssertion.sig),
-        expectedOrigin: 'https://approve.pasillo.app',
-        expectedRpId: 'approve.pasillo.app',
-      },
-    });
-    expect(burnRes.txHash).toBe('2'.repeat(64));
-    expect(invocations.slice(1)).toEqual([
-      { xdr: approveStep.hostFunctionXdr, auth: 1, mode: 'enforce' },
-      { xdr: burnStep.hostFunctionXdr, auth: 1, mode: 'enforce' },
-    ]);
-    expect(burnRes.status).toBe('submitted');
-    expect(burnRes.kind).toBe('cctp_deposit_for_burn');
-    expect(relayedCalls).toHaveLength(2);
-    expect(relayedCalls[0]?.auth).toHaveLength(1);
-    expect(relayedCalls[1]?.auth).toHaveLength(1);
-
-    const unconfiguredRelayerAdapter = createStellarWalletAdapter({
-      defaultSignatureExpirationLedger: 6_500_000,
-    });
-    const stubAssertion = await signWebAuthnChallenge({
-      privateKey: keyPair.privateKey,
-      challengeBase64Url: burnStep.authDigestBase64Url,
-      rpId: 'approve.pasillo.app',
-      origin: 'https://approve.pasillo.app',
-      signCount: 3,
-      asDer: true,
-    });
-    await expect(
-      unconfiguredRelayerAdapter.submitSignedSorobanStep({
+  test('a renewed authorization is the same operation prepared one ledger later', async () => {
+    const { spkiBase64Url } = await generatePasskeyFixture();
+    const expiresAt = '2026-12-25T20:00:00.000Z';
+    const at = async (defaultSignatureExpirationLedger: number) => {
+      const adapter = createStellarWalletAdapter({ defaultSignatureExpirationLedger });
+      const account = await adapter.createAccount({
+        customerId: 'cust_renewed',
         network: 'stellar-testnet',
-        accountAddress: account.address,
-        intentHash: bundle.intentHash,
-        step: burnStep,
-        passkey,
-        proof: {
-          credentialId: passkey.credentialId,
-          clientDataJSONBase64Url: bytesToBase64Url(stubAssertion.clientDataBytes),
-          authenticatorDataBase64Url: bytesToBase64Url(stubAssertion.authData),
-          signatureBase64Url: bytesToBase64Url(stubAssertion.sig),
-          expectedOrigin: 'https://approve.pasillo.app',
-          expectedRpId: 'approve.pasillo.app',
+        passkey: {
+          credentialId: bytesToBase64Url(new Uint8Array(24).fill(0x5d)),
+          publicKeySpkiBase64Url: spkiBase64Url,
+          rpId: 'approve.pasillo.app',
+          counter: 0,
+          createdAt: '2026-12-24T20:00:00.000Z',
         },
-      })
-    ).rejects.toThrow('STELLAR_RELAYER_NOT_CONFIGURED');
+      });
+      const intent: CanonicalTransferIntent = {
+        intentId: 'wint_renewed',
+        customerId: 'cust_renewed',
+        lane: 'customer_self_custody',
+        actionKind: 'p2p_fiat_transfer',
+        family: 'stellar',
+        network: 'stellar-testnet',
+        walletAddress: account.address,
+        asset: 'USDC',
+        assetDecimals: 7,
+        recipientAddress: STELLAR_PINNED_CONTRACTS.testnet.usdcClassicIssuer,
+        beneficiaryId: 'ben_renewed',
+        amountMinor: '250000000',
+        feeMinor: '0',
+        displayCurrency: 'USD',
+        displayAmountCents: 2_500,
+        displayFeeCents: 0,
+        nonce: 'nonce_renewed',
+        expiresAt,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      };
+      const step = { account, nonce: 'step_renewed', expiresAt };
+      return {
+        transfer: await adapter.prepareTransaction({ account, intent }),
+        steps: [
+          await adapter.prepareExchangeStep({
+            ...step,
+            fromAsset: 'USDC',
+            poolIndex: 'ab'.repeat(32),
+            amountStroops: 250_000_000n,
+            minimumStroops: 200_000_000n,
+          }),
+          await adapter.prepareYieldVaultStep({
+            ...step,
+            vaultAddress: getStellarYieldVault('stellar-testnet', 'defindex')!.contractId,
+            action: 'deposit',
+            amountStroops: 250_000_000n,
+          }),
+          await adapter.prepareSpendingLimitRule({
+            ...step,
+            name: 'daily',
+            spendingLimitStroops: 1_000_000_000n,
+          }),
+        ],
+      };
+    };
+    const first = await at(6_500_000);
+    const later = await at(6_500_001);
+
+    const transfer = renewStellarAuthorization(first.transfer, []);
+    expect(transfer.unsignedPayload).toBe(later.transfer.unsignedPayload);
+    expect(transfer.unsignedPayload).not.toBe(first.transfer.unsignedPayload);
+    first.steps.forEach((step, index) => {
+      const { steps, unsignedPayload } = renewStellarAuthorization(first.transfer, [step]);
+      expect(steps).toEqual([later.steps[index]!]);
+      expect(unsignedPayload).toContain(JSON.stringify(steps));
+      expect(steps[0]!.authDigestBase64Url).not.toBe(step.authDigestBase64Url);
+    });
   });
 
   test('createStellarRelayerFromEnv selects OZ Channels first, then Soroban RPC, and defaults allowCctpContracts to true', async () => {
@@ -1956,7 +1792,7 @@ describe('@stellar-whatsapp/wallet-stellar', () => {
     }
     const addrCreds = parsedAuth.credentials.address;
     expect(Address.fromScAddress(addrCreds.address).toString()).toBe(deployer.publicKey());
-    expect(addrCreds.signatureExpirationLedger).toBe(6_400_720);
+    expect(addrCreds.signatureExpirationLedger).toBe(6_400_360);
     expect(addrCreds.signature.type).not.toBe('scvVoid');
     expect(parsedAuth.rootInvocation.function.type).toBe(
       'sorobanAuthorizedFunctionTypeCreateContractV2HostFn'

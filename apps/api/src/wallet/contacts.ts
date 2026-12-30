@@ -98,7 +98,7 @@ export async function getAvatar({ db, wallet }: ContactDb, id: string, version?:
 }
 
 export async function editContact(
-  ctx: WalletContext,
+  ctx: Pick<WalletContext, 'db' | 'wallet' | 'now' | 'changed'>,
   action: Extract<WalletAction, { kind: 'save_contact' | 'remove_contact' }>
 ) {
   const {

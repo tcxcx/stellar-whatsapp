@@ -3,7 +3,9 @@ import { Permissions, PermissionDetails, NewPermission } from './permissions';
 import { Reports } from './reports';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cashFocus, parseIncoming, toWalletUrl, WalletError, type WalletApi } from './api';
-import { Activity, Balances, Home, Insights, Links, Receipt, Receive } from './dashboard';
+import type { PhoneApp } from './phone-app';
+import { Balances, Home, Insights, Links, Receive } from './dashboard';
+import { Activity, Receipt } from './history';
 import {
   Approval,
   Approvals,
@@ -232,23 +234,27 @@ function Celebration({
 }
 
 type WalletProps = {
+  app: PhoneApp | null;
   initial: string;
   view: WalletView;
   api: WalletApi;
   refresh: () => Promise<void>;
   reconnect: () => void;
   logout: () => void;
+  logoutEverywhere: () => void;
   close: () => void;
   stale: boolean;
   disconnected: boolean;
 };
 export function Wallet({
+  app,
   initial,
   view,
   api,
   refresh,
   reconnect,
   logout,
+  logoutEverywhere,
   close,
   stale,
   disconnected,
@@ -276,7 +282,9 @@ export function Wallet({
   const title =
     screen.name === 'approval'
       ? t('review')
-      : screen.name === 'chargeDetails' || screen.name === 'cashDetails'
+      : screen.name === 'receipt' ||
+          screen.name === 'chargeDetails' ||
+          screen.name === 'cashDetails'
         ? t('details')
         : screen.name === 'claimStatus'
           ? t('claim')
@@ -324,12 +332,17 @@ export function Wallet({
   useEffect(() => {
     for (const row of view.approvals) {
       if (row.kind !== 'transfer' && row.kind !== 'claimable_link') continue;
-      if (row.status === 'submitted' || row.status === 'pending') submitted.current.add(row.id);
+      const isWaiting = row.status === 'submitted' || row.status === 'pending';
+      // The app shows its own payments arriving, so the page keeps to the ones that began here.
+      if (isWaiting && (!app || row.id === pendingId.current)) submitted.current.add(row.id);
       if (
         row.status === 'confirmed' &&
         (row.id === pendingId.current || submitted.current.has(row.id))
       ) {
-        if (!received(row.id)) celebrate(row.id);
+        if (!received(row.id)) {
+          celebrate(row.id);
+          app?.tell({ type: 'arrived' });
+        }
         submitted.current.delete(row.id);
       }
       if (row.status === 'reversed') celebrate((id) => (id === row.id ? undefined : id));
@@ -338,7 +351,7 @@ export function Wallet({
       remember();
       pendingId.current = null;
     }
-  }, [view.approvals]);
+  }, [app, view.approvals]);
 
   const task = useCallback(
     async (run: () => Promise<void>) => {
@@ -371,7 +384,8 @@ export function Wallet({
         clearPaymentUrl();
         const target = new URL(url);
         if (result.approvalUrl) target.searchParams.set('lang', lang);
-        location.assign(target.href);
+        if (app) app.tell({ type: 'open', url: target.href });
+        else location.assign(target.href);
         return;
       }
       if (action.kind !== 'quote' && !result.cashLogin) await refresh();
@@ -386,6 +400,7 @@ export function Wallet({
     });
 
   const value = {
+    app,
     view,
     api,
     submit,
@@ -398,11 +413,24 @@ export function Wallet({
     busy,
     task,
     logout,
+    logoutEverywhere,
     alert,
     remember,
   };
   const completed = view.approvals.find((a) => a.id === celebrating && a.status === 'confirmed');
   const nested = screen.name !== tabId;
+  const finish = (id: string) => {
+    celebrate(undefined);
+    if (!busy) go({ name: 'approval', id }, true);
+  };
+  useEffect(() =>
+    app?.listen((message) => {
+      if (message !== 'back') return;
+      if (completed) finish(completed.id);
+      else if (stack.length > 1 || screen.name !== 'home') back();
+      else app.tell({ type: 'exit' });
+    })
+  );
   return (
     <WalletContext.Provider value={value}>
       <div className="w-frame" data-screen={screen.name} inert={!!completed}>
@@ -426,9 +454,13 @@ export function Wallet({
               title
             )}
           </h2>
-          <button type="button" onClick={close} aria-label={auth.close}>
-            <Icon name="close" />
-          </button>
+          {app ? (
+            <span className="w-corner" />
+          ) : (
+            <button type="button" onClick={close} aria-label={auth.close}>
+              <Icon name="close" />
+            </button>
+          )}
         </header>
         {(disconnected || stale) && (
           <button className="w-notice" type="button" onClick={reconnect}>
@@ -460,15 +492,7 @@ export function Wallet({
           ))}
         </nav>
       </div>
-      {completed && (
-        <Celebration
-          item={completed}
-          close={() => {
-            celebrate(undefined);
-            if (!busy) go({ name: 'approval', id: completed.id }, true);
-          }}
-        />
-      )}
+      {completed && <Celebration item={completed} close={() => finish(completed.id)} />}
     </WalletContext.Provider>
   );
 }

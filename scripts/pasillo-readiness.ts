@@ -14,13 +14,7 @@ import {
   resolveStellarClaimEscrowAddress,
   listStellarYieldVaults,
 } from '../packages/wallet-stellar/src';
-import { institutionalBrokerUrl, validateArcContractAddress } from '../apps/api/src/fx/stablefx';
-import { parseArcSponsorPrivateKey } from '../apps/api/src/fx/routes';
-import {
-  axelarGasLimit,
-  layerZeroQuoteEndpoint,
-  supportedTreasuryRoutes,
-} from '../apps/api/src/treasury-submission';
+import { cctpSender } from '../apps/api/src/cctp';
 import { moneyGramClientToml, rampConfig } from '../apps/api/src/ramp/provider';
 import { cashCorridors, cashMarkets } from '../apps/api/src/ramp/estimate';
 import { templateConfig } from '../apps/api/src/whatsapp-template';
@@ -39,6 +33,7 @@ type Config = {
   services?: { binding: string }[];
   assets?: { binding?: string };
   images?: { binding?: string };
+  ratelimits?: { name: string }[];
 };
 type Deployment = Record<Service, Config>;
 type Names = Record<Service, ReadonlySet<string>>;
@@ -228,26 +223,13 @@ export function evaluateRelease(
   if (text('ENVIRONMENT') !== 'production') network.push('ENVIRONMENT');
   if (text('STELLAR_NETWORK') !== 'stellar-' + target) network.push('STELLAR_NETWORK');
   if (text('STELLAR_LIVE_RPC') !== 'true') network.push('STELLAR_LIVE_RPC');
-  if (text('STABLEFX_CHAIN_ID') !== (production ? '5042' : '5042002'))
-    network.push('STABLEFX_CHAIN_ID');
-  if (
-    text('STABLEFX_ENVIRONMENT') &&
-    text('STABLEFX_ENVIRONMENT') !== (production ? 'production' : 'sandbox')
-  )
-    network.push('STABLEFX_ENVIRONMENT');
   for (const key of [
     'STELLAR_SOROBAN_RPC_URL',
     'STELLAR_HORIZON_URL',
     'ARC_RPC_URL',
-    'STABLEFX_BASE_URL',
     'OZ_CHANNELS_BASE_URL',
-    'LIFI_API_URL',
-    'ARC_DEX_API_URL',
-    'ARC_FX_PAIRS_URL',
-    'ARC_SUBMITTER_URL',
     'RAMP_AUTH_URL',
     'RAMP_CALLBACK_ORIGIN',
-    'IRIS_API_BASE_URL',
   ]) {
     const url = text(key);
     if (
@@ -267,9 +249,11 @@ export function evaluateRelease(
   const objects = profile.api.durable_objects?.bindings ?? [];
   for (const [name, kind] of Object.entries({
     WALLET_EVENTS: 'WalletEvents',
+    PAYMENT_CHECKS: 'PaymentChecks',
     MERCHANT_REPORTS: 'MerchantReports',
     MERCHANT_CALLBACKS: 'MerchantCallbacks',
     CLAIM_RETURNS: 'ClaimReturns',
+    CCTP_TRANSFERS: 'CctpTransfers',
   })) {
     if (!objects.some((binding) => binding.name === name && binding.class_name === kind))
       events.push(name);
@@ -277,6 +261,8 @@ export function evaluateRelease(
   if (!profile.api.d1_databases?.some((db) => db.binding === 'DB')) events.push('DB');
   if (profile.api.assets?.binding !== 'ASSETS') events.push('ASSETS');
   if (profile.api.images?.binding !== 'IMAGES') events.push('IMAGES');
+  if (!profile.api.ratelimits?.some((limit) => limit.name === 'REQUEST_LIMITS'))
+    events.push('REQUEST_LIMITS');
   required('Payment events', [
     'GOLDSKY_WEBHOOK_SECRET',
     'STELLAR_WEBHOOK_SECRET',
@@ -378,41 +364,6 @@ export function evaluateRelease(
       claims.push('STELLAR_CLAIM_ESCROW_SECRET', 'STELLAR_CLAIM_ESCROW_ADDRESS');
     }
   }
-  const swap = required('Currency conversion', [
-    'STABLEFX_HMAC_SECRET',
-    'ARC_SUBMITTER_URL',
-    'ARC_SUBMITTER_TOKEN',
-    'ARC_SPONSOR_PRIVATE_KEY',
-  ]);
-  if (text('CCTP_LIVE') !== 'true') swap.push('CCTP_LIVE');
-  if (text('STELLAR_ALLOW_CCTP_CONTRACTS') && text('STELLAR_ALLOW_CCTP_CONTRACTS') !== 'true')
-    swap.push('STELLAR_ALLOW_CCTP_CONTRACTS');
-  if (
-    text('ARC_SPONSOR_PRIVATE_KEY') &&
-    !parseArcSponsorPrivateKey(text('ARC_SPONSOR_PRIVATE_KEY'))
-  )
-    swap.push('ARC_SPONSOR_PRIVATE_KEY');
-  if (
-    !has('ARC_DEX_API_URL') &&
-    (text('LIFI_ENABLED') === 'false' || (text('LIFI_ENABLED') !== 'true' && !has('LIFI_API_KEY')))
-  )
-    swap.push('ARC_DEX_API_URL or LIFI_ENABLED');
-  if (text('STABLEFX_ALLOW_PRINCIPAL_FLOW') === 'true') {
-    const principal = required('Institutional FX', ['STABLEFX_PRINCIPAL_ADDRESS']);
-    if (text('STABLEFX_INSTITUTIONAL_KYB_APPROVED') !== 'true')
-      principal.push('STABLEFX_INSTITUTIONAL_KYB_APPROVED');
-    if (
-      text('STABLEFX_PRINCIPAL_ADDRESS') &&
-      !validateArcContractAddress(text('STABLEFX_PRINCIPAL_ADDRESS')).ok
-    )
-      principal.push('STABLEFX_PRINCIPAL_ADDRESS');
-    if (
-      !profile.api.services?.some((v) => v.binding === 'MOTORA_FX') &&
-      (!has('STABLEFX_BASE_URL') ||
-        (text('STABLEFX_BASE_URL') && !institutionalBrokerUrl(text('STABLEFX_BASE_URL'))))
-    )
-      principal.push('STABLEFX_BASE_URL');
-  }
   const alerts = required('Rate alerts', [
     'FX_RATES_WEBHOOK_SECRET',
     'FX_RATES_PAIRS',
@@ -451,7 +402,7 @@ export function evaluateRelease(
         whatsappAccessToken: text('WHATSAPP_ACCESS_TOKEN'),
         whatsappPhoneNumberId: text('WHATSAPP_PHONE_NUMBER_ID'),
       },
-      text('STABLEFX_HMAC_SECRET')
+      text('HARNESS_HMAC_SECRET')
     )
   )
     alerts.push('FX_RATES_PAIRS or notification configuration');
@@ -498,34 +449,16 @@ export function evaluateRelease(
       .some((id) => !vaults.some((v) => v.id === id.trim()))
   )
     savings.push('STELLAR_SAVINGS_VAULTS');
-  const treasury = required('Treasury', ['TREASURY_ROUTES', 'TREASURY_WEBHOOK_SECRET']);
-  if (!profile.api.services?.some((v) => v.binding === 'TREASURY_SOURCE_SUBMITTER'))
-    treasury.push('TREASURY_SOURCE_SUBMITTER');
-  if (text('TREASURY_ROUTES')) {
-    const routes = supportedTreasuryRoutes(text('TREASURY_ROUTES'), target);
-    if (!routes.length) treasury.push('TREASURY_ROUTES');
-    if (
-      routes.some(
-        (r) =>
-          r.rail === 'axelar' &&
-          (!has('AXELAR_GAS_LIMITS') ||
-            (localSecrets &&
-              !axelarGasLimit(
-                text('AXELAR_GAS_LIMITS'),
-                r.sourceChain,
-                r.destinationChain,
-                'its_transfer'
-              )))
-      )
-    )
-      treasury.push('AXELAR_GAS_LIMITS');
-    if (
-      routes.some((r) => r.rail === 'layerzero') &&
-      (!has('LAYERZERO_METADATA_URL') ||
-        (localSecrets && !layerZeroQuoteEndpoint(text('LAYERZERO_METADATA_URL'))))
-    )
-      treasury.push('LAYERZERO_METADATA_URL');
-  }
+  const treasury = required('Treasury', [
+    'TREASURY_WORKSPACE_ID',
+    'TREASURY_STELLAR_SECRET',
+    'TREASURY_EVM_PRIVATE_KEY',
+  ]);
+  for (const [network, key] of [
+    [`stellar-${target}`, 'TREASURY_STELLAR_SECRET'],
+    [`arc-${target}`, 'TREASURY_EVM_PRIVATE_KEY'],
+  ] as const)
+    if (localSecrets && text(key) && !cctpSender(values, 'treasury', network)) treasury.push(key);
   if (localSecrets) {
     report.push({ feature: 'Key separation', issues: reusedSecrets(localSecrets) });
   }

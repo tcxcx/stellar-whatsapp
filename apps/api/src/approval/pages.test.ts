@@ -15,6 +15,7 @@ const link: ClaimablePaymentLinkRecord = {
   senderCustomerId: 'private_id',
   claimCodeHash: 'private_digest',
   recipientHint: '+15550101010',
+  note: 'Cinema <img src=x>',
   assetCode: 'USDC',
   amountCents: 9909,
   currency: 'USD',
@@ -56,6 +57,7 @@ test('claim handoff keeps the code out of HTML, payment queries and referrers', 
   expect(html).toContain('dir="rtl"');
   expect(html).toContain('name="referrer" content="no-referrer"');
   expect(html).toContain('Ana &lt;V&gt;');
+  expect(html).toContain('Cinema &lt;img src=x&gt;');
   for (const privateValue of [
     code,
     link.senderCustomerId,
@@ -87,11 +89,66 @@ test('payment requests take the customer to private review and never accept clos
     renderPayPageHtml({ requestLink: { ...requestLink, status }, requesterName: 'Sofia', bundle });
   const html = page('open');
   expect(html).toContain('href="/wallet/?lang=pt#pay?id=link%3Atest_3"');
-  expect(extractVisibleHtmlText(html)).toContain('99.09 CHF');
-  expect(extractVisibleHtmlText(html)).not.toContain('$99.09');
+  expect(extractVisibleHtmlText(html)).toContain('99,09 CHF');
+  expect(extractVisibleHtmlText(html)).not.toContain('$');
   for (const status of ['cancelled', 'paid', 'expired', 'paying']) {
     expect(page(status)).not.toContain('#pay?');
   }
+});
+
+test('an account that was not created can be tried again on the same page', async () => {
+  const html = renderOnboardingPageHtml({
+    sessionId: 'start_2',
+    customerId: 'customer',
+    displayName: 'Olivia',
+    challengeBase64Url: 'YmVnaW4',
+    rpId: 'wallet.example',
+    bundle: getLocaleBundle('en'),
+  });
+  const nodes = new Map<string, EventTarget & { hidden: boolean; disabled: boolean }>();
+  const getElementById = (id: string) => {
+    if (!nodes.has(id))
+      nodes.set(
+        id,
+        Object.assign(new EventTarget(), { hidden: true, disabled: false, textContent: '' })
+      );
+    return nodes.get(id)!;
+  };
+  const requests: string[] = [];
+  const bytes = new Uint8Array([1]);
+  new Function(
+    'window',
+    'document',
+    'navigator',
+    'fetch',
+    html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? ''
+  )(
+    Object.assign(new EventTarget(), {
+      PublicKeyCredential: {},
+      location: { origin: 'https://wallet.example', search: '?token=private-grant' },
+    }),
+    { getElementById },
+    {
+      credentials: {
+        create: async () => ({
+          rawId: bytes,
+          response: { attestationObject: bytes, clientDataJSON: bytes },
+        }),
+      },
+    },
+    async (path: string) => {
+      requests.push(path);
+      return Response.json({ ok: false, code: 'DEPLOYMENT_UNAVAILABLE' }, { status: 503 });
+    }
+  );
+  getElementById('create-btn').dispatchEvent(new Event('click'));
+  await Bun.sleep(0);
+  expect(getElementById('error-box')).toMatchObject({
+    hidden: false,
+    textContent: 'Could not activate your account. Please try again.',
+  });
+  expect(getElementById('create-btn').disabled).toBeFalse();
+  expect(requests).toEqual(['/v1/onboarding/start_2/complete']);
 });
 
 test('activation listens for finality, ignores duplicate events after completion and never repeats the registration', async () => {
@@ -157,10 +214,15 @@ test('activation listens for finality, ignores duplicate events after completion
     { getElementById },
     {
       credentials: {
-        create: async () => ({
-          rawId: bytes,
-          response: { attestationObject: bytes, clientDataJSON: bytes },
-        }),
+        create: async ({ publicKey }: CredentialCreationOptions) => {
+          // Phones show `name` when they ask for the passkey, so it must be the person's own.
+          expect(publicKey?.user.name).toBe('Olivia');
+          expect(new TextDecoder().decode(publicKey?.user.id)).toBe('customer');
+          return {
+            rawId: bytes,
+            response: { attestationObject: bytes, clientDataJSON: bytes },
+          };
+        },
       },
     },
     serve

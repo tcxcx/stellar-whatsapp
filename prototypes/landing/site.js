@@ -32,12 +32,7 @@ window.mountLanding = function ({
   const tour = byId('tour');
   const stepHeight = () => tour.offsetHeight / 7;
   const open = () => !byId('account').open;
-  const marks = (text) =>
-    text.replace(
-      /(WhatsApp|واتساب|MoneyGram)([.,:?!،؟؛]?)/g,
-      (_, word, punctuation) =>
-        `<bdi class="network" dir="ltr">${word === 'MoneyGram' ? `<img src="${moneygram}" alt="">` : whatsapp}${word}${punctuation}</bdi>`
-    );
+  const marks = marksOf({ whatsapp, moneygram });
   const phone = window.messagingNumber();
   let contact;
   const walletView = window.createAccount(byId('account'), marks, phone);

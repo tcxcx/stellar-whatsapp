@@ -266,6 +266,7 @@ export const customerWallets = sqliteTable(
       .on(table.whatsappUserId)
       .where(sql`${table.whatsappUserId} IS NOT NULL`),
     index('idx_customer_wallets_ws').on(table.workspaceId),
+    index('idx_customer_wallets_stellar').on(table.stellarAddress),
   ]
 );
 
@@ -378,6 +379,7 @@ export const claimablePaymentLinks = sqliteTable(
     kind: text('kind').notNull().default('claimable_link'),
     claimCodeHash: text('claim_code_hash').notNull(),
     recipientHint: text('recipient_hint'),
+    note: text('note'),
     assetCode: text('asset_code').notNull().default('USDC'),
     amountCents: integer('amount_cents').notNull(),
     currency: text('currency').notNull().default('USD'),
@@ -1046,6 +1048,25 @@ export const treasuryTransfers = sqliteTable(
   ]
 );
 
+/** An approved payment in one of these states has not reached its end. */
+export const OPEN_APPROVAL_STATUSES = [
+  'executing',
+  'broadcast_uncertain',
+  'submitted',
+  'applying',
+  'retry_projection',
+  'deploying',
+  'awaiting_conversion',
+  'unverified',
+] as const;
+export const OPEN_CLAIM_STATUSES = ['redeeming', 'returning', 'review_required'] as const;
+const oneOf = (values: readonly string[]) => `IN (${values.map((v) => `'${v}'`).join(', ')})`;
+/** SQLite uses a partial index only for a query that repeats its condition word for word. */
+export const OPEN_APPROVAL_SQL = `json_extract(execution_result_json, '$.status') ${oneOf(OPEN_APPROVAL_STATUSES)}`;
+export const OPEN_CLAIM_SQL = `status ${oneOf(OPEN_CLAIM_STATUSES)}`;
+/** A link that holds money. Once it expires, the money belongs back with the sender. */
+export const FUNDED_CLAIM_SQL = `status = 'funded'`;
+
 export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS workspaces (
     id TEXT PRIMARY KEY,
@@ -1240,13 +1261,57 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
 );`,
   `CREATE INDEX IF NOT EXISTS idx_nearby_meetings_receiver ON nearby_meetings (receiver_customer_id, state);`,
   `CREATE INDEX IF NOT EXISTS idx_nearby_meetings_expiry ON nearby_meetings (expires_at);`,
+  `CREATE TABLE IF NOT EXISTS splits (
+    id TEXT PRIMARY KEY NOT NULL,
+    host_customer_id TEXT NOT NULL,
+    bill_json TEXT NOT NULL,
+    beacon TEXT NOT NULL UNIQUE,
+    invite_code TEXT NOT NULL UNIQUE,
+    number INTEGER NOT NULL CHECK (number BETWEEN 100 AND 999),
+    choices_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('gathering', 'requested', 'closed')),
+    mode TEXT CHECK (mode IN ('items', 'equal')),
+    picks_json TEXT NOT NULL DEFAULT '{}',
+    table_ends_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    CHECK (state <> 'gathering' OR mode IS NULL),
+    CHECK (state <> 'requested' OR mode IS NOT NULL)
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_splits_host ON splits (host_customer_id, created_at);`,
+  `CREATE INDEX IF NOT EXISTS idx_splits_never_asked ON splits (created_at) WHERE mode IS NULL;`,
+  `CREATE TABLE IF NOT EXISTS split_seats (
+    id TEXT PRIMARY KEY NOT NULL,
+    split_id TEXT NOT NULL,
+    position INTEGER,
+    phone TEXT NOT NULL,
+    name TEXT NOT NULL,
+    via TEXT NOT NULL CHECK (via IN ('host', 'nearby', 'link', 'contact')),
+    state TEXT NOT NULL CHECK (state IN ('matching', 'seated', 'refused', 'left', 'removed')),
+    share_cents INTEGER CHECK (share_cents >= 0),
+    request_id TEXT UNIQUE,
+    paid_in_cash INTEGER NOT NULL DEFAULT 0 CHECK (paid_in_cash IN (0, 1)),
+    let_go_at INTEGER,
+    told_at INTEGER,
+    newcomer_id TEXT UNIQUE,
+    joined_at INTEGER NOT NULL,
+    UNIQUE (split_id, phone),
+    UNIQUE (split_id, position),
+    CHECK (state <> 'seated' OR position IS NOT NULL),
+    CHECK (via <> 'host' OR state = 'seated'),
+    CHECK (share_cents IS NULL OR state = 'seated'),
+    CHECK (request_id IS NULL OR (via <> 'host' AND COALESCE(share_cents, 0) > 0)),
+    CHECK (paid_in_cash = 0 OR request_id IS NOT NULL)
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_split_seats_phone ON split_seats (phone, state);`,
   `CREATE TABLE IF NOT EXISTS wallet_browser_sessions (
     message_hash TEXT PRIMARY KEY NOT NULL,
     customer_id TEXT NOT NULL,
     binding_hash TEXT NOT NULL,
     credential_hash TEXT UNIQUE NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN ('code', 'session', 'revoked')),
-    expires_at INTEGER NOT NULL
+    expires_at INTEGER NOT NULL,
+    ends_at INTEGER,
+    idle_seconds INTEGER NOT NULL DEFAULT 0
   );`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_browser_sessions_expires ON wallet_browser_sessions (expires_at);`,
   `CREATE TABLE IF NOT EXISTS wallet_approval_sessions (
@@ -1276,8 +1341,23 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     updated_at TEXT NOT NULL,
     created_at TEXT NOT NULL
   );`,
+  `CREATE TABLE IF NOT EXISTS stellar_fee_payer_turns (
+  account TEXT PRIMARY KEY NOT NULL,
+  sequence INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);`,
+  `CREATE TABLE IF NOT EXISTS test_money (
+  customer_id TEXT PRIMARY KEY NOT NULL,
+  asked_at INTEGER NOT NULL,
+  tx_hash TEXT,
+  sent_at INTEGER,
+  arrived_at INTEGER,
+  CHECK ((tx_hash IS NULL) = (sent_at IS NULL)),
+  CHECK (arrived_at IS NULL OR tx_hash IS NOT NULL)
+);`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_wallets_whatsapp_user ON customer_wallets (whatsapp_user_id) WHERE whatsapp_user_id IS NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS idx_customer_wallets_ws ON customer_wallets (workspace_id);`,
+  `CREATE INDEX IF NOT EXISTS idx_customer_wallets_stellar ON customer_wallets (stellar_address);`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_customer ON wallet_approval_sessions (customer_id, created_at DESC);`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_approval_sessions_approval ON wallet_approval_sessions (approval_id);`,
   `CREATE INDEX IF NOT EXISTS idx_fx_conversions_updated ON fx_conversions (updated_at DESC);`,
@@ -1338,6 +1418,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     kind TEXT NOT NULL DEFAULT 'claimable_link',
     claim_code_hash TEXT NOT NULL,
     recipient_hint TEXT,
+    note TEXT,
     asset_code TEXT NOT NULL DEFAULT 'USDC',
     amount_cents INTEGER NOT NULL,
     currency TEXT NOT NULL DEFAULT 'USD',
@@ -1356,8 +1437,14 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_approval_spend ON wallet_approval_sessions (customer_id,consumed_at);`,
   `CREATE INDEX IF NOT EXISTS idx_approval_nonce ON wallet_approval_sessions (customer_id,json_extract(prepared_json,'$.intent.nonce')) WHERE consumed_at IS NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS idx_approval_transaction ON wallet_approval_sessions (json_extract(execution_result_json, '$.network'), lower(json_extract(execution_result_json, '$.txHash')));`,
+  `CREATE INDEX IF NOT EXISTS idx_approval_open ON wallet_approval_sessions (consumed_at) WHERE ${OPEN_APPROVAL_SQL};`,
+  `CREATE INDEX IF NOT EXISTS idx_claim_open ON claimable_payment_links (updated_at) WHERE ${OPEN_CLAIM_SQL};`,
+  `CREATE INDEX IF NOT EXISTS idx_claim_due ON claimable_payment_links (expires_at) WHERE ${FUNDED_CLAIM_SQL};`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_claim_funding ON claimable_payment_links (lower(tx_hash));`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_claim_payout ON claimable_payment_links (lower(claim_tx_hash));`,
+  `CREATE INDEX IF NOT EXISTS idx_link_addressed ON claimable_payment_links (recipient_hint) WHERE recipient_hint IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS idx_link_claimed ON claimable_payment_links (claimed_by_customer_id) WHERE claimed_by_customer_id IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS idx_approval_history ON wallet_approval_sessions (customer_id, coalesce(consumed_at, created_at), intent_id);`,
   `CREATE TABLE IF NOT EXISTS wallet_guardians (
     id TEXT PRIMARY KEY,
     customer_id TEXT NOT NULL,
@@ -1481,6 +1568,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   );`,
   `CREATE INDEX IF NOT EXISTS idx_remittance_settlements_customer_created ON remittance_settlements (customer_id, created_at DESC);`,
   `CREATE INDEX IF NOT EXISTS idx_remittance_settlements_status ON remittance_settlements (status);`,
+  `CREATE INDEX IF NOT EXISTS idx_settlement_tx ON remittance_settlements (lower(wallet_tx_hash));`,
   `CREATE TABLE IF NOT EXISTS referrals (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
@@ -1598,6 +1686,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_merchant_charges_ws_branch_settlement ON merchant_charges (workspace_id, branch_id, settlement_day_iso);`,
   `CREATE INDEX IF NOT EXISTS idx_merchant_charges_code_status ON merchant_charges (payment_code, status);`,
   `CREATE INDEX IF NOT EXISTS idx_merchant_customer_created ON merchant_charges(workspace_id, merchant_customer_id, created_at);`,
+  `CREATE INDEX IF NOT EXISTS idx_charge_history ON merchant_charges (merchant_customer_id, coalesce(paid_at, created_at), id);`,
   `CREATE INDEX IF NOT EXISTS idx_merchant_customer_paid ON merchant_charges(workspace_id, merchant_customer_id, paid_at) WHERE paid_at IS NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS idx_merchant_customer_refunded ON merchant_charges(workspace_id, merchant_customer_id, refunded_at) WHERE refunded_at IS NOT NULL;`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_merchant_static_intent ON merchant_charges(parent_static_charge_id, json_extract(metadata_json, '$.paymentReceipt.intentId'));`,
@@ -1666,6 +1755,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_wallet_cashflow_unique_event ON wallet_cashflow_events (customer_id, network, tx_hash, log_index, direction);`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_cashflow_active_window ON wallet_cashflow_events (customer_id, occurred_at_ms DESC) WHERE reorged_at IS NULL;`,
   `CREATE INDEX IF NOT EXISTS idx_wallet_cashflow_chain_tx ON wallet_cashflow_events (network, tx_hash, log_index);`,
+  `CREATE INDEX IF NOT EXISTS idx_cashflow_history ON wallet_cashflow_events (customer_id, occurred_at_ms, id);`,
   `CREATE TABLE IF NOT EXISTS whatsapp_replay (
   event_hash TEXT PRIMARY KEY NOT NULL,
   event_kind TEXT NOT NULL CHECK(event_kind IN ('message','sent','delivered','read','failed','deleted')),
@@ -1677,6 +1767,12 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
   updated_at_ms INTEGER NOT NULL
 );`,
   `CREATE INDEX IF NOT EXISTS idx_whatsapp_replay_expiry ON whatsapp_replay(expires_at_ms);`,
+  `CREATE TABLE IF NOT EXISTS whatsapp_usage (
+  usage_hash TEXT PRIMARY KEY NOT NULL,
+  used INTEGER NOT NULL,
+  resets_at_ms INTEGER NOT NULL
+);`,
+  `CREATE INDEX IF NOT EXISTS idx_whatsapp_usage_reset ON whatsapp_usage(resets_at_ms);`,
   `CREATE TABLE IF NOT EXISTS stellar_receipt_bindings (
   network TEXT NOT NULL,
   tx_hash TEXT NOT NULL,
@@ -1827,4 +1923,8 @@ export const SCHEMA_MIGRATION_ALTER_STATEMENTS: readonly string[] = [
   `ALTER TABLE customer_wallets ADD COLUMN locale TEXT;`,
   `ALTER TABLE customer_wallets ADD COLUMN onchain_policy_json TEXT NOT NULL DEFAULT '{}';`,
   `ALTER TABLE wallet_approval_sessions ADD COLUMN locale TEXT;`,
+  `ALTER TABLE wallet_browser_sessions ADD COLUMN ends_at INTEGER;`,
+  `ALTER TABLE wallet_browser_sessions ADD COLUMN idle_seconds INTEGER NOT NULL DEFAULT 0;`,
+  `ALTER TABLE nearby_meetings ADD COLUMN let_go_at INTEGER;`,
+  `ALTER TABLE claimable_payment_links ADD COLUMN note TEXT;`,
 ];

@@ -1,0 +1,13 @@
+appId: app.pasillo.wallet
+---
+- launchApp
+- extendedWaitUntil:
+    visible: 'Connect your wallet|Conecta tu billetera|Conecte sua carteira'
+    timeout: 20000
+- assertVisible:
+    text: 'Get a code in WhatsApp|Pedir un código en WhatsApp|Pedir um código no WhatsApp'
+    enabled: true
+- assertVisible: 'Code from WhatsApp|Código de WhatsApp|Código do WhatsApp'
+- assertVisible:
+    text: 'Connect|Conectar'
+    enabled: false

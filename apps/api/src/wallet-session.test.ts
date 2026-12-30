@@ -1,10 +1,10 @@
-import { createEvmWalletAdapter } from '@stellar-whatsapp/wallet-evm';
 import { merchantSignaturePayload } from './merchant/routes';
 import { loginFixture } from '../../../packages/wallet-stellar/src/testing/anchor-login';
 import {
   generatePasskeyFixture,
   signWebAuthnChallenge,
 } from '../../../packages/wallet-stellar/src/testing/passkeys';
+import { exchangeWorld } from '../../../packages/wallet-stellar/src/testing/exchange-world';
 import { enableReceipts } from './testing/receipts';
 import { walletIdentity } from './wallet/identity';
 import { testMcpToken } from './testing/mcp-client';
@@ -15,16 +15,27 @@ import {
   signHmacPayload,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
-import { permissionHash } from '@stellar-whatsapp/intelligence';
+import { historyTable, permissionHash } from '@stellar-whatsapp/intelligence';
+import { money } from '../../../prototypes/landing/wallet/money';
 import { Keypair } from '@stellar/stellar-sdk';
-import { signDiditWebhookV2 } from './didit';
-import { expect, test } from 'bun:test';
-import { createD1HarnessStore, ensureD1Schema, hashSecretToken } from '@stellar-whatsapp/db';
+import { createDiditKycClient, signDiditWebhookV2, type ScreenTransactionInput } from './didit';
+import { expect, spyOn, test } from 'bun:test';
+import {
+  createD1HarnessStore,
+  type D1DatabaseLike,
+  ensureD1Schema,
+  hashSecretToken,
+} from '@stellar-whatsapp/db';
 import { savingsRpc } from './testing/savings-rpc';
 import {
+  createOpenZeppelinChannelsRelayerProxy,
+  createSorobanRpcRelayerProxy,
   createStellarWalletAdapter,
+  STELLAR_EXCHANGE_ROUTERS,
   STELLAR_YIELD_VAULTS,
   STELLAR_PINNED_CONTRACTS,
+  STELLAR_SIGNATURE_LEDGERS,
+  StellarRelayRefused,
 } from '@stellar-whatsapp/wallet-stellar';
 import {
   signWhatsAppPayload,
@@ -32,6 +43,8 @@ import {
 } from '@stellar-whatsapp/whatsapp';
 import { createSqliteBackedD1Shim } from '../../../packages/db/src/d1-test-shim';
 import { createApiApp, type CreateApiAppDeps } from './app';
+import type { WatchedPayment } from './approval/payment-checks';
+import { sessionLimits } from './wallet-session';
 
 const origin = 'https://wallet.example';
 const path = '/v1/wallet/session';
@@ -214,6 +227,9 @@ test('wallet update subscriptions follow the logged in customer and never forwar
   expect(names[0]).not.toContain(sender);
   expect(forwarded[0]?.headers.get('cookie')).toBeNull();
   expect(forwarded[0]?.url).not.toContain(sender);
+  expect(Number(forwarded[0]?.headers.get('x-room-expiry'))).toBe(
+    Date.parse('2026-12-20T00:00:00Z') + sessionLimits.browser.longest * 1000
+  );
   f.advance(31 * 60 * 1000);
   expect((await open(cookie)).status).toBe(401);
   expect(names).toHaveLength(1);
@@ -268,7 +284,7 @@ test('only one browser can redeem the code. It can read balances until logout', 
   const signedIn = attempts.find((r) => r.status === 200)!;
   expect(await signedIn.json()).toEqual({ connected: true });
   const setCookie = signedIn.headers.get('set-cookie')!;
-  for (const property of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/', 'Max-Age=1800'])
+  for (const property of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/'])
     expect(setCookie).toContain(property);
   const cookie = setCookie.split(';')[0]!;
   expect(cookie).toMatch(/^__Host-pasillo-wallet=[0-9a-f]{64}$/);
@@ -288,6 +304,214 @@ test('only one browser can redeem the code. It can read balances until logout', 
   expect((await f.session(cookie, 'DELETE')).headers.get('set-cookie')).toContain('Max-Age=0');
   expect((await f.session(cookie)).status).toBe(401);
   expect((await f.redeem(code)).status).toBe(401);
+});
+
+const clients = [
+  {
+    name: 'a browser',
+    kind: 'browser',
+    agent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+  },
+  { name: 'a client that does not say what it is', kind: 'browser', agent: '' },
+  { name: 'the iPhone app', kind: 'phone', agent: 'Pasillo/1 CFNetwork/3896.300.71 Darwin/27.3.0' },
+  { name: 'the Android app', kind: 'phone', agent: 'okhttp/4.9.2' },
+  { name: 'the Android app without Expo networking', kind: 'phone', agent: 'Pasillo/1.0.0' },
+] as const;
+
+async function signIn(f: Awaited<ReturnType<typeof setup>>, id: string, agent = '', from = sender) {
+  await f.webhook([{ id, from }]);
+  const code = f.sent.at(-1)!.text!.body.match(/[A-F0-9]{16}/)![0]!;
+  const response = await f.app.request(
+    path,
+    {
+      method: 'POST',
+      headers: { origin, 'content-type': 'application/json', 'user-agent': agent },
+      body: JSON.stringify({ code }),
+    },
+    f.env
+  );
+  expect(response.status).toBe(200);
+  const setCookie = response.headers.get('set-cookie')!;
+  const cookie = setCookie.split(';')[0]!;
+  return {
+    setCookie,
+    cookie,
+    use: (env: object = f.env) =>
+      f.app.request(origin + '/v1/wallet/overview', { headers: { cookie } }, env),
+  };
+}
+
+test.each(clients)(
+  '$name stays signed in while it is used, signs out when it is not, and never outlives the limit',
+  async ({ kind, agent }) => {
+    using f = await setup();
+    const { idle, longest } = sessionLimits[kind];
+    const forgotten = await signIn(f, 'forgotten', agent);
+    f.advance(idle * 1000);
+    expect((await forgotten.use()).status).toBe(401);
+
+    const session = await signIn(f, 'used', agent);
+    expect(session.setCookie).toContain('Max-Age=' + longest + ';');
+    const pause = idle * 0.9;
+    let age = 0;
+    for (; age + pause < longest; age += pause) {
+      f.advance(pause * 1000);
+      expect((await session.use()).status).toBe(200);
+    }
+    f.advance((longest - age) * 1000);
+    expect((await session.use()).status).toBe(401);
+  }
+);
+
+test('asking when a session ends does not keep it open', async () => {
+  using f = await setup();
+  const { cookie } = await signIn(f, 'asked');
+  f.advance(20 * 60 * 1000);
+  expect(await (await f.session(cookie)).json()).toMatchObject({
+    connected: true,
+    expiresAt: '2026-12-20T00:30:00.000Z',
+  });
+  f.advance(10 * 60 * 1000);
+  expect((await f.session(cookie)).status).toBe(401);
+});
+
+test('a session is not renewed after its owner signs out', async () => {
+  using f = await setup();
+  const { cookie, use } = await signIn(f, 'leaving');
+  f.advance(20 * 60 * 1000);
+  await Promise.all([use(), f.session(cookie, 'DELETE'), use()]);
+  expect((await use()).status).toBe(401);
+});
+
+const neighbour = {
+  ...wallet,
+  customerId: 'wa_15550100002',
+  whatsappUserId: '15550100002',
+  stellarAddress: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+  passkeyCredentialId: 'cred-2',
+};
+const signOutEverywhere = (
+  f: Awaited<ReturnType<typeof setup>>,
+  headers: Record<string, string>,
+  env: object = f.env
+) => f.app.request('/v1/wallet/sessions', { method: 'DELETE', headers }, env);
+
+test.each(['the wallet page', 'WhatsApp'])(
+  'signing out everywhere from %s ends every session of that customer and of nobody else',
+  async (from) => {
+    using f = await setup();
+    await f.store.upsertCustomerWallet(neighbour);
+    const laptop = await signIn(f, 'laptop');
+    const phone = await signIn(f, 'phone', 'okhttp/4.9.2');
+    const other = await signIn(f, 'neighbour', '', neighbour.whatsappUserId);
+    await f.webhook([{ id: 'unused code' }]);
+    const code = f.sent.at(-1)!.text!.body.match(/[A-F0-9]{16}/)![0]!;
+    const changes: string[] = [];
+    Object.assign(f.env, { WALLET_EVENTS: recordChanges(changes) });
+    if (from === 'WhatsApp') await f.webhook([{ id: 'lost', text: { body: 'Pasillo logout es' } }]);
+    else {
+      const response = await signOutEverywhere(f, { origin, cookie: laptop.cookie });
+      expect(await response.json()).toEqual({ connected: false });
+      expect(response.headers.get('set-cookie')).toContain('Max-Age=0');
+    }
+    for (const session of [laptop, phone]) expect((await session.use()).status).toBe(401);
+    expect((await f.redeem(code)).status).toBe(401);
+    expect((await other.use()).status).toBe(200);
+    expect(changes).toHaveLength(1);
+    expect((await (await signIn(f, 'again')).use()).status).toBe(200);
+  }
+);
+
+test('signing out everywhere also ends the assistants that this customer connected', async () => {
+  using f = await setup();
+  await f.store.upsertCustomerWallet(neighbour);
+  const env = { ...f.env, AUTH_SESSION_SECRET: '0123456789abcdef0123456789abcdef' };
+  const assistantOf = async ({ customerId: sub, workspaceId }: typeof wallet) => {
+    const grant = { sub, workspaceId, scope: 'personal', readOnly: true } as const;
+    const now = Date.parse('2026-12-20T00:00:00Z') / 1000;
+    const { token } = await testMcpToken(f.store, grant, env.AUTH_SESSION_SECRET, now);
+    const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    return () => f.app.request(origin + '/mcp', { method: 'POST', headers, body }, env);
+  };
+  const mine = await assistantOf(wallet);
+  const theirs = await assistantOf(neighbour);
+  expect((await mine()).status).toBe(200);
+  await f.webhook([{ id: 'lost', text: { body: 'Pasillo logout' } }]);
+  expect((await mine()).status).toBe(401);
+  expect((await theirs()).status).toBe(200);
+});
+
+test('signing out everywhere needs a session and the page it belongs to', async () => {
+  using f = await setup();
+  const { cookie, use } = await signIn(f, 'kept');
+  expect((await signOutEverywhere(f, { cookie })).status).toBe(403);
+  expect((await signOutEverywhere(f, { cookie, origin: 'https://evil.example' })).status).toBe(403);
+  const stranger = await signOutEverywhere(f, { origin });
+  expect(stranger.status).toBe(401);
+  expect(await stranger.json()).toEqual({ connected: false, code: 'NOT_CONNECTED' });
+  expect((await use()).status).toBe(200);
+});
+
+test('a lost phone is signed out with one message, in the language of the customer', async () => {
+  using f = await setup();
+  const answers = {
+    en: 'You are signed out on every device',
+    es: 'Cerramos tu sesión en todos tus dispositivos',
+    pt: 'Encerramos sua sessão em todos os seus dispositivos',
+    ar: 'سجّلنا خروجك من جميع أجهزتك',
+  };
+  for (const [locale, answer] of Object.entries(answers)) {
+    await f.store.upsertCustomerWallet({ ...wallet, locale });
+    for (const body of ['Pasillo logout ' + locale, ' pasillo logout ']) {
+      const { use } = await signIn(f, 'sign in: ' + locale + body);
+      await f.webhook([{ id: 'sign out: ' + locale + body, text: { body } }]);
+      expect(f.sent.at(-1)).toMatchObject({ to: sender });
+      expect(f.sent.at(-1)!.text!.body).toContain(answer);
+      expect((await use()).status).toBe(401);
+    }
+  }
+  expect(f.turns).toEqual([]);
+});
+
+test('a question about signing out is answered and ends nothing', async () => {
+  using f = await setup();
+  const { use } = await signIn(f, 'curious');
+  const body = 'What does Pasillo logout do?';
+  await f.webhook([{ id: 'question', text: { body } }]);
+  expect(f.turns).toEqual([body]);
+  expect((await use()).status).toBe(200);
+});
+
+test('a session that began before the limits keeps the end it was given', async () => {
+  using f = await setup();
+  const { use } = await signIn(f, 'older');
+  f.sqlite.query('UPDATE wallet_browser_sessions SET ends_at=NULL,idle_seconds=0').run();
+  f.advance(29 * 60 * 1000);
+  expect(await (await use()).json()).toMatchObject({ expiresAt: '2026-12-20T00:30:00.000Z' });
+  f.advance(60 * 1000);
+  expect((await use()).status).toBe(401);
+});
+
+test('a customer is not turned away because a session could not be renewed', async () => {
+  using f = await setup();
+  const { use } = await signIn(f, 'busy');
+  f.advance(20 * 60 * 1000);
+  const DB: D1DatabaseLike = {
+    ...f.env.DB,
+    prepare(sql) {
+      if (sql.startsWith('UPDATE wallet_browser_sessions')) throw new Error('D1_ERROR: busy');
+      return f.env.DB.prepare(sql);
+    },
+  };
+  const logged = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    expect((await use({ ...f.env, DB })).status).toBe(200);
+    expect(logged.mock.calls.join()).toContain('session_not_renewed');
+  } finally {
+    logged.mockRestore();
+  }
 });
 
 test('batch and failed delivery responses never contain a sign-in code', async () => {
@@ -990,7 +1214,7 @@ test('MoneyGram pickup reference is revealed on demand after confirmed Stellar f
     nextCursor: null,
   });
   expect(await page('activity')).toMatchObject({
-    activity: [{ reversed: false, amountCents: 3600 }],
+    activity: [{ kind: 'cash_out', status: 'waiting', state: 'pickup', amountCents: 3600 }],
     uiSpec: { blocks: [{ type: 'StatusTable' }] },
   });
   expect(
@@ -1067,45 +1291,28 @@ test('MoneyGram pickup reference is revealed on demand after confirmed Stellar f
   expect(updated._meta['pasillo.app/actions']).toBeUndefined();
   expect(updated.text).not.toContain('"id":"pickup_ready"');
   expect(updated.text).toContain('reversed');
-  expect(await page('activity')).toMatchObject({
-    activity: [{ reversed: true, amountCents: 3600 }],
+  expect((await page('activity')).activity[0]).toMatchObject({
+    kind: 'cash_out',
+    status: 'failed',
+    state: 'reversed',
+    amountCents: 3600,
   });
 });
 
-test('a slow currency catalog is isolated from cash, activity and unrelated operations', async () => {
-  const feed = 'https://provider.example.org/pairs';
-  let reads = 0;
-  const fetchImpl = Object.assign(
-    async (input: RequestInfo | URL, init?: RequestInit) => {
-      const ref = input instanceof Request ? input.url : String(input);
-      if (ref === STELLAR_PINNED_CONTRACTS.testnet.sorobanRpcUrl)
-        return savingsRpc({ liquid: 11_000_000n })(input, init);
-      if (ref.startsWith(feed)) reads++;
-      return new Response(null, { status: 503 });
-    },
-    { preconnect: fetch.preconnect }
-  );
+test('exchange prices are read only for the overview and never by cash, activity or unrelated operations', async () => {
+  const world = exchangeWorld({ pools: [] });
   using f = await setup({
-    fetchImpl,
+    fetchImpl: world.fetchImpl,
     liveRpc: true,
     hmacSecret: crypto.randomUUID(),
-    stellarAdapter: createStellarWalletAdapter({ fetchImpl }),
+    stellarAdapter: createStellarWalletAdapter({ fetchImpl: world.fetchImpl }),
   });
-  const linked = { ...wallet, arcDeployed: true, arcAddress: '0x' + '8'.repeat(40) };
-  await f.store.upsertCustomerWallet(linked);
-  await f.store.ensurePersonalWorkspace(linked);
+  await f.store.ensurePersonalWorkspace(wallet);
   const env = Object.assign(f.env, {
     AUTH_SESSION_SECRET: crypto.randomUUID(),
     STELLAR_NETWORK: 'stellar-testnet',
-    STABLEFX_CHAIN_ID: '5042002',
-    STABLEFX_HMAC_SECRET: crypto.randomUUID(),
-    ARC_FX_PAIRS_URL: feed,
-    ARC_SPONSOR_PRIVATE_KEY: '0x' + '45'.repeat(32),
-    ARC_DEX_API_URL: 'https://provider.example.org',
-    ARC_SUBMITTER_URL: 'https://submit.example.org',
-    ARC_SUBMITTER_TOKEN: 'example',
-    STELLAR_ALLOW_CCTP_CONTRACTS: 'true',
   });
+  const reads = () => world.reads.filter((method) => method === 'get_pools').length;
   await f.webhook([{ id: 'read.catalog' }]);
   const cookie = (await f.redeem(f.sent[0]!.text!.body.match(/[A-F0-9]{16}/)![0]!)).headers
     .get('set-cookie')!
@@ -1113,10 +1320,60 @@ test('a slow currency catalog is isolated from cash, activity and unrelated oper
   const get = (name: string) =>
     f.app.request(origin + '/v1/wallet/' + name, { headers: { cookie } }, env);
   expect((await get('overview')).status).toBe(200);
-  expect(reads).toBe(1);
+  expect(reads()).toBe(1);
   expect((await get('activity')).status).toBe(200);
   expect((await get('cash-terms')).status).toBe(503);
-  expect(reads).toBe(1);
+  expect(reads()).toBe(1);
+});
+
+test('a customer still sees and can spend the main account while the other one is offline', async () => {
+  let mainOffline = false;
+  const fetchImpl = Object.assign(
+    async (url: RequestInfo | URL, init?: RequestInit) =>
+      !mainOffline && String(url) === STELLAR_PINNED_CONTRACTS.testnet.sorobanRpcUrl
+        ? savingsRpc({ liquid: 1_000_000_000n, shares: 0n })(url, init)
+        : new Response('offline', { status: 503 }),
+    { preconnect: fetch.preconnect }
+  );
+  const linked = { ...wallet, arcDeployed: true, arcAddress: '0x' + '8'.repeat(40) };
+  using f = await setup(
+    { fetchImpl, liveRpc: true, stellarAdapter: createStellarWalletAdapter({ fetchImpl }) },
+    linked
+  );
+  await f.store.ensurePersonalWorkspace(linked);
+  await f.webhook([{ id: 'partial.outage' }]);
+  const cookie = (await f.redeem(f.sent[0]!.text!.body.match(/[A-F0-9]{16}/)![0]!)).headers
+    .get('set-cookie')!
+    .split(';')[0]!;
+  const get = async (name: string) =>
+    (await f.app.request(origin + '/v1/wallet/' + name, { headers: { cookie } }, f.env)).json();
+  const dollars = {
+    currency: 'USD',
+    assetCode: 'USDC',
+    network: 'stellar-testnet',
+    availableCents: 10_000,
+  };
+  expect(await get('session')).toMatchObject({ connected: true, balances: [dollars] });
+  expect(await get('overview')).toMatchObject({
+    accounts: [{ network: 'stellar-testnet', address: linked.stellarAddress }],
+    balances: [dollars],
+    insights: {
+      balanceContext: {
+        accounts: [{ account: 'primary', currency: 'USD', availableCents: 10_000 }],
+        unavailableAccounts: ['secondary'],
+        totalsByCurrency: [{ currency: 'USD', totalCents: 10_000 }],
+        totalNetWorthUsdCents: 10_000,
+      },
+    },
+  });
+  mainOffline = true;
+  expect(await get('session')).toMatchObject({ balances: null });
+  expect(await get('overview')).toMatchObject({
+    balances: null,
+    insights: {
+      balanceContext: { accounts: [], unavailableAccounts: ['primary', 'secondary'] },
+    },
+  });
 });
 
 test('cash estimates use enabled markets and current provider terms without starting a session', async () => {
@@ -2178,7 +2435,7 @@ test('an incoming payment shows its WhatsApp receipt state in authenticated acti
     await hashSecretToken('customer:' + wallet.customerId, 'pasillo:wallet-events:v1'),
   ]);
   expect((await read()).activity).toMatchObject([
-    { amountCents: 100, reversed: false, receiptDelivery: 'failed' },
+    { amountCents: 100, status: 'completed', receiptDelivery: 'failed' },
   ]);
   await push('delivered');
   const current = await read();
@@ -2188,7 +2445,7 @@ test('an incoming payment shows its WhatsApp receipt state in authenticated acti
   );
   await post({ ...event, removed: true });
   const correction = (await read()).activity[0]!;
-  expect(correction.reversed).toBe(true);
+  expect(correction).toMatchObject({ status: 'failed', state: 'reversed' });
   expect(correction).not.toHaveProperty('receiptDelivery');
   expect(sent).toHaveLength(1);
 });
@@ -2237,16 +2494,20 @@ test('receipt consent is a signed customer decision, not an LLM tool or a forwar
       },
       env
     );
-  expect(await read()).toBe(false);
+  const consented = async () =>
+    (await f.store.getActiveChannelIdentity('whatsapp', sender))?.receiptOptIn;
+  expect(await read()).toBe(true);
+  expect(await consented()).toBe(false);
   expect((await set(true, 'https://another.example')).status).toBe(403);
   expect(changes).toEqual([]);
   const opt = { id: 'notice.enable', text: { body: '/receipts on' } };
   await f.webhook([opt], 'wrong key');
   await f.webhook([{ ...opt, id: 'notice.forwarded', context: { forwarded: true } }]);
-  expect(await read()).toBe(false);
+  expect(await consented()).toBe(false);
   f.advance(2000);
   await f.webhook([opt]);
   expect(await read()).toBe(true);
+  expect(await consented()).toBe(true);
   const prior = await f.store.getActiveChannelIdentity('whatsapp', sender);
   f.advance(1000);
   await f.webhook([{ id: 'notice.stop', text: { body: 'STOP' } }]);
@@ -2273,7 +2534,7 @@ test('receipt consent is a signed customer decision, not an LLM tool or a forwar
   );
 });
 
-test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
+test.each(['unset', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
   'a confirmed payment remains visible with receipt preference %s and an expired conversation',
   async (mode) => {
     const requests: Record<string, unknown>[] = [];
@@ -2296,7 +2557,7 @@ test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
       WHATSAPP_ACTIVITY_TEMPLATE: mode === 'missing' ? undefined : 'wallet_notice_approved',
     };
     await f.store.ensurePersonalWorkspace(wallet);
-    if (mode !== 'off') await f.webhook([{ id: 'opt', text: { body: '/receipts on' } }]);
+    if (mode !== 'unset') await f.webhook([{ id: 'opt', text: { body: '/receipts on' } }]);
     if (mode === 'revoked') {
       f.advance(2000);
       await f.webhook([{ id: 'cancel', text: { body: '/receipts off' } }]);
@@ -2343,9 +2604,10 @@ test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
       env.WHATSAPP_ACTIVITY_TEMPLATE = 'wallet_notice_approved';
       expect((await post()).status).toBe(200);
     }
-    if (mode === 'off') {
+    if (mode === 'unset') {
+      expect(requests).toHaveLength(0);
       f.advance(1000);
-      await f.webhook([{ id: 'opt.later', text: { body: '/receipts on' } }]);
+      await f.webhook([{ id: 'wrote.again', text: { body: '/receipts' } }]);
     }
     expect((await post()).status).toBe(200);
     if (mode === 'expired' || mode === 'missing') {
@@ -2363,7 +2625,8 @@ test.each(['off', 'expired', 'missing', 'revoked', 'wrong_owner'] as const)(
       });
       expect(requests[0]?.['biz_opaque_callback_data']).toMatch(/^pasillo:v1:/);
       expect(JSON.stringify(requests)).not.toContain(event.txHash);
-    } else expect(requests).toHaveLength(0);
+    } else if (mode === 'unset') expect(requests).toMatchObject([{ to: sender, type: 'text' }]);
+    else expect(requests).toHaveLength(0);
   }
 );
 
@@ -3220,29 +3483,31 @@ test('activity filters apply before paging and a receipt follows one owner row a
   const incoming = await seed(1, { direction: 'inflow', kind: 'income_inflow' });
   await seed(2, { direction: 'inflow', kind: 'swap_neutral', provenance: 'claimable_link' });
   for (let i = 3; i <= 29; i++) await seed(i);
-  const filtered = await page('direction=inflow');
-  expect(filtered.activity.map((row) => row.id)).toEqual([incoming.id]);
-  const first = await page('direction=outflow');
+  const lineId = 'movement:' + incoming.id;
+  const filtered = await page('flow=in');
+  expect(filtered.activity.map((row) => row.id)).toEqual([lineId]);
+  const first = await page('flow=out');
   expect(first.activity).toHaveLength(25);
-  const second = await page('direction=outflow&cursor=' + first.nextCursor);
+  const second = await page('flow=out&cursor=' + first.nextCursor);
   expect(second.activity).toHaveLength(2);
   expect(second.nextCursor).toBeNull();
-  expect((await page('')).activity.some((row) => row.id === incoming.id)).toBe(false);
+  expect((await page('')).activity.some((row) => row.id === lineId)).toBe(false);
   const outsider = await seed(30, { workspaceId: 'other' });
-  expect((await read('id=' + outsider.id)).status).toBe(404);
+  expect((await read('id=movement:' + outsider.id)).status).toBe(404);
   for (const bad of [
-    'id=' + incoming.id + '&id=a',
-    'id=' + incoming.id + '&direction=outflow',
-    'direction=all',
-    'direction=inflow&direction=outflow',
+    'id=' + lineId + '&id=a',
+    'id=' + lineId + '&flow=out',
+    'flow=all',
+    'flow=in&flow=out',
+    'customerId=' + wallet.customerId,
     'cursor=bad',
     'cursor=',
     'id=',
     'other=a',
   ])
     expect((await read(bad)).status).toBe(400);
-  expect((await page('id=' + incoming.id)).activity).toMatchObject([
-    { id: incoming.id, reversed: false },
+  expect((await page('id=' + lineId)).activity).toMatchObject([
+    { id: lineId, status: 'completed' },
   ]);
   await f.store.tombstoneWalletCashflowEvents({
     network: incoming.network,
@@ -3250,78 +3515,21 @@ test('activity filters apply before paging and a receipt follows one owner row a
     logIndex: 1,
     reorgedAtIso: '2026-12-19T23:00:00Z',
   });
-  const after = await page('id=' + incoming.id);
-  expect(after.activity).toMatchObject([{ id: incoming.id, reversed: true }]);
+  const after = await page('id=' + lineId);
+  expect(after.activity).toMatchObject([{ id: lineId, status: 'failed', state: 'reversed' }]);
   expect(after.nextCursor).toBeNull();
 });
 
 async function transferChat(euroCents?: number) {
-  const rpc = Object.assign(
-    async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const body = JSON.parse(String(init?.body));
-      if (body.method !== 'simulateTransaction')
-        throw new Error('Only transfer preparation is allowed');
-      return Response.json({
-        jsonrpc: '2.0',
-        id: body.id,
-        result: {
-          latestLedger: 5_999_900,
-          minResourceFee: '130000',
-          results: [{ xdr: 'AAAAAQ==' }],
-        },
-      });
-    },
-    { preconnect: () => {} }
-  );
-  const adapter = createStellarWalletAdapter({
-    fetchImpl: rpc,
-    defaultSignatureExpirationLedger: 6000000,
+  const world = exchangeWorld({
+    holdings: { [wallet.stellarAddress]: { EURC: BigInt(euroCents ?? 0) * 100_000n } },
   });
   const f = await setup({
     approvalPublicUrl: origin,
     approvalRpId: 'wallet.example',
-    fetchImpl: rpc,
-    ...(euroCents === undefined
-      ? { stellarAdapter: adapter }
-      : {
-          liveRpc: true,
-          fxService: {
-            fetch: async (req) => {
-              const p = (await new Request(req).json()) as {
-                fromAmount: string;
-                fromAsset: string;
-                toAsset: string;
-              };
-              return Response.json({
-                ok: true,
-                providerId: 'stellar-native-dex',
-                stellarNativePath: {
-                  ok: true,
-                  network: 'stellar-testnet',
-                  sourceAsset: p.fromAsset,
-                  destinationAsset: p.toAsset,
-                  sourceAmount: p.fromAmount,
-                  destinationAmount: (Number(p.fromAmount) * 1.1).toFixed(7),
-                  effectiveRate: '1.1',
-                },
-              });
-            },
-          },
-          stellarAdapter: {
-            ...adapter,
-            async getBalances() {
-              return [
-                {
-                  asset: 'EURC',
-                  decimals: 7,
-                  rawAmount: String(euroCents * 100000),
-                  displayCurrency: 'EUR',
-                  displayAmountCents: euroCents,
-                },
-              ];
-            },
-          },
-        }),
+    fetchImpl: world.fetchImpl,
+    liveRpc: euroCents !== undefined,
+    stellarAdapter: createStellarWalletAdapter({ fetchImpl: world.fetchImpl }),
   });
   const recipient = {
     ...wallet,
@@ -3332,7 +3540,7 @@ async function transferChat(euroCents?: number) {
     stellarAddress: Keypair.random().publicKey(),
   };
   await f.store.upsertCustomerWallet(recipient);
-  return Object.assign(f, { recipient });
+  return Object.assign(f, { recipient, world });
 }
 
 async function expectTransferReview(
@@ -3541,6 +3749,7 @@ test('a new contact accepts an explicit amount and currency without defaulting t
 });
 test('a euro transfer without a verified limit price explains why the request did not advance', async () => {
   using f = await transferChat();
+  f.world.pools.length = 0;
   const id = crypto.randomUUID();
   f.sqlite
     .query(
@@ -3597,71 +3806,561 @@ test('an amount from a stale button requires a new choice and expires before a d
   expect(f.turns).toEqual(['EUR 12,15']);
 });
 
-test('the WhatsApp FX picker carries each enabled issuer into a single fresh quote and passkey approval', async () => {
-  const linked = { ...wallet, arcDeployed: true, arcAddress: '0x' + '8'.repeat(40) };
-  let quotes = 0;
-  const fetchImpl = Object.assign(
-    async (input: RequestInfo | URL, init?: RequestInit) => {
-      const req = new Request(input, init);
-      if (req.url === new URL(STELLAR_PINNED_CONTRACTS.testnet.sorobanRpcUrl).href)
-        return savingsRpc({ liquid: 11_000_000n })(input, init);
-      if (req.url.includes('rpc.testnet.arc'))
-        return Response.json({
-          jsonrpc: '2.0',
-          id: 1,
-          result:
-            ((await req.json()) as { method: string }).method === 'eth_chainId'
-              ? '0x4cef52'
-              : '0x6001',
-        });
-      if (req.url === 'https://provider.example.org/quote') {
-        const details = await req.json();
-        quotes++;
-        expect(details).toMatchObject({ fromAmount: '1.00', fromAsset: 'USDC', toAsset: 'EURAU' });
-        return Response.json({
-          quoteId: 'wa-quote',
-          toAmount: '0.918300',
-          minAmountOut: '0.904000',
-          rate: '0.9183',
-          feeAmount: '0.01',
-          expiresAt: '2026-12-20T00:01:00.000Z',
-        });
-      }
-      throw new Error('No broadcast expected');
-    },
-    { preconnect: fetch.preconnect }
-  );
-  using f = await setup(
+type ExchangeCustomer = Awaited<ReturnType<typeof exchangeCustomer>>;
+async function exchangeCustomer(
+  deps: CreateApiAppDeps = {},
+  payer: 'relay' | 'sponsor key' = 'relay'
+) {
+  const { keyPair, spkiBase64Url } = await generatePasskeyFixture();
+  const toB64 = (value: Uint8Array) => Buffer.from(value).toString('base64url');
+  const credentialId = toB64(crypto.getRandomValues(new Uint8Array(32)));
+  const owner = {
+    ...wallet,
+    passkeyPublicKeySpki: spkiBase64Url,
+    passkeyCredentialId: credentialId,
+  };
+  const { stellarAddress, customerId } = owner;
+  const today = new Date('2026-12-20T00:00:00Z');
+  const world = exchangeWorld({ holdings: { [stellarAddress]: { USDC: 500_000_000n } } });
+  const receipts: string[] = [];
+  const f = await setup(
     {
+      async sendWhatsAppReceiptImpl({ body }) {
+        receipts.push(body);
+        return { ok: true, status: 200, messageId: 'wamid.' + receipts.length, responseBody: {} };
+      },
       approvalPublicUrl: origin,
-      approvalRpId: 'wallet.example',
-      fetchImpl,
+      approvalRpId: wallet.passkeyRpId,
       liveRpc: true,
+      fetchImpl: world.fetchImpl,
       hmacSecret: crypto.randomUUID(),
-      evmAdapter: createEvmWalletAdapter({
-        resolveAccount: async () => linked.arcAddress as `0x${string}`,
-        fetchImpl,
-      }),
       stellarAdapter: createStellarWalletAdapter({
-        fetchImpl,
-        defaultSignatureExpirationLedger: 6_000_000,
+        now: () => today,
+        fetchImpl: world.fetchImpl,
+        relayerProxy:
+          payer === 'relay'
+            ? createOpenZeppelinChannelsRelayerProxy({ channelsClient: world.channels })
+            : createSorobanRpcRelayerProxy({
+                feePayerSecret: Keypair.random().secret(),
+                rpcServer: world.rpcServer,
+              }),
+      }),
+      ...deps,
+    },
+    owner
+  );
+  const pushSecret = crypto.randomUUID();
+  const armed: { payment: WatchedPayment; sent: number }[] = [];
+  Object.assign(f.env, {
+    PAYMENT_CHECKS: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        async fetch(request: Request) {
+          armed.push({ payment: await request.json(), sent: world.sent.size });
+          return new Response(null, { status: 204 });
+        },
       }),
     },
-    linked
-  );
-  await f.store.ensurePersonalWorkspace(linked);
-  Object.assign(f.env, {
     WHATSAPP_FLOW_FX_ID: 'flow_fx',
+    STELLAR_NETWORK: wallet.stellarNetwork,
+    STELLAR_LIVE_RPC: 'true',
     AUTH_SESSION_SECRET: crypto.randomUUID(),
-    STELLAR_NETWORK: 'stellar-testnet',
-    STABLEFX_CHAIN_ID: '5042002',
-    STABLEFX_HMAC_SECRET: crypto.randomUUID(),
-    ARC_SPONSOR_PRIVATE_KEY: '0x' + '45'.repeat(32),
-    ARC_DEX_API_URL: 'https://provider.example.org',
-    ARC_SUBMITTER_URL: 'https://submit.example.org',
-    ARC_SUBMITTER_TOKEN: 'example',
-    STELLAR_ALLOW_CCTP_CONTRACTS: 'true',
+    APPROVAL_CONTINUATION_SECRET: crypto.randomUUID(),
+    APPROVAL_ORIGIN: origin,
+    APPROVAL_RP_ID: wallet.passkeyRpId,
+    STELLAR_WEBHOOK_SECRET: pushSecret,
   });
+  /** A transfer the network reports. */
+  const push = async (event: object) => {
+    const response = await f.app.request(
+      origin + '/v1/webhooks/stellar-events',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-webhook-secret': pushSecret },
+        body: JSON.stringify(event),
+      },
+      f.env
+    );
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  /** What the last armed alarm does when it rings. It answers null once nothing is left to do. */
+  const check = () => f.app.runPaymentCheck(armed.at(-1)!.payment, today.getTime(), f.env);
+  await f.store.ensurePersonalWorkspace(owner);
+  await enableReceipts(f.store, customerId, today);
+  await f.webhook([{ id: 'exchange.login' }]);
+  const login = await f.redeem(f.sent[0]!.text!.body.match(/[A-F0-9]{16}/)![0]!);
+  const cookie = login.headers.get('set-cookie')!.split(';')[0]!;
+  const read = async () =>
+    (await (
+      await f.app.request(origin + '/v1/wallet/overview', { headers: { cookie } }, f.env)
+    ).json()) as WalletView;
+  /** Lets a signed approval expire while the customer has the wallet open. */
+  const outliveApproval = async () => {
+    const end = world.ledger + STELLAR_SIGNATURE_LEDGERS;
+    while (world.ledger <= end) {
+      f.advance(10 * 60_000);
+      world.ledger += 120;
+      await read();
+    }
+  };
+  const act = async (action: object) => {
+    const response = await f.app.request(
+      origin + '/v1/wallet/actions',
+      {
+        method: 'POST',
+        headers: {
+          cookie,
+          origin,
+          'content-type': 'application/json',
+          'idempotency-key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(action),
+      },
+      f.env
+    );
+    return { status: response.status, body: await response.json() };
+  };
+  let signCount = 0;
+  const review = async (approvalUrl: string) => {
+    const url = new URL(approvalUrl);
+    const intentId = url.pathname.split('/').at(-1)!;
+    const token = url.searchParams.get('token')!;
+    const base = origin + '/v1/approvals/' + intentId;
+    const page = await (await f.app.request(approvalUrl, {}, f.env)).text();
+    const prepared = await f.app.request(
+      base + '/prepare?token=' + encodeURIComponent(token),
+      {},
+      f.env
+    );
+    const prompt = await prepared.json();
+    const authorize = async () => {
+      const { sig, clientDataBytes, authData } = await signWebAuthnChallenge({
+        privateKey: keyPair.privateKey,
+        rpId: prompt.rpId,
+        origin,
+        signCount: ++signCount,
+        challengeBase64Url: prompt.webAuthnChallenge,
+        asDer: true,
+      });
+      const response = await f.app.request(
+        base + '/authorize',
+        {
+          method: 'POST',
+          headers: { origin, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            token,
+            customerId,
+            decision: 'approved',
+            passkeyProof: {
+              credentialId,
+              signatureBase64Url: toB64(sig),
+              clientDataJSONBase64Url: toB64(clientDataBytes),
+              authenticatorDataBase64Url: toB64(authData),
+            },
+          }),
+        },
+        f.env
+      );
+      return { status: response.status, body: await response.json() };
+    };
+    return { intentId, page, prepared, prompt, authorize };
+  };
+  const exchange = async (fromCurrency: string, toCurrency: string, amountCents: number) => {
+    const { quote } = (await act({ kind: 'quote', fromCurrency, toCurrency, amountCents })).body;
+    const swap = await act({ kind: 'swap', quoteId: quote.quoteId });
+    const { approvalUrl } = swap.body;
+    return { quote, approvalUrl, ...(await review(approvalUrl)) };
+  };
+  return Object.assign(f, {
+    world,
+    owner,
+    receipts,
+    armed,
+    check,
+    outliveApproval,
+    push,
+    read,
+    act,
+    review,
+    exchange,
+  });
+}
+
+/** Runs the approval page's own script and taps its button, then says what the customer sees. */
+async function tapConfirm({
+  page,
+  prompt,
+  authorize,
+}: Pick<Awaited<ReturnType<ExchangeCustomer['review']>>, 'page' | 'prompt' | 'authorize'>) {
+  const nodes = new Map<string, EventTarget & { hidden: boolean; textContent: string }>();
+  const getElementById = (id: string) => {
+    const node =
+      nodes.get(id) ?? Object.assign(new EventTarget(), { hidden: true, textContent: '' });
+    nodes.set(id, node);
+    return node;
+  };
+  const actions = getElementById('ceremony-actions');
+  actions.hidden = false;
+  const bytes = new Uint8Array([1]);
+  const answered = Promise.withResolvers<void>();
+  new Function(
+    'window',
+    'document',
+    'navigator',
+    'fetch',
+    'Date',
+    page.match(/<script>([\s\S]*?)<\/script>/)![1]!
+  )(
+    Object.assign(new EventTarget(), {
+      PublicKeyCredential: {},
+      location: { origin, search: '?token=private-grant' },
+    }),
+    { getElementById },
+    {
+      credentials: {
+        get: async () => ({
+          rawId: bytes,
+          response: { clientDataJSON: bytes, authenticatorData: bytes, signature: bytes },
+        }),
+      },
+    },
+    async (path: string) => {
+      if (path.includes('/prepare?')) return Response.json(prompt);
+      const { status, body } = await authorize();
+      answered.resolve();
+      return Response.json(body, { status });
+    },
+    class extends Date {
+      static now = () => Date.parse('2026-12-20T00:00:00Z');
+    }
+  );
+  getElementById('approve-btn').dispatchEvent(new Event('click'));
+  await answered.promise;
+  await Bun.sleep(5);
+  const error = getElementById('error-box');
+  return {
+    error: error.hidden ? null : error.textContent,
+    canTapAgain: !actions.hidden,
+    summary: getElementById('receipt-summary').textContent,
+  };
+}
+
+test('a customer changes dollars to euros and back with a passkey, and sees both amounts each time', async () => {
+  using f = await exchangeCustomer();
+  const { owner, world, receipts } = f;
+  const held = () => world.holdings.get(owner.stellarAddress)!;
+  expect((await f.read()).capabilities.swapPairs).toEqual([
+    { fromCurrency: 'USD', toCurrency: 'EUR' },
+    { fromCurrency: 'EUR', toCurrency: 'USD' },
+  ]);
+
+  const out = await f.exchange('USD', 'EUR', 2000);
+  expect(out.quote).toMatchObject({ amountCents: 2000, receiveCents: 1698 });
+  for (const shown of ['$20,00 USD', '€16,98 EUR', '€16,89 EUR', '$0,03 USD'])
+    expect(out.page).toContain(shown);
+  expect(out.page).not.toMatch(/USDC|EURC|Circle|Stellar|Arc\b/);
+  expect(out.page).not.toContain('risk-warning-box"');
+  expect(out.prompt).toMatchObject({
+    sessionKind: 'cctp_convert',
+    customerView: { sendAmountCents: 2000, currency: 'USD' },
+  });
+  expect(world.sent.size).toBe(0);
+  const approved = await out.authorize();
+  expect(approved.status).toBe(200);
+  expect(approved.body).toMatchObject({
+    status: 'approved',
+    received: { amountCents: 1698, currency: 'EUR' },
+  });
+  expect(held().USDC).toBe(300_000_000n);
+  expect(held().EURC).toBe(169_826_606n);
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]).toMatch(/\*\$20,00 USD\* → \*€16,98 EUR\*/);
+  const after = await f.read();
+  expect(after.balances).toMatchObject([
+    { currency: 'USD', availableCents: 3000 },
+    { currency: 'EUR', availableCents: 1698 },
+  ]);
+  expect(after.approvals).toMatchObject([{ label: 'USD → EUR', status: 'confirmed' }]);
+
+  const back = await f.exchange('EUR', 'USD', 1698);
+  expect(back.prompt).toMatchObject({ customerView: { sendAmountCents: 1698, currency: 'EUR' } });
+  expect(back.page).toContain('€16,98 EUR');
+  const returned = await back.authorize();
+  expect(returned.body).toMatchObject({
+    status: 'approved',
+    received: { amountCents: back.quote.receiveCents, currency: 'USD' },
+  });
+  expect(world.sent.size).toBe(2);
+  expect(held().USDC).toBeGreaterThan(490_000_000n);
+  expect(receipts).toHaveLength(2);
+  expect(receipts[1]).toContain('*€16,98 EUR* → ');
+  expect((await back.authorize()).status).toBe(409);
+  expect(world.sent.size).toBe(2);
+  const { insights, limits } = await f.read();
+  expect(insights.current7d).toMatchObject({ grossSpendingUsdCents: 0, incomeUsdCents: 0 });
+  expect(limits.spentLast24hCents).toBe(0);
+});
+
+test('a customer reads an amount the same way on the page, in the message, in history and in the wallet', async () => {
+  using f = await exchangeCustomer();
+  const out = await f.exchange('USD', 'EUR', 2000);
+  const confirmed = await tapConfirm(out);
+  const { activity } = await f.read();
+  for (const [place, shown] of Object.entries({
+    page: out.page,
+    'page after the passkey': confirmed.summary,
+    message: f.receipts[0]!,
+    history: JSON.stringify(historyTable('es', 'activity', activity)),
+    wallet: money('es', 2000, 'USD'),
+  })) {
+    expect([place, shown]).toEqual([place, expect.stringContaining('$20,00 USD')]);
+    expect(shown).not.toMatch(/20\.00|USD ?20|US\$/);
+  }
+  expect(out.page).toContain('1 USD = 0,85 EUR');
+});
+
+test('an exchange crosses no network, so there is no delivery to underpay and the money is held once', async () => {
+  using f = await exchangeCustomer();
+  const { owner, world } = f;
+  const out = await f.exchange('USD', 'EUR', 2000);
+  expect((await out.authorize()).status).toBe(200);
+  const [txHash] = world.sent.keys();
+  // Both sides are in one transaction, which the network runs in full or not at all.
+  expect(world.pushed(txHash!, owner.stellarAddress)).toMatchObject([
+    { asset: 'USDC', senderAddress: owner.stellarAddress, amountMinor: '200000000' },
+    { asset: 'EURC', recipientAddress: owner.stellarAddress, amountMinor: '169826606' },
+  ]);
+  expect(world.sent.size).toBe(1);
+  expect([...world.hosts]).toEqual(['soroban-testnet.stellar.org']);
+});
+
+test('an exchange the network confirms later finishes once, with one message, and is never sent again', async () => {
+  for (const order of ['money out first', 'money in first'] as const) {
+    using f = await exchangeCustomer();
+    const { owner, world, receipts } = f;
+    world.confirms = false;
+    const out = await f.exchange('USD', 'EUR', 2000);
+    const waiting = await out.authorize();
+    expect(waiting.status).toBe(202);
+    expect(waiting.body).toMatchObject({ status: 'submitted' });
+    expect(world.sent.size).toBe(1);
+    expect(receipts).toEqual([]);
+    expect((await out.authorize()).status).not.toBe(200);
+    expect(world.sent.size).toBe(1);
+    const entry = {
+      kind: 'exchange',
+      amountCents: -2000,
+      currency: 'USD',
+      received: { amountCents: 1698, currency: 'EUR' },
+    };
+    expect((await f.read()).activity).toMatchObject([{ ...entry, status: 'waiting' }]);
+
+    const [txHash] = world.sent.keys();
+    const events = world.pushed(txHash!, owner.stellarAddress);
+    expect(events).toHaveLength(2);
+    if (order === 'money in first') events.reverse();
+    for (const event of [...events, ...events])
+      expect(await f.push(event)).toMatchObject({ notified: 0 });
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatch(/\*\$20,00 USD\* → \*€16,98 EUR\*/);
+    expect(await f.store.getWalletApprovalSession(out.intentId)).toMatchObject({
+      executionResult: { status: 'approved', fxConversion: { currency: 'EUR' } },
+    });
+    const { insights, activity } = await f.read();
+    expect(activity).toHaveLength(1);
+    expect(activity).toMatchObject([{ ...entry, status: 'completed' }]);
+    expect(insights.current7d).toMatchObject({ grossSpendingUsdCents: 0, incomeUsdCents: 0 });
+    expect(world.sent.size).toBe(1);
+  }
+});
+
+test.each(['relay', 'sponsor key'] as const)(
+  'an exchange sent with a %s that no event reports is finished by the check that was set before it was sent',
+  async (payer) => {
+    using f = await exchangeCustomer({}, payer);
+    const { owner, world, receipts, armed } = f;
+    world.confirms = false;
+    const out = await f.exchange('USD', 'EUR', 2000);
+    expect((await out.authorize()).status).toBe(202);
+    expect(armed).toEqual([{ payment: { kind: 'approval', id: out.intentId }, sent: 0 }]);
+    expect(await f.check()).not.toBeNull();
+    expect((await f.read()).activity).toMatchObject([{ kind: 'exchange', status: 'waiting' }]);
+    expect(receipts).toEqual([]);
+
+    world.confirms = true;
+    expect(await f.check()).toBeNull();
+    const [txHash] = world.sent.keys();
+    for (const event of world.pushed(txHash!, owner.stellarAddress))
+      expect(await f.push(event)).toMatchObject({ notified: 0 });
+    expect(await f.check()).toBeNull();
+    expect((await f.read()).activity).toMatchObject([
+      { kind: 'exchange', status: 'completed', received: { amountCents: 1698, currency: 'EUR' } },
+    ]);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatch(/\*\$20,00 USD\* → \*€16,98 EUR\*/);
+    expect(world.sent.size).toBe(1);
+  }
+);
+
+test('an exchange that no ledger took in ends as failed, and the money never left', async () => {
+  using f = await exchangeCustomer();
+  const { owner, world, receipts } = f;
+  world.drops = true;
+  const out = await f.exchange('USD', 'EUR', 2000);
+  expect((await out.authorize()).status).toBe(202);
+  expect(await f.check()).not.toBeNull();
+  expect((await f.read()).activity).toMatchObject([{ kind: 'exchange', status: 'waiting' }]);
+
+  await f.outliveApproval();
+  expect(await f.check()).toBeNull();
+  const { activity, balances } = await f.read();
+  expect(activity).toMatchObject([{ kind: 'exchange', status: 'failed' }]);
+  expect(balances).toMatchObject([{ currency: 'USD', availableCents: 5000 }]);
+  expect(world.holdings.get(owner.stellarAddress)).toEqual({ USDC: 500_000_000n, EURC: 0n });
+  expect(receipts).toEqual([]);
+
+  world.drops = false;
+  expect((await out.authorize()).status).not.toBe(200);
+  expect(world.sent.size).toBe(0);
+  expect((await (await f.exchange('USD', 'EUR', 2000)).authorize()).status).toBe(200);
+  expect(world.sent.size).toBe(1);
+});
+
+test('an exchange the relay had no room for is approved again on the same link', async () => {
+  using f = await exchangeCustomer();
+  const { world, receipts } = f;
+  const out = await f.exchange('USD', 'EUR', 2000);
+  world.beforeExecution = () => {
+    world.beforeExecution = () => {};
+    throw new StellarRelayRefused('POOL_CAPACITY');
+  };
+  expect(await tapConfirm(out)).toMatchObject({
+    error: 'No se envió nada. Puedes confirmar otra vez.',
+    canTapAgain: true,
+  });
+  expect(world.sent.size).toBe(0);
+  expect(receipts).toEqual([]);
+
+  const again = await f.review(out.approvalUrl);
+  expect(again.prompt.webAuthnChallenge).not.toBe(out.prompt.webAuthnChallenge);
+  expect(await again.authorize()).toMatchObject({
+    status: 200,
+    body: { received: { amountCents: 1698, currency: 'EUR' } },
+  });
+  expect(world.sent.size).toBe(1);
+  expect(receipts).toHaveLength(1);
+});
+
+test('an exchange whose answer was lost is finished by the network and is never sent twice', async () => {
+  using f = await exchangeCustomer();
+  const { owner, world, receipts } = f;
+  Object.assign(world, { confirms: false, losesAnswers: true });
+  const out = await f.exchange('USD', 'EUR', 2000);
+  expect(await out.authorize()).toMatchObject({
+    status: 503,
+    body: { code: 'UNVERIFIED_SUBMISSION' },
+  });
+  expect(receipts).toEqual([]);
+  expect((await out.authorize()).status).not.toBe(200);
+  expect(world.sent.size).toBe(1);
+
+  // Its approval was used, so it is not declared failed although nobody knows its name.
+  await f.outliveApproval();
+  expect(await f.check()).not.toBeNull();
+  expect((await f.read()).activity).toMatchObject([{ kind: 'exchange', status: 'waiting' }]);
+
+  const [txHash] = world.sent.keys();
+  for (const event of world.pushed(txHash!, owner.stellarAddress))
+    expect(await f.push(event)).toMatchObject({ notified: 0 });
+  expect(await f.store.getWalletApprovalSession(out.intentId)).toMatchObject({
+    executionResult: { status: 'approved', txHash },
+  });
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]).toMatch(/\*\$20,00 USD\* → \*€16,98 EUR\*/);
+  expect(world.sent.size).toBe(1);
+});
+
+test('an exchange moves nothing when the price passes the minimum the customer approved', async () => {
+  using f = await exchangeCustomer();
+  const { owner, world, receipts } = f;
+  const out = await f.exchange('USD', 'EUR', 2000);
+  world.pools[0]!.reserves.EURC = (world.pools[0]!.reserves.EURC * 99n) / 100n;
+  expect(await tapConfirm(out)).toMatchObject({
+    error:
+      'No se hizo el cambio y tu dinero no se movió. Pudo variar el tipo de cambio o tu saldo. Solicita otra cotización.',
+    canTapAgain: false,
+  });
+  expect(world.sent.size).toBe(0);
+  expect(world.holdings.get(owner.stellarAddress)).toEqual({ USDC: 500_000_000n, EURC: 0n });
+  expect(receipts).toEqual([]);
+  // That price is gone, so the wallet does not offer the same exchange again.
+  const { activity } = await f.read();
+  expect(activity).toMatchObject([{ kind: 'exchange', status: 'failed' }]);
+  expect(activity[0]).not.toHaveProperty('next');
+  const closed = await f.app.request(out.approvalUrl, {}, f.env);
+  expect(closed.status).toBe(409);
+  expect(await closed.text()).not.toContain('approve-btn');
+
+  const again = await f.exchange('USD', 'EUR', 2000);
+  expect(again.quote.receiveCents).toBeLessThan(out.quote.receiveCents);
+  expect((await again.authorize()).status).toBe(200);
+  expect(world.sent.size).toBe(1);
+});
+
+test('an exchange is screened under the name on the account, and a declined one moves nothing', async () => {
+  const screened: ScreenTransactionInput[] = [];
+  let status: 'APPROVED' | 'DECLINED' = 'DECLINED';
+  using f = await exchangeCustomer({
+    diditClient: {
+      ...createDiditKycClient({}),
+      async screenTransaction(input) {
+        screened.push(input);
+        const { transactionId } = input;
+        return {
+          transactionId,
+          status,
+          score: 3,
+          ruleRuns: [],
+          screenedAt: '2026-12-20T00:00:00Z',
+        };
+      },
+    },
+  });
+  const refused = await (await f.exchange('USD', 'EUR', 2000)).authorize();
+  expect(refused).toMatchObject({ status: 403, body: { code: 'DIDIT_TRANSACTION_DECLINED' } });
+  expect(f.world.sent.size).toBe(0);
+  expect(screened).toMatchObject([
+    { category: 'finance', subjectFullName: f.owner.displayName, amount: 20, currency: 'USD' },
+  ]);
+  status = 'APPROVED';
+  expect((await (await f.exchange('USD', 'EUR', 2000)).authorize()).status).toBe(200);
+  expect(f.world.sent.size).toBe(1);
+});
+
+test('euros paid out by an exchange are not announced as money someone sent', async () => {
+  using f = await exchangeCustomer();
+  const event = {
+    network: 'stellar-testnet',
+    asset: 'EURC',
+    senderAddress: STELLAR_EXCHANGE_ROUTERS['stellar-testnet'],
+    recipientAddress: f.owner.stellarAddress,
+    amountMinor: '169826603',
+    txHash: 'e1'.repeat(32),
+    logIndex: 3,
+    ledger: 6_000_001,
+  };
+  expect(await f.push(event)).toMatchObject({ notified: 0 });
+  expect(f.receipts).toEqual([]);
+  const { insights } = await f.read();
+  expect(insights.current7d).toMatchObject({ incomeUsdCents: 0 });
+  const gift = { senderAddress: Keypair.random().publicKey(), txHash: 'e2'.repeat(32) };
+  expect(await f.push({ ...event, ...gift })).toMatchObject({ notified: 1 });
+  expect(f.receipts).toHaveLength(1);
+});
+
+test('the WhatsApp form turns dollars into one exchange to approve and says why when it cannot', async () => {
+  using f = await exchangeCustomer();
   const launch = async (id: string) => {
     const n = f.sent.length;
     await f.webhook([
@@ -3676,11 +4375,8 @@ test('the WhatsApp FX picker carries each enabled issuer into a single fresh quo
   const flow = await launch('fx.open');
   if (flow?.type !== 'flow') throw new Error('Expected FX picker');
   const params = flow.action.parameters;
-  expect(params.flow_action_payload.data?.destinations).toContainEqual({
-    id: 'EUR:EURAU',
-    title: 'EUR · AllUnity',
-  });
-  const send = (id: string, iso: string) =>
+  expect(params.flow_action_payload.data?.destinations).toEqual([{ id: 'EUR', title: 'EUR' }]);
+  const send = (id: string, to_currency: string, amount = '1.00') =>
     f.webhook([
       {
         id,
@@ -3690,28 +4386,37 @@ test('the WhatsApp FX picker carries each enabled issuer into a single fresh quo
             name: 'flow',
             response_json: JSON.stringify({
               flow_token: params.flow_token,
-              amount: '1.00',
+              amount,
               from_currency: 'USD',
-              to_currency: iso,
+              to_currency,
             }),
           },
         },
       },
     ]);
-  await send('fx.invalid', 'CHF:EURAU');
-  expect(quotes).toBe(0);
-  await send('fx.complete', 'EUR:EURAU');
-  expect(quotes).toBe(1);
+  const pending = () => f.store.listPendingApprovals(wallet.workspaceId, 'pending');
+  await send('fx.invalid', 'CHF');
+  expect(await pending()).toEqual([]);
+  await send('fx.complete', 'EUR');
   expect(f.turns).toEqual([]);
-  const [pending] = await f.store.listPendingApprovals(wallet.workspaceId, 'pending');
-  expect(pending).toMatchObject({
+  const [approval, ...others] = await pending();
+  expect(others).toEqual([]);
+  expect(approval).toMatchObject({
     amountCents: 100,
     actionType: 'multicurrency_fx_convert',
-    payload: { fromCurrency: 'USD', toCurrency: 'EUR', toAsset: 'EURAU' },
+    payload: { fromCurrency: 'USD', toCurrency: 'EUR' },
   });
-  const review = await f.store.getWalletApprovalForRequest(wallet.customerId, pending!.id);
+  const review = await f.store.getWalletApprovalForRequest(wallet.customerId, approval!.id);
   expect(review).toMatchObject({ consumedAt: null, sessionKind: 'cctp_convert' });
   expect(JSON.stringify(f.sent)).toContain('/approve/' + review!.intentId);
-  Object.assign(f.env, { ARC_SPONSOR_PRIVATE_KEY: undefined });
+
+  Object.assign(f.world.pools[0]!.reserves, { USDC: 5_000_000_000n, EURC: 4_250_000_000n });
+  await send('fx.costly', 'EUR', '40.00');
+  expect(f.sent.at(-1)!.text!.body).toContain('Cambiar este monto cuesta demasiado');
+  await send('fx.short', 'EUR', '60.00');
+  expect(f.sent.at(-1)!.text!.body).toContain('No tienes suficiente saldo');
+  expect(await pending()).toHaveLength(1);
+
+  f.world.pools.length = 0;
   expect(await launch('fx.disabled')).toBeUndefined();
 });

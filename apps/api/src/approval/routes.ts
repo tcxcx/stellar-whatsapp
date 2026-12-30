@@ -5,8 +5,20 @@ import {
   recordQueuedRelay,
   withStepReceipt,
   matchUnconfirmedBroadcast,
+  reopenApproval,
 } from './broadcast';
 import { recordPaymentCashflow } from './payment-cashflow';
+import {
+  CREATION_ENDS_AFTER_MS,
+  openApproval,
+  type PaymentCheckBindings,
+  readOutcome,
+  type SentPayment,
+  settledApproval,
+  STALLED_AFTER_MS,
+  type WatchedApproval,
+  watchPayment,
+} from './payment-checks';
 import {
   receiptChannel,
   sendActivityReceipt,
@@ -16,7 +28,6 @@ import {
 import { receiptCallback } from '../whatsapp-receipts';
 import { workerStore } from '../worker-store';
 import { walletPolicy, resolveEffectiveWalletPolicy, walletCharge } from './limits';
-import { liveFxRates } from '../fx/prices';
 import { publicPermission, verifyPermission, resolvePreparation } from './permission';
 import { matchesAccountRule } from './account-rule';
 import {
@@ -40,16 +51,25 @@ import {
   stellarNetwork as selectedStellarNetwork,
   stellarRpcOptions,
 } from '../chain-config';
-import { issueCeremonyAccess, readCeremony } from './ceremony-status';
+import { ceremonyCopy } from './ceremony';
+import { ceremonyStatus, issueCeremonyAccess, readCeremony } from './ceremony-status';
 import type { WalletEventRooms } from '../wallet-events';
+import { reportFailure } from '../failures';
 import { canonicalIntent, intentProblem, authorizationOnly } from './intent';
 import { approvalOrigin, relyingPartyId } from '../public-origin';
-import { bridgeEnabled, fxChain, type FxNetworkEnv } from '../fx/network';
-import { swapAmounts, walletSwapTerms, swapNonce } from '../fx/quote';
-import { matchesSwapApproval, protectedQuote } from './swap';
+import { exchangeCents, exchangeNode, exchangeRates, exchangeTerms } from '../fx/exchange';
+import {
+  exchangeReceipt,
+  type ExchangeReceipt,
+  exchangeResult,
+  matchesSwapApproval,
+  receivedInExchange,
+  recordExchangeReceipt,
+} from './swap';
 import { configuredReferralReward, renderSavedReceipt, receiptLinks } from '../receipts';
 import { sealValue, approvalCardCopy } from './finality';
 import { connectWalletOwner } from '../wallet/identity';
+import { answerHost, openPrepared, type HostContext } from '../wallet/split';
 import {
   confirmAnchorWithdrawal,
   reserveAnchorWithdrawal,
@@ -74,8 +94,8 @@ import {
   type WalletApprovalSessionRecord,
   type WalletGuardianRecord,
 } from '@stellar-whatsapp/db';
-import {} from '@stellar-whatsapp/harness';
 import {
+  formatMoneyWithCode,
   isolateLtr,
   normalizeSupportedLocale,
   t,
@@ -83,6 +103,7 @@ import {
 } from '@stellar-whatsapp/i18n';
 import {
   assessStellarCounterpartyRisk,
+  splitIn,
   type StellarRavenKnowledgeProvider,
 } from '@stellar-whatsapp/intelligence';
 import {
@@ -102,11 +123,6 @@ import {
 } from '@stellar-whatsapp/wallet-core';
 import { RegistrationSchema, readRegisteredPasskey } from './registration';
 import {
-  createArcSubmitter,
-  isVerifiedArcAccount,
-  createEvmWalletAdapter,
-} from '@stellar-whatsapp/wallet-evm';
-import {
   createStellarRelayerFromEnv,
   createStellarWalletAdapter,
   type DeployStellarAccountResult,
@@ -114,7 +130,11 @@ import {
   getStellarNetworkContracts,
   findPinnedStellarYieldVault,
   type PreparedSorobanStep,
+  type BeforeStellarBroadcast,
+  type StellarOutcome,
+  StellarRelayRefused,
   type StellarWalletAdapter,
+  STELLAR_ENVELOPE_SECONDS,
 } from '@stellar-whatsapp/wallet-stellar';
 import {
   type ChannelAdapterConfig,
@@ -138,9 +158,6 @@ import {
   sealAssertions,
   openAssertions,
 } from './finality';
-import { minorToDisplayCents } from '../deposits';
-import type { ConversionReceipt } from '../fx/stablefx';
-import { compareDecimalStrings, decimalToMinorUnits } from '../fx/stablefx/providers';
 import { authenticateWalletSessionCookie, walletSessionConfig } from '../wallet-session';
 import {
   fundingReplacement,
@@ -156,7 +173,6 @@ import { z } from 'zod';
 import {
   type ConfirmedWalletTransfer,
   type WalletTransferRemoval,
-  recordProtocolCashflowEvent,
   toCashflowNetwork,
 } from '../cashflow';
 import type { MerchantHooks } from '../merchant/routes';
@@ -174,11 +190,10 @@ import {
   APPROVAL_SESSION_KINDS,
   type ApprovalSessionKind,
   assertFiatCustomerCopy,
-  type ConversionMetadata,
-  formatCents,
   type ParsedApprovalSession,
   renderApprovalPageHtml,
   renderClaimPageHtml,
+  renderClosedLinkHtml,
   renderErrorPageHtml,
   renderLegalPageHtml,
   renderOnboardingPageHtml,
@@ -191,7 +206,6 @@ import {
 } from './pages';
 
 export { assertFiatCustomerCopy };
-export type { ConversionMetadata };
 
 export interface ServiceFetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
@@ -214,7 +228,7 @@ export type InProcessServiceRequestHandler = (
   input: InProcessJsonRequest
 ) => Promise<InProcessJsonResponse | Response>;
 
-export interface WalletApprovalEnv extends ClaimReturnBindings, FxNetworkEnv {
+export interface WalletApprovalEnv extends ClaimReturnBindings, PaymentCheckBindings {
   readonly WALLET_LIMITS?: unknown;
   readonly WALLET_EVENTS?: WalletEventRooms;
   readonly PASILLO_WALLET_ORIGIN?: string;
@@ -226,10 +240,8 @@ export interface WalletApprovalEnv extends ClaimReturnBindings, FxNetworkEnv {
   readonly REFERRAL_REWARD_CENTS?: string;
   readonly AUTH_SESSION_SECRET?: string;
   readonly APPROVAL_CONTINUATION_SECRET?: string;
-  readonly ARC_RPC_URL?: string;
-  readonly ARC_SUBMITTER_TOKEN?: string;
-  readonly ARC_SUBMITTER_URL?: string;
   readonly STELLAR_SAVINGS_VAULTS?: string;
+  readonly STELLAR_LIVE_RPC?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
   readonly STELLAR_HORIZON_URL?: string;
   readonly STELLAR_SPONSOR_SECRET?: string;
@@ -242,14 +254,11 @@ export interface WalletApprovalEnv extends ClaimReturnBindings, FxNetworkEnv {
   readonly DIDIT_API_KEY?: string;
   readonly DIDIT_WORKFLOW_ID?: string;
   readonly DIDIT_TX_MONITORING?: string;
-  readonly FX?: ServiceFetcher;
-  readonly FX_BASE_URL?: string;
   readonly RAMP?: ServiceFetcher;
   readonly RAMP_BASE_URL?: string;
   readonly WHATSAPP_ACTIVITY_TEMPLATE?: string;
   readonly WHATSAPP_ACCESS_TOKEN?: string;
   readonly WHATSAPP_PHONE_NUMBER_ID?: string;
-  readonly STABLEFX_HMAC_SECRET?: string;
 }
 
 export interface ApprovalHealthPayload {
@@ -268,8 +277,6 @@ export function getApprovalHealthPayload(): ApprovalHealthPayload {
   };
 }
 
-const MOTORA_FX_SIGNATURE_HEADER = 'X-Bufi-Motora-Fx-Signature';
-const MOTORA_FX_MAC_PURPOSE = 'motora-fx:corridor-engine:v1';
 const APPROVAL_CSP_HEADER =
   "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'; connect-src 'self'; base-uri 'none'; form-action 'self'";
 const PUBLIC_LEGAL_PAGES = ['privacy', 'terms', 'data-deletion'] as const;
@@ -286,6 +293,10 @@ function isInternalLockSession(record: WalletApprovalSessionRecord): boolean {
     record.intentId.startsWith(CLAIM_REDEEM_LOCK_PREFIX) ||
     record.prepared['kind'] === 'claim_redemption_lock'
   );
+}
+
+function isCollected({ status }: ClaimablePaymentLinkRecord) {
+  return status === 'redeeming' || status === 'claimed';
 }
 
 function applyApprovalSecurityHeaders(c: Context, isPublicLegal = false): void {
@@ -330,12 +341,11 @@ const PasskeyProofInputSchema = z.object({
 
 const PreparedSorobanStepSchema = z.object({
   kind: z.enum([
-    'usdc_approve',
-    'cctp_deposit_for_burn',
     'add_spending_limit_rule',
     'add_guardian_rule',
     'yield_deposit',
     'yield_withdraw',
+    'currency_exchange',
   ]),
   scheme: z.literal('preimage-v1'),
   networkPassphrase: z.string().min(1),
@@ -344,14 +354,7 @@ const PreparedSorobanStepSchema = z.object({
   verifierContract: z.string().min(1),
   contractAddress: z.string().min(1),
   sacContract: z.string().min(1),
-  functionName: z.enum([
-    'approve',
-    'deposit_for_burn',
-    'add_context_rule',
-    'deposit',
-    'withdraw',
-    'submit',
-  ]),
+  functionName: z.enum(['add_context_rule', 'deposit', 'withdraw', 'submit', 'swap_chained']),
   args: z.record(z.string(), z.union([z.string(), z.number(), z.null()])),
   intentHash: z.string().regex(/^[0-9a-f]{64}$/),
   nonce: z.string().min(1),
@@ -367,8 +370,9 @@ const PreparedSorobanStepSchema = z.object({
   authDigestBase64Url: z.string().min(1),
 });
 
-const ConversionMetadataSchema = walletSwapTerms;
 const recoveryUnavailable = { ok: false, code: 'RECOVERY_UNAVAILABLE' } as const;
+/** Only a key outside the customer's passkey could move money there, so nothing opens or spends it. */
+const evmUnavailable = { ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' } as const;
 
 const RegisterAccountSchema = z.object({
   customerId: z.string().min(1).max(120),
@@ -442,7 +446,7 @@ const StageApprovalSessionSchema = z.object({
     })
     .optional(),
   steps: z.array(PreparedSorobanStepSchema).max(8).optional(),
-  conversionMetadata: ConversionMetadataSchema.optional(),
+  conversionMetadata: exchangeTerms.optional(),
   actionMetadata: z.record(z.string(), z.unknown()).optional(),
   cardCopy: approvalCardCopy.optional(),
   riskWarnings: z.array(z.string().trim().min(1).max(500)).max(20).optional(),
@@ -487,15 +491,6 @@ const receiptSummary = z.object({
   sessionDelegation: z.object({ delegateLabel: z.string().nullable() }).optional(),
   claimableLink: z.object({ id: z.string() }).optional(),
 });
-
-function conversionOwnsReceipt(record: WalletApprovalSessionRecord) {
-  const conversion = record.executionResult?.['fxConversion'];
-  return (
-    record.sessionKind === 'cctp_convert' &&
-    isRecord(conversion) &&
-    (conversion['status'] === 'completed' || conversion['status'] === 'reversed')
-  );
-}
 
 async function approvalSettlementId(intentId: string) {
   return 'stl_' + (await sha256Hex('pasillo:stl:' + intentId)).slice(0, 14);
@@ -596,29 +591,6 @@ async function sha256Hex(raw: string): Promise<string> {
     .join('');
 }
 
-async function signFxHmacHeader(input: {
-  readonly secret: string;
-  readonly method: string;
-  readonly path: string;
-  readonly body: string;
-  readonly timestampSeconds: number;
-}): Promise<string> {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(input.secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const canonical = `${MOTORA_FX_MAC_PURPOSE}:${input.timestampSeconds}:${input.method.toUpperCase()}:${input.path}:${input.body}`;
-  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(canonical));
-  const mac = Array.from(new Uint8Array(sig))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
-  return `t=${input.timestampSeconds},v1=${mac}`;
-}
-
 function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -634,15 +606,6 @@ function randomTokenHex(byteLen = 24): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
-}
-
-function formatMinorUnitsDecimal(amountMinor: string, decimals: number): string {
-  if (!/^\d+$/.test(amountMinor)) return '0';
-  const raw = BigInt(amountMinor);
-  const divisor = 10n ** BigInt(decimals);
-  const whole = raw / divisor;
-  const frac = (raw % divisor).toString().padStart(decimals, '0').replace(/0+$/, '');
-  return frac.length > 0 ? `${whole.toString()}.${frac}` : whole.toString();
 }
 
 function extractSorobanAuthDigestChallenge(unsignedPayload: string): string | undefined {
@@ -666,11 +629,7 @@ function extractSorobanAuthDigestChallenge(unsignedPayload: string): string | un
 function extractBundleStepsFromUnsignedPayload(unsignedPayload: string): PreparedSorobanStep[] {
   try {
     const parsed: unknown = JSON.parse(unsignedPayload);
-    if (
-      !isRecord(parsed) ||
-      (parsed['scheme'] !== 'cctp-v2-stellar-bundle' &&
-        parsed['scheme'] !== 'soroban-action-bundle')
-    ) {
+    if (!isRecord(parsed) || parsed['scheme'] !== 'soroban-action-bundle') {
       return [];
     }
     const rawSteps = parsed['steps'];
@@ -700,7 +659,7 @@ export function parseStoredApprovalSession(
   const parsedSteps = z.array(PreparedSorobanStepSchema).safeParse(record.steps);
   const steps: readonly PreparedSorobanStep[] = parsedSteps.success ? parsedSteps.data : [];
 
-  const parsedMeta = ConversionMetadataSchema.safeParse(preparedRaw['conversionMetadata']);
+  const parsedMeta = exchangeTerms.safeParse(preparedRaw['conversionMetadata']);
   const conversionMetadata = parsedMeta.success ? parsedMeta.data : undefined;
 
   const actionMetadata = isRecord(preparedRaw['actionMetadata'])
@@ -750,15 +709,13 @@ function validateStepsBoundToPreparedIntent(
   }
   const kind = prepared.intent.actionKind;
   const expected =
-    kind === 'cross_chain_cctp_rebalance'
-      ? ['usdc_approve', 'cctp_deposit_for_burn']
-      : kind === 'yield_deposit' || kind === 'yield_withdraw'
-        ? [kind]
-        : kind === 'manage_signers'
-          ? ['add_guardian_rule']
-          : kind === 'update_spending_policy'
-            ? ['add_spending_limit_rule']
-            : [];
+    kind === 'currency_exchange' || kind === 'yield_deposit' || kind === 'yield_withdraw'
+      ? [kind]
+      : kind === 'manage_signers'
+        ? ['add_guardian_rule']
+        : kind === 'update_spending_policy'
+          ? ['add_spending_limit_rule']
+          : [];
   if (expected.length !== steps.length || steps.some((step, i) => step.kind !== expected[i]))
     return {
       ok: false,
@@ -793,7 +750,6 @@ export interface CreateWalletApprovalAppOptions {
   readonly merchant?: MerchantHooks;
   readonly sessionSecret?: (env?: WalletApprovalEnv) => string | undefined;
   readonly stellarAdapter?: WalletAdapter | StellarWalletAdapter;
-  readonly evmAdapter?: WalletAdapter;
   readonly origin?: string;
   readonly rpId?: string;
   readonly policy?: WalletPolicyConfig;
@@ -802,9 +758,21 @@ export interface CreateWalletApprovalAppOptions {
   readonly resolveStore?: (env?: WalletApprovalEnv) => Promise<HarnessStore> | HarnessStore;
   readonly diditClient?: DiditKycClient;
   readonly enableTransactionMonitoring?: boolean;
-  readonly onFxRequest?: InProcessServiceRequestHandler;
   readonly onRampRequest?: InProcessServiceRequestHandler;
-  readonly fxService?: ServiceFetcher;
+  readonly onWalletOpened?: (
+    wallet: CustomerWalletRecord,
+    env?: WalletApprovalEnv
+  ) => Promise<void>;
+  /** Files what a confirmed transaction moved, like a push that reports it. */
+  readonly onTransaction?: (
+    transaction: Extract<StellarOutcome, { kind: 'included' }>['transaction'],
+    env?: WalletApprovalEnv
+  ) => Promise<unknown>;
+  /** Where someone who approved a split hosts its table. */
+  readonly tableOf?: (
+    wallet: CustomerWalletRecord,
+    env?: WalletApprovalEnv
+  ) => Promise<HostContext | undefined>;
   readonly rampService?: ServiceFetcher;
   readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
   readonly whatsappConfig?: ChannelAdapterConfig;
@@ -818,13 +786,10 @@ export type MountApprovalRoutesOptions = CreateWalletApprovalAppOptions;
 async function hydrateCustomerPasskey(input: {
   readonly wallet: CustomerWalletRecord | null;
   readonly stellarAdapter: WalletAdapter;
-  readonly evmAdapter: WalletAdapter;
   readonly targetAddress?: string;
-  readonly family: 'stellar' | 'evm';
-  readonly network: CanonicalTransferIntent['network'];
   readonly fallbackRpId: string;
 }): Promise<PasskeyPublicCredential | undefined> {
-  const { wallet, stellarAdapter, targetAddress, family, fallbackRpId } = input;
+  const { wallet, stellarAdapter, targetAddress, fallbackRpId } = input;
   if (!wallet || !wallet.passkeyCredentialId || !wallet.passkeyPublicKeySpki) {
     return undefined;
   }
@@ -836,7 +801,7 @@ async function hydrateCustomerPasskey(input: {
     createdAt: wallet.createdAt,
   };
 
-  if (family === 'stellar' && isStellarWalletAdapter(stellarAdapter)) {
+  if (isStellarWalletAdapter(stellarAdapter)) {
     const addressesToHydrate = new Set<string>();
     if (targetAddress) addressesToHydrate.add(targetAddress);
     if (wallet.stellarAddress) addressesToHydrate.add(wallet.stellarAddress);
@@ -891,43 +856,8 @@ export function mountApprovalRoutes<
   };
   const defaultMemoryStore = createMemoryHarnessStore();
   const stellarAdapterCache = new Map<string, StellarWalletAdapter>();
-  const evmAdapterCache = new Map<string, WalletAdapter>();
   const secretSlotMap = new Map<string, number>();
   let nextSecretSlot = 1;
-
-  function hasArcSubmitter(env: WalletApprovalEnv | undefined) {
-    if (options.evmAdapter) return true;
-    const url = env?.ARC_SUBMITTER_URL?.trim();
-    if (!url || !env?.ARC_SUBMITTER_TOKEN?.trim() || !URL.canParse(url)) return false;
-    const endpoint = new URL(url);
-    return endpoint.protocol === 'https:' && !endpoint.username && !endpoint.password;
-  }
-
-  function resolveEvmAdapter(env: WalletApprovalEnv | undefined): WalletAdapter {
-    if (options.evmAdapter) return options.evmAdapter;
-    const rpcUrl = env?.ARC_RPC_URL?.trim() ?? '';
-    const url = env?.ARC_SUBMITTER_URL?.trim();
-    const token = env?.ARC_SUBMITTER_TOKEN?.trim();
-    const cacheKey = JSON.stringify([rpcUrl, url, getSecretSlot(token)]);
-    const cached = evmAdapterCache.get(cacheKey);
-    if (cached) return cached;
-    const adapter = createEvmWalletAdapter({
-      ...(url && token && hasArcSubmitter(env)
-        ? {
-            submitter: createArcSubmitter({ url, token, fetchImpl: options.fetchImpl, now: nowFn }),
-          }
-        : {}),
-      ...(rpcUrl ? { rpcUrl } : {}),
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      now: nowFn,
-    });
-    evmAdapterCache.set(cacheKey, adapter);
-    return adapter;
-  }
-
-  function hasFxTarget(env: WalletApprovalEnv | undefined): boolean {
-    return Boolean(options.onFxRequest ?? options.fxService ?? env?.FX ?? env?.FX_BASE_URL?.trim());
-  }
 
   function hasRampBinding(env: WalletApprovalEnv | undefined): boolean {
     return Boolean(
@@ -1031,50 +961,6 @@ export function mountApprovalRoutes<
     };
   }
 
-  async function callFxServiceJson(input: {
-    readonly env?: WalletApprovalEnv;
-    readonly path: string;
-    readonly body: Record<string, unknown>;
-  }): Promise<InProcessJsonResponse> {
-    if (options.onFxRequest) {
-      return normalizeInProcessResult(
-        await options.onFxRequest({
-          method: 'POST',
-          path: input.path,
-          body: input.body,
-          env: input.env,
-        })
-      );
-    }
-    const fxFetcher = options.fxService ?? input.env?.FX;
-    const fxBaseUrl = input.env?.FX_BASE_URL?.trim().replace(/\/+$/, '');
-    const rawBody = JSON.stringify(input.body);
-    const headers: Record<string, string> = {
-      'content-type': 'application/json',
-    };
-    const hmacSecret = input.env?.STABLEFX_HMAC_SECRET?.trim();
-    if (hmacSecret) {
-      headers[MOTORA_FX_SIGNATURE_HEADER] = await signFxHmacHeader({
-        secret: hmacSecret,
-        method: 'POST',
-        path: input.path,
-        body: rawBody,
-        timestampSeconds: Math.floor(nowFn().getTime() / 1000),
-      });
-    }
-    const url = fxFetcher ? `http://fx.internal${input.path}` : `${fxBaseUrl}${input.path}`;
-    const request = new Request(url, {
-      method: 'POST',
-      headers,
-      body: rawBody,
-    });
-    const fetchImpl =
-      options.fetchImpl ?? (((reqInput, init) => globalThis.fetch(reqInput, init)) as typeof fetch);
-    const response = fxFetcher ? await fxFetcher.fetch(request) : await fetchImpl(request);
-    const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-    return { ok: response.ok, status: response.status, data };
-  }
-
   async function checkLimits(input: {
     env?: WalletApprovalEnv;
     store: HarnessStore;
@@ -1087,16 +973,7 @@ export function mountApprovalRoutes<
     const { env, store, wallet, now, intent } = input;
     const basePolicy = options.policy ?? walletPolicy(env);
     const customerId = intent.customerId;
-    const network = selectedStellarNetwork(env);
-    const price = liveFxRates(
-      network,
-      async (body) => {
-        const result = await callFxServiceJson({ env, path: '/v1/fx/quote', body });
-        return result.ok ? Response.json(result.data) : new Response(null, { status: 503 });
-      },
-      nowFn,
-      env?.STABLEFX_CHAIN_ID
-    );
+    const price = exchangeRates(exchangeNode(env, options.fetchImpl));
     const [effective, nonceUsed, charge] = await Promise.all([
       resolveEffectiveWalletPolicy({ store, customerId, wallet, now, basePolicy }),
       isNonceDurableConsumed(store, customerId, intent.nonce),
@@ -1142,25 +1019,6 @@ export function mountApprovalRoutes<
         ...(charge > 0 && intent.displayCurrency !== 'USD' ? { fxUsdCents: charge } : {}),
       },
     } as const;
-  }
-
-  async function recheckSwap(terms: ConversionMetadata, env?: WalletApprovalEnv) {
-    if (!bridgeEnabled(env) || fxChain(env) !== terms.chainId) return false;
-    const fresh = await callFxServiceJson({
-      env,
-      path: '/v1/fx/quote',
-      body: {
-        chainId: terms.chainId,
-        provider: terms.providerId,
-        fromAsset: terms.fromAsset,
-        toAsset: terms.toAsset,
-        fromAmount: terms.fromAmount,
-        fromAddress: terms.arcWalletAddress,
-        maxSlippageBps: terms.maxSlippageBps,
-        walletMode: 'customer_owned',
-      },
-    }).catch(() => null);
-    return Boolean(fresh?.ok && protectedQuote(terms, fresh.data?.['quote'], nowFn()));
   }
 
   async function callRampServiceJson(input: {
@@ -1319,10 +1177,7 @@ export function mountApprovalRoutes<
       );
     }
     if (session.consumedAt || session.expiresAt <= nowFn().toISOString()) {
-      return c.html(
-        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
-        409
-      );
+      return c.html(renderClosedLinkHtml(bundle, Boolean(session.consumedAt)), 409);
     }
 
     const challengeBase64Url =
@@ -1388,6 +1243,7 @@ export function mountApprovalRoutes<
     if (!passkey) return c.json({ ok: false, code: 'INVALID_REGISTRATION' }, 401);
     if (await store.getCustomerWallet(session.customerId))
       return c.json({ ok: false, code: 'WALLET_EXISTS' }, 409);
+    await watchPayment(c.env, { kind: 'approval', id: sessionId });
     const consumed = await store.consumeWalletApprovalSession({
       intentId: sessionId,
       tokenHash: providedHash,
@@ -1406,11 +1262,8 @@ export function mountApprovalRoutes<
     }
 
     const stellarAdapter = resolveStellarAdapter(c.env);
-    const evmAdapter = resolveEvmAdapter(c.env);
     const stellarNetwork = selectedStellarNetwork(c.env);
-    const arcNetwork = stellarNetwork === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet';
     let stellarAccount;
-    let arcAccount;
     let deployment: DeployStellarAccountResult;
     let profile: UpsertCustomerWalletInput;
     let broadcasting = consumed;
@@ -1420,17 +1273,7 @@ export function mountApprovalRoutes<
         network: stellarNetwork,
         passkey,
       });
-      arcAccount = await evmAdapter.createAccount({
-        customerId: session.customerId,
-        network: arcNetwork,
-        passkey,
-      });
-      if (
-        stellarAccount.network !== stellarNetwork ||
-        arcAccount.network !== arcNetwork ||
-        (arcAccount.address && !isVerifiedArcAccount(arcAccount))
-      )
-        throw new Error('ACCOUNT_MISMATCH');
+      if (stellarAccount.network !== stellarNetwork) throw new Error('ACCOUNT_MISMATCH');
       profile = {
         customerId: session.customerId,
         workspaceId: session.workspaceId,
@@ -1440,9 +1283,9 @@ export function mountApprovalRoutes<
         stellarNetwork,
         stellarAddress: stellarAccount.address,
         stellarDeployed: false,
-        arcNetwork,
-        arcAddress: arcAccount.address,
-        arcDeployed: arcAccount.deployed,
+        arcNetwork: stellarNetwork === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet',
+        arcAddress: '',
+        arcDeployed: false,
         passkeyCredentialId: passkey.credentialId,
         passkeyPublicKeySpki: passkey.publicKeySpkiBase64Url,
         passkeyRpId: passkey.rpId,
@@ -1454,7 +1297,11 @@ export function mountApprovalRoutes<
           null,
       };
 
-      const beforeBroadcast = async (invocationHash: string, expectedHash?: string) => {
+      const beforeBroadcast: BeforeStellarBroadcast = async (
+        invocationHash,
+        expectedHash,
+        limit
+      ) => {
         const saved = await store.updateWalletApprovalSessionExecution(
           sessionId,
           {
@@ -1462,6 +1309,7 @@ export function mountApprovalRoutes<
             invocationHash,
             expectedHash,
             startedAt: nowIso,
+            broadcast: { ...limit, startedAt: nowFn().toISOString() },
             network: stellarNetwork,
             profile,
           },
@@ -1488,13 +1336,14 @@ export function mountApprovalRoutes<
       )
         throw new Error('DEPLOYMENT_UNAVAILABLE');
     } catch (error) {
+      c.error = error as Error;
       const queued =
         broadcasting !== consumed && (await recordQueuedRelay(store, broadcasting, error));
       if (queued) {
         if (queued.receipt) await onTransactionFinality(queued.receipt, c.env);
         return c.json({ ok: true, status: 'deploying' }, 202);
       }
-      if (broadcasting !== consumed)
+      if (broadcasting !== consumed && !(error instanceof StellarRelayRefused))
         return c.json({ ok: false, code: 'UNVERIFIED_SUBMISSION' }, 503);
       await store.saveWalletApprovalSession({
         ...session,
@@ -1512,6 +1361,7 @@ export function mountApprovalRoutes<
         network: stellarNetwork,
         txHash: deployment.txHash,
         startedAt: nowIso,
+        broadcast: broadcasting.executionResult?.['broadcast'],
       },
       broadcasting.executionResult
     );
@@ -1549,9 +1399,9 @@ export function mountApprovalRoutes<
     const nowIso = nowFn().toISOString();
     const state = session.executionResult;
     if (
-      state?.['status'] !== 'deploying' ||
-      !isRecord(state['profile']) ||
-      !isRecord(state['deployment'])
+      !state ||
+      !['deploying', 'broadcast_uncertain'].includes(String(state['status'])) ||
+      !isRecord(state['profile'])
     )
       return Response.json({ ok: false, code: 'INVALID_DEPLOYMENT' }, { status: 409 });
     const profile = state['profile'] as unknown as UpsertCustomerWalletInput;
@@ -1568,7 +1418,8 @@ export function mountApprovalRoutes<
         : undefined;
     if (location && (await store.isWalletCashflowRemoved(location)))
       return Response.json({ ok: true, status: 'deploying' }, { status: 202 });
-    const deployment = { ...state['deployment'], status: 'confirmed', deployed: true };
+    const sent = state['deployment'] as Record<string, unknown> | undefined;
+    const deployment = { ...sent, status: 'confirmed', deployed: true };
     const { whatsappUserId, displayName } = profile;
     if (
       profile.customerId !== session.customerId ||
@@ -1610,7 +1461,10 @@ export function mountApprovalRoutes<
       }
       wallet = linked;
     }
-    await connectWalletOwner(store, wallet);
+    await connectWalletOwner(store, wallet, session.createdAt);
+    await options
+      .onWalletOpened?.(wallet, env)
+      .catch(() => console.error('WALLET_INVITATION_UNRECORDED'));
     const completed = await store.updateWalletApprovalSessionExecution(
       sessionId,
       {
@@ -1681,17 +1535,15 @@ export function mountApprovalRoutes<
     }
     if (parsed.data.recoveryGuardianIds.length) return c.json(recoveryUnavailable, 503);
     const { network, family } = parsed.data;
+    if (family === 'evm') return c.json(evmUnavailable, 503);
     if (
       !activeNetwork(c.env, network) ||
-      !network.startsWith(family === 'stellar' ? 'stellar-' : 'arc-')
+      (network !== 'stellar-testnet' && network !== 'stellar-mainnet')
     )
       return c.json({ ok: false, code: 'NETWORK_MISMATCH' }, 409);
-    if (family === 'evm' && !hasArcSubmitter(c.env))
-      return c.json({ ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' }, 503);
-    const stellar = network.endsWith('-mainnet') ? 'stellar-mainnet' : 'stellar-testnet';
     const store = await resolveStore(c.env);
     const existing = await store.getCustomerWallet(parsed.data.customerId);
-    if (existing && !walletOnNetwork(existing, stellar))
+    if (existing && !walletOnNetwork(existing, network))
       return c.json({ ok: false, code: 'NETWORK_MISMATCH' }, 409);
     const workspaceId =
       parsed.data.workspaceId ?? existing?.workspaceId ?? c.req.header('x-workspace-id');
@@ -1706,43 +1558,20 @@ export function mountApprovalRoutes<
         (parsed.data.whatsappUserId && existing.whatsappUserId !== parsed.data.whatsappUserId))
     )
       return c.json({ ok: false, code: 'REGISTRATION_CONFLICT' }, 409);
-    const stellarAdapter = resolveStellarAdapter(c.env);
-    const evmAdapter = resolveEvmAdapter(c.env);
-    const adapter = parsed.data.family === 'evm' ? evmAdapter : stellarAdapter;
     const passkey: PasskeyPublicCredential = {
       ...parsed.data.passkey,
       counter: existing?.passkeyCounter ?? parsed.data.passkey.counter,
       createdAt: parsed.data.passkey.createdAt ?? nowFn().toISOString(),
     };
-    const account = await adapter
-      .createAccount({
-        customerId: parsed.data.customerId,
-        network: parsed.data.network,
-        passkey,
-      })
-      .catch((error: unknown) => {
-        if (family === 'evm') return null;
-        throw error;
-      });
+    const account = await resolveStellarAdapter(c.env).createAccount({
+      customerId: parsed.data.customerId,
+      network,
+      passkey,
+    });
 
-    if (!account) return c.json({ ok: false, code: 'ACCOUNT_NOT_VERIFIED' }, 503);
     if (account.network !== network || account.family !== family)
       return c.json({ ok: false, code: 'NETWORK_MISMATCH' }, 409);
-    if (family === 'evm') {
-      if (
-        !isVerifiedArcAccount(account) ||
-        account.primaryPasskeyId !== passkey.credentialId ||
-        account.customerId !== parsed.data.customerId
-      )
-        return c.json({ ok: false, code: 'ACCOUNT_NOT_VERIFIED' }, 503);
-      if (existing?.arcAddress && !sameAddress(existing.arcAddress, account.address))
-        return c.json({ ok: false, code: 'REGISTRATION_CONFLICT' }, 409);
-    }
-    if (
-      family === 'stellar' &&
-      existing?.stellarAddress &&
-      existing.stellarAddress !== account.address
-    )
+    if (existing?.stellarAddress && existing.stellarAddress !== account.address)
       return c.json({ ok: false, code: 'REGISTRATION_CONFLICT' }, 409);
     const resolvedLocale = normalizeSupportedLocale(parsed.data.locale) ?? existing?.locale ?? null;
     const registration: UpsertCustomerWalletInput = {
@@ -1750,18 +1579,12 @@ export function mountApprovalRoutes<
       workspaceId,
       whatsappUserId: parsed.data.whatsappUserId ?? existing?.whatsappUserId ?? null,
       displayName: parsed.data.displayName ?? existing?.displayName ?? null,
-      stellarNetwork: parsed.data.family === 'stellar' ? account.network : stellar,
-      stellarAddress:
-        parsed.data.family === 'stellar' ? account.address : (existing?.stellarAddress ?? ''),
-      stellarDeployed: !!existing?.stellarDeployed || (family === 'stellar' && account.deployed),
-      arcNetwork:
-        parsed.data.family === 'evm'
-          ? account.network
-          : stellar === 'stellar-mainnet'
-            ? 'arc-mainnet'
-            : 'arc-testnet',
-      arcAddress: parsed.data.family === 'evm' ? account.address : (existing?.arcAddress ?? ''),
-      arcDeployed: !!existing?.arcDeployed || (family === 'evm' && account.deployed),
+      stellarNetwork: network,
+      stellarAddress: account.address,
+      stellarDeployed: !!existing?.stellarDeployed || account.deployed,
+      arcNetwork: network === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet',
+      arcAddress: existing?.arcAddress ?? '',
+      arcDeployed: !!existing?.arcDeployed,
       passkeyCredentialId: passkey.credentialId,
       passkeyPublicKeySpki: passkey.publicKeySpkiBase64Url,
       passkeyRpId: passkey.rpId,
@@ -1852,16 +1675,7 @@ export function mountApprovalRoutes<
         { ok: false, code: problem },
         problem === 'PAYOUT_PROVIDER_REQUIRED' ? 503 : 400
       );
-    if (prepared.intent.family === 'evm') {
-      if (
-        !customerWallet?.arcAddress ||
-        customerWallet.arcNetwork !== prepared.intent.network ||
-        !sameAddress(customerWallet.arcAddress, prepared.intent.walletAddress)
-      )
-        return c.json({ ok: false, code: 'WALLET_MISMATCH' }, 403);
-      if (!hasArcSubmitter(c.env))
-        return c.json({ ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' }, 503);
-    }
+    if (prepared.intent.family === 'evm') return c.json(evmUnavailable, 503);
     if (
       prepared.intent.actionKind === 'update_spending_policy' &&
       !(await matchesAccountRule(
@@ -1890,31 +1704,18 @@ export function mountApprovalRoutes<
       return c.json({ ok: false, code: 'WORKSPACE_MISMATCH' }, 403);
     const origin = resolveOrigin(c.env);
     resolveRpId(c.env);
-    const touchesSwap =
-      resolvedSteps.some(
-        (step) => step.kind === 'usdc_approve' || step.kind === 'cctp_deposit_for_burn'
-      ) ||
-      prepared.intent.actionKind === 'cross_chain_cctp_rebalance' ||
-      parsed.data.sessionKind === 'cctp_convert';
+    const exchange = parsed.data.sessionKind === 'cctp_convert';
     if (
-      touchesSwap &&
-      (parsed.data.sessionKind !== 'cctp_convert' ||
-        !parsed.data.conversionMetadata ||
-        !(await matchesSwapApproval(
-          customerWallet,
-          prepared,
-          resolvedSteps,
-          parsed.data.conversionMetadata
-        ).catch(() => false)))
-    ) {
-      return c.json({ ok: false, code: 'QUOTE_MISMATCH' }, 409);
-    }
-    if (
-      touchesSwap &&
-      (!bridgeEnabled(c.env) || fxChain(c.env) !== parsed.data.conversionMetadata?.chainId)
+      exchange &&
+      !(await matchesSwapApproval(
+        customerWallet,
+        prepared,
+        resolvedSteps,
+        parsed.data.conversionMetadata
+      ).catch(() => false))
     )
-      return c.json({ ok: false, code: 'CONVERSION_NOT_CONFIGURED' }, 503);
-    if (touchesSwap && !(Date.parse(prepared.intent.expiresAt) > now.getTime()))
+      return c.json({ ok: false, code: 'QUOTE_MISMATCH' }, 409);
+    if (exchange && !(Date.parse(prepared.intent.expiresAt) > now.getTime()))
       return c.json({ ok: false, code: 'QUOTE_EXPIRED' }, 409);
     const limits = await checkLimits({
       env: c.env,
@@ -1933,18 +1734,18 @@ export function mountApprovalRoutes<
       if (resolvedSteps.length || extractSorobanAuthDigestChallenge(prepared.unsignedPayload))
         return c.json({ ok: false, code: 'UNEXPECTED_BROADCAST' }, 409);
     } else {
-      const adapter =
-        prepared.intent.family === 'evm' ? resolveEvmAdapter(c.env) : resolveStellarAdapter(c.env);
       const input = resolvedSteps.length
         ? {
             ...prepared,
             unsignedPayload: JSON.stringify({
-              scheme: touchesSwap ? 'cctp-v2-stellar-bundle' : 'soroban-action-bundle',
+              scheme: 'soroban-action-bundle',
               steps: resolvedSteps,
             }),
           }
         : prepared;
-      simulation = await adapter.simulateTransaction({ prepared: input }).catch(() => null);
+      simulation = await resolveStellarAdapter(c.env)
+        .simulateTransaction({ prepared: input })
+        .catch(() => null);
       if (!simulation || (!simulation.ok && simulation.error?.endsWith('_SIMULATION_UNAVAILABLE')))
         return c.json({ ok: false, code: 'SIMULATION_UNAVAILABLE' }, 503);
       if (!simulation.ok || simulation.intentHash !== prepared.intentHash)
@@ -2080,7 +1881,7 @@ export function mountApprovalRoutes<
     const expiresAt = new Date(
       Math.min(
         now.getTime() + parsed.data.ttlSeconds * 1000,
-        touchesSwap || savingsVault || pending?.actionType === 'wallet.merchant_refund'
+        exchange || savingsVault || pending?.actionType === 'wallet.merchant_refund'
           ? Date.parse(prepared.intent.expiresAt)
           : Infinity
       )
@@ -2179,6 +1980,13 @@ export function mountApprovalRoutes<
     );
   });
 
+  const usedApproval = (record: WalletApprovalSessionRecord) => ({
+    ok: false,
+    code: 'ALREADY_CONSUMED',
+    error: 'Approval intent expired or already consumed',
+    ...(record.consumedAt ? { status: ceremonyStatus(record, nowFn()) } : {}),
+  });
+
   app.get('/v1/approvals/:intentId/prepare', async (c) => {
     const intentId = c.req.param('intentId');
     const token = c.req.query('token')?.trim() ?? '';
@@ -2191,9 +1999,8 @@ export function mountApprovalRoutes<
     if (!constantTimeEqual(providedHash, record.tokenHash)) {
       return c.json({ ok: false, error: 'Invalid approval token' }, 401);
     }
-    if (record.consumedAt || record.expiresAt <= nowFn().toISOString()) {
-      return c.json({ ok: false, error: 'Approval link expired or already consumed' }, 409);
-    }
+    if (record.consumedAt || record.expiresAt <= nowFn().toISOString())
+      return c.json(usedApproval(record), 409);
     if (record.sessionKind === 'guardian_update') return c.json(recoveryUnavailable, 503);
 
     const parsedSession = parseStoredApprovalSession(record);
@@ -2225,7 +2032,7 @@ export function mountApprovalRoutes<
       record.sessionKind === 'cctp_convert' ? parsedSession.conversionMetadata : undefined;
     if (record.sessionKind === 'cctp_convert' && !terms)
       return c.json({ ok: false, code: 'QUOTE_MISMATCH' }, 409);
-    const amounts = terms ? swapAmounts(terms) : null;
+    const amounts = terms ? exchangeCents(terms) : null;
 
     return c.json({
       ok: true,
@@ -2258,11 +2065,8 @@ export function mountApprovalRoutes<
         receiveAmountCents: amounts?.receiveCents ?? prepared.intent.displayAmountCents,
         ...(terms
           ? {
-              feeAmount: terms.feeAmount,
-              receiveAmount: terms.toAmount,
               rate: terms.rate,
               receiveCurrency: terms.toCurrency,
-              minReceiveAmount: terms.minReceiveAmount,
               minimumReceiveCents: amounts?.minimumReceiveCents,
             }
           : {}),
@@ -2319,7 +2123,12 @@ export function mountApprovalRoutes<
         401
       );
     }
-    if (record.consumedAt || record.expiresAt <= nowFn().toISOString()) {
+    if (record.consumedAt) {
+      const { details, signals } = ceremonyCopy(bundle.language);
+      const body = signals[ceremonyStatus(record, nowFn())];
+      return c.html(renderErrorPageHtml({ bundle, title: details, body }), 409);
+    }
+    if (record.expiresAt <= nowFn().toISOString()) {
       return c.html(
         renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
         409
@@ -2389,16 +2198,9 @@ export function mountApprovalRoutes<
     }
     const now = nowFn();
     const nowIso = now.toISOString();
-    if (record.consumedAt || record.expiresAt <= nowIso) {
-      return c.json(
-        {
-          ok: false,
-          code: 'ALREADY_CONSUMED',
-          error: 'Approval intent expired or already consumed',
-        },
-        409
-      );
-    }
+    if (record.consumedAt || record.expiresAt <= nowIso) return c.json(usedApproval(record), 409);
+    const lostRace = async () =>
+      c.json(usedApproval((await store.getWalletApprovalSession(intentId)) ?? record), 409);
 
     if (parsed.data.decision === 'rejected') {
       const consumed = await store.consumeWalletApprovalSession({
@@ -2407,16 +2209,7 @@ export function mountApprovalRoutes<
         nowIso,
         executionResult: { status: 'rejected', decidedAt: nowIso },
       });
-      if (!consumed) {
-        return c.json(
-          {
-            ok: false,
-            code: 'ALREADY_CONSUMED',
-            error: 'Approval intent expired or already consumed',
-          },
-          409
-        );
-      }
+      if (!consumed) return lostRace();
       if (record.approvalId) {
         const rejectedItem = await store.decideApproval({
           approvalId: record.approvalId,
@@ -2438,27 +2231,6 @@ export function mountApprovalRoutes<
       const rejectedMeta = rejectedParsedSession?.actionMetadata;
       if (record.sessionKind === 'transfer')
         await options.merchant?.release({ record, actionMetadata: rejectedMeta, env: c.env });
-      if (record.sessionKind === 'treasury_transfer' && !record.approvalId) {
-        const transferId = readNonEmptyString(rejectedMeta?.['transferId']);
-        if (transferId) {
-          const existingTransfer = await store.getTreasuryTransfer(transferId);
-          if (
-            existingTransfer &&
-            existingTransfer.workspaceId === record.workspaceId &&
-            existingTransfer.status === 'staged_approval'
-          ) {
-            await store.saveTreasuryTransfer({
-              ...existingTransfer,
-              status: 'cancelled',
-              history: [
-                ...existingTransfer.history,
-                { status: 'cancelled', at: nowIso, actorId: record.customerId },
-              ],
-              updatedAt: nowIso,
-            });
-          }
-        }
-      }
       if (record.sessionKind === 'session_delegation') {
         const delegationId =
           readNonEmptyString(rejectedMeta?.['delegationId']) ??
@@ -2579,16 +2351,13 @@ export function mountApprovalRoutes<
           chain: prepared.intent.network,
         });
       } catch (err) {
-        console.error(
-          '[wallet-approval.didit_screening_error]',
-          intentId,
-          err instanceof Error ? err.message : String(err)
-        );
+        c.error = err as Error;
         return c.json(
           {
             ok: false,
             code: 'DIDIT_SCREENING_UNAVAILABLE',
             error: 'Compliance monitoring service is unavailable.',
+            retry: true,
           },
           503
         );
@@ -2635,12 +2404,12 @@ export function mountApprovalRoutes<
     const expectedOrigin = resolveOrigin(c.env);
     const expectedRpId = resolveRpId(c.env);
     const stellarAdapter = resolveStellarAdapter(c.env);
-    const evmAdapter = resolveEvmAdapter(c.env);
     const { intent } = prepared;
     if (!activeNetwork(c.env, intent.network))
       return c.json({ ok: false, code: 'NETWORK_MISMATCH' }, 409);
     const problem = intentProblem(sessionKind, intent, record.customerId, actionMetadata?.['mode']);
     if (problem) return c.json({ ok: false, code: problem }, 409);
+    if (intent.family === 'evm') return c.json(evmUnavailable, 503);
     if (
       intent.actionKind === 'update_spending_policy' &&
       !(await matchesAccountRule(wallet, prepared, steps, actionMetadata).catch(() => false))
@@ -2666,48 +2435,20 @@ export function mountApprovalRoutes<
     if (
       !wallet ||
       intent.customerId !== record.customerId ||
-      !sameAddress(
-        intent.walletAddress,
-        intent.family === 'stellar' ? wallet.stellarAddress : wallet.arcAddress
-      ) ||
+      !sameAddress(intent.walletAddress, wallet.stellarAddress) ||
       record.workspaceId !== wallet.workspaceId ||
-      intent.network !== (intent.family === 'stellar' ? wallet.stellarNetwork : wallet.arcNetwork)
+      intent.network !== wallet.stellarNetwork
     ) {
       return c.json({ ok: false, code: 'WALLET_MISMATCH' }, 403);
     }
     const hydratedPasskey = await hydrateCustomerPasskey({
       wallet,
       stellarAdapter,
-      evmAdapter,
       targetAddress: prepared.intent.walletAddress,
-      family: prepared.intent.family,
-      network: prepared.intent.network,
       fallbackRpId: expectedRpId,
     });
 
     if (!hydratedPasskey) return c.json({ ok: false, code: 'PASSKEY_NOT_REGISTERED' }, 403);
-    if (intent.family === 'evm' && !hasArcSubmitter(c.env))
-      return c.json({ ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' }, 503);
-    if (sessionKind === 'cctp_convert' || intent.family === 'evm') {
-      const arc = await evmAdapter
-        .createAccount({
-          customerId: wallet.customerId,
-          network: wallet.stellarNetwork === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet',
-          passkey: hydratedPasskey,
-        })
-        .catch(() => null);
-      if (
-        !arc ||
-        !isVerifiedArcAccount(arc) ||
-        arc.network !== wallet.arcNetwork ||
-        !sameAddress(arc.address, wallet.arcAddress) ||
-        arc.primaryPasskeyId !== wallet.passkeyCredentialId ||
-        arc.customerId !== wallet.customerId ||
-        (sessionKind === 'cctp_convert' && !arc.deployed)
-      ) {
-        return c.json({ ok: false, code: 'ACCOUNT_NOT_VERIFIED' }, 503);
-      }
-    }
     if (
       intent.lane === 'treasury_settlement' &&
       (!record.approvalId || (!treasuryPolicy && sessionKind !== 'treasury_transfer'))
@@ -2787,8 +2528,6 @@ export function mountApprovalRoutes<
         return c.json({ ok: false, code: 'CLAIM_RETURN_UNAVAILABLE' }, 503);
       if (!escrow) return c.json({ ok: false, code: 'CLAIM_ESCROW_NOT_CONFIGURED' }, 503);
       if (
-        !wallet ||
-        intent.family !== 'stellar' ||
         intent.recipientAddress !== escrow ||
         intent.actionKind !== 'claimable_payment_link' ||
         intent.amountMinor !== (BigInt(intent.displayAmountCents) * 100000n).toString() ||
@@ -2803,21 +2542,11 @@ export function mountApprovalRoutes<
     if (steps.length > 1 && !continuationSecret(c.env) && !options.stellarAdapter) {
       return c.json({ ok: false, code: 'CONTINUATION_KEY_REQUIRED' }, 503);
     }
-    if (sessionKind === 'cctp_convert') {
-      if (
-        !conversionMetadata ||
-        !hasFxTarget(c.env) ||
-        !bridgeEnabled(c.env) ||
-        fxChain(c.env) !== conversionMetadata.chainId
-      )
-        return c.json({ ok: false, code: 'CONVERSION_NOT_CONFIGURED' }, 503);
-      if (
-        !(await matchesSwapApproval(wallet, prepared, steps, conversionMetadata).catch(() => false))
-      )
-        return c.json({ ok: false, code: 'QUOTE_MISMATCH' }, 409);
-      if (!(await recheckSwap(conversionMetadata, c.env)))
-        return c.json({ ok: false, code: 'QUOTE_UNAVAILABLE' }, 409);
-    }
+    if (
+      sessionKind === 'cctp_convert' &&
+      !(await matchesSwapApproval(wallet, prepared, steps, conversionMetadata).catch(() => false))
+    )
+      return c.json({ ok: false, code: 'QUOTE_MISMATCH' }, 409);
     if (
       !localAction &&
       !hasSorobanSteps &&
@@ -2889,7 +2618,7 @@ export function mountApprovalRoutes<
       }
     } else if (isDirectBroadcastBranch) {
       registeredPasskey =
-        (prepared.intent.family === 'stellar' && isStellarWalletAdapter(stellarAdapter)
+        (isStellarWalletAdapter(stellarAdapter)
           ? stellarAdapter.getRegisteredPasskey(prepared.intent.walletAddress)
           : undefined) ?? hydratedPasskey;
       if (registeredPasskey) {
@@ -2912,15 +2641,11 @@ export function mountApprovalRoutes<
             401
           );
         }
-        if (intent.family === 'evm') verifiedOffchainSignCount = verified.signCount;
       } else {
         return c.json(
           {
             ok: false,
-            error:
-              prepared.intent.family === 'stellar'
-                ? 'Passkey credential not registered for target Stellar smart account.'
-                : 'Passkey credential not registered for target customer wallet.',
+            error: 'Passkey credential not registered for target Stellar smart account.',
           },
           401
         );
@@ -2960,6 +2685,8 @@ export function mountApprovalRoutes<
       verifiedOffchainSignCount = verified.signCount;
     }
 
+    const broadcastsOnStellar = hasSorobanSteps || isDirectBroadcastBranch;
+    if (broadcastsOnStellar) await watchPayment(c.env, { kind: 'approval', id: intentId });
     const consumed = await store.consumeWalletApprovalSession({
       intentId,
       tokenHash: providedHash,
@@ -2972,37 +2699,7 @@ export function mountApprovalRoutes<
         startedAt: nowIso,
       },
     });
-    if (!consumed) {
-      return c.json(
-        {
-          ok: false,
-          code: 'ALREADY_CONSUMED',
-          error: 'Approval intent expired or already consumed',
-        },
-        409
-      );
-    }
-
-    if (intent.family === 'evm' && isDirectBroadcastBranch) {
-      const accepted =
-        verifiedOffchainSignCount === 0
-          ? (await store.getCustomerWallet(record.customerId))?.passkeyCredentialId ===
-            wallet.passkeyCredentialId
-          : verifiedOffchainSignCount !== undefined &&
-            (await store.updateCustomerWalletPasskeyCounter(
-              record.customerId,
-              verifiedOffchainSignCount,
-              wallet.passkeyCredentialId
-            ));
-      if (!accepted) {
-        await store.updateWalletApprovalSessionExecution(
-          intentId,
-          { status: 'failed', code: 'PASSKEY_CHANGED' },
-          consumed.executionResult
-        );
-        return c.json({ ok: false, code: 'PASSKEY_CHANGED' }, 409);
-      }
-    }
+    if (!consumed) return lostRace();
 
     if (isPaying) {
       const requestId = readNonEmptyString(actionMetadata?.['requestId']);
@@ -3069,7 +2766,7 @@ export function mountApprovalRoutes<
       return c.json({ ok: false, code: 'CHARGE_UNAVAILABLE' }, 409);
     }
 
-    if (hasSorobanSteps || (isDirectBroadcastBranch && intent.family === 'stellar')) {
+    if (broadcastsOnStellar) {
       return submitStellar({
         store,
         env: c.env,
@@ -3085,73 +2782,19 @@ export function mountApprovalRoutes<
         remaining: stepProofInputs?.slice(1),
       });
     }
-    let submitted: Submission;
-    if (isDirectBroadcastBranch && simulation) {
-      const proof: PasskeyAssertionProof = {
-        ...parsed.data.passkeyProof!,
-        expectedOrigin,
-        expectedRpId,
-      };
-
-      try {
-        submitted = await evmAdapter.submitTransaction({
-          prepared,
-          simulation,
-          authorization: {
-            method: 'passkey_webauthn',
-            proof,
-          },
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Passkey authorization failed';
-        if (intent.family === 'evm' && message === 'EVM_SUBMISSION_UNAVAILABLE') {
-          await store.updateWalletApprovalSessionExecution(
-            intentId,
-            { status: 'unverified', code: message },
-            consumed.executionResult
-          );
-          return c.json({ ok: false, code: message }, 503);
-        }
-        console.error('[wallet-approval.authorize]', 'submitTransaction_failed', intentId, message);
-        await store.updateWalletApprovalSessionExecution(intentId, {
-          status: 'failed',
-          error: message,
-          failedAt: nowFn().toISOString(),
-        });
-        if (intent.family === 'evm') {
-          if (message === 'EVM_SIMULATION_UNAVAILABLE')
-            return c.json({ ok: false, code: 'SIMULATION_UNAVAILABLE' }, 503);
-          if (
-            message === 'EVM_SIMULATION_REJECTED' ||
-            message === 'EVM_INTENT_EXPIRED' ||
-            message === 'EVM_PAYLOAD_MISMATCH' ||
-            message === 'EVM_INVALID_TRANSFER'
-          )
-            return c.json({ ok: false, code: 'SIMULATION_FAILED' }, 422);
-          if (message.startsWith('EVM_SUBMITTER_NOT_CONFIGURED'))
-            return c.json({ ok: false, code: 'EVM_SUBMITTER_NOT_CONFIGURED' }, 503);
-        }
-        return c.json({ ok: false, error: message }, 401);
-      }
-    } else {
-      if (
-        wallet &&
-        verifiedOffchainSignCount !== undefined &&
-        verifiedOffchainSignCount > wallet.passkeyCounter
-      ) {
-        await store.updateCustomerWalletPasskeyCounter(
-          record.customerId,
-          verifiedOffchainSignCount
-        );
-      }
-      submitted = {
-        status: 'authorized',
-        intentId: prepared.intent.intentId,
-        intentHash: prepared.intentHash,
-        network: prepared.intent.network,
-        submittedAt: nowIso,
-      };
+    if (
+      verifiedOffchainSignCount !== undefined &&
+      verifiedOffchainSignCount > wallet.passkeyCounter
+    ) {
+      await store.updateCustomerWalletPasskeyCounter(record.customerId, verifiedOffchainSignCount);
     }
+    const submitted: Submission = {
+      status: 'authorized',
+      intentId: prepared.intent.intentId,
+      intentHash: prepared.intentHash,
+      network: prepared.intent.network,
+      submittedAt: nowIso,
+    };
 
     return await deliverSubmission({
       store,
@@ -3204,24 +2847,20 @@ export function mountApprovalRoutes<
       return Response.json({ ok: false, code: 'UNVERIFIED_SUBMISSION' }, { status: 503 });
     if (outcome.kind === 'preflight') {
       const { code } = outcome;
-      const failed = await store.updateWalletApprovalSessionExecution(
-        record.intentId,
-        {
-          status: 'failed',
-          code,
-          failedAt: nowFn().toISOString(),
-          stepSubmissions: input.stepSubmissions,
-        },
-        record.executionResult
-      );
-      if (!failed)
+      const { stepSubmissions } = input;
+      const attempt = { ...session, record: outcome.record };
+      if (!(await failApproval(store, attempt, { code, stepSubmissions }, env)))
         return Response.json(
           { ok: true, status: 'processing', intentId: record.intentId },
           { status: 202 }
         );
-      await releaseReservation(store, session, env);
+      // The price that this exchange was approved for is gone, so it needs a new quote.
+      const priceGone = code === 'SIMULATION_FAILED' && record.sessionKind === 'cctp_convert';
+      const retry =
+        !priceGone && !stepSubmissions?.length && (await reopenApproval(store, session, nowFn()));
+      reportFailure('approval_not_sent', { intentId: record.intentId, code });
       return Response.json(
-        { ok: false, code },
+        { ok: false, code, retry },
         { status: code === 'SIMULATION_FAILED' ? 422 : 503 }
       );
     }
@@ -3237,44 +2876,12 @@ export function mountApprovalRoutes<
   }
 
   async function deliverSubmission(input: PendingReceipt): Promise<Response> {
-    const {
-      store,
-      session,
-      submitted: reported,
-      stepSubmissions,
-      complianceScreening,
-      env,
-      remaining,
-    } = input;
+    const { store, session, submitted, stepSubmissions, complianceScreening, env, remaining } =
+      input;
     const { record, prepared } = session;
     const { intentId } = record;
     const now = nowFn();
-    const network = toCashflowNetwork(reported.network);
-    const evm = prepared.intent.family === 'evm';
-    const verifiedLocation =
-      evm &&
-      reported.status === 'confirmed' &&
-      network &&
-      reported.ledgerOrBlock !== undefined &&
-      Number.isSafeInteger(reported.ledgerOrBlock) &&
-      reported.ledgerOrBlock > 0 &&
-      reported.logIndex !== undefined &&
-      Number.isSafeInteger(reported.logIndex) &&
-      reported.logIndex >= 0 &&
-      reported.blockHash &&
-      /^0x[a-f0-9]{64}$/i.test(reported.blockHash)
-        ? {
-            network,
-            txHash: reported.txHash,
-            blockOrLedger: reported.ledgerOrBlock,
-            blockHash: reported.blockHash,
-            logIndex: reported.logIndex,
-          }
-        : undefined;
-    const submitted =
-      evm && reported.status === 'confirmed' && !verifiedLocation
-        ? { ...reported, status: 'submitted' as const }
-        : reported;
+    const network = toCashflowNetwork(submitted.network);
     if (
       submitted.intentId !== intentId ||
       submitted.intentHash !== prepared.intentHash ||
@@ -3307,6 +2914,7 @@ export function mountApprovalRoutes<
       ...(stepSubmissions ? { stepSubmissions } : {}),
       ...(complianceScreening ? { complianceScreening } : {}),
       ...(sealed ? { sealed } : {}),
+      broadcast: record.executionResult?.['broadcast'],
     };
     const pending = await store.updateWalletApprovalSessionExecution(
       intentId,
@@ -3337,6 +2945,7 @@ export function mountApprovalRoutes<
         {
           ok: false,
           code: 'TRANSACTION_FAILED',
+          retry: false,
           status: 'failed',
           intentId,
           submission: failure,
@@ -3346,8 +2955,7 @@ export function mountApprovalRoutes<
     }
     if (submitted.status === 'submitted') {
       const first =
-        (await findObservedTransfer(store, pendingSession, submitted.txHash)) ??
-        (evm ? null : activeReceipt);
+        (await findObservedTransfer(store, pendingSession, submitted.txHash)) ?? activeReceipt;
       if (first) {
         return applyReceipt({
           ...input,
@@ -3365,12 +2973,22 @@ export function mountApprovalRoutes<
         { status: 202 }
       );
     }
-    return applyReceipt({
-      ...input,
-      session: pendingSession,
-      submitted,
-      location: verifiedLocation ?? input.location,
-    });
+    return applyReceipt({ ...input, session: pendingSession });
+  }
+
+  async function failApproval(
+    store: HarnessStore,
+    session: ParsedApprovalSession,
+    result: Record<string, unknown>,
+    env?: WalletApprovalEnv
+  ) {
+    const failed = await store.updateWalletApprovalSessionExecution(
+      session.record.intentId,
+      { ...result, status: 'failed', failedAt: nowFn().toISOString() },
+      session.record.executionResult
+    );
+    if (failed) await releaseReservation(store, session, env);
+    return failed;
   }
 
   async function releaseReservation(
@@ -3420,8 +3038,20 @@ export function mountApprovalRoutes<
     const network = toCashflowNetwork(submitted.network);
     const now = nowFn();
     let savings: SavingsReceipt | undefined;
+    let received: ExchangeReceipt | null = null;
+    const exchange = record.sessionKind === 'cctp_convert';
     const savingsAction =
       record.sessionKind === 'yield_deposit' || record.sessionKind === 'yield_withdraw';
+    if (exchange) {
+      if (!submitted.txHash) throw new Error('EXCHANGE_RECEIPT_REQUIRED');
+      received = await exchangeReceipt(
+        store,
+        session,
+        submitted.txHash,
+        location?.blockOrLedger ?? submitted.ledgerOrBlock,
+        savingsSettings(env, options.fetchImpl)
+      );
+    }
     if (savingsAction) {
       if (!submitted.txHash || !network) throw new Error('SAVINGS_RECEIPT_REQUIRED');
       const observed = await savingsReceipt(
@@ -3467,7 +3097,7 @@ export function mountApprovalRoutes<
       );
       return Response.json({ ok: false, status: 'reversed', intentId }, { status: 409 });
     }
-    if (savingsAction && !savings)
+    if ((savingsAction && !savings) || (exchange && !received))
       return Response.json(
         {
           ok: true,
@@ -3522,16 +3152,7 @@ export function mountApprovalRoutes<
               )
             : undefined);
         const wallet = await store.getCustomerWallet(record.customerId);
-        const staleSwap =
-          steps[next]?.kind === 'cctp_deposit_for_burn' &&
-          (!wallet ||
-            !session.conversionMetadata ||
-            wallet.workspaceId !== record.workspaceId ||
-            !(await matchesSwapApproval(wallet, prepared, steps, session.conversionMetadata).catch(
-              () => false
-            )) ||
-            !(await recheckSwap(session.conversionMetadata, env)));
-        if (!remaining?.length || nowFn().toISOString() >= record.expiresAt || staleSwap) {
+        if (!remaining?.length || nowFn().toISOString() >= record.expiresAt) {
           await store.updateWalletApprovalSessionExecution(
             intentId,
             { ...claim, status: 'reauthorization_required', sealed: undefined },
@@ -3546,10 +3167,7 @@ export function mountApprovalRoutes<
         const passkey = await hydrateCustomerPasskey({
           wallet,
           stellarAdapter: stellar,
-          evmAdapter: resolveEvmAdapter(env),
           targetAddress: prepared.intent.walletAddress,
-          family: 'stellar',
-          network: prepared.intent.network,
           fallbackRpId: resolveRpId(env),
         });
         if (!isStellarWalletAdapter(stellar) || !passkey) throw new Error('Passkey unavailable.');
@@ -3579,6 +3197,7 @@ export function mountApprovalRoutes<
         stepSubmissions,
         complianceScreening: input.complianceScreening,
         savings,
+        received,
         location,
       });
     } catch (error) {
@@ -3735,6 +3354,7 @@ export function mountApprovalRoutes<
         complianceScreening: state['complianceScreening'],
         sealed: state['sealed'],
         sealBinding: state['invocationHash'],
+        broadcast: state['broadcast'],
       },
       state
     );
@@ -3760,12 +3380,13 @@ export function mountApprovalRoutes<
       (record.sessionKind === 'transfer' || record.sessionKind === 'payment_request');
     const savingsAction =
       record.sessionKind === 'yield_deposit' || record.sessionKind === 'yield_withdraw';
+    const exchange = record.sessionKind === 'cctp_convert';
     const funding = record.sessionKind === 'claimable_link';
     const merchant = record.sessionKind === 'transfer' && !payment;
     if (
       replaced &&
       (!reversed ||
-        !(payment || savingsAction || funding || merchant) ||
+        !(payment || savingsAction || exchange || funding || merchant) ||
         state['beforeRemoval'] !== 'approved' ||
         !record.consumedAt ||
         submission['status'] !== 'confirmed' ||
@@ -3940,7 +3561,8 @@ export function mountApprovalRoutes<
           record.sessionKind === 'payment_request' ||
           record.sessionKind === 'claimable_link' ||
           record.sessionKind === 'yield_deposit' ||
-          record.sessionKind === 'yield_withdraw'
+          record.sessionKind === 'yield_withdraw' ||
+          record.sessionKind === 'cctp_convert'
         ) {
           const session = parseStoredApprovalSession(record);
           if (session) await refreshApproval(store, session, receipt, env);
@@ -4015,7 +3637,6 @@ export function mountApprovalRoutes<
       }
       const session = parseStoredApprovalSession(record);
       if (!session || !state || !record.consumedAt || !isRecord(state['submission'])) continue;
-      if (conversionOwnsReceipt(record)) continue;
       const submission = state['submission'] as unknown as SubmittedTransactionResult;
       if (
         submission.intentId !== record.intentId ||
@@ -4023,8 +3644,6 @@ export function mountApprovalRoutes<
         submission.network !== event.network ||
         submission.txHash?.toLowerCase() !== event.txHash.toLowerCase()
       )
-        continue;
-      if (session.prepared.intent.family === 'evm' && !transfer && event.status === 'confirmed')
         continue;
       if (transfer && !transferMatchesApproval(session, transfer)) continue;
       const location: WalletTransferRemoval = {
@@ -4055,32 +3674,11 @@ export function mountApprovalRoutes<
       if (await store.isWalletCashflowRemoved(location)) continue;
       const reversed = state['status'] === 'reversed';
       const phase = reversed ? state['beforeRemoval'] : state['status'];
-      if (phase === 'awaiting_conversion' && isRecord(state['fxConversion'])) {
-        const source = transfer && (await approvalReceiptLocation(store, record, transfer));
-        if (source)
-          await store.updateWalletApprovalSessionExecution(
-            record.intentId,
-            {
-              ...state,
-              ...source,
-              status: 'awaiting_conversion',
-              beforeRemoval: undefined,
-              reversedAt: undefined,
-            },
-            state
-          );
-        continue;
-      }
       if (phase === 'approved') {
         await refreshApproval(store, session, location, env, transfer);
         continue;
       }
-      if (
-        !['submitted', 'retry_projection', 'applying', 'awaiting_conversion'].includes(
-          String(phase)
-        )
-      )
-        continue;
+      if (!['submitted', 'retry_projection', 'applying'].includes(String(phase))) continue;
       const steps = state['stepSubmissions'] as ApprovalStepReceipt[] | undefined;
       if (
         event.projectionOnly &&
@@ -4148,10 +3746,7 @@ export function mountApprovalRoutes<
       }
       if (
         !state ||
-        conversionOwnsReceipt(record) ||
-        (state['status'] === 'awaiting_conversion' &&
-          (event.logIndex === undefined || event.logIndex !== state['logIndex'])) ||
-        !['submitted', 'applying', 'approved', 'awaiting_conversion', 'retry_projection'].includes(
+        !['submitted', 'applying', 'approved', 'retry_projection'].includes(
           String(state['status'])
         ) ||
         !(await isApprovalReceiptRemoved(store, record, event))
@@ -4173,125 +3768,123 @@ export function mountApprovalRoutes<
     await restoreStellarReceipts(store, event, env);
   }
 
-  async function onConversionReceipt(
-    input: ConversionReceipt,
-    reversed: boolean,
+  /**
+   * Files a result that this server asked for exactly like one that an event reported. Whoever was
+   * paid hears about it from the transfers in the transaction.
+   */
+  async function fileOutcome(
+    sent: SentPayment,
+    outcome: Extract<StellarOutcome, { kind: 'included' }>,
     env?: WalletApprovalEnv
   ) {
-    const { conversion, asset, network, txHash, amount } = input;
-    const intentId = conversion.authorizationRef;
-    if (!intentId) return;
-    const store = await resolveStore(env);
-    const record = await store.getWalletApprovalSession(intentId);
-    const session = record && parseStoredApprovalSession(record);
-    const result = record?.executionResult;
-    if (
-      !record?.consumedAt ||
-      !session ||
-      !result ||
-      record.sessionKind !== 'cctp_convert' ||
-      conversion.idempotencyKey !== 'conv_' + intentId ||
-      !sameAddress(session.prepared.intent.walletAddress, conversion.stellarWalletAddress) ||
-      !sameAddress(session.conversionMetadata?.arcWalletAddress, conversion.arcWalletAddress) ||
-      conversion.toAsset !== asset ||
-      (!reversed &&
-        (!conversion.proofs?.debit || !conversion.proofs.credit || !conversion.proofs.mint)) ||
-      session.conversionMetadata?.toAsset !== asset ||
-      session.conversionMetadata.settlementNetwork !== network ||
-      !conversion.approvedTerms ||
-      conversion.status !== (reversed ? 'reversed' : 'completed') ||
-      conversion.fxTxHash?.toLowerCase() !== txHash.toLowerCase() ||
-      (await swapNonce(intentId, conversion.approvedTerms)) !== session.prepared.intent.nonce ||
-      compareDecimalStrings(amount, session.conversionMetadata.minReceiveAmount) < 0 ||
-      String(result['txHash']).toLowerCase() !== conversion.sourceBurnTxHash?.toLowerCase()
-    ) {
-      throw new Error('FX_APPROVAL_MISMATCH');
-    }
-    const now = nowFn();
-    const status = reversed ? 'reversed' : 'approved';
-    const previousFx = result['fxConversion'];
-    const restored = result['status'] === 'reversed' && !reversed;
-    if (
-      restored &&
-      (!isRecord(previousFx) ||
-        previousFx['status'] !== 'reversed' ||
-        previousFx['conversionId'] !== conversion.conversionId ||
-        previousFx['txHash'] !== txHash ||
-        previousFx['actualReceivedAmount'] !== amount)
-    )
-      return;
-    const { toCurrency: currency, toDecimals: decimals } = session.conversionMetadata;
-    const units = decimalToMinorUnits(amount, decimals);
-    if (!units) throw new Error('INVALID_SETTLEMENT_AMOUNT');
-    const amountDisplayCents = minorToDisplayCents(units.toString(), decimals);
-    const fxConversion = {
-      conversionId: conversion.conversionId,
-      status: conversion.status,
-      actualReceivedAmount: amount,
-      toAsset: asset,
-      txHash,
-      network,
+    const { status, ledger: blockOrLedger, transaction } = outcome;
+    const { network, txHash, relayTransactionId } = sent;
+    await onTransactionFinality(
+      status === 'failed' && txHash
+        ? { network, status, blockOrLedger, txHash }
+        : {
+            network,
+            status,
+            blockOrLedger,
+            txHash: outcome.txHash,
+            envelopeXdr: outcome.envelopeXdr,
+            relayTransactionId,
+          },
+      env
+    );
+    if (status === 'confirmed') await options.onTransaction?.(transaction, env);
+  }
+
+  /** A payment can be over before its transfers are filed, or before a message could go out. */
+  async function checkSettled(sent: SentPayment, env?: WalletApprovalEnv) {
+    const outcome = await readOutcome(sent, env, options.fetchImpl);
+    if (outcome.kind !== 'included') return sent.broadcast.startedAt;
+    await fileOutcome(sent, outcome, env);
+    return null;
+  }
+
+  async function accountExists(
+    { network }: SentPayment,
+    record: WalletApprovalSessionRecord,
+    env?: WalletApprovalEnv
+  ) {
+    const adapter = resolveStellarAdapter(env);
+    const profile = record.executionResult?.['profile'];
+    if (!isStellarWalletAdapter(adapter) || !isRecord(profile)) return false;
+    const contractAddress = String(profile['stellarAddress']);
+    const found = await adapter.inspectContractInstance({ network, contractAddress });
+    return found.isApprovedOzV080;
+  }
+
+  async function checkApproval(store: HarnessStore, id: string, env?: WalletApprovalEnv) {
+    const record = await store.getWalletApprovalSession(id);
+    if (!record?.consumedAt) return;
+    const state = record.executionResult;
+    const onboarding = record.sessionKind === 'onboarding';
+    const session = onboarding ? null : parseStoredApprovalSession(record);
+    if (session && state?.['status'] === 'failed') await releaseReservation(store, session, env);
+    const open = openApproval(record);
+    if (session && session.prepared.intent.family !== 'stellar') return null;
+    const settled = settledApproval(record);
+    if (settled) return checkSettled(settled, env);
+    if (!open) return null;
+
+    const abandon = async (code: 'NOT_SENT' | 'NOT_INCLUDED') => {
+      if (session) await failApproval(store, session, { ...state, code, sealed: undefined }, env);
+      else if (onboarding)
+        await store.updateWalletApprovalSessionExecution(
+          id,
+          { status: 'deploy_failed', code, network: state?.['network'], txHash: state?.['txHash'] },
+          state
+        );
     };
-    await store.recordAuditEvent({
-      idempotencyKey: conversion.conversionId,
-      workspaceId: record.workspaceId,
-      actorUserId: record.customerId,
-      category: 'wallet_approval',
-      action: reversed
-        ? 'approval.cctp_convert.reversed'
-        : SESSION_KIND_CONFIG.cctp_convert.auditAction,
-      targetType: 'wallet_approval_session',
-      targetId: intentId,
-      metadata: {
-        approvalId: record.approvalId,
-        intentHash: session.prepared.intentHash,
-        conversionId: conversion.conversionId,
-        sourceTxHash: conversion.sourceBurnTxHash,
-        txHash,
-      },
-    });
-    if (!reversed && record.approvalId) {
-      await store.decideApproval({
-        approvalId: record.approvalId,
-        actorUserId: record.customerId,
-        workspaceId: record.workspaceId,
-        decision: 'approved',
-      });
+    const { sent, busySince, startedAt } = open;
+    const age = (since: string) => nowFn().getTime() - Date.parse(since);
+    if (!busySince || age(busySince) > STALLED_AFTER_MS) {
+      const outcome = sent && (await readOutcome(sent, env, options.fetchImpl));
+      if (!outcome) await abandon('NOT_SENT');
+      else if (outcome.kind === 'included') await fileOutcome(sent, outcome, env);
+      else if (outcome.kind === 'impossible') await abandon('NOT_INCLUDED');
+      else if (onboarding && age(startedAt) > CREATION_ENDS_AFTER_MS) {
+        if (await accountExists(sent, record, env)) await completeRegistration(store, record, env);
+        else await abandon('NOT_INCLUDED');
+      }
     }
-    if (
-      result['status'] === status &&
-      isRecord(result['fxConversion']) &&
-      result['fxConversion']['status'] === conversion.status
-    )
-      return;
-    const applied = await store.updateWalletApprovalSessionExecution(
-      intentId,
-      { ...result, status, fxConversion, decidedAt: now.toISOString() },
-      result
-    );
-    if (!applied) throw new Error('CONVERSION_RECEIPT_CONFLICT');
-    if (reversed || restored) return;
-    const config = resolveWhatsAppConfig(env);
-    if (!config || !record.channelThreadId) return;
-    const locale = resolveActiveLocale({ sessionLocale: record.locale, fallback: 'es' });
-    const from = formatCents(
-      session.prepared.intent.displayAmountCents,
-      session.prepared.intent.displayCurrency
-    );
-    const to = formatCents(amountDisplayCents, currency);
-    const body = t(locale.messages.approval.receiptConfirmedFx, {
-      summary:
-        waBold(isolateLtr(from, locale.language)) + ' → ' + waBold(isolateLtr(to, locale.language)),
-    });
-    assertFiatCustomerCopy(body);
-    await sendApprovalNotice(
-      store,
-      env,
-      applied,
-      record.channelThreadId,
-      formatWhatsAppMarkdown(body),
-      config
-    );
+    const next = await store.getWalletApprovalSession(id);
+    return (next && openApproval(next)?.startedAt) ?? null;
+  }
+
+  async function checkClaim(store: HarnessStore, id: string, env?: WalletApprovalEnv) {
+    const link = await store.getClaimablePaymentLink(id);
+    if (link?.status === 'funded') return;
+    const network = link && (await store.getCustomerWallet(link.senderCustomerId))?.stellarNetwork;
+    if (!link?.claimTxHash || (network !== 'stellar-testnet' && network !== 'stellar-mainnet'))
+      return null;
+    const { claimTxHash: txHash, updatedAt: startedAt } = link;
+    if (link.status !== 'redeeming' && link.status !== 'returning')
+      return checkSettled({ network, txHash, broadcast: { startedAt } }, env);
+    const maxTime = Math.floor(Date.parse(startedAt) / 1000) + STELLAR_ENVELOPE_SECONDS;
+    const sent: SentPayment = { network, txHash, broadcast: { startedAt, maxTime } };
+    const outcome = await readOutcome(sent, env, options.fetchImpl);
+    if (outcome.kind === 'included') await fileOutcome(sent, outcome, env);
+    if (outcome.kind === 'impossible')
+      await settleClaim(store, { network, txHash, status: 'failed' }, nowFn(), (held) =>
+        scheduleClaimReturn(env, held, txHash)
+      );
+    const next = await store.getClaimablePaymentLink(id);
+    return next?.status === link.status ? startedAt : null;
+  }
+
+  /**
+   * The safety net under the event feed. It never sends anything a second time. It asks the network
+   * what became of what was sent, and files the answer through `onTransactionFinality`.
+   */
+  async function checkPayment(payment: WatchedApproval, armedAt: number, env?: WalletApprovalEnv) {
+    const store = await resolveStore(env);
+    const check = payment.kind === 'claim' ? checkClaim : checkApproval;
+    const since = await check(store, payment.id, env);
+    if (since === undefined) return nowFn().getTime() - armedAt < STALLED_AFTER_MS ? armedAt : null;
+    return since === null ? null : Date.parse(since);
   }
 
   async function sendApprovalNotice(
@@ -4308,7 +3901,12 @@ export function mountApprovalRoutes<
     if (!owner || owner.workspaceId !== record.workspaceId) return;
     const channel =
       record.sessionKind === 'onboarding' && owner.whatsappUserId === to
-        ? { kind: 'chat' as const, to, locale: resolveLanguageCode(owner.locale, 'es') }
+        ? {
+            kind: 'chat' as const,
+            to,
+            locale: resolveLanguageCode(owner.locale, 'es'),
+            consented: false,
+          }
         : await receiptChannel(store, owner, to, nowFn(), record.consumedAt ?? undefined);
     if (!channel) {
       await store.updateWalletApprovalSessionExecution(
@@ -4416,36 +4014,49 @@ export function mountApprovalRoutes<
     });
     const rMsgs = receiptBundle.messages.approval;
     const sMsgs = receiptBundle.messages.stellar;
-    const sendLabel = isolateLtr(
-      formatCents(
-        savings?.amountDisplayCents ?? prepared.intent.displayAmountCents,
-        prepared.intent.displayCurrency
-      ),
-      receiptBundle.language
-    );
+    const { displayAmountCents, displayCurrency } = prepared.intent;
+    const money = (cents: number, currency: string = displayCurrency) =>
+      isolateLtr(
+        formatMoneyWithCode(cents, currency, receiptBundle.language),
+        receiptBundle.language
+      );
+    const sendLabel = money(savings?.amountDisplayCents ?? displayAmountCents);
     const sendBold = waBold(sendLabel);
+    const notice = (text: string) => {
+      const body = formatWhatsAppMarkdown(sanitizeCustomerWarningText(text));
+      assertFiatCustomerCopy(body);
+      return sendApprovalNotice(store, env, record, channelThreadId, body, waConfig);
+    };
+    const split = splitIn(session.actionMetadata);
+    if (split) {
+      const host = wallet && { ...wallet, locale: receiptBundle.language };
+      const table = host && (await options.tableOf?.(host, env));
+      return table ? answerHost(table, split.id, notice) : undefined;
+    }
 
     let receiptBody: string;
     if (sessionKind === 'transfer') {
-      const receiveCents =
-        persistedSettlement?.receiveAmountCents ?? prepared.intent.displayAmountCents;
-      const receiveLabel = isolateLtr(
-        formatCents(receiveCents, prepared.intent.displayCurrency),
-        receiptBundle.language
-      );
+      const receiveLabel = money(persistedSettlement?.receiveAmountCents ?? displayAmountCents);
       const confirmedLine = t(rMsgs.receiptConfirmedTransfer, {
         summary: `${waBold(receiveLabel)} · ${waBold(record.recipientDisplayName)} (${record.bankDisplayName}, ${record.destinationCity})`,
       });
       receiptBody = referenceCode
         ? `${confirmedLine}\n${plainWhatsAppFieldLabel(rMsgs.receiptRefLabel)}: ${waBold(isolateLtr(referenceCode, receiptBundle.language))}`
         : confirmedLine;
+    } else if (sessionKind === 'cctp_convert') {
+      const received = receivedInExchange(state);
+      const receivedLabel = received
+        ? money(received.amountCents, received.currency)
+        : isolateLtr(record.recipientDisplayName, receiptBundle.language);
+      receiptBody = t(rMsgs.receiptConfirmedFx, {
+        summary: `${sendBold} → ${waBold(receivedLabel)}`,
+      });
     } else if (sessionKind === 'policy_update') {
       const limitCents =
-        readNonNegativeInt(updatedOnchainPolicy?.['dailyLimitCents']) ??
-        prepared.intent.displayAmountCents;
+        readNonNegativeInt(updatedOnchainPolicy?.['dailyLimitCents']) ?? displayAmountCents;
       const limitCurrency =
-        readNonEmptyString(updatedOnchainPolicy?.['currency']) ?? prepared.intent.displayCurrency;
-      const limitLabel = isolateLtr(formatCents(limitCents, limitCurrency), receiptBundle.language);
+        readNonEmptyString(updatedOnchainPolicy?.['currency']) ?? displayCurrency;
+      const limitLabel = money(limitCents, limitCurrency);
       receiptBody = t(rMsgs.receiptConfirmedAction, {
         summary: t(sMsgs.spendingLimitSummary, { limit: waBold(limitLabel) }),
       });
@@ -4474,19 +4085,13 @@ export function mountApprovalRoutes<
       receiptBody = t(rMsgs.receiptConfirmedAction, {
         summary: waBold(persistedSessionDelegation?.delegateLabel ?? record.recipientDisplayName),
       });
-    } else if (sessionKind === 'treasury_transfer') {
-      receiptBody = t(rMsgs.receiptConfirmedAction, {
-        summary: `${sendBold} · ${waBold(record.recipientDisplayName)}`,
-      });
     } else {
       receiptBody = t(rMsgs.receiptConfirmedAction, {
         summary: t(sMsgs.anchorReadySummary, { anchor: waBold(record.bankDisplayName) }),
       });
     }
 
-    const safeReceiptBody = formatWhatsAppMarkdown(sanitizeCustomerWarningText(receiptBody));
-    assertFiatCustomerCopy(safeReceiptBody);
-    return sendApprovalNotice(store, env, record, channelThreadId, safeReceiptBody, waConfig);
+    return notice(receiptBody);
   }
 
   async function finishApproval({
@@ -4499,14 +4104,18 @@ export function mountApprovalRoutes<
     now,
     location,
     savings,
-  }: ConfirmedApproval & { env?: WalletApprovalEnv; savings?: SavingsReceipt }): Promise<Response> {
-    const { prepared, steps, conversionMetadata, actionMetadata, record } = session;
+    received,
+  }: ConfirmedApproval & {
+    env?: WalletApprovalEnv;
+    savings?: SavingsReceipt;
+    received?: ExchangeReceipt | null;
+  }): Promise<Response> {
+    const { prepared, steps, actionMetadata, record } = session;
     const sessionKind = record.sessionKind as ApprovalSessionKind;
     const intentId = record.intentId;
     const wallet = await store.getCustomerWallet(record.customerId);
     const expectedOrigin = resolveOrigin(env);
     const nowIso = now.toISOString();
-    let fxConversion: Record<string, unknown> | undefined;
     let updatedOnchainPolicy: Record<string, unknown> | undefined;
     let supersededPolicy = false;
     let persistedGuardian: WalletGuardianRecord | undefined;
@@ -4516,6 +4125,7 @@ export function mountApprovalRoutes<
     let persistedSettlement: RemittanceSettlementRecord | undefined;
     let qualifiedReferral: ReferralRecord | null = null;
     let persistedSessionDelegation: SessionDelegationRecord | undefined;
+    const split = splitIn(actionMetadata);
     const merchantSession =
       sessionKind === 'transfer' &&
       (Boolean(
@@ -4525,136 +4135,7 @@ export function mountApprovalRoutes<
           (await store.getPendingApproval(record.approvalId))?.actionType ===
             'wallet.merchant_refund'));
 
-    if (sessionKind === 'cctp_convert') {
-      if (
-        !conversionMetadata ||
-        !submitted.txHash ||
-        !hasFxTarget(env) ||
-        !wallet ||
-        !sameAddress(conversionMetadata.arcWalletAddress, wallet.arcAddress)
-      ) {
-        throw new Error('FX_PROVIDER_OR_ACCOUNT_UNAVAILABLE');
-      }
-      const { arcWalletAddress, fromAsset, toAsset } = conversionMetadata;
-      const network = toCashflowNetwork(submitted.network);
-      if (!network) throw new Error('FX_NETWORK_UNSUPPORTED');
-      await recordProtocolCashflowEvent({
-        store,
-        customerId: record.customerId,
-        workspaceId: record.workspaceId,
-        network,
-        txHash: submitted.txHash,
-        direction: 'outflow',
-        kind: 'swap_neutral',
-        category: 'fx_swap',
-        provenance: 'fx_conversion',
-        asset: prepared.intent.asset,
-        currency: prepared.intent.displayCurrency,
-        amountMinor: prepared.intent.amountMinor,
-        amountDisplayCents: prepared.intent.displayAmountCents,
-        counterpartyAddress: prepared.intent.recipientAddress,
-        referenceId: intentId,
-        blockOrLedger: submitted.ledgerOrBlock,
-        occurredAtMs: now.getTime(),
-        nowIso,
-      });
-      const waiting = await store.updateWalletApprovalSessionExecution(
-        intentId,
-        {
-          ...record.executionResult,
-          status: 'awaiting_conversion',
-          sealed: undefined,
-        },
-        record.executionResult
-      );
-      if (!waiting) return Response.json({ ok: false, code: 'ALREADY_PROCESSED' }, { status: 409 });
-      let result: InProcessJsonResponse;
-      try {
-        result = await callFxServiceJson({
-          env,
-          path: '/v1/fx/conversions',
-          body: {
-            direction: 'stellar_to_arc_fx',
-            fromAsset,
-            toAsset,
-            fromAmount: formatMinorUnitsDecimal(
-              prepared.intent.amountMinor,
-              prepared.intent.assetDecimals
-            ),
-            idempotencyKey: 'conv_' + intentId,
-            stellarWalletAddress: prepared.intent.walletAddress,
-            arcWalletAddress,
-            chainId:
-              conversionMetadata.chainId ??
-              (prepared.intent.network === 'stellar-mainnet' ? 5042 : 5042002),
-            authorizationRef: intentId,
-            provider: conversionMetadata.providerId,
-            maxSlippageBps: conversionMetadata.maxSlippageBps,
-            sourceBurnTxHash: submitted.txHash,
-          },
-        });
-        if (!result.ok || !isRecord(result.data?.['conversion']))
-          throw new Error('FX_CREATION_UNAVAILABLE');
-        const conversionId = readNonEmptyString(result.data['conversion']['conversionId']);
-        if (!conversionId) throw new Error('MISSING_CONVERSION_ID');
-        const advance = await callFxServiceJson({
-          env,
-          path: '/v1/fx/conversions/' + encodeURIComponent(conversionId) + '/advance',
-          body: { action: 'run_to_completion' },
-        });
-        const current = isRecord(advance.data?.['conversion'])
-          ? advance.data['conversion']
-          : result.data['conversion'];
-        fxConversion = { conversionId, status: current['status'], toAsset, fromAsset };
-        if (!advance.ok && advance.status !== 503) throw new Error('FX_ADVANCE_UNAVAILABLE');
-      } catch (e) {
-        await store.updateWalletApprovalSessionExecution(
-          intentId,
-          { ...waiting.executionResult, status: 'retry_projection' },
-          waiting.executionResult
-        );
-        if (!location)
-          return Response.json(
-            {
-              ok: true,
-              status: 'awaiting_conversion',
-              intentId,
-              submission: submitted,
-              stepSubmissions,
-            },
-            { status: 202 }
-          );
-        throw e;
-      }
-      const sent = await store.updateWalletApprovalSessionExecution(
-        intentId,
-        { ...waiting.executionResult, fxConversion },
-        waiting.executionResult
-      );
-      if (!sent) {
-        const fresh = await store.getWalletApprovalSession(intentId);
-        if (fresh?.executionResult?.['status'] === 'approved')
-          return Response.json({
-            ok: true,
-            status: 'approved',
-            intentId,
-            submission: submitted,
-            stepSubmissions,
-            fxConversion: fresh.executionResult['fxConversion'],
-          });
-      }
-      return Response.json(
-        {
-          ok: true,
-          status: 'awaiting_conversion',
-          intentId,
-          submission: submitted,
-          stepSubmissions,
-          fxConversion,
-        },
-        { status: 202 }
-      );
-    } else if (
+    if (
       sessionKind === 'policy_update' &&
       prepared.intent.actionKind === 'update_spending_policy'
     ) {
@@ -4751,6 +4232,7 @@ export function mountApprovalRoutes<
         kind: 'claimable_link',
         claimCodeHash,
         recipientHint: addressedPhone(hint) ?? hint ?? null,
+        note: readNonEmptyString(actionMetadata?.['note']),
         assetCode: prepared.intent.asset,
         amountCents,
         currency: prepared.intent.displayCurrency,
@@ -4830,6 +4312,10 @@ export function mountApprovalRoutes<
         );
         return Response.json({ ok: false, code: 'DELEGATION_UNAVAILABLE' }, { status: 409 });
       }
+    } else if (split) {
+      const table = wallet && (await options.tableOf?.(wallet, env));
+      if (!table) throw new Error('SPLIT_UNAVAILABLE');
+      await openPrepared(table, split);
     } else if (sessionKind === 'payment_request') {
       const requestId =
         readNonEmptyString(actionMetadata?.['requestId']) ??
@@ -4877,10 +4363,8 @@ export function mountApprovalRoutes<
           senderCustomerId: record.customerId,
           kind: 'payment_request',
           claimCodeHash,
-          recipientHint:
-            readNonEmptyString(actionMetadata?.['recipientHint']) ??
-            readNonEmptyString(actionMetadata?.['payerName']) ??
-            record.recipientDisplayName,
+          recipientHint: readNonEmptyString(actionMetadata?.['recipientHint']),
+          note: readNonEmptyString(actionMetadata?.['note']),
           assetCode: prepared.intent.asset,
           amountCents: prepared.intent.displayAmountCents,
           currency: prepared.intent.displayCurrency,
@@ -4983,6 +4467,7 @@ export function mountApprovalRoutes<
       ...(updatedOnchainPolicy ? { onchainPolicy: updatedOnchainPolicy } : {}),
       ...(persistedGuardian ? { guardian: persistedGuardian } : {}),
       ...(savings ? { savings } : {}),
+      ...(received ? { fxConversion: exchangeResult(received) } : {}),
       ...(persistedClaimableLink ? { claimableLink: persistedClaimableLink } : {}),
       ...(generatedClaimUrl && continuationSecret(env) && persistedClaimableLink
         ? {
@@ -5026,32 +4511,12 @@ export function mountApprovalRoutes<
       if (approvedItem) {
         treasuryOutcome = await applyTreasuryApprovalDecision({
           store,
+          env,
           approval: approvedItem,
           decision: 'approved',
           actorId: record.customerId,
           nowIso,
         });
-      }
-    } else if (sessionKind === 'treasury_transfer') {
-      const transferId = readNonEmptyString(actionMetadata?.['transferId']);
-      if (transferId) {
-        const existingTransfer = await store.getTreasuryTransfer(transferId);
-        if (
-          existingTransfer &&
-          existingTransfer.workspaceId === record.workspaceId &&
-          existingTransfer.status === 'staged_approval'
-        ) {
-          const approvedTransfer = await store.saveTreasuryTransfer({
-            ...existingTransfer,
-            status: 'approved',
-            history: [
-              ...existingTransfer.history,
-              { status: 'approved', at: nowIso, actorId: record.customerId },
-            ],
-            updatedAt: nowIso,
-          });
-          treasuryOutcome = { treasuryTransfer: approvedTransfer };
-        }
       }
     }
 
@@ -5087,6 +4552,19 @@ export function mountApprovalRoutes<
           });
         } else if (savings && location) {
           await recordSavingsReceipt(store, session, savings, location, now);
+        } else if (received) {
+          await recordExchangeReceipt(
+            store,
+            session,
+            received,
+            {
+              network: cashflowNetwork,
+              txHash: submitted.txHash,
+              blockOrLedger: location?.blockOrLedger ?? submitted.ledgerOrBlock,
+              blockHash: location?.blockHash,
+            },
+            now
+          );
         }
       }
     }
@@ -5154,6 +4632,7 @@ export function mountApprovalRoutes<
         ...(updatedOnchainPolicy ? { onchainPolicy: updatedOnchainPolicy } : {}),
         ...(persistedGuardian ? { guardian: persistedGuardian } : {}),
         ...(savings ? { savings } : {}),
+        ...(received ? { received: receivedInExchange(baseExecutionResult) } : {}),
         ...(persistedClaimableLink ? { claimableLink: persistedClaimableLink } : {}),
         ...(generatedClaimUrl ? { claimUrl: generatedClaimUrl } : {}),
         ...(persistedAnchorSession ? { anchorSession: persistedAnchorSession } : {}),
@@ -5293,10 +4772,7 @@ export function mountApprovalRoutes<
       (link.kind === 'payment_request' ? link.status !== 'open' : link.status !== 'funded') ||
       link.expiresAt <= nowFn().toISOString()
     ) {
-      return c.html(
-        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
-        409
-      );
+      return c.html(renderClosedLinkHtml(bundle, isCollected(link)), 409);
     }
 
     return c.html(
@@ -5384,10 +4860,7 @@ export function mountApprovalRoutes<
       );
     }
     if (requestLink.status !== 'open' || requestLink.expiresAt <= nowFn().toISOString()) {
-      return c.html(
-        renderErrorPageHtml({ bundle, title: msgs.errorExpiredTitle, body: msgs.errorExpiredBody }),
-        409
-      );
+      return c.html(renderClosedLinkHtml(bundle, isCollected(requestLink)), 409);
     }
 
     return c.html(
@@ -5418,7 +4891,7 @@ export function mountApprovalRoutes<
     onConfirmedTransfer,
     onTransferRemoval,
     onTransactionFinality,
-    onConversionReceipt,
+    checkPayment,
   });
 }
 

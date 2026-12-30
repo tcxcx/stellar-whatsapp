@@ -66,6 +66,13 @@ export const MAX_RESOURCE_FEE_STROOPS = 1_000_000n;
 export const MAX_REL_RESOURCE_FEE_STROOPS = MAX_RESOURCE_FEE_STROOPS;
 export const STELLAR_USDC_DECIMALS = 7 as const;
 export const STELLAR_LEDGERS_PER_DAY = 17_280 as const;
+/**
+ * How long a signed approval stays usable, about 30 minutes. It must stay well below the network's
+ * minimum lifetime for temporary entries, 720 ledgers on testnet, so that a used approval is still
+ * visible on the ledger after it expires.
+ */
+export const STELLAR_SIGNATURE_LEDGERS = 360 as const;
+export const STELLAR_ENVELOPE_SECONDS = 60 as const;
 
 export const ALLOWED_ACCOUNT_WASM_HASHES = [STELLAR_PINNED_CONTRACTS.accountWasmHashV080] as const;
 
@@ -168,6 +175,12 @@ export const SOROBAN_DOMAINS_REGISTRIES = {
     verificationTag: 'raven-verified-mainnet' as const,
   },
 } as const;
+
+/** Aquarius routers: https://docs.aqua.network/developers/reference/addresses-and-networks.md */
+export const STELLAR_EXCHANGE_ROUTERS: Readonly<Record<StellarNetwork, string>> = {
+  'stellar-testnet': 'CBCFTQSPDBAIZ6R6PJQKSQWKNKWH2QIV3I4J72SHWBIK3ADRRAM5A6GD',
+  'stellar-mainnet': 'CBQDHNBFBZYE4MKPWBSJOPIYLW4SFSXAXUTSXJN76GNKYVYPCKWC6QUK',
+};
 
 export const BLEND_V2_REQUEST_TYPE = {
   supply: 0,

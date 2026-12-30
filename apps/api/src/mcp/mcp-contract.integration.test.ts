@@ -1298,7 +1298,6 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
           receiveAmountCents: sendAmountCents - 31,
           fxRate: '1',
           expiresAt: '2027-01-01T00:00:00Z',
-          requiresStableFx: false,
         }),
       }),
     });
@@ -1613,7 +1612,7 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
       totalAvailableCents: 7_350,
       currencies: [
         { currency: 'USD', availableCents: 7_350 },
-        { currency: 'EUR', availableCents: 2_125 },
+        { currency: 'EUR', availableCents: 0 },
       ],
     });
 
@@ -1639,7 +1638,7 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
       });
     const euro = await balanceFor('EUR');
     expect(JSON.parse(getFirstContentText(euro.body))).toMatchObject({
-      totalAvailableCents: 2_125,
+      totalAvailableCents: 0,
       mainAccountAvailableCents: 0,
       accounts: accountRows,
     });
@@ -1660,14 +1659,16 @@ describe('apps/api/src/mcp Code Mode contract integration', () => {
     expect(walletRead.body.result?.['isError']).toBe(false);
     expect(JSON.parse(getFirstContentText(walletRead.body))).toMatchObject({
       available: true,
-      wallet: { stellarAddress: stellarClassicG, arcAddress: arcAddr },
+      wallet: { stellarAddress: stellarClassicG },
       balances: [
         { currency: 'USD', availableCents: 7_350 },
-        { currency: 'EUR', availableCents: 2_125 },
+        { currency: 'EUR', availableCents: 0 },
       ],
-      unquotedCurrencies: ['EUR'],
-      totalDisplayUsdCents: null,
+      accounts: accountRows,
+      unquotedCurrencies: [],
+      totalDisplayUsdCents: 7_350,
     });
+    expect(getFirstContentText(walletRead.body)).not.toContain(arcAddr);
 
     const screenRes = await rpc(app, '/mcp?read_only=true&toolsets=wallet', 'tools/call', {
       name: 'execute_read',

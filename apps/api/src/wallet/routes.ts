@@ -1,4 +1,4 @@
-import { activityQuery } from '@stellar-whatsapp/intelligence';
+import { activityExport, activityQuery } from '@stellar-whatsapp/activity';
 import { webhookSettings, changeWebhook } from './webhooks';
 import { MERCHANT_REPORT_CADENCES } from '@stellar-whatsapp/db';
 import { readPickupReference } from '../ramp/settlement';
@@ -8,15 +8,18 @@ import { merchantHistoryQuery } from '@stellar-whatsapp/intelligence';
 import { merchantReport } from '../merchant/reports';
 import { renderSavedReceipt } from '../receipts';
 import type { Context } from 'hono';
-import { meetingCommand } from '@stellar-whatsapp/nearby';
+import { meetingCommand, splitCommand } from '@stellar-whatsapp/nearby';
 import { z } from 'zod';
 import type { WalletContext } from './context';
 import { executeWalletAction, preview } from './actions';
 import { getAvatar } from './contacts';
 import { commandKey, chargeLookup, walletActionSchema } from './contract';
-import { activity, cashHistory, walletCharges, walletOverview } from './overview';
+import { activity, activityFile } from './activity';
+import { cashHistory, walletCharges, walletOverview } from './overview';
 import { changeMeeting, readMeeting } from './nearby';
 import { runWalletCommand, WalletFailure } from './operations';
+import { scanReceipt } from './receipt';
+import { changeSplit, listSplits, readSplit } from './split';
 
 const walletLocale = z.enum(['en', 'es', 'pt', 'ar']).optional();
 const cashPageQuery = z.union([
@@ -66,6 +69,16 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
       const command = meetingCommand.safeParse(await req.json().catch(() => null));
       if (!command.success) throw new WalletFailure('INVALID_REQUEST', 400);
       return c.json(await changeMeeting(ctx, command.data));
+    }
+    case '/v1/wallet/receipts':
+      return c.json(await scanReceipt(ctx, new Uint8Array(await req.arrayBuffer())));
+    case '/v1/wallet/splits': {
+      if (req.method === 'GET') return c.json(await listSplits(ctx));
+      if (req.header('content-type')?.split(';')[0]?.trim() !== 'application/json')
+        throw new WalletFailure('JSON_REQUIRED', 400);
+      const command = splitCommand.safeParse(await req.json().catch(() => null));
+      if (!command.success) throw new WalletFailure('INVALID_REQUEST', 400);
+      return c.json(await changeSplit(ctx, command.data));
     }
     case '/v1/wallet/cash-reference': {
       if (req.header('content-type')?.split(';')[0]?.trim() !== 'application/json')
@@ -166,6 +179,18 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
         throw new WalletFailure('INVALID_OPTIONS', 400);
       return c.json({ ok: true, ...(await activity(ctx, query.data)) });
     }
+    case '/v1/wallet/activity.csv': {
+      const query = activityExport.safeParse(req.query());
+      if (
+        !query.success ||
+        Object.values(req.queries()).some((values) => (values?.length ?? 0) > 1)
+      )
+        throw new WalletFailure('INVALID_OPTIONS', 400);
+      return c.body(await activityFile(ctx, query.data), 200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="Pasillo-history.csv"',
+      });
+    }
     case '/v1/wallet/charges': {
       const options = chargeOptions.safeParse(req.query());
       if (!options.success) throw new WalletFailure('INVALID_OPTIONS', 400);
@@ -226,6 +251,8 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
         });
       if (req.path.startsWith('/v1/wallet/nearby/'))
         return c.json(await readMeeting(ctx, req.param('id') ?? ''));
+      if (req.path.startsWith('/v1/wallet/splits/'))
+        return c.json(await readSplit(ctx, req.param('id') ?? ''));
       if (req.path.startsWith('/v1/wallet/avatars/'))
         return getAvatar(ctx, req.param('id') ?? '', req.query('v'));
       throw new WalletFailure('NOT_FOUND', 404);

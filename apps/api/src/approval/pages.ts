@@ -1,26 +1,33 @@
 import { claimDays } from './claim-expiry';
 import { currencyArt } from '../wallet/currency-art';
 import { ceremonyStyles, ceremonyCopy, ceremonyEvents } from './ceremony';
-import { quotedCurrency, type WalletSwapTerms } from '../fx/quote';
+import { exchangeCents, type ExchangeTerms } from '../fx/exchange';
 import type { ClaimablePaymentLinkRecord, WalletApprovalSessionRecord } from '@stellar-whatsapp/db';
 import {
+  formatMoneyWithCode,
+  moneyLocale,
   formatQuoteAmount,
   getLocaleBundle,
   normalizeSupportedLanguage,
   parseAcceptLanguageHeader,
+  isolateLtr,
   type SupportedLanguageCode,
   t,
 } from '@stellar-whatsapp/i18n';
+import { labelOf, partsOf, splitIn } from '@stellar-whatsapp/intelligence';
 import {
   getTreasuryChainSpec,
   type PreparedTransaction,
   type TransactionSimulationResult,
+  TREASURY_CHAIN_IDS,
+  treasuryPlace,
   type TreasuryPolicyConfig,
 } from '@stellar-whatsapp/wallet-core';
 import type { PreparedSorobanStep } from '@stellar-whatsapp/wallet-stellar';
 
 export const APPROVAL_SESSION_KINDS = [
   'transfer',
+  // An exchange between the customer's own currencies. Stored rows and Activity use this name.
   'cctp_convert',
   'claimable_link',
   'policy_update',
@@ -37,14 +44,12 @@ export type ApprovalSessionKind = (typeof APPROVAL_SESSION_KINDS)[number];
 
 export type RiskLevel = 'low' | 'medium' | 'high';
 
-export type ConversionMetadata = WalletSwapTerms;
-
 export interface ParsedApprovalSession {
   readonly record: WalletApprovalSessionRecord;
   readonly prepared: PreparedTransaction;
   readonly simulation: TransactionSimulationResult | null;
   readonly steps: readonly PreparedSorobanStep[];
-  readonly conversionMetadata?: ConversionMetadata;
+  readonly conversionMetadata?: ExchangeTerms;
   readonly treasuryPolicy?: Awaited<ReturnType<typeof treasuryPolicyPreview>>;
   readonly actionMetadata?: Record<string, unknown>;
   readonly riskWarnings: readonly string[];
@@ -145,8 +150,8 @@ export function assertFiatCustomerCopy(text: string): void {
 
 export function sanitizeCustomerWarningText(raw: string): string {
   return raw
-    .replace(/\b[GC][A-Z2-7]{55}\b/g, (addr) => `${addr.slice(0, 4)}…${addr.slice(-4)}`)
-    .replace(/\b0x[a-fA-F0-9]{16,}\b/g, (addr) => `${addr.slice(0, 6)}…${addr.slice(-4)}`)
+    .replace(/\b[GC][A-Z2-7]{55}\b/gi, (addr) => `${addr.slice(0, 4)}…${addr.slice(-4)}`)
+    .replace(/\b0x[a-f0-9]{16,}\b/gi, (addr) => `${addr.slice(0, 6)}…${addr.slice(-4)}`)
     .replace(/\bUSDC\b/gi, 'USD')
     .replace(/\bEURC\b/gi, 'EUR')
     .replace(/\bXLM\b/gi, 'Stellar')
@@ -185,12 +190,6 @@ export function escapeHtml(text: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-export function formatCents(cents: number, currency: string): string {
-  const code = currency.trim().toUpperCase() || 'USD';
-  const symbol = code === 'USD' ? '$' : code === 'EUR' ? '€' : code === 'GBP' ? '£' : '';
-  return `${symbol}${(cents / 100).toFixed(2)} ${code}`;
 }
 
 export function ltrSpan(value: string): string {
@@ -285,6 +284,15 @@ export function renderErrorPageHtml(input: {
 </html>`;
   assertFiatCustomerCopy(extractVisibleHtmlText(html));
   return html;
+}
+
+/** Only an expired link asks for a new one. Whoever used a link may have paid with it already. */
+export function renderClosedLinkHtml(bundle: LocaleBundle, used: boolean) {
+  const msgs = bundle.messages.approval;
+  const [title, body] = used
+    ? [msgs.errorUsedTitle, msgs.errorUsedBody]
+    : [msgs.errorExpiredTitle, msgs.errorExpiredBody];
+  return renderErrorPageHtml({ bundle, title, body });
 }
 
 export function renderOnboardingPageHtml(input: {
@@ -418,7 +426,7 @@ export function renderOnboardingPageHtml(input: {
               rp: { id: rpId, name: 'Pasillo' },
               user: {
                 id: new TextEncoder().encode(customerId),
-                name: customerId,
+                name: displayName,
                 displayName: displayName,
               },
               pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
@@ -452,7 +460,7 @@ export function renderOnboardingPageHtml(input: {
             watchCeremony(sessionId,'completed',activated);
             return;
           }
-          if(!data||res.status>=500||res.ok&&data.status!=='completed'){
+          if(!data||res.status>=500&&data.code!=='DEPLOYMENT_UNAVAILABLE'||res.ok&&data.status!=='completed'){
             watchCeremony(sessionId,'completed',activated,{uncertain:true});
             return;
           }
@@ -534,16 +542,13 @@ export async function treasuryPolicyPreview(
   return { current, proposed, currentVersion, aliases };
 }
 
-function policyUsd(cents: number) {
-  return '$' + Math.trunc(cents / 100) + '.' + String(cents % 100).padStart(2, '0') + ' USD';
-}
-
 function treasuryPolicyRows(
   review: NonNullable<ParsedApprovalSession['treasuryPolicy']>,
   bundle: LocaleBundle
 ) {
   const { current, proposed, aliases, currentVersion } = review;
   const words = ceremonyCopy(bundle.language);
+  const usd = (cents: number) => formatMoneyWithCode(cents, 'USD', bundle.language);
   const local = (en: string, es: string, pt: string, ar: string) =>
     ({ en, es, pt, ar })[bundle.language];
   const none = local('None', 'Ninguno', 'Nenhum', 'لا يوجد');
@@ -557,9 +562,13 @@ function treasuryPolicyRows(
     EURC: 'Circle EUR',
     USDT0: 'Tether USD',
     XLM: local('Native balance', 'Saldo nativo', 'Saldo nativo', 'الرصيد الأصلي'),
-    ITS_TOKEN: local('Custom asset', 'Activo personalizado', 'Ativo personalizado', 'أصل مخصص'),
+    ITS_TOKEN: words.axelarDollar,
   };
   const identifier = (id: string) => aliases.get(id)!;
+  const axelarAsset = (id: string) =>
+    TREASURY_CHAIN_IDS.some((chain) => getTreasuryChainSpec(chain).axelar?.usdc.tokenId === id)
+      ? words.axelarDollar
+      : identifier(id);
   type Rule = Exclude<
     keyof TreasuryPolicyConfig,
     'workspaceId' | 'policyId' | 'allowedAxelarGmpSources'
@@ -613,11 +622,11 @@ function treasuryPolicyRows(
       ),
       (p) => p.allowedDestinationAddresses.map(identifier),
     ],
-    maxSingleTransferUsdCents: [words.perPayment, (p) => policyUsd(p.maxSingleTransferUsdCents)],
-    maxDailyVolumeUsdCents: [words.dailyLimit, (p) => policyUsd(p.maxDailyVolumeUsdCents)],
+    maxSingleTransferUsdCents: [words.perPayment, (p) => usd(p.maxSingleTransferUsdCents)],
+    maxDailyVolumeUsdCents: [words.dailyLimit, (p) => usd(p.maxDailyVolumeUsdCents)],
     maxWeeklyVolumeUsdCents: [
       local('Weekly limit', 'Límite semanal', 'Limite semanal', 'الحد الأسبوعي'),
-      (p) => policyUsd(p.maxWeeklyVolumeUsdCents),
+      (p) => usd(p.maxWeeklyVolumeUsdCents),
     ],
     cooldownSeconds: [
       local(
@@ -639,7 +648,7 @@ function treasuryPolicyRows(
         'Taxa máxima de transferência',
         'حد رسوم التحويل'
       ),
-      (p) => policyUsd(p.maxBridgeFeeUsdCents),
+      (p) => usd(p.maxBridgeFeeUsdCents),
     ],
     maxNativeGasStroops: [
       local(
@@ -660,21 +669,14 @@ function treasuryPolicyRows(
       (p) => p.allowedRails.map((rail) => rails[rail]),
     ],
     allowedChains: [
-      local(
-        'Allowed network IDs',
-        'Identificadores de red permitidos',
-        'IDs de rede permitidos',
-        'معرّفات الشبكات المسموح بها'
-      ),
+      local('Allowed networks', 'Redes permitidas', 'Redes permitidas', 'الشبكات المسموح بها'),
       (p) =>
-        p.allowedChains.map((id) => {
-          const spec = getTreasuryChainSpec(id);
-          return (
-            (spec.environment === 'mainnet' ? live : test) +
-            ' · #' +
-            (spec.evmChainId ?? spec.cctp?.domain)
-          );
-        }),
+        p.allowedChains.map(
+          (id) =>
+            treasuryPlace(id) +
+            ' · ' +
+            (getTreasuryChainSpec(id).environment === 'mainnet' ? live : test)
+        ),
     ],
     allowedAssets: [
       local('Allowed balances', 'Saldos permitidos', 'Saldos permitidos', 'الأرصدة المسموح بها'),
@@ -700,12 +702,12 @@ function treasuryPolicyRows(
     ],
     allowedAxelarItsTokenIds: [
       local(
-        'Allowed Axelar asset IDs',
-        'Identificadores de activos de Axelar permitidos',
-        'IDs de ativos da Axelar permitidos',
-        'معرّفات أصول Axelar المسموح بها'
+        'Allowed Axelar assets',
+        'Activos de Axelar permitidos',
+        'Ativos da Axelar permitidos',
+        'أصول Axelar المسموح بها'
       ),
-      (p) => p.allowedAxelarItsTokenIds.map(identifier),
+      (p) => p.allowedAxelarItsTokenIds.map(axelarAsset),
     ],
   };
   const display = (values: string | string[]) => {
@@ -768,48 +770,35 @@ function buildApprovalRowsHtml(input: {
   const meta = (field: string) => readMetaString(actionMetadata, field);
   const num = (field: string) => readMetaNumber(actionMetadata, field);
   const { displayCurrency: currency, displayAmountCents } = session.prepared.intent;
+  const money = (cents: number, code = currency) =>
+    formatMoneyWithCode(cents, code, bundle.language);
   const hint = meta('recipientHint');
   const phoneHint = !!hint && /^\+?[1-9]\d{6,14}$/.test(hint);
   const recipientHint = phoneHint ? '+' + hint.replace(/^\+/, '') : hint;
   const recipient = sanitizeCustomerWarningText(record.recipientDisplayName);
   const hero = (title: string) => amountHero(title, sendFormatted, currency);
   const daily = (field: string) =>
-    detailRow(words.dailyLimit, formatCents(num(field) ?? displayAmountCents, currency), true);
+    detailRow(words.dailyLimit, money(num(field) ?? displayAmountCents), true);
   const limit = (field: string) => {
     const value = num(field);
-    return value != null && value > 0
-      ? detailRow(words.perPayment, formatCents(value, currency), true)
-      : '';
+    return value != null && value > 0 ? detailRow(words.perPayment, money(value), true) : '';
   };
   switch (kind) {
     case 'cctp_convert': {
       const terms = session.conversionMetadata;
       if (!terms) return hero(msgs.rowConvert) + detailRow(msgs.rowReceiveIn, recipient);
-      const { fromAmount, toAmount, minReceiveAmount, toCurrency, feeAmount, rate, expiresAt } =
-        terms;
+      const { fromCurrency, toCurrency, rate, expiresAt } = terms;
+      const { receiveCents, minimumReceiveCents, feeCents } = exchangeCents(terms);
       return [
-        amountHero(
-          msgs.rowConvert,
-          formatQuoteAmount(fromAmount, bundle.language) + ' USD',
-          'USD',
-          toCurrency
-        ),
-        detailRow(
-          words.expected,
-          formatQuoteAmount(toAmount, bundle.language) + ' ' + quotedCurrency(terms),
-          true
-        ),
-        detailRow(
-          words.minimum,
-          formatQuoteAmount(minReceiveAmount, bundle.language) + ' ' + toCurrency,
-          true
-        ),
+        amountHero(msgs.rowConvert, sendFormatted, fromCurrency, toCurrency),
+        detailRow(words.expected, money(receiveCents, toCurrency), true),
+        detailRow(words.minimum, money(minimumReceiveCents, toCurrency), true),
         detailRow(
           words.rate,
-          '1 USD = ' + formatQuoteAmount(rate, bundle.language) + ' ' + toCurrency,
+          `1 ${fromCurrency} = ${formatQuoteAmount(rate, bundle.language)} ${toCurrency}`,
           true
         ),
-        detailRow(words.fee, formatQuoteAmount(feeAmount, bundle.language) + ' USD', true),
+        detailRow(words.fee, money(feeCents, fromCurrency), true),
         detailRow(words.expires, deadline(expiresAt, bundle.language)),
       ].join('');
     }
@@ -819,14 +808,30 @@ function buildApprovalRowsHtml(input: {
         detailRow(msgs.rowDestination, recipientHint ?? words.anyone, phoneHint) +
         `<p>${words.linkHint.replace('{days}', String(claimDays(num('holdDays'))))}</p>`
       );
-    case 'payment_request':
+    case 'payment_request': {
       if (meta('mode') === 'pay')
         return hero(msgs.rowYouSend) + detailRow(msgs.rowDestination, recipient);
+      const split = splitIn(actionMetadata);
+      if (split) {
+        const { hostCents, guests } = partsOf(split);
+        const row = (name: string, cents: number) =>
+          detailRow(sanitizeCustomerWarningText(name), money(cents), true);
+        return (
+          hero(words.requestAmount) +
+          row(split.bill.title ?? words.splitBill, split.bill.totalCents) +
+          guests
+            .map((guest) => row(isolateLtr(labelOf(guest), bundle.language), guest.cents))
+            .join('') +
+          row(words.splitYours, hostCents) +
+          `<p>${words.splitHint}</p>`
+        );
+      }
       return (
         hero(words.requestAmount) +
         detailRow(words.payer, meta('payerName') ?? recipientHint ?? words.anyone, phoneHint) +
         `<p>${words.requestHint}</p>`
       );
+    }
     case 'policy_update':
       if (session.treasuryPolicy) return treasuryPolicyRows(session.treasuryPolicy, bundle);
       return daily('dailyLimitCents') + limit('singleTxLimitCents');
@@ -894,20 +899,31 @@ function buildApprovalRowsHtml(input: {
       );
     }
     case 'treasury_transfer': {
-      const minimum = meta('minimumReceived');
-      const maximumFee = meta('maximumTransferFee');
+      const { recipientAddress, network } = session.prepared.intent;
+      const amount = (field: string) => formatQuoteAmount(meta(field) ?? '', bundle.language);
+      const dollars = (field: string) => `$${amount(field)} USD`;
+      const cost = (field: string, coin: string | undefined) =>
+        coin === 'USDC'
+          ? dollars(field)
+          : `${amount(field)} ${coin === 'XLM' ? words.lumens : coin}`;
+      const deliveryCoin = meta('deliveryFeeCoin');
       return (
         hero(msgs.rowYouSend) +
-        (minimum
-          ? detailRow(words.minimum, formatQuoteAmount(minimum, bundle.language, 'USD'), true)
+        detailRow(words.route, record.bankDisplayName, true) +
+        detailRow(words.arrives, dollars('minimumReceived'), true) +
+        detailRow(words.fee, dollars('maximumTransferFee'), true) +
+        detailRow(words.networkFee, cost('maximumNetworkFee', meta('networkFeeCoin')), true) +
+        (deliveryCoin
+          ? detailRow(words.deliveryFee, cost('maximumDeliveryFee', deliveryCoin), true)
           : '') +
         detailRow(
-          msgs.rowEstimatedFee,
-          maximumFee ? formatQuoteAmount(maximumFee, bundle.language, 'USD') : feeFormatted,
-          true
+          msgs.rowDestination,
+          words.accountEnding.replace('{end}', recipientAddress.slice(-6))
         ) +
-        detailRow(msgs.rowDestination, recipient) +
-        detailRow(msgs.rowDetails, destinationLabel)
+        (meta('rail') === 'axelar'
+          ? `<p>${words.axelarArrival.replace('{place}', treasuryPlace(meta('destinationChain') ?? ''))}</p>`
+          : '') +
+        (network === 'stellar-testnet' ? `<p>${words.testMoney}</p>` : '')
       );
     }
     case 'transfer':
@@ -940,15 +956,10 @@ function resolveSessionHeading(
   const words = ceremonyCopy(bundle.language);
   switch (kind) {
     case 'policy_update':
-      if (session.treasuryPolicy)
-        return {
-          en: 'Review treasury policy',
-          es: 'Revisa la política de tesorería',
-          pt: 'Revise a política de tesouraria',
-          ar: 'مراجعة سياسة الخزينة',
-        }[bundle.language];
+      if (session.treasuryPolicy) return words.treasuryPolicyTitle;
       break;
     case 'payment_request':
+      if (session.actionMetadata?.['split']) return words.splitTitle;
       return session.actionMetadata?.['mode'] === 'pay' ? words.paymentTitle : words.requestTitle;
     case 'yield_withdraw':
       return words.withdrawalTitle;
@@ -976,9 +987,10 @@ export function renderApprovalPageHtml(
   const receiveCents = prepared.intent.displayAmountCents;
   const currency = prepared.intent.displayCurrency;
 
-  const sendFormatted = formatCents(prepared.intent.displayAmountCents, currency);
-  const feeFormatted = formatCents(prepared.intent.displayFeeCents, currency);
-  const receiveFormatted = formatCents(receiveCents, currency);
+  const money = (cents: number) => formatMoneyWithCode(cents, currency, bundle.language);
+  const sendFormatted = money(prepared.intent.displayAmountCents);
+  const feeFormatted = money(prepared.intent.displayFeeCents);
+  const receiveFormatted = money(receiveCents);
   const destinationLabel = record.destinationCity
     ? `${record.bankDisplayName} · ${record.destinationCity}`
     : record.bankDisplayName;
@@ -986,19 +998,27 @@ export function renderApprovalPageHtml(
   const heading = resolveSessionHeading(session, kind, bundle);
   const transfer = kind === 'transfer' && !session.actionMetadata?.['merchantRefundChargeId'];
   const requested = kind === 'payment_request' && session.actionMetadata?.['mode'] !== 'pay';
-  const confirmedTitle = requested
-    ? words.ready
-    : kind === 'claimable_link'
-      ? words.readyLink
-      : transfer
-        ? msgs.receiptTitle
-        : words.confirmed;
+  const confirmedTitle = session.actionMetadata?.['split']
+    ? words.splitDone
+    : requested
+      ? words.ready
+      : kind === 'claimable_link'
+        ? words.readyLink
+        : transfer
+          ? msgs.receiptTitle
+          : kind === 'treasury_transfer'
+            ? words.treasuryApproved
+            : words.confirmed;
   const stageSend = transfer
     ? words.send
     : kind === 'cctp_convert'
       ? words.processingFx
       : words.process;
-  const stageDone = transfer ? words.done : words.confirmed;
+  const stageDone = transfer
+    ? words.done
+    : kind === 'treasury_transfer'
+      ? words.treasuryApproved
+      : words.confirmed;
   const note = readMetaString(session.actionMetadata, 'note');
   const hint = readMetaString(session.actionMetadata, 'recipientHint')?.replace(/^\+/, '');
   const to = hint && /^[1-9]\d{6,14}$/.test(hint) ? hint : '';
@@ -1028,6 +1048,7 @@ export function renderApprovalPageHtml(
   const uiJson = safeJsonForInlineScript({
     transfer,
     requested,
+    moneyLocale: moneyLocale(bundle.language),
     details: words.details,
     funded: kind === 'claimable_link',
     to,
@@ -1042,8 +1063,8 @@ export function renderApprovalPageHtml(
     statusCancelled: msgs.statusCancelled,
     receiptConfirmedFx: msgs.receiptConfirmedFx,
     receiptConfirmedTransfer: msgs.receiptConfirmedTransfer,
-    receiptConfirmedAction: msgs.receiptConfirmedAction,
-    receiptUpdatedBalanceLabel: msgs.receiptUpdatedBalanceLabel.replace(/\*/g, ''),
+    receiptConfirmedAction:
+      kind === 'treasury_transfer' ? words.treasuryMoving : msgs.receiptConfirmedAction,
     stageVerify: words.verify,
     stageSend,
     stageDone,
@@ -1221,8 +1242,12 @@ export function renderApprovalPageHtml(
       }
 
       function formatFiatAmount(cents, currency) {
-        const symbol = currency === 'USD' ? '$' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : '';
-        return symbol + (cents / 100).toFixed(2) + ' ' + currency;
+        // The form of formatMoneyWithCode, which this script cannot import.
+        const english = new Intl.NumberFormat('en-US', { style: 'currency', currency });
+        const digits = cents % 100 ? 2 : english.resolvedOptions().maximumFractionDigits;
+        const sign = english.format(0).replace(/\\d.*$/, '');
+        const amount = (cents / 100).toLocaleString(ui.moneyLocale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+        return (sign.startsWith(currency) ? '' : sign) + amount + ' ' + currency;
       }
 
       function setBusy(busy) {
@@ -1245,19 +1270,20 @@ export function renderApprovalPageHtml(
         errorBox.hidden = true;
       }
 
+      function usedMessage(data) {
+        return ui.signals[data && data.status] || ui.errorSessionExpired;
+      }
+
       function formatAuthorizeError(status, authData) {
         const code = authData && typeof authData.code === 'string' ? authData.code : '';
         if (code === 'DIDIT_TRANSACTION_DECLINED') {
-          return ui.errorBlockedByCompliance;
-        }
-        if (code === 'DIDIT_SCREENING_UNAVAILABLE') {
           return ui.errorBlockedByCompliance;
         }
         if (code === 'PROVIDER_NOT_CONFIGURED') {
           return ui.errorProviderUnavailable;
         }
         if (status === 409) {
-          return ui.errorSessionExpired;
+          return usedMessage(authData);
         }
         if (status === 401) {
           return ui.errorCancelledByUser;
@@ -1282,7 +1308,7 @@ export function renderApprovalPageHtml(
         );
         const data = await res.json().catch(function () { return null; });
         if (!res.ok || !data || !data.ok) {
-          throw new Error(ui.errorSessionExpired);
+          throw new Error(usedMessage(data));
         }
         return data;
       }
@@ -1339,20 +1365,13 @@ export function renderApprovalPageHtml(
           const view = prepared.customerView;
           if (prepared.sessionKind === 'cctp_convert') {
             const sentLabel = formatFiatAmount(view.sendAmountCents, view.currency);
-            const receivedLabel =
-              typeof authData.convertedHoldingSummary === 'string' &&
-              authData.convertedHoldingSummary.trim()
-                ? authData.convertedHoldingSummary.trim()
-                : view.recipientName;
-            const baseMsg = fmt(ui.receiptConfirmedFx, {
+            const received = authData.received;
+            const receivedLabel = received
+              ? formatFiatAmount(received.amountCents, received.currency)
+              : view.recipientName;
+            receiptSummary.textContent = fmt(ui.receiptConfirmedFx, {
               summary: sentLabel + ' → ' + receivedLabel,
             });
-            const balanceSuffix =
-              typeof authData.updatedBalancesSummary === 'string' &&
-              authData.updatedBalancesSummary.trim()
-                ? ' ' + ui.receiptUpdatedBalanceLabel + ' ' + authData.updatedBalancesSummary.trim()
-                : '';
-            receiptSummary.textContent = baseMsg + balanceSuffix;
           } else if (ui.transfer) {
             const netFormatted = formatFiatAmount(view.receiveAmountCents, view.currency);
             receiptSummary.textContent = fmt(ui.receiptConfirmedTransfer, {
@@ -1558,7 +1577,8 @@ export function renderApprovalPageHtml(
           }
           submitting=false;
           if (!authRes.ok || !authData.ok) {
-            if(authData.code==='REAUTHORIZATION_REQUIRED'){
+            const refused=authData.code==='SIMULATION_FAILED'&&prepared.sessionKind==='cctp_convert';
+            if(refused||authData.code==='REAUTHORIZATION_REQUIRED'){
               cachedStepProofs=[];
               cachedPrepared=null;
               cachedAllowCredentials=null;
@@ -1566,20 +1586,28 @@ export function renderApprovalPageHtml(
               clearToken();
               setStage(0);
               setStatus('');
-              showError(ui.signals.reauthorization_required);
+              showError(refused?ui.signals.exchange_refused:ui.signals.reauthorization_required);
               return;
             }
-            if (authRes.status === 401 || authRes.status === 409) {
+            const notSent = typeof authData.retry === 'boolean';
+            if (notSent || authRes.status === 401 || authRes.status === 409) {
               cachedStepProofs = [];
               cachedPrepared = null;
               cachedAllowCredentials = null;
               approveBtn.textContent = defaultApproveLabel;
             }
+            if (notSent && !authData.retry) {
+              lockControls();
+              clearToken();
+              throw new Error(ui.signals.failed);
+            }
+            if (notSent)
+              throw new Error(authRes.status === 422 ? ui.signals.refused : ui.signals.retry);
             throw new Error(formatAuthorizeError(authRes.status, authData));
           }
 
           cachedStepProofs = [];
-          if(authRes.status===202||['submitted','awaiting_conversion','processing','awaiting_settlement'].includes(authData.status)){
+          if(authRes.status===202||['submitted','processing','awaiting_settlement'].includes(authData.status)){
             watchCeremony(intentId,'approved',revealReceipt);
             returnToApp();
             return;
@@ -1630,7 +1658,7 @@ export function renderApprovalPageHtml(
           const rejectData = await rejectRes.json().catch(function () { return null; });
           if (!rejectRes.ok || !rejectData || !rejectData.ok) {
             throw new Error(
-              rejectRes.status === 409 ? ui.errorSessionExpired : ui.errorGeneric
+              rejectRes.status === 409 ? usedMessage(rejectData) : ui.errorGeneric
             );
           }
           cachedStepProofs = [];
@@ -1808,7 +1836,7 @@ function paymentPage(
   const allowed = link.status === (claim ? 'funded' : 'open');
   const heading = claim ? words.receive : words.payment;
   const from = sanitizeCustomerWarningText(name) || bundle.messages.whatsapp.defaultCustomerName;
-  const amount = formatCents(link.amountCents, link.currency);
+  const amount = formatMoneyWithCode(link.amountCents, link.currency, bundle.language);
   const href = `/wallet/?lang=${bundle.language}#${kind}?id=${encodeURIComponent(link.id)}`;
   const rail =
     link.escrowMode === 'bank_deposit'
@@ -1837,6 +1865,7 @@ function paymentPage(
     <h1>${heading}</h1>
     ${amountHero(claim ? words.receive : msgs.rowYouSend, amount, link.currency)}
     ${detailRow(claim ? words.sender : words.requester, from)}
+    ${link.note ? detailRow(words.note, link.note) : ''}
     ${claim ? '' : detailRow(words.delivery, rail)}
     ${detailRow(words.expires, deadline(link.expiresAt, bundle.language))}
     ${

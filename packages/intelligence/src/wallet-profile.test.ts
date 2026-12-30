@@ -23,7 +23,6 @@ import {
   createRustPersonalWalletStore,
   evaluateTransferAgainstPersonalSecurity,
   formatPersonalProfileForPrompt,
-  formatPortfolioReply,
   formatProfileSummaryReply,
   loadPersonalWalletProfile,
   parseNaturalPreferenceUpdate,
@@ -106,7 +105,7 @@ function createToolStepModel(
 async function samplePortfolio(): Promise<WalletPortfolioSummary> {
   return {
     totalDisplayUsdCents: 2_000,
-    balances: [{ currency: 'USD', formattedAmount: '$20.00' }],
+    balances: [{ currency: 'USD', availableCents: 2000 }],
   };
 }
 
@@ -482,19 +481,6 @@ describe('Rust WASM memory-backed personal agent wallet preferences', () => {
     expect(arabicBalance.personalProfile?.locale).toBe('ar-SA');
     expect(arabicBalance.text).toMatch(/[\u0600-\u06ff]/);
     expect(arabicBalance.text).toContain('$20.00');
-
-    const ptPortfolio = formatPortfolioReply(
-      {
-        totalDisplayUsdCents: 31_500,
-        balances: [
-          { currency: 'USD', formattedAmount: '$250.00' },
-          { currency: 'EUR', formattedAmount: '€60.00' },
-        ],
-      },
-      false,
-      'pt'
-    );
-    expect(ptPortfolio).toContain('315');
 
     const arProfile = formatProfileSummaryReply(
       { ...(await loadPersonalWalletProfile(walletStore)), language: 'ar', locale: 'ar-SA' },

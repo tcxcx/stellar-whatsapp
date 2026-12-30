@@ -4,11 +4,14 @@ import {
   cashPrefill,
   cashFocus,
   chargePrefill,
+  historyFile,
   parseIncoming,
   parseMinor,
   toWalletUrl,
   walletApi,
 } from './wallet/api';
+import { money } from './wallet/money';
+import { labels } from './wallet/i18n';
 
 test('a link names only the payment preview until the customer submits', () => {
   expect(parseIncoming('#pay?id=pr_15')).toEqual({ kind: 'payment_request', id: 'pr_15' });
@@ -64,6 +67,17 @@ test('amounts accept a local decimal separator without silently rounding or pars
     expect(parseMinor(invalid)).toBeNull();
 });
 
+test('balances use the decimals of their own currency in every language', () => {
+  expect(money('en', 500_000, 'JPY')).toBe('¥5,000 JPY');
+  expect(money('es', 100_000_000, 'CLP')).toBe('1.000.000 CLP');
+  expect(money('pt', 500_000, 'KRW')).toBe('₩5.000 KRW');
+  expect(money('en', 123_450, 'USD')).toBe('$1,234.50 USD');
+  expect(money('es', 123_450, 'USD')).toBe('$1.234,50 USD');
+  expect(money('ar', 123_450, 'USD')).toBe('$1,234.50 USD');
+  expect(money('en', -500, 'EUR')).toBe('-€5.00 EUR');
+  expect(money('en', 10_001, 'JPY')).toBe('¥100.01 JPY');
+});
+
 test('a dropped response can be explicitly retried once with the same key while a new payment gets a fresh key', async () => {
   const calls: { key: string; url: string; body: unknown }[] = [];
   const api = walletApi('es', async (url, init) => {
@@ -87,6 +101,12 @@ test('a dropped response can be explicitly retried once with the same key while 
   expect(calls[0]?.key).not.toEqual(calls[2]?.key);
   expect(calls[0]?.url).toBe('/v1/wallet/actions');
   expect(calls[0]?.body).toEqual(payment);
+});
+
+test('someone who could not be paid yet learns that the link still holds the money', () => {
+  expect(labels('es').problem('PAYOUT_UNAVAILABLE', 503)).toBe(
+    'El dinero todavía no salió y sigue en el enlace. Inténtalo de nuevo en un momento.'
+  );
 });
 
 test('claim preview keeps the credential out of the URL and only a confirmed result can report money received', async () => {
@@ -223,6 +243,64 @@ test('an expired login while reading a payment closes the private view', async (
   await expect(api.preview({ kind: 'payment_request', id: 'request_1' })).rejects.toThrow(
     'NOT_CONNECTED'
   );
+  expect(expired).toBeTrue();
+});
+
+test('only a complete list of bills reaches the phone dashboard', async () => {
+  const now = '2026-12-29T20:00:00.000Z';
+  const list = (reply: object) => walletApi('en', async () => Response.json(reply)).splits();
+  expect(await list({ ok: true, now, splits: [] })).toEqual([]);
+  await expect(list({ ok: true, now })).rejects.toThrow('UNEXPECTED_RESPONSE');
+  const incomplete = { role: 'host', state: 'requested' };
+  await expect(list({ ok: true, now, splits: [incomplete] })).rejects.toThrow(
+    'UNEXPECTED_RESPONSE'
+  );
+});
+
+test('a phone shares only the filtered CSV and closes an expired wallet instead of exporting it', async () => {
+  let expired = false;
+  const csv = 'Date,Amount\n2026-12-20,12.50';
+  let response = new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8' } });
+  const filter = { firstDay: '2026-12-20', currency: 'USD' };
+  const api = walletApi(
+    'es',
+    async (url, init) => {
+      expect(url).toBe(historyFile('es', filter));
+      expect(init.credentials).toBe('same-origin');
+      expect(init.cache).toBe('no-store');
+      return response;
+    },
+    { expire: () => (expired = true) }
+  );
+  expect(await api.historyTable(filter)).toBe(csv);
+  response = new Response('<html>Sign in</html>', { headers: { 'Content-Type': 'text/html' } });
+  await expect(api.historyTable(filter)).rejects.toThrow('UNEXPECTED_RESPONSE');
+  expect(expired).toBeFalse();
+  response = Response.json({ code: 'NOT_CONNECTED' }, { status: 401 });
+  await expect(api.historyTable(filter)).rejects.toThrow('NOT_CONNECTED');
+  expect(expired).toBeTrue();
+});
+
+test('signing out everywhere asks for every session, and an ended session returns to sign-in', async () => {
+  const calls: string[] = [];
+  let expired = false;
+  let connected = true;
+  const api = walletApi(
+    'es',
+    async (url, init) => {
+      calls.push(init.method + ' ' + url);
+      return connected
+        ? Response.json({ connected: false })
+        : Response.json({ connected: false, code: 'NOT_CONNECTED' }, { status: 401 });
+    },
+    { expire: () => (expired = true) }
+  );
+  await api.session();
+  await api.session(undefined, true);
+  expect(calls).toEqual(['DELETE /v1/wallet/session', 'DELETE /v1/wallet/sessions']);
+  expect(expired).toBeFalse();
+  connected = false;
+  await expect(api.session(undefined, true)).rejects.toThrow('NOT_CONNECTED');
   expect(expired).toBeTrue();
 });
 
@@ -455,17 +533,22 @@ test('cash links select one withdrawal without revealing a reference or acceptin
     await expect(api.cashPage(query)).rejects.toThrow('UNEXPECTED_RESPONSE');
 });
 
-test('activity detail and direction filters reject mixed pages, malformed receipts and wrong owners', async () => {
+test('history pages keep the chosen filters and refuse mixed pages, malformed receipts and other records', async () => {
   const row = {
-    id: 'cf_123',
-    category: 'peer_transfer' as const,
-    direction: 'outflow',
-    kind: 'spending_outflow',
-    amountCents: 480,
-    label: null,
+    id: 'approval:wint_1244abcd',
+    at: '2026-12-20T21:41:00.000Z',
+    kind: 'sent',
+    status: 'completed',
+    state: 'confirmed',
+    flow: 'out',
+    amountCents: -480,
     currency: 'USD',
-    occurredAtMs: 12345,
-    reversed: false,
+    title: null,
+    party: 'Lou',
+    note: 'Dinner',
+    nearby: false,
+    reference: 'PAS-1244ABCD',
+    receiptUrl: '/v1/wallet/receipts/PAS-1244ABCD.png',
   };
   const paths: string[] = [];
   let patch: Record<string, unknown> = {};
@@ -474,21 +557,54 @@ test('activity detail and direction filters reject mixed pages, malformed receip
     return Response.json({ ok: true, activity: [row], nextCursor: null, ...patch });
   });
   const id = { id: row.id };
-  expect((await api.page(id)).activity).toEqual([row]);
-  const query = { direction: 'outflow', cursor: 'abc-xyz' } as const;
-  await api.page(query);
+  expect((await api.page(id)).activity as unknown[]).toEqual([row]);
+  await api.page({ flow: 'out', search: 'José & co', cursor: 'abc-xyz' });
   expect(paths).toEqual([
-    '/v1/wallet/activity?id=cf_123',
-    '/v1/wallet/activity?direction=outflow&cursor=abc-xyz',
+    '/v1/wallet/activity?id=approval%3Awint_1244abcd',
+    '/v1/wallet/activity?flow=out&search=Jos%C3%A9+%26+co&cursor=abc-xyz',
   ]);
-  await expect(api.page({ direction: 'inflow' })).rejects.toThrow('UNEXPECTED_RESPONSE');
+  await expect(api.page({ flow: 'in' })).rejects.toThrow('UNEXPECTED_RESPONSE');
   for (patch of [
     { activity: [] },
     { activity: [row, row] },
     { activity: [{ ...row, id: 'other' }] },
     { activity: [{ ...row, amountCents: '42' }] },
+    { activity: [{ ...row, status: 'settled' }] },
+    { activity: [{ ...row, people: [{ ...row, at: 'yesterday' }] }] },
     { nextCursor: 'unexpected' },
-    { activity: [{ ...row, reversed: true, receiptUrl: '/v1/wallet/receipts/ref.png' }] },
+    { activity: [{ ...row, receiptUrl: 'https://example.org/receipt.png' }] },
   ])
     await expect(api.page(id)).rejects.toThrow('UNEXPECTED_RESPONSE');
+  patch = { activity: [{ ...row, id: 'link:cpl_newest', people: [{ ...row }] }] };
+  expect((await api.page(id)).activity).toHaveLength(1);
+});
+
+test('a range of days covers both days in full where the customer is, on the screen and in the file', async () => {
+  const { timeZone: before } = new Intl.DateTimeFormat().resolvedOptions();
+  process.env.TZ = 'America/Guayaquil';
+  try {
+    const paths: string[] = [];
+    const api = walletApi('es', async (url) => {
+      paths.push(url);
+      return Response.json({ ok: true, activity: [], nextCursor: null });
+    });
+    const filter = { firstDay: '2026-12-20', lastDay: '2026-12-20', currency: 'USD' };
+    await api.page(filter);
+    expect(Object.fromEntries(new URL(paths[0]!, 'https://wallet.example').searchParams)).toEqual({
+      currency: 'USD',
+      from: '2026-12-20T05:00:00.000Z',
+      to: '2026-12-21T05:00:00.000Z',
+    });
+    const file = new URL(historyFile('es', filter), 'https://wallet.example');
+    expect(file.pathname).toBe('/v1/wallet/activity.csv');
+    expect(Object.fromEntries(file.searchParams)).toEqual({
+      currency: 'USD',
+      from: '2026-12-20T05:00:00.000Z',
+      to: '2026-12-21T05:00:00.000Z',
+      locale: 'es',
+      timeZone: 'America/Guayaquil',
+    });
+  } finally {
+    process.env.TZ = before;
+  }
 });

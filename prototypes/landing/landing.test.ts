@@ -3,6 +3,7 @@ import { content, supportedCurrencies } from './content';
 import { printedNotes } from '../../apps/api/src/wallet/currency-art';
 import { getCanonicalArcRegistry, isStableFxAsset } from '../../apps/api/src/fx/stablefx/registry';
 import { render } from './export';
+import { serveLanding } from './serve';
 import { messageUrl } from './wallet/messages';
 
 test('each language sends a separate editable request to the same WhatsApp conversation', () => {
@@ -12,6 +13,7 @@ test('each language sends a separate editable request to the same WhatsApp conve
     expect(contact.pathname).toBe('/' + configured);
     expect(contact.origin).toBe('https://wa.me');
     expect(entry.login.text).toBe('Pasillo login ' + lang);
+    expect(entry.logout.text).toBe('Pasillo logout ' + lang);
     expect(entry.merchant.text).toContain('QR');
     expect(entry.moneygram.text).toContain('MoneyGram');
     const messages = new Set<string>();
@@ -47,6 +49,43 @@ test('the wallet export has no sample funds, sample QR or simulated actions', ()
     expect(html.includes(example)).toBe(false);
   }
   expect(html.includes('/v1/wallet/session')).toBe(true);
+});
+
+test('both launch films have posters and can start from the first 64 bytes', async () => {
+  const server = serveLanding(0);
+  try {
+    for (const name of ['launch-v1', 'launch-v1-magnetic']) {
+      const media = new URL('/wallet/media/' + name, server.url).href;
+      const poster = await fetch(media + '.webp');
+      expect(poster.status).toBe(200);
+      expect(poster.headers.get('content-type')).toContain('image/webp');
+      await poster.arrayBuffer();
+      const start = await fetch(media + '.mp4', { headers: { range: 'bytes=0-63' } });
+      expect(start.status).toBe(206);
+      expect(start.headers.get('content-type')).toContain('video/mp4');
+      expect(start.headers.get('content-range')).toMatch(/^bytes 0-63\/\d+$/);
+      expect(await start.text()).toMatch(/ftyp.*moov/s);
+    }
+  } finally {
+    server.stop(true);
+  }
+});
+
+test('each wallet page loads its own verified script and the shared stylesheet', () => {
+  const files = new Map<string, string>();
+  const html = render(true, (name, body) => files.set(name, body));
+  const hash = (body: string) => new Bun.CryptoHasher('sha256').update(body).digest('base64');
+  expect([...files.keys()].sort()).toEqual(['app.css', 'app.js', 'phone.html', 'phone.js']);
+  for (const [page, script] of [
+    [html, 'app.js'],
+    [files.get('phone.html')!, 'phone.js'],
+  ] as const) {
+    const named = page.matchAll(/="\/wallet\/([^?"]+)\?[^"]+" integrity="sha256-([^"]+)"/g);
+    expect(Array.from(named, ([, name, digest]) => [name, digest])).toEqual([
+      ['app.css', hash(files.get('app.css')!)],
+      [script, hash(files.get(script)!)],
+    ]);
+  }
 });
 
 for (const currency of ['USD', 'EUR']) {

@@ -95,14 +95,18 @@ export type ReceiptChannel = {
   kind: 'chat' | 'template';
   to: string;
   locale: ReturnType<typeof resolveLanguageCode>;
+  /** They asked for receipts before this happened, so a template may start the conversation. */
+  consented: boolean;
 };
+
+const CHAT_WINDOW_MS = 24 * 60 * 60_000 - 60_000;
 
 export async function receiptChannel(
   store: HarnessStore,
   wallet: CustomerWalletRecord | undefined | null,
   to: string,
   now: Date,
-  occurredAt?: string
+  occurredAt = now.toISOString()
 ): Promise<ReceiptChannel | null> {
   if (
     !wallet?.stellarDeployed ||
@@ -111,20 +115,20 @@ export async function receiptChannel(
   )
     return null;
   const identity = await linkedWhatsAppIdentity(store, wallet);
-  if (
-    !identity?.receiptOptIn ||
-    identity.optedOutAt ||
-    !identity.receiptChoiceAt ||
-    (occurredAt && Date.parse(identity.receiptChoiceAt) > Date.parse(occurredAt))
-  )
-    return null;
-  const age = identity.lastInboundAt
-    ? now.getTime() - Date.parse(identity.lastInboundAt)
-    : Infinity;
+  if (!identity || identity.optedOutAt) return null;
+  const { receiptOptIn, receiptChoiceAt, lastInboundAt } = identity;
+  if (receiptChoiceAt && !receiptOptIn) return null;
+  const happenedAt = Date.parse(occurredAt);
+  const consented = receiptChoiceAt !== null && Date.parse(receiptChoiceAt) <= happenedAt;
+  const age = lastInboundAt ? now.getTime() - Date.parse(lastInboundAt) : Infinity;
+  const open = age >= 0 && age < CHAT_WINDOW_MS;
+  const recent = now.getTime() - happenedAt < CHAT_WINDOW_MS;
+  if (!consented && !(open && recent)) return null;
   return {
-    kind: age >= 0 && age < 24 * 60 * 60_000 - 60_000 ? 'chat' : 'template',
+    kind: open ? 'chat' : 'template',
     to: addressedPhone(to)!,
     locale: resolveLanguageCode(wallet.locale, 'es'),
+    consented,
   };
 }
 
@@ -153,7 +157,8 @@ export async function sendActivityReceipt(
     const result = await receiptHandoff(
       (options.text ?? sendWhatsAppTextReceipt)({ ...input, to: channel.to })
     );
-    if (result.ok || result.classification?.code !== META_WINDOW_EXPIRED_CODE) return result;
+    if (result.ok || !channel.consented || result.classification?.code !== META_WINDOW_EXPIRED_CODE)
+      return result;
   }
   const name = templateConfig.shape.template.safeParse(options.template);
   if (!name.success) return { ok: false, status: 503, error: 'WHATSAPP_TEMPLATE_UNAVAILABLE' };

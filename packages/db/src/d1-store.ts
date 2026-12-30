@@ -8,6 +8,7 @@ import { receiptStatusOrder } from './schema';
 import { draftPeriod, editedTerms } from './preparation';
 import { auditFields } from './privacy';
 import { matchesMerchantRefund } from './merchant-refunds';
+import { readWalletHistory } from './wallet-history';
 import {
   merchantPaymentFailure,
   merchantReceiptTransition,
@@ -28,16 +29,18 @@ import {
   lt,
   lte,
   not,
+  notInArray,
   or,
   sql,
 } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/d1';
 import {
   clampWalletCashflowListLimit,
+  ENDED_TREASURY_STATUSES,
   hasProtocolDetails,
   isDuplicateColumnError,
   isMerchantChargeStatus,
-  isTreasuryCooldownSatisfied,
+  treasuryBudgetRefusal,
   isUniqueConstraintError,
   mapReversed,
   normalizeCashflowLocation,
@@ -96,6 +99,9 @@ import {
   pendingApprovals,
   referrals,
   remittanceSettlements,
+  FUNDED_CLAIM_SQL,
+  OPEN_APPROVAL_SQL,
+  OPEN_CLAIM_SQL,
   SCHEMA_DDL_STATEMENTS,
   SCHEMA_MIGRATION_ALTER_STATEMENTS,
   sessionDelegations,
@@ -115,13 +121,12 @@ import {
   yieldPositions,
 } from './schema';
 import {
+  SplitRequests,
   auditEventId,
   DEMO_USER_EMAIL,
   DEMO_USER_ID,
   DEMO_WORKSPACE_ID,
   effectiveSpentTodayCents,
-  effectiveTreasuryDailySpentUsdCents,
-  effectiveTreasuryWeeklySpentUsdCents,
   type HarnessStore,
   type InboundDepositRecord,
   merchantSalesTotal,
@@ -255,7 +260,7 @@ function blockingRemoval(input: WalletCashflowLocation) {
 }
 
 const walletDebits = sql`(
-  s.session_kind IN ('transfer','claimable_link','cctp_convert','yield_deposit','anchor_cashout')
+  s.session_kind IN ('transfer','claimable_link','yield_deposit','anchor_cashout')
     OR (s.session_kind='payment_request' AND json_extract(s.prepared_json,'$.actionMetadata.mode')='pay')
 )`;
 function walletSpendSince(owner: string | ReturnType<typeof sql>, since: string) {
@@ -654,21 +659,14 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
     },
 
     async createChannelOtp(input) {
-      const [row] = await db
-        .insert(channelOtps)
-        .values({
-          id: `otp_${crypto.randomUUID().slice(0, 12)}`,
-          channel: input.channel,
-          externalUserId: input.externalUserId,
-          email: input.email.trim().toLowerCase(),
-          codeHash: input.codeHash,
-          attempts: 0,
-          expiresAt: input.expiresAt,
-          consumedAt: null,
-          createdAt: new Date().toISOString(),
-        })
-        .returning();
-      return row!;
+      const created = await db.all(sql`INSERT INTO channel_otps
+        (id,channel,external_user_id,email,code_hash,attempts,expires_at,created_at)
+        SELECT ${'otp_' + crypto.randomUUID().slice(0, 12)},${input.channel},${input.externalUserId},
+          ${input.email.trim().toLowerCase()},${input.codeHash},0,${input.expiresAt},${input.createdAt}
+        WHERE (SELECT count(*) FROM channel_otps WHERE channel=${input.channel}
+          AND external_user_id=${input.externalUserId} AND created_at>${input.since})<${input.limit}
+        RETURNING id`);
+      return created.length > 0;
     },
 
     async verifyAndConsumeChannelOtp(input) {
@@ -1265,6 +1263,16 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
       const [row] = await db.all<{ total: number | null }>(
         sql`SELECT ${walletSpendSince(customerId, since)} AS total`
       );
+      return row!.total;
+    },
+    async countOpenPayments(before) {
+      const [row] = await db.all<{ total: number }>(sql`SELECT
+        (SELECT COUNT(*) FROM wallet_approval_sessions
+          WHERE consumed_at < ${before} AND ${sql.raw(OPEN_APPROVAL_SQL)})
+        + (SELECT COUNT(*) FROM claimable_payment_links
+          WHERE updated_at < ${before} AND ${sql.raw(OPEN_CLAIM_SQL)})
+        + (SELECT COUNT(*) FROM claimable_payment_links
+          WHERE expires_at < ${before} AND ${sql.raw(FUNDED_CLAIM_SQL)}) AS total`);
       return row!.total;
     },
     async hasConsumedWalletNonce(customerId, nonce) {
@@ -1866,21 +1874,6 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
       return row ? toFxConversionStoreRecord(row) : null;
     },
 
-    async listSubmittingFxConversions(arcWalletAddress, sinceIso) {
-      const payload = fxConversions.payloadJson;
-      const rows = await db
-        .select()
-        .from(fxConversions)
-        .where(
-          and(
-            sql`lower(json_extract(${payload}, '$.arcWalletAddress')) = ${arcWalletAddress.toLowerCase()}`,
-            sql`coalesce(json_extract(${payload}, '$.reorg.resume'), json_extract(${payload}, '$.status')) IN ('mint_submitting', 'fx_submitting')`,
-            gte(fxConversions.updatedAt, sinceIso)
-          )
-        );
-      return rows.map(toFxConversionStoreRecord);
-    },
-
     async listFxConversionsByTxHash(txHash) {
       const key = txHash.trim().toLowerCase().replace(/^0x/, '');
       if (!key) return [];
@@ -2020,6 +2013,7 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
           kind: input.kind ?? 'claimable_link',
           claimCodeHash: input.claimCodeHash,
           recipientHint: input.recipientHint ?? null,
+          note: input.note ?? null,
           assetCode: input.assetCode !== undefined ? input.assetCode.trim().toUpperCase() : 'USDC',
           amountCents: input.amountCents,
           currency: input.currency !== undefined ? input.currency.trim().toUpperCase() : 'USD',
@@ -4091,53 +4085,28 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
       return rows.map(toWalletCashflowEventRecord);
     },
 
-    async activityReceipts({ customerId, workspaceId, txHashes }) {
-      if (!txHashes.length) return { deposits: [], settlements: [], approvals: [] };
-      const d = inboundDeposits,
-        s = remittanceSettlements,
-        a = walletApprovalSessions;
-      const hashes = sql`(SELECT value FROM json_each(${JSON.stringify(txHashes.map((h) => h.toLowerCase()))}))`;
-      const [deposits, settlements, approvals] = await db.batch([
-        db
-          .select()
-          .from(d)
-          .where(
-            and(
-              eq(d.workspaceId, workspaceId),
-              eq(d.customerId, customerId),
-              sql`${d.txHash} IN ${hashes}`,
-              currentDeposit(d)
-            )
-          ),
-        db
-          .select()
-          .from(s)
-          .where(
-            and(
-              eq(s.workspaceId, workspaceId),
-              eq(s.customerId, customerId),
-              sql`lower(${s.walletTxHash}) IN ${hashes}`
-            )
-          ),
-        db
-          .select({ intentId: a.intentId, execution: a.executionResultJson })
-          .from(a)
-          .where(
-            and(
-              eq(a.workspaceId, workspaceId),
-              eq(a.customerId, customerId),
-              sql`lower(json_extract(${a.executionResultJson},'$.txHash')) IN ${hashes}`
-            )
-          ),
-      ]);
-      return {
-        deposits: deposits.map(toInboundDepositRecord),
-        settlements: settlements.map(toRemittanceSettlementRecord),
-        approvals: approvals.map(({ intentId, execution }) => ({
-          intentId,
-          executionResult: execution ? JSON.parse(execution) : null,
-        })),
-      };
+    async listSplitsOfRequests(requestIds) {
+      const rows = await db.all<
+        Omit<Record<keyof SplitRequests, string>, 'title'> & Pick<SplitRequests, 'title'>
+      >(sql`
+        SELECT s.id AS splitId, json_extract(s.bill_json, '$.title') AS title,
+          json_group_array(seat.request_id) AS requestIds,
+          json_group_array(seat.request_id) FILTER (WHERE seat.paid_in_cash = 1) AS cashRequestIds
+        FROM split_seats seat JOIN splits s ON s.id = seat.split_id
+        WHERE seat.request_id IS NOT NULL AND seat.split_id IN (
+          SELECT split_id FROM split_seats
+          WHERE request_id IN (SELECT value FROM json_each(${JSON.stringify(requestIds)}))
+        ) GROUP BY s.id`);
+      return rows.map((row) => ({
+        splitId: row.splitId,
+        title: row.title,
+        requestIds: JSON.parse(row.requestIds),
+        cashRequestIds: JSON.parse(row.cashRequestIds),
+      }));
+    },
+
+    listWalletHistory(query) {
+      return readWalletHistory(db, query);
     },
 
     async listWalletCashflowEvents(input) {
@@ -4148,7 +4117,6 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         gte(walletCashflowEvents.occurredAtMs, input.fromMs),
         lte(walletCashflowEvents.occurredAtMs, input.toMs),
       ];
-      if (input.id !== undefined) conditions.push(eq(walletCashflowEvents.id, input.id));
       if (input.displayDirection)
         conditions.push(
           eq(walletCashflowEvents.direction, input.displayDirection),
@@ -4339,258 +4307,134 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
     },
 
     async consumeTreasuryPolicyBudget(input) {
-      const { submission } = input;
-      if (!Number.isSafeInteger(input.amountUsdCents) || input.amountUsdCents <= 0) {
+      const { workspaceId, transferId, amountUsdCents, submission } = input;
+      if (!Number.isSafeInteger(amountUsdCents) || amountUsdCents <= 0) {
         return { ok: false, reason: 'limit_or_cooldown_exceeded' };
       }
+      const t = treasuryTransfers;
+      const p = treasuryPolicies;
       const nowIso = normalizeTreasuryNowIso(input.nowIso);
-      const todayUtcIso = toUtcDayIso(nowIso);
-      const weekUtcIso = toUtcIsoWeek(nowIso);
-
-      const [transferRow] = await db
-        .select()
-        .from(treasuryTransfers)
-        .where(eq(treasuryTransfers.transferId, input.transferId))
-        .limit(1);
-      if (!transferRow || transferRow.workspaceId !== input.workspaceId) {
-        return { ok: false, reason: 'transfer_not_found' };
-      }
-      if (transferRow.budgetConsumed) {
-        const [existingPolicy] = await db
-          .select()
-          .from(treasuryPolicies)
-          .where(eq(treasuryPolicies.workspaceId, input.workspaceId))
-          .limit(1);
-        if (!existingPolicy) {
-          return { ok: false, reason: 'policy_not_found' };
-        }
-        return {
-          ok: true,
-          alreadyConsumedForTransfer: true,
-          policy: toTreasuryPolicyRecord(existingPolicy),
-        };
-      }
-      if (
-        transferRow.status !== 'approved' ||
-        transferRow.amountUsdCents !== input.amountUsdCents
-      ) {
-        return { ok: false, reason: 'transfer_not_approved' };
-      }
-
-      const [precheckPolicyRow] = await db
-        .select()
-        .from(treasuryPolicies)
-        .where(eq(treasuryPolicies.workspaceId, input.workspaceId))
-        .limit(1);
-      if (!precheckPolicyRow) {
-        return { ok: false, reason: 'policy_not_found' };
-      }
-      const precheckPolicy = toTreasuryPolicyRecord(precheckPolicyRow);
-      if (
-        !precheckPolicy.enabled ||
-        precheckPolicy.killSwitchEngaged ||
-        (submission &&
-          (precheckPolicy.policyVersion !== submission.policyVersion ||
-            precheckPolicy.customerId !== submission.customerId))
-      ) {
-        return { ok: false, reason: 'policy_disabled_or_killed' };
-      }
-      const projectedDaily =
-        effectiveTreasuryDailySpentUsdCents(precheckPolicy, nowIso) + input.amountUsdCents;
-      const projectedWeekly =
-        effectiveTreasuryWeeklySpentUsdCents(precheckPolicy, nowIso) + input.amountUsdCents;
-      if (
-        input.amountUsdCents > precheckPolicy.maxSingleTransferUsdCents ||
-        projectedDaily > precheckPolicy.maxDailyVolumeUsdCents ||
-        projectedWeekly > precheckPolicy.maxWeeklyVolumeUsdCents ||
-        !isTreasuryCooldownSatisfied(precheckPolicy, nowIso)
-      ) {
-        return { ok: false, reason: 'limit_or_cooldown_exceeded' };
-      }
-
-      const [claimed] = await db
-        .update(treasuryTransfers)
-        .set({
-          budgetConsumed: true,
-          budgetDayUtcIso: todayUtcIso,
-          budgetWeekUtcIso: weekUtcIso,
-          ...(submission
-            ? { trackingJson: JSON.stringify({ termsHash: submission.termsHash }) }
-            : {}),
-          updatedAt: nowIso,
-        })
-        .where(
+      const today = toUtcDayIso(nowIso);
+      const week = toUtcIsoWeek(nowIso);
+      const uncounted = and(
+        eq(t.transferId, transferId),
+        eq(t.workspaceId, workspaceId),
+        eq(t.status, 'approved'),
+        eq(t.amountUsdCents, amountUsdCents),
+        eq(t.budgetConsumed, false),
+        submission &&
           and(
-            eq(treasuryTransfers.transferId, input.transferId),
-            eq(treasuryTransfers.workspaceId, input.workspaceId),
-            eq(treasuryTransfers.status, 'approved'),
-            eq(treasuryTransfers.amountUsdCents, input.amountUsdCents),
-            submission
-              ? and(
-                  eq(treasuryTransfers.customerId, submission.customerId),
-                  eq(treasuryTransfers.approvalId, submission.approvalId),
-                  sql`not exists (select 1 from ${customerWallets} where ${customerWalletAddress(treasuryTransfers.sourceAddress)})`,
-                  isNull(treasuryTransfers.trackingJson),
-                  isNull(treasuryTransfers.sourceTxHash),
-                  gt(treasuryTransfers.quoteExpiresAt, nowIso)
-                )
-              : undefined,
-            eq(treasuryTransfers.budgetConsumed, false)
+            eq(t.customerId, submission.customerId),
+            eq(t.approvalId, submission.approvalId),
+            sql`not exists (select 1 from ${customerWallets} where ${customerWalletAddress(t.sourceAddress)})`,
+            isNull(t.trackingJson),
+            isNull(t.sourceTxHash),
+            gt(t.quoteExpiresAt, nowIso)
           )
-        )
-        .returning();
-      if (!claimed) {
-        const [latestTransfer] = await db
-          .select()
-          .from(treasuryTransfers)
-          .where(eq(treasuryTransfers.transferId, input.transferId))
-          .limit(1);
-        if (!latestTransfer || latestTransfer.workspaceId !== input.workspaceId) {
-          return { ok: false, reason: 'transfer_not_found' };
-        }
-        if (latestTransfer.budgetConsumed) {
-          const [latestPolicy] = await db
-            .select()
-            .from(treasuryPolicies)
-            .where(eq(treasuryPolicies.workspaceId, input.workspaceId))
-            .limit(1);
-          if (!latestPolicy) {
-            return { ok: false, reason: 'policy_not_found' };
-          }
-          return {
-            ok: true,
-            alreadyConsumedForTransfer: true,
-            policy: toTreasuryPolicyRecord(latestPolicy),
-          };
-        }
-        return { ok: false, reason: 'transfer_not_approved' };
-      }
-
-      const effectiveDailyExpr = sql`(CASE WHEN ${treasuryPolicies.spentDayUtcIso} = ${todayUtcIso} THEN ${treasuryPolicies.dailySpentUsdCents} ELSE 0 END)`;
-      const effectiveWeeklyExpr = sql`(CASE WHEN ${treasuryPolicies.spentWeekUtcIso} = ${weekUtcIso} THEN ${treasuryPolicies.weeklySpentUsdCents} ELSE 0 END)`;
-      const [updatedPolicy] = await db
-        .update(treasuryPolicies)
+      );
+      const daily = sql`(CASE WHEN ${p.spentDayUtcIso} = ${today} THEN ${p.dailySpentUsdCents} ELSE 0 END + ${amountUsdCents})`;
+      const weekly = sql`(CASE WHEN ${p.spentWeekUtcIso} = ${week} THEN ${p.weeklySpentUsdCents} ELSE 0 END + ${amountUsdCents})`;
+      const charge = db
+        .update(p)
         .set({
-          dailySpentUsdCents: sql`${effectiveDailyExpr} + ${input.amountUsdCents}`,
-          spentDayUtcIso: todayUtcIso,
-          weeklySpentUsdCents: sql`${effectiveWeeklyExpr} + ${input.amountUsdCents}`,
-          spentWeekUtcIso: weekUtcIso,
+          dailySpentUsdCents: daily,
+          spentDayUtcIso: today,
+          weeklySpentUsdCents: weekly,
+          spentWeekUtcIso: week,
           lastExecutedAt: nowIso,
           updatedAt: nowIso,
         })
         .where(
           and(
-            eq(treasuryPolicies.workspaceId, input.workspaceId),
-            eq(treasuryPolicies.enabled, true),
-            eq(treasuryPolicies.killSwitchEngaged, false),
-            submission
-              ? and(
-                  eq(treasuryPolicies.policyVersion, submission.policyVersion),
-                  eq(treasuryPolicies.customerId, submission.customerId)
-                )
-              : undefined,
-            sql`${input.amountUsdCents} <= ${treasuryPolicies.maxSingleTransferUsdCents}`,
-            sql`${effectiveDailyExpr} + ${input.amountUsdCents} <= ${treasuryPolicies.maxDailyVolumeUsdCents}`,
-            sql`${effectiveWeeklyExpr} + ${input.amountUsdCents} <= ${treasuryPolicies.maxWeeklyVolumeUsdCents}`,
-            sql`(${treasuryPolicies.cooldownSeconds} = 0 OR ${treasuryPolicies.lastExecutedAt} IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', ${treasuryPolicies.lastExecutedAt}, '+' || ${treasuryPolicies.cooldownSeconds} || ' seconds') <= ${nowIso})`
+            eq(p.workspaceId, workspaceId),
+            eq(p.enabled, true),
+            eq(p.killSwitchEngaged, false),
+            submission &&
+              and(
+                eq(p.policyVersion, submission.policyVersion),
+                eq(p.customerId, submission.customerId)
+              ),
+            sql`${amountUsdCents} <= ${p.maxSingleTransferUsdCents}`,
+            sql`${daily} <= ${p.maxDailyVolumeUsdCents}`,
+            sql`${weekly} <= ${p.maxWeeklyVolumeUsdCents}`,
+            sql`(${p.cooldownSeconds} = 0 OR ${p.lastExecutedAt} IS NULL OR strftime('%Y-%m-%dT%H:%M:%fZ', ${p.lastExecutedAt}, '+' || ${p.cooldownSeconds} || ' seconds') <= ${nowIso})`,
+            sql`EXISTS (SELECT 1 FROM ${t} WHERE ${uncounted})`
           )
         )
         .returning();
-
-      if (updatedPolicy) {
-        return {
-          ok: true,
-          alreadyConsumedForTransfer: false,
-          policy: toTreasuryPolicyRecord(updatedPolicy),
-        };
-      }
-
-      await db
-        .update(treasuryTransfers)
+      const mark = db
+        .update(t)
         .set({
-          budgetConsumed: false,
-          budgetDayUtcIso: null,
-          budgetWeekUtcIso: null,
-          ...(submission ? { trackingJson: null } : {}),
+          budgetConsumed: true,
+          budgetDayUtcIso: today,
+          budgetWeekUtcIso: week,
+          ...(submission
+            ? { trackingJson: JSON.stringify({ termsHash: submission.termsHash }) }
+            : {}),
           updatedAt: nowIso,
         })
-        .where(
-          and(
-            eq(treasuryTransfers.transferId, input.transferId),
-            eq(treasuryTransfers.workspaceId, input.workspaceId),
-            eq(treasuryTransfers.budgetConsumed, true),
-            isNull(treasuryTransfers.sourceTxHash)
-          )
-        );
+        .where(and(uncounted, sql`changes() = 1`));
+      // The mark lets the transfer be signed, so it is written with the charge or not at all.
+      const [[charged]] = await db.batch([charge, mark]);
+      if (charged) {
+        const policy = toTreasuryPolicyRecord(charged);
+        return { ok: true, alreadyConsumedForTransfer: false, policy };
+      }
 
-      const [latestPolicy] = await db
-        .select()
-        .from(treasuryPolicies)
-        .where(eq(treasuryPolicies.workspaceId, input.workspaceId))
-        .limit(1);
-      if (!latestPolicy) {
-        return { ok: false, reason: 'policy_not_found' };
+      const [[transferRow], [policyRow]] = await db.batch([
+        db.select().from(t).where(eq(t.transferId, transferId)),
+        db.select().from(p).where(eq(p.workspaceId, workspaceId)),
+      ]);
+      if (!transferRow || transferRow.workspaceId !== workspaceId) {
+        return { ok: false, reason: 'transfer_not_found' };
       }
-      if (!latestPolicy.enabled || latestPolicy.killSwitchEngaged) {
-        return { ok: false, reason: 'policy_disabled_or_killed' };
+      const policy = policyRow ? toTreasuryPolicyRecord(policyRow) : null;
+      if (policy && transferRow.budgetConsumed) {
+        return { ok: true, alreadyConsumedForTransfer: true, policy };
       }
-      return { ok: false, reason: 'limit_or_cooldown_exceeded' };
+      const refusal = treasuryBudgetRefusal(
+        toTreasuryTransferRecord(transferRow),
+        policy,
+        input,
+        nowIso
+      );
+      return { ok: false, reason: refusal ?? 'transfer_not_approved' };
     },
 
-    async releaseTreasuryPolicyBudgetPreBurn(input) {
+    async closeTreasuryTransfer(input) {
+      const t = treasuryTransfers;
+      const p = treasuryPolicies;
+      const { status, errorCode } = input;
       const nowIso = normalizeTreasuryNowIso(input.nowIso);
-      const [claimed] = await db
-        .update(treasuryTransfers)
+      const open = and(
+        eq(t.transferId, input.transferId),
+        eq(t.workspaceId, input.workspaceId),
+        notInArray(t.status, [...ENDED_TREASURY_STATUSES])
+      );
+      const charged = sql`SELECT ${t.amountUsdCents} FROM ${t} WHERE ${open} AND ${t.budgetConsumed} = 1`;
+      const refund = db
+        .update(p)
         .set({
+          dailySpentUsdCents: sql`MAX(0, ${p.dailySpentUsdCents} - coalesce((${charged} AND ${t.budgetDayUtcIso} = ${p.spentDayUtcIso}), 0))`,
+          weeklySpentUsdCents: sql`MAX(0, ${p.weeklySpentUsdCents} - coalesce((${charged} AND ${t.budgetWeekUtcIso} = ${p.spentWeekUtcIso}), 0))`,
+          updatedAt: nowIso,
+        })
+        .where(and(eq(p.workspaceId, input.workspaceId), sql`EXISTS (${charged})`));
+      const close = db
+        .update(t)
+        .set({
+          status,
+          errorCode,
           budgetConsumed: false,
-          updatedAt: nowIso,
-        })
-        .where(
-          and(
-            eq(treasuryTransfers.transferId, input.transferId),
-            eq(treasuryTransfers.workspaceId, input.workspaceId),
-            eq(treasuryTransfers.budgetConsumed, true),
-            isNull(treasuryTransfers.trackingJson),
-            isNull(treasuryTransfers.sourceTxHash)
-          )
-        )
-        .returning();
-      if (!claimed) return false;
-
-      const refundAmount = claimed.amountUsdCents;
-      const nextDailyExpr =
-        claimed.budgetDayUtcIso !== null
-          ? sql`CASE WHEN ${treasuryPolicies.spentDayUtcIso} = ${claimed.budgetDayUtcIso} THEN MAX(0, ${treasuryPolicies.dailySpentUsdCents} - ${refundAmount}) ELSE ${treasuryPolicies.dailySpentUsdCents} END`
-          : treasuryPolicies.dailySpentUsdCents;
-      const nextWeeklyExpr =
-        claimed.budgetWeekUtcIso !== null
-          ? sql`CASE WHEN ${treasuryPolicies.spentWeekUtcIso} = ${claimed.budgetWeekUtcIso} THEN MAX(0, ${treasuryPolicies.weeklySpentUsdCents} - ${refundAmount}) ELSE ${treasuryPolicies.weeklySpentUsdCents} END`
-          : treasuryPolicies.weeklySpentUsdCents;
-
-      await db
-        .update(treasuryPolicies)
-        .set({
-          dailySpentUsdCents: nextDailyExpr,
-          weeklySpentUsdCents: nextWeeklyExpr,
-          updatedAt: nowIso,
-        })
-        .where(eq(treasuryPolicies.workspaceId, input.workspaceId));
-
-      await db
-        .update(treasuryTransfers)
-        .set({
           budgetDayUtcIso: null,
           budgetWeekUtcIso: null,
+          historyJson: sql`json_insert(${t.historyJson}, '$[#]', json(${JSON.stringify({ status, errorCode, at: nowIso })}))`,
+          updatedAt: nowIso,
         })
-        .where(
-          and(
-            eq(treasuryTransfers.transferId, input.transferId),
-            eq(treasuryTransfers.workspaceId, input.workspaceId),
-            eq(treasuryTransfers.budgetConsumed, false)
-          )
-        );
-
-      return true;
+        .where(open)
+        .returning();
+      const [, rows] = await db.batch([refund, close]);
+      return rows[0] ? toTreasuryTransferRecord(rows[0]) : null;
     },
 
     async saveTreasuryTransfer(input) {
@@ -4619,7 +4463,7 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         quoteExpiresAt: input.quoteExpiresAt,
         updatedAt,
         // Never allow a stale transfer write to reset budget_consumed from 1 to 0;
-        // only releaseTreasuryPolicyBudgetPreBurn can release a pre-burned budget claim.
+        // only closeTreasuryTransfer can give a budget back.
         budgetConsumed: sql`CASE WHEN ${treasuryTransfers.budgetConsumed} = 1 THEN 1 ELSE excluded.budget_consumed END`,
       };
       if (input.budgetDayUtcIso !== undefined) {
@@ -4707,7 +4551,10 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         .onConflictDoUpdate({
           target: treasuryTransfers.transferId,
           set: updateSet,
-          setWhere: sql`json_extract(${treasuryTransfers.trackingJson}, '$.termsHash') IS NULL`,
+          setWhere: and(
+            sql`json_extract(${treasuryTransfers.trackingJson}, '$.termsHash') IS NULL`,
+            notInArray(treasuryTransfers.status, [...ENDED_TREASURY_STATUSES])
+          ),
         })
         .returning();
       if (!row) throw new Error('TREASURY_SUBMISSION_LOCKED');
@@ -4760,22 +4607,6 @@ export function createD1HarnessStore(d1: D1DatabaseLike): HarnessStore {
         if (isUniqueConstraintError(error)) return null;
         throw error;
       }
-    },
-
-    async getTreasuryTransferByTransaction(network, txHash) {
-      const t = treasuryTransfers;
-      const hash = txHash.toLowerCase();
-      const [row, ambiguous] = await db
-        .select()
-        .from(t)
-        .where(
-          or(
-            and(eq(t.sourceChain, network), eq(t.sourceTxHash, hash)),
-            and(eq(t.destinationChain, network), eq(t.destinationTxHash, hash))
-          )
-        )
-        .limit(2);
-      return row && !ambiguous ? toTreasuryTransferRecord(row) : null;
     },
 
     async getTreasuryTransfer(transferId) {

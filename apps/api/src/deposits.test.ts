@@ -11,9 +11,10 @@ import {
   createMemoryHarnessStore,
   DEMO_WORKSPACE_ID,
   type HarnessStore,
+  type InboundDepositNetwork,
 } from '@stellar-whatsapp/db';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
-import { getCanonicalArcRegistry } from './fx/stablefx';
+import { getCanonicalArcRegistry } from './fx/stablefx/registry';
 import { EVM_PINNED_CONTRACTS, GOLDSKY_EDGE_BALANCES_URL } from '@stellar-whatsapp/wallet-evm';
 import {
   ALLOWED_SAC_ASSETS,
@@ -26,7 +27,6 @@ import { type ApiWorkerEnv, createApiApp } from './app';
 import {
   centsToAmountMinor,
   decimalAmountToMinor,
-  formatDepositAmountText,
   formatInboundDepositWhatsAppMessage,
   minorToDisplayCents,
   parseEventLogIndexFromId,
@@ -43,6 +43,8 @@ const STELLAR_SENDER_ADDRESS = 'GAAH4OT36RRCCAGKARGPN2HLHT2NOBVFHO4GUHA6CF7UKQ4M
 const ARC_CUSTOMER_ADDRESS = '0xAbCdEf0123456789aBcDeF0123456789AbCdEf01';
 const ARC_SENDER_ADDRESS = '0x9999888877776666555544443333222211110000';
 const ARC_UNKNOWN_ADDRESS = '0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+/** Arc logs every dollar movement here with 18 decimals, and repeats some in the token contract. */
+const ARC_SYSTEM_LOG = '0xffffFFFfFFffffffffffffffFfFFFfffFFFfFFfE';
 const FIXED_NOW = () => new Date('2026-12-25T20:00:00.000Z');
 const FIXED_NOW_SECONDS = Math.floor(FIXED_NOW().getTime() / 1000);
 const DETERMINISTIC_ENV: ApiWorkerEnv = { STELLAR_LIVE_RPC: 'false' };
@@ -320,19 +322,23 @@ describe('deposit helpers and formatting', () => {
         `INSERT INTO ${arcTable} VALUES (?, ?, ?, ?, ?, ?, ?, 100, ?, ?, 'i')`
       );
       const assets = getCanonicalArcRegistry(chainId).assetList;
-      for (const [i, asset] of assets.entries()) {
+      const log = (i: number, address: string, amount: bigint) =>
         erc20.run(
           `log_0x${tx}_${i}`,
-          asset.address,
+          address,
           ARC_SENDER_ADDRESS,
           ARC_CUSTOMER_ADDRESS,
-          (10n ** BigInt(asset.decimals)).toString(),
+          amount.toString(),
           '0x' + tx,
           i,
           '0x' + hash,
           FIXED_NOW_SECONDS
         );
-      }
+      for (const [i, { symbol, address, decimals }] of assets.entries())
+        if (symbol === 'USDC') {
+          log(i, ARC_SYSTEM_LOG, 10n ** 18n);
+          log(100, address, 10n ** 6n);
+        } else log(i, address, 10n ** BigInt(decimals));
       const arcRows = database.query(pipeline.transforms.pasillo_arc_deposits.sql).all();
       const deposits = parseGoldskyDepositWebhookPayload(arcRows);
       expect(deposits).toHaveLength(assets.length);
@@ -366,10 +372,25 @@ describe('deposit helpers and formatting', () => {
     expect(decimalAmountToMinor(0, 6)).toBeNull();
     expect(decimalAmountToMinor('-5', 6)).toBeNull();
     expect(decimalAmountToMinor('not-a-number', 6)).toBeNull();
+  });
 
-    expect(formatDepositAmountText(2000, 'USD')).toBe('+$20.00 USD');
-    expect(formatDepositAmountText(5000, 'EUR')).toBe('+€50.00 EUR');
-    expect(formatDepositAmountText(10000, 'XLM')).toBe('+100.00 XLM');
+  test('a deposit message shows yen, won and Chilean pesos without cents', () => {
+    for (const [cents, currency, amount] of [
+      [500_000, 'JPY', '¥5.000 JPY'],
+      [500_000, 'KRW', '₩5.000 KRW'],
+      [100_000_000, 'CLP', '1.000.000 CLP'],
+      [500_050, 'MXN', 'MX$5.000,50 MXN'],
+    ] as const) {
+      const message = formatInboundDepositWhatsAppMessage({
+        network: 'arc-mainnet',
+        asset: currency,
+        amountDisplayCents: cents,
+        currency,
+        txHash: '0x998877',
+        locale: 'es',
+      });
+      expect(message).toContain(`*+${amount}*`);
+    }
   });
 
   test('formats clean WhatsApp deposit notifications in Spanish and English', () => {
@@ -380,12 +401,12 @@ describe('deposit helpers and formatting', () => {
       currency: 'USD',
       txHash: 'abcd1234',
       senderAddress: STELLAR_SENDER_ADDRESS,
-      newBalanceText: '$20.00 USD',
+      balances: [{ currency: 'USD', availableCents: 2000 }],
       locale: 'es',
     });
     expect(esMsg).toContain('*¡Recibiste dinero en Pasillo!* 🎉');
-    expect(esMsg).toContain('Te acaban de depositar *+$20.00 USD* en tu cuenta.');
-    expect(esMsg).toContain('Nuevo saldo: *$20.00 USD*');
+    expect(esMsg).toContain('Te acaban de depositar *+$20,00 USD* en tu cuenta.');
+    expect(esMsg).toContain('Nuevo saldo: *$20,00 USD*');
     expect(esMsg).not.toMatch(/Stellar|Testnet|GAAH4O|abcd1234|USDC|https:/i);
     expect(esMsg).not.toContain('*Nuevo saldo:*');
     expect(esMsg).not.toContain('**');
@@ -398,7 +419,7 @@ describe('deposit helpers and formatting', () => {
       currency: 'EUR',
       txHash: '0x998877',
       senderAddress: ARC_SENDER_ADDRESS,
-      newBalanceText: '€50.00 EUR',
+      balances: [{ currency: 'EUR', availableCents: 5000 }],
       locale: 'en',
     });
     expect(enMsg).toContain('*You just received money on Pasillo!* 🎉');
@@ -409,12 +430,69 @@ describe('deposit helpers and formatting', () => {
     expect(enMsg).not.toContain('**');
   });
 
+  test('a deposit message offers to send only money that Pasillo can send', () => {
+    const footer = (network: InboundDepositNetwork, currency: string, locale: string) =>
+      formatInboundDepositWhatsAppMessage({
+        network,
+        asset: 'USDC',
+        amountDisplayCents: 500,
+        currency,
+        txHash: 'footer',
+        locale,
+      })
+        .split('\n')
+        .at(-1)!;
+    for (const [locale, canSend, viewOnly] of [
+      ['en', 'You can check your balance or send it', 'Pasillo cannot send or exchange it yet'],
+      ['es', 'Ya puedes consultarlo o enviarlo', 'Pasillo todavía no puede enviarlo ni cambiarlo'],
+      ['pt', 'consultar seu saldo ou enviar', 'O Pasillo ainda não consegue enviá-lo nem trocá-lo'],
+      ['ar', 'يمكنك مراجعة رصيدك أو إرسال المبلغ', 'لا يستطيع Pasillo إرساله أو صرفه بعد'],
+    ] as const) {
+      for (const currency of ['USD', 'EUR'])
+        expect(footer('stellar-testnet', currency, locale)).toContain(canSend);
+      expect(footer('arc-testnet', 'USD', locale)).toContain(viewOnly);
+      expect(footer('arc-mainnet', 'MXN', locale)).toContain(viewOnly);
+      expect(footer('stellar-testnet', 'XLM', locale)).toContain(viewOnly);
+    }
+  });
+
   test('extracts event log indices from Goldsky Stellar, Soroban, and Goldsky Arc event IDs', () => {
     expect(parseEventLogIndexFromId('6199694-abcdef0123456789-op-0-event-3')).toBe(3);
     expect(parseEventLogIndexFromId('0027660456969641985-0000000001')).toBe(1);
     expect(parseEventLogIndexFromId('log_0xdeadbeef1234_7')).toBe(7);
     expect(parseEventLogIndexFromId('no-trailing-digits-here')).toBe(0);
     expect(parseEventLogIndexFromId(undefined)).toBe(0);
+  });
+
+  test('dollars sent plainly on the second network arrive once, in the amount that was sent', () => {
+    const { usdcAddress } = EVM_PINNED_CONTRACTS.networks['arc-testnet'];
+    const received = (rows: { address: string; amount_minor: string; tx: string }[]) =>
+      parseGoldskyDepositWebhookPayload(
+        rows.map(({ tx, ...row }, i) => ({
+          event_id: 'log_0x' + tx.repeat(32) + '_' + i,
+          network: 'arc-testnet',
+          recipient_address: ARC_CUSTOMER_ADDRESS.toLowerCase(),
+          sender_address: ARC_SENDER_ADDRESS,
+          tx_hash: '0x' + tx.repeat(32),
+          _gs_op: 'i',
+          ...row,
+        }))
+      ).map(({ asset, amountMinor, amountDisplayCents }) => [
+        asset,
+        amountMinor,
+        amountDisplayCents,
+      ]);
+    const system = ARC_SYSTEM_LOG.toLowerCase();
+    const plain = { address: system, amount_minor: '12500000999999999999', tx: 'a1' };
+    expect(received([plain])).toEqual([['USDC', '12500000', 1250]]);
+    // A transfer through the token contract is logged twice.
+    expect(
+      received([
+        { address: system, amount_minor: '3000000000000000000', tx: 'a2' },
+        { address: usdcAddress.toLowerCase(), amount_minor: '3000000', tx: 'a2' },
+      ])
+    ).toEqual([['USDC', '3000000', 300]]);
+    expect(received([{ address: system, amount_minor: '999999999999', tx: 'a3' }])).toEqual([]);
   });
 
   test('parses Goldsky Turbo payloads across data wrappers, Arc contract addresses, zero senders, decimals, and reorg deletions', () => {
@@ -640,9 +718,9 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
     expect(secretBody.notified).toBe(2);
     expect(secretBody.duplicates).toBe(0);
     expect(sentMessages).toHaveLength(2);
-    expect(sentMessages[0]?.body).toContain('*+$20.00 USD*');
+    expect(sentMessages[0]?.body).toContain('*+$20,00 USD*');
     expect(sentMessages[0]?.body).not.toMatch(/Stellar|aa11bb22cc33|https:/i);
-    expect(sentMessages[1]?.body).toContain('*+$15.00 USD*');
+    expect(sentMessages[1]?.body).toContain('*+$15,00 USD*');
 
     const replayRes = await app.request(
       '/v1/webhooks/stellar-events',
@@ -690,97 +768,8 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
     expect(hmacBody.processed).toBe(1);
     expect(hmacBody.notified).toBe(1);
     expect(sentMessages).toHaveLength(3);
-    expect(sentMessages[2]?.body).toContain('*+100.00 XLM*');
+    expect(sentMessages[2]?.body).toContain('*+100,00 XLM*');
   });
-
-  test.each(['mint_submitting', 'fx_submitting', 'reversed'])(
-    'Goldsky defers only the matching wallet credit during %s and releases it if the relay fails',
-    async (status) => {
-      const store = createSqliteHarnessStore(':memory:');
-      try {
-        const wallet = await seedCustomerWallet(store);
-        let now = FIXED_NOW();
-        const sent: string[] = [];
-        const app = createApiApp({
-          store,
-          now: () => now,
-          liveRpc: false,
-          sendWhatsAppReceiptImpl: async ({ body }) => {
-            sent.push(body);
-            return {
-              ok: true,
-              status: 200,
-              messageId: 'test-credit-' + sent.length,
-              responseBody: {},
-            };
-          },
-        });
-        const conversion = {
-          conversionId: 'fx_early',
-          idempotencyKey: 'fx_early_idem',
-          payload: {
-            status,
-            ...(status === 'reversed' ? { reorg: { resume: 'fx_submitting' } } : {}),
-            arcNetwork: 'arc-testnet',
-            arcWalletAddress: wallet.arcAddress,
-            direction: 'stellar_to_arc_fx',
-            mintAmountUsdc: '5.00',
-            toAsset: 'EURC',
-            quote: { minReceiveAmount: '4.50' },
-          },
-          updatedAt: now.toISOString(),
-        };
-        await store.saveFxConversion(conversion);
-        const mint = status === 'mint_submitting';
-        const credit = {
-          network: 'arc-testnet',
-          txHash: '0x' + 'a'.repeat(64),
-          logIndex: 1,
-          block_number: 321,
-          asset: mint ? 'USDC' : 'EURC',
-          amountMinor: mint ? '5000000' : '4600000',
-          senderAddress: mint ? '0x' + '0'.repeat(40) : ARC_SENDER_ADDRESS,
-          recipientAddress: ARC_CUSTOMER_ADDRESS,
-        };
-        const unrelated = { ...credit, logIndex: 2, amountMinor: '1200000' };
-        const deliver = () =>
-          app.request(
-            '/v1/webhooks/goldsky',
-            {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                'x-goldsky-secret': TEST_STELLAR_WEBHOOK_SECRET,
-              },
-              body: JSON.stringify([credit, unrelated]),
-            },
-            { ...DETERMINISTIC_ENV, GOLDSKY_WEBHOOK_SECRET: TEST_STELLAR_WEBHOOK_SECRET }
-          );
-        expect((await deliver()).status).toBe(503);
-        expect((await deliver()).status).toBe(503);
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).toContain('1.20');
-        expect(
-          await store.listWalletCashflowByTransaction({
-            network: 'arc-testnet',
-            txHash: credit.txHash,
-          })
-        ).toHaveLength(2);
-        if (mint) now = new Date(now.getTime() + 61_000);
-        else
-          await store.saveFxConversion({
-            ...conversion,
-            payload: { ...conversion.payload, status: 'failed_recoverable', reorg: undefined },
-          });
-        expect((await deliver()).status).toBe(200);
-        expect((await deliver()).status).toBe(200);
-        expect(sent).toHaveLength(2);
-        expect(await store.listInboundDeposits(wallet.customerId)).toHaveLength(2);
-      } finally {
-        store.close();
-      }
-    }
-  );
 
   test('POST /v1/webhooks/goldsky enforces fail-closed auth, processes batched Stellar + Arc Turbo rows, skips _gs_op deletions, and deduplicates replays', async () => {
     const store = createMemoryHarnessStore();
@@ -892,11 +881,12 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       ['stellar-testnet', 2, 'goldsky_webhook'],
       ['arc-testnet', 4, 'goldsky_webhook'],
     ]);
-    expect(sentMessages).toHaveLength(2);
-    expect(sentMessages[0]?.body).toContain('*+$25.00 USD*');
-    expect(sentMessages[0]?.body).not.toMatch(/Stellar|gsstellar001122|https:/i);
-    expect(sentMessages[1]?.body).toContain('*+€35.00 EUR*');
-    expect(sentMessages[1]?.body).not.toMatch(/\bArc\b|gsarc001122|https:/i);
+    const bodies = sentMessages.map(({ body }) => body);
+    expect(bodies).toHaveLength(2);
+    expect(bodies).toContainEqual(expect.stringContaining('*+$25,00 USD*'));
+    expect(bodies).toContainEqual(expect.stringContaining('*+€35,00 EUR*'));
+    for (const body of bodies)
+      expect(body).not.toMatch(/Stellar|\bArc\b|gsstellar001122|gsarc001122|https:/i);
 
     const replayRes = await app.request(
       '/v1/webhooks/goldsky',
@@ -996,8 +986,9 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       ['arc-testnet', '0xturbosnake002', 6, 1850],
     ]);
     expect(sentMessages).toHaveLength(4);
-    expect(sentMessages[2]?.body).toContain('*+$12.00 USD*');
-    expect(sentMessages[3]?.body).toContain('*+$18.50 USD*');
+    const later = sentMessages.slice(2).map(({ body }) => body);
+    expect(later).toContainEqual(expect.stringContaining('*+$12,00 USD*'));
+    expect(later).toContainEqual(expect.stringContaining('*+$18,50 USD*'));
 
     const hmacGoldskyBody = JSON.stringify({
       eventId: '6440999-cafe0001-op-0-event-7',
@@ -1076,7 +1067,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       stellarNetwork: 'stellar-mainnet',
       arcNetwork: 'arc-mainnet',
     });
-    const arcMainnetEurc = getCanonicalArcRegistry(5042, FIXED_NOW).assets['EURC'];
+    const arcMainnetEurc = getCanonicalArcRegistry(5042).assets['EURC'];
     if (!arcMainnetEurc) {
       throw new Error('Expected EURC in canonical Arc Mainnet registry');
     }
@@ -1130,10 +1121,9 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
         apiKey: 'portfolio-goldsky-edge-key',
       },
     ]);
-    expect(summary?.balances).toContainEqual({
-      currency: 'EUR',
-      formattedAmount: '€30.00',
-    });
+    expect(summary?.liquid?.balances).toMatchObject([
+      { network: 'arc-mainnet', currency: 'EUR', availableCents: 3000 },
+    ]);
   });
 
   test('POST /v1/webhooks/deposits enforces HMAC, resolves wallets by customerId/whatsappUserId/address, formats ES & EN copy, and converges on retry after Meta failure', async () => {
@@ -1604,8 +1594,8 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       walletPortfolioProvider: async () => ({
         totalDisplayUsdCents: 2000,
         balances: [
-          { currency: 'USD', formattedAmount: '$15.00' },
-          { currency: 'EUR', formattedAmount: '€5.06' },
+          { currency: 'EUR', availableCents: 506 },
+          { currency: 'USD', availableCents: 1500 },
         ],
       }),
       sendWhatsAppReceiptImpl: async (input) => {
@@ -1615,7 +1605,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       now: FIXED_NOW,
     });
     expect(externalResult.notified).toBe(true);
-    expect(sent[0]?.body).toContain('Nuevo saldo: *$15.00 USD · €5.06 EUR*');
+    expect(sent[0]?.body).toContain('Nuevo saldo: *$15,00 USD · €5,06 EUR*');
     expect(sent[0]?.body).not.toContain('*Nuevo saldo:*');
     expect(sent[0]?.body).not.toContain('**');
 
@@ -1660,8 +1650,8 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       actorId: wallet.customerId,
       customerId: wallet.customerId,
     });
-    expect(summary?.totalDisplayUsdCents).toBe(2000);
-    expect(summary?.balances).toEqual([{ currency: 'USD', formattedAmount: '$20.00' }]);
+    expect(summary?.totalDisplayUsdCents).toBe(1500);
+    expect(summary?.balances).toEqual([{ currency: 'USD', availableCents: 1500 }]);
     const wrongWorkspace = await portfolioProvider({
       workspaceId: 'unrelated',
       actorId: wallet.customerId,
@@ -1677,12 +1667,12 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       currency: 'USD',
       txHash: 'pttx1234',
       senderAddress: STELLAR_SENDER_ADDRESS,
-      newBalanceText: '$20.00 USD',
+      balances: [{ currency: 'USD', availableCents: 2000 }],
       locale: 'pt',
     });
     expect(ptMsg).toContain('*Você acabou de receber dinheiro no Pasillo!* 🎉');
-    expect(ptMsg).toContain('*+$20.00 USD*');
-    expect(ptMsg).toContain('Novo saldo: *$20.00 USD*');
+    expect(ptMsg).toContain('*+$20,00 USD*');
+    expect(ptMsg).toContain('Novo saldo: *$20,00 USD*');
     expect(ptMsg).not.toMatch(/Stellar|pttx1234|https:/i);
     expect(ptMsg).not.toContain('*Novo saldo:*');
     expect(ptMsg).not.toContain('**');
@@ -1694,7 +1684,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       currency: 'USD',
       txHash: 'artx1234',
       senderAddress: STELLAR_SENDER_ADDRESS,
-      newBalanceText: '$30.00 USD',
+      balances: [{ currency: 'USD', availableCents: 3000 }],
       locale: 'ar',
     });
     expect(arMsg).toContain('*لقد استلمت أموالًا عبر Pasillo!* 🎉');
@@ -1835,10 +1825,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
     });
     expect(withSavings?.totalDisplayUsdCents).toBeNull();
     expect(withSavings?.liquid?.savings).toEqual({ vaults: [], unavailableSavings: ['DeFindex'] });
-    expect(withSavings?.balances).not.toContainEqual({
-      currency: 'USD (Savings)',
-      formattedAmount: '$100.00',
-    });
+    expect(withSavings?.balances).toEqual([]);
   });
 
   test('INV-30: acquires atomic notification lease across concurrent deposit events, reserves an ambiguous handoff, and scopes FX bridge suppression per customer', async () => {
@@ -2068,6 +2055,114 @@ test.each(['withdrawn', 'unknown_ack', 'closed_window'] as const)(
     }
   }
 );
+test('the person who is paid hears about it unless they turned receipts off, and templates need consent', async () => {
+  const hoursAgo = (hours: number) => new Date(FIXED_NOW().getTime() - hours * 3_600_000);
+  const cases: Array<{
+    name: string;
+    wroteHoursAgo?: number;
+    choice?: 'enable' | 'disable' | 'stop';
+    paidHoursAgo?: number;
+    metaClosed?: boolean;
+    sent: string[];
+  }> = [
+    { name: 'never chose, open chat', wroteHoursAgo: 1, sent: ['text'] },
+    { name: 'never chose, closed chat', wroteHoursAgo: 25, sent: [] },
+    { name: 'never chose, never wrote', sent: [] },
+    {
+      name: 'never chose, Meta closed the chat',
+      wroteHoursAgo: 1,
+      metaClosed: true,
+      sent: ['text'],
+    },
+    { name: 'never chose, old payment', wroteHoursAgo: 1, paidHoursAgo: 30, sent: [] },
+    { name: 'turned off, open chat', wroteHoursAgo: 1, choice: 'disable', sent: [] },
+    { name: 'typed STOP, open chat', wroteHoursAgo: 1, choice: 'stop', sent: [] },
+    { name: 'turned on, open chat', wroteHoursAgo: 1, choice: 'enable', sent: ['text'] },
+    { name: 'turned on, closed chat', wroteHoursAgo: 25, choice: 'enable', sent: ['template'] },
+    {
+      name: 'turned on, Meta closed the chat',
+      wroteHoursAgo: 1,
+      choice: 'enable',
+      metaClosed: true,
+      sent: ['text', 'template'],
+    },
+  ];
+  for (const { name, wroteHoursAgo, choice, paidHoursAgo, metaClosed, sent } of cases) {
+    const store = createMemoryHarnessStore();
+    await store.seedDemoWorkspace();
+    const wallet = await store.upsertCustomerWallet({
+      customerId: 'cust_paid',
+      workspaceId: DEMO_WORKSPACE_ID,
+      whatsappUserId: '593991234567',
+      displayName: 'Maya',
+      stellarNetwork: 'stellar-testnet',
+      stellarAddress: STELLAR_CUSTOMER_ADDRESS,
+      stellarDeployed: true,
+      arcNetwork: 'arc-testnet',
+      arcAddress: ARC_CUSTOMER_ADDRESS,
+      arcDeployed: true,
+      passkeyCredentialId: 'cred_paid',
+      passkeyPublicKeySpki: 'spki_paid',
+      passkeyRpId: 'pasillo.example',
+      passkeyCounter: 1,
+      holdings: [],
+    });
+    const identity = await store.linkChannelIdentity({
+      channel: 'whatsapp',
+      externalUserId: wallet.whatsappUserId!,
+      workspaceId: wallet.workspaceId,
+      userId: wallet.customerId,
+      setActive: true,
+    });
+    const notice = { id: identity.id, workspaceId: wallet.workspaceId, userId: wallet.customerId };
+    if (choice)
+      await store.updateWhatsAppNotices({
+        ...notice,
+        action: choice,
+        source: 'whatsapp',
+        at: hoursAgo(48).toISOString(),
+      });
+    if (wroteHoursAgo)
+      await store.updateWhatsAppNotices({
+        ...notice,
+        action: 'inbound',
+        source: 'whatsapp',
+        at: hoursAgo(wroteHoursAgo).toISOString(),
+      });
+    const kinds: string[] = [];
+    const input = {
+      store,
+      wallet,
+      network: 'stellar-testnet' as const,
+      asset: 'USDC',
+      amountMinor: '250000000',
+      amountDisplayCents: 2_500,
+      currency: 'USD',
+      txHash: 'b7'.repeat(32),
+      source: 'stellar_webhook' as const,
+      activityTemplate: 'account_activity',
+      adapterConfig: { whatsappAccessToken: 'test', whatsappPhoneNumberId: '10303' },
+      fetchImpl: (async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const { type } = JSON.parse(String(init?.body)) as { type: string };
+        kinds.push(type);
+        return metaClosed && type === 'text'
+          ? Response.json({ error: { code: 131047 } }, { status: 400 })
+          : Response.json({ messages: [{ id: 'wamid.paid' }] });
+      }) as typeof fetch,
+    };
+    if (paidHoursAgo) {
+      await processInboundDepositNotification({
+        ...input,
+        adapterConfig: {},
+        wallet: { ...wallet, whatsappUserId: null },
+        now: () => hoursAgo(paidHoursAgo),
+      });
+    }
+    const result = await processInboundDepositNotification({ ...input, now: FIXED_NOW });
+    expect(kinds, name).toEqual(sent);
+    expect(result.notified, name).toBe(sent.length > 0 && !(metaClosed && !choice));
+  }
+});
 test('an oversized legacy receipt reference cannot break payment completion', async () => {
   for (const id of ['a'.repeat(160), '🚲'.repeat(68)]) {
     expect(

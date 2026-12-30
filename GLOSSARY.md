@@ -14,10 +14,12 @@
 | Approval | A human decision about an intent. Submission and settlement have separate outcomes. |
 | Payment link | The sender funds escrow. A recipient who has the claim details redeems the payment. A confirmed payout or return closes it. |
 | Payment request | A request for another wallet to pay. Creating one does not move money. |
+| Split | A bill one person already paid and shares with the people at the table. Each guest's part is a payment request, and only that request says whether it was paid. |
 | Merchant charge | A merchant checkout identified by a link, QR or short code. Settlement requires a matching transfer to the merchant. A refund has its own proof. |
 | Ramp | A provider's interactive deposit or withdrawal session. Returning from the provider page does not establish settlement. |
 | Submission | A transaction handed to a network or relay. A queued submission can have a relay identifier before a transaction hash exists. |
 | Fee bump | A Stellar transaction that pays the fee for a signed inner transaction. The wallet verifies the inner hash before adopting the outer hash as its receipt. |
+| Payment check | The server's own question to the network about a payment it sent. It files the answer like an event would, and never sends anything. |
 | Transfer event | A movement with its network, hash, event position, asset, parties and exact quantity. One transaction can contain several events. |
 | Inclusion | Evidence that the event occurred in a particular block or ledger. A reorg can replace an inclusion. |
 | Tombstone | A record that a specific inclusion was removed. It prevents an old delivery from restoring a reversed movement. |

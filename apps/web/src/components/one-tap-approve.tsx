@@ -9,6 +9,7 @@ import {
   formatLocaleMoney,
   formatLocaleTime,
   getLocaleBundle,
+  MESSAGE_FAILURES,
   MESSAGE_REVIEW,
   resolveLanguageCode,
   type SupportedLanguageCode,
@@ -160,12 +161,9 @@ export function OneTapApproveSheet({
         setState(login);
         return;
       }
-      if (
-        response.status === 502 &&
-        'code' in body &&
-        body.code === 'WHATSAPP_SUBMISSION_UNCONFIRMED'
-      ) {
-        setState({ kind: 'error', message: MESSAGE_REVIEW[activeLocale].failed });
+      const failure = 'code' in body && body.code ? MESSAGE_FAILURES[body.code] : undefined;
+      if (failure) {
+        setState({ kind: 'error', message: MESSAGE_REVIEW[activeLocale][failure] });
         return;
       }
       if (response.status === 409) {

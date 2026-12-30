@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { parseMinor, toWalletUrl } from './api';
-import { paymentSource, PaymentSource } from './payments';
+import { availableIn } from './dashboard';
+import { PaymentSource } from './payments';
 import {
   useWallet,
   useLocale,
@@ -94,8 +95,8 @@ export function Tools() {
 }
 
 export function Security() {
-  const { view, go, logout, submit, busy } = useWallet();
-  const { t, auth } = useLocale();
+  const { view, go, logout, logoutEverywhere, submit, busy } = useWallet();
+  const { t, auth, lang } = useLocale();
   const { profile, capabilities, verification } = view;
   const expired = useExpired(verification.expiresAt);
   const status = expired ? 'expired' : verification.status;
@@ -172,8 +173,19 @@ export function Security() {
         </p>
         {view.access?.priorGuardian && <p className="w-inset w-caution">{t('priorGuardian')}</p>}
       </Group>
+      <Group>
+        {(['privacy', 'terms', 'data-deletion'] as const).map((page) => (
+          <a key={page} className="w-row" href={`/${page}?lang=${lang}`} target="_blank">
+            <span className="w-row-label">{t(page)}</span>
+            <Icon name="next" />
+          </a>
+        ))}
+      </Group>
       <Action subtle onClick={logout}>
         {auth.logout}
+      </Action>
+      <Action subtle onClick={logoutEverywhere}>
+        {auth.logoutEverywhere}
       </Action>
     </>
   );
@@ -250,17 +262,14 @@ export function Limits() {
 }
 
 export function Savings() {
-  const { view, submit, alert, selected } = useWallet();
+  const { view, submit, alert } = useWallet();
   const { t } = useLocale();
   const { vaults } = view.capabilities;
   const [id, choose] = useState(vaults[0]?.id ?? '');
   const [mode, setMode] = useState<'withdraw' | 'deposit'>('deposit');
   const vault = vaults.find((item) => item.id === id);
   if (!vault) return <Blank>{t('unavailable')}</Blank>;
-  const available =
-    mode === 'withdraw'
-      ? vault.balanceCents
-      : paymentSource(view, selected, vault.currency).availableCents;
+  const available = mode === 'withdraw' ? vault.balanceCents : availableIn(view, vault.currency);
   return (
     <Form
       disabled={!available}

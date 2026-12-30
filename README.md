@@ -21,17 +21,17 @@ signed-out state and authenticated screens.
 - **Connect.** Open `/wallet/`, start the WhatsApp conversation and redeem a
   single-use login code. New account registration uses an owner passkey.
   The signed-out page has no example balance, transaction history or contacts.
-- **Check funds.** Home separates the amount available in the main account
-  from the combined portfolio. Partial prices stay marked. Activity and
+- **Check funds.** Home shows what the main account can use. Money that Pasillo
+  can only show is listed apart. Partial prices stay marked. Activity and
   insights show confirmed movements, weekly spending and savings rate.
 - **Send or request.** Start with a phone number, wallet or link. Confirm the
   actual recipient and funding source. Payment links use escrow. A request
   lets the payer decide whether to pay. The customer can review previous
   approvals, claim status and receipts.
-- **Convert.** Review a live offer from Stellar USDC into an available Arc
-  asset. Check the issuer, fees, expiry and minimum received before signing.
-  [Provider configuration](./docs/architecture/STABLEFX-ACCESS-AND-FX-ENGINE.md)
-  determines which routes are available. An FX alert only sends a notice.
+- **Convert.** Change dollars into euros and back. Check what leaves, the least
+  that arrives, the fee and the expiry before signing.
+  [Which currencies work](./docs/architecture/CURRENCY-EXCHANGE.md) depends on a
+  way back. An FX alert only sends a notice.
 - **Accept payments.** A merchant can issue a charge, QR, payment code or
   link, review checkout status and request a refund. Sales and payout views
   use persisted records. A report schedule requires explicit opt-in.
@@ -76,6 +76,7 @@ arrives. The app uses no periodic chain reads or scheduled provider checks.
 | `apps/memory` | Rust/WASM memory and credential storage |
 | `packages/db` | Store implementations and ordered SQL migrations |
 | `packages/harness` and `packages/intelligence` | Tool discovery, capability checks, staging, turn execution and cashflow analysis |
+| `packages/activity` and `packages/nearby` | Shapes shared by the API and its clients |
 | `packages/ui` | Shared UI catalog and MCP App surfaces |
 | `packages/whatsapp` and `packages/i18n` | Message parsing, localization, templates and media |
 | `packages/wallet-core`, `packages/wallet-stellar` and `packages/wallet-evm` | Intent validation, passkey verification, chain adapters and provider proofs |
@@ -107,14 +108,30 @@ bun install
 bun run hono:agent routes api
 bun run hono:agent verify api
 bun --no-env-file test apps/api/src/mcp
-bun run dev:pasillo
+bun run local
 ```
 
-The development gateway serves the wallet, API and MCP endpoint on one
-origin. SQLite persists the local state. Cloudflare Images, Durable Object
-push, scheduled reports and timed claim returns require their Worker bindings.
-A real provider key can trigger a real external action. Use isolated test
-credentials and approved recipients.
+`bun run local` serves the Worker at `https://localhost:8443` with local storage,
+Durable Objects and the public Stellar test network. It makes its own keys, funds a
+fee payer with test money and keeps everything in `.pasillo-local`, which git ignores.
+It reads no `.env` or `.dev.vars` file. WhatsApp messages stay on your Mac at
+`http://127.0.0.1:8444`, where you can write as anyone and read the replies. The command
+prints how to trust its certificate on a simulated iPhone, open a wallet, add test
+dollars and sign in. `bun run local --help` explains a test with two real phones.
+
+Free wording such as "split $40 with Leo and Maya" and photos of bills need an AI model.
+`bun run local --ai` uses the `GOOGLE_GENERATIVE_AI_API_KEY` or `OPENAI_API_KEY` of your
+shell. What you write then goes to that company.
+
+`bun run local:prove` starts a separate copy and proves the whole path in about a
+minute. Two new people open wallets with passkeys in Google Chrome, pay each other
+from WhatsApp, with a payment link and with their phones side by side, and see it in
+their balance, history and messages. It also tries a used approval, an expired one,
+someone else's passkey and too large an amount. It prints the time and the public
+transaction of each step. Run it after a change to wallets, approvals or messages.
+With `--no-feed` nothing outside Pasillo reports what happens on the network. Payments
+between customers must still confirm and reach everyone. Only money from outside then
+waits until its owner opens the wallet.
 
 ## Verification
 

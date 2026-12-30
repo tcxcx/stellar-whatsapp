@@ -6,7 +6,22 @@ import { signWhatsAppPayload } from '@stellar-whatsapp/whatsapp';
 import { expect, test } from 'bun:test';
 import { createSqliteBackedD1Shim } from '../../../../packages/db/src/d1-test-shim';
 import { createApi } from '../../../mobile/src/api';
-import { START, step, type Event, type State } from '../../../mobile/src/meeting/machine';
+import {
+  forget,
+  hear,
+  nearest,
+  pullOf,
+  type Signals,
+  strongest,
+} from '../../../mobile/src/meeting/closeness';
+import {
+  type Event,
+  radioFor,
+  START,
+  type State,
+  step,
+  watchedMeeting,
+} from '../../../mobile/src/meeting/machine';
 import { createApiApp } from '../app';
 
 const origin = 'https://wallet.example';
@@ -251,6 +266,7 @@ async function setup() {
     advance: (ms: number) => {
       nowMs += ms;
     },
+    now: () => nowMs,
     [Symbol.dispose]: close,
   };
 }
@@ -319,7 +335,9 @@ test('two phones go from meeting to one approval that pays the receiver', async 
     ['reversed', 'stopped'],
   ] as const) {
     await f.store.updateWalletApprovalSessionExecution(intentId, { status });
-    expect(await f.view('paying', f.read('beto', meetingId))).toMatchObject({ payment });
+    const seen = await f.view('paying', f.read('beto', meetingId));
+    expect(seen).toMatchObject({ payment });
+    expect(seen.letGoAt !== null).toBe(payment === 'confirmed');
   }
 });
 
@@ -681,54 +699,150 @@ test.each([
   expect(location.href).toBe(target!);
 });
 
+/** One person's phone: the app's own meeting logic and server client, with a clock that may be wrong. */
+function phone(f: Awaited<ReturnType<typeof setup>>, who: Name, clockOff = 0) {
+  const clock = () => f.now() + clockOff;
+  const fetcher = ((url: string, init: RequestInit) =>
+    f.app.request(
+      url,
+      { ...init, headers: { ...(init.headers as object), cookie: f.cookies[who] } },
+      f.env
+    )) as typeof fetch;
+  const api = createApi(origin, fetcher, clock);
+  let state: State = START;
+  let signals: Signals = {};
+  const sheets: string[] = [];
+  const send = async (event: Event): Promise<void> => {
+    const [next, effects] = step(state, event);
+    state = next;
+    for (const effect of effects) {
+      if (effect.do === 'command')
+        await send({ type: 'view', run: effect.run, meeting: await api.meeting(effect.command) });
+      else if (effect.do === 'prepare')
+        await send({
+          type: 'prepared',
+          run: effect.run,
+          ...(await api.prepare(effect.meetingId, effect.amount, effect.key)),
+        });
+      else if (effect.do === 'open_sheet') sheets.push(effect.url);
+      else await api.cancelApproval(effect.intentId, crypto.randomUUID());
+    }
+  };
+  const at = <A extends State['at']>(where: A) => {
+    expect(state.at).toBe(where);
+    return state as Extract<State, { at: A }>;
+  };
+  return {
+    send,
+    at,
+    sheets,
+    clock,
+    radio: () => radioFor(state, strongest(signals)),
+    pull: () => pullOf(signals, 'beacon' in state ? state.beacon : strongest(signals)),
+    async refresh() {
+      const id = watchedMeeting(state);
+      if (id) await send({ type: 'view', run: state.run, meeting: await api.readMeeting(id) });
+    },
+    async sense(now: number, heard?: { beacon: string; rssi: number }) {
+      signals = heard ? hear(signals, heard.beacon, heard.rssi, now) : forget(signals, now);
+      await send({ type: 'near', nearest: nearest(signals, now) });
+      if (!heard) await send({ type: 'tick', now });
+    },
+  };
+}
+type Phone = ReturnType<typeof phone>;
+
+/** Bluetooth between two phones. Each hears only what the other says and it is listening for. */
+async function together(
+  f: { advance(ms: number): void },
+  pair: [Phone, Phone],
+  dbm: number,
+  ms: number
+) {
+  for (let spent = 0; spent < ms; spent += 250) {
+    f.advance(250);
+    for (const [me, other] of [pair, [pair[1], pair[0]]] as const) {
+      const now = me.clock();
+      const said = other.radio()?.say;
+      if (said && said.kind === me.radio()?.hear)
+        await me.sense(now, { beacon: said.beacon, rssi: dbm });
+      await me.sense(now);
+    }
+  }
+}
+const TOUCHING = -40;
+const ACROSS_A_TABLE = -76;
+const LIFTED_TO_READ = -90;
+
+test('two phones with wrong clocks meet, are lifted to read the number, and pay at one moment', async () => {
+  using f = await setup();
+  const [slow, fast] = [-7 * 60_000, 12 * 60_000];
+  const ana = phone(f, 'ana', slow);
+  const beto = phone(f, 'beto', fast);
+  const pair: [Phone, Phone] = [ana, beto];
+  await beto.send({ type: 'receive' });
+  await ana.send({ type: 'send', currency: 'USD' });
+  await ana.send({ type: 'pick', amount: { cents: 500, currency: 'USD' } });
+  await ana.send({ type: 'look' });
+
+  await together(f, pair, ACROSS_A_TABLE, 3_000);
+  ana.at('looking');
+  beto.at('open');
+  for (const side of pair) {
+    expect(side.pull()).toBeGreaterThan(0.05);
+    expect(side.pull()).toBeLessThan(0.5);
+  }
+
+  await together(f, pair, TOUCHING, 2_000);
+  ana.at('choosing');
+  await beto.refresh();
+  for (const side of pair) expect(side.pull()).toBe(1);
+  const { number } = beto.at('showing');
+
+  await together(f, pair, LIFTED_TO_READ, 20_000);
+  await ana.send({ type: 'answer', number });
+  await beto.refresh();
+  expect(ana.at('review').number).toBe(number);
+  expect(beto.at('showing')).toMatchObject({ number, matched: true });
+
+  await together(f, pair, LIFTED_TO_READ, 20_000);
+  await ana.send({ type: 'approve', key: crypto.randomUUID() });
+  const { intentId } = ana.at('approving');
+  await beto.refresh();
+  expect(beto.at('incoming')).toMatchObject({ approved: false, number });
+
+  const session = await f.store.getWalletApprovalSession(intentId);
+  await f.store.consumeWalletApprovalSession({
+    intentId,
+    tokenHash: session!.tokenHash,
+    nowIso: new Date(f.now()).toISOString(),
+    executionResult: { status: 'approved' },
+  });
+  await beto.refresh();
+  f.advance(3_000);
+  await ana.refresh();
+  const landed = beto.at('received');
+  expect(landed.amount).toEqual({ cents: 500, currency: 'USD' });
+  expect(ana.at('sent').letGoAt - slow).toBe(landed.letGoAt - fast);
+});
+
 test('the mobile app reaches the approval page through this server, and cancelling stops both phones', async () => {
   using f = await setup();
-  const phone = (who: Name) => {
-    const api = createApi(origin, ((url: string, init: RequestInit) =>
-      f.app.request(
-        url,
-        { ...init, headers: { ...(init.headers as object), cookie: f.cookies[who] } },
-        f.env
-      )) as typeof fetch);
-    let state: State = START;
-    const sheets: string[] = [];
-    const send = async (event: Event): Promise<void> => {
-      const [next, effects] = step(state, event);
-      state = next;
-      for (const effect of effects) {
-        if (effect.do === 'command')
-          await send({ type: 'view', run: effect.run, meeting: await api.meeting(effect.command) });
-        else if (effect.do === 'prepare')
-          await send({
-            type: 'prepared',
-            run: effect.run,
-            ...(await api.prepare(effect.meetingId, effect.amount, effect.key)),
-          });
-        else if (effect.do === 'open_sheet') sheets.push(effect.url);
-        else await api.cancelApproval(effect.intentId, crypto.randomUUID());
-      }
-    };
-    const refresh = async (id: string) =>
-      send({ type: 'view', run: state.run, meeting: await api.readMeeting(id) });
-    const at = <A extends State['at']>(where: A) => {
-      expect(state.at).toBe(where);
-      return state as Extract<State, { at: A }>;
-    };
-    return { api, send, refresh, at, sheets };
-  };
-  const ana = phone('ana');
-  const beto = phone('beto');
-  expect((await ana.api.overview()).capabilities.sendCurrencies).toContain('USD');
+  const ana = phone(f, 'ana');
+  const beto = phone(f, 'beto');
+  const overview = await f.get('ana', 'overview');
+  expect(overview.status).toBe(200);
+  expect(await overview.json()).toMatchObject({
+    capabilities: { sendCurrencies: expect.arrayContaining(['USD']) },
+  });
 
   await beto.send({ type: 'receive' });
-  const { beacon, meetingId } = beto.at('open');
   await ana.send({ type: 'send', currency: 'USD' });
-  await ana.send({ type: 'pick', cents: 500 });
+  await ana.send({ type: 'pick', amount: { cents: 500, currency: 'USD' } });
   await ana.send({ type: 'look' });
-  for (let now = 0; now <= 5_000; now += 100)
-    await ana.send({ type: 'heard', beacon, rssi: -30, now });
+  await together(f, [ana, beto], TOUCHING, 2_000);
   ana.at('choosing');
-  await beto.refresh(meetingId);
+  await beto.refresh();
   await ana.send({ type: 'answer', number: beto.at('showing').number });
   ana.at('review');
   expect(await f.approvals('ana')).toEqual([]);
@@ -738,12 +852,12 @@ test('the mobile app reaches the approval page through this server, and cancelli
   expect(ana.sheets).toHaveLength(1);
   const page = await f.app.request(ana.sheets[0]! + '&return=app', {}, f.env);
   expect(await page.text()).toContain('Beto');
-  await beto.refresh(meetingId);
+  await beto.refresh();
   expect(beto.at('incoming')).toMatchObject({ amount: { cents: 500 }, approved: false });
 
   await ana.send({ type: 'cancel' });
-  await ana.refresh(meetingId);
-  await beto.refresh(meetingId);
+  await ana.refresh();
+  await beto.refresh();
   expect(ana.at('stopped').why).toBe('not_approved');
   expect(beto.at('stopped').why).toBe('not_approved');
   expect(await f.approvals('ana')).toEqual([]);

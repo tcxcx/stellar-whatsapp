@@ -18,12 +18,12 @@ import {
   renderRemittanceReceiptPng,
   renderRemittanceReceiptSvg,
 } from '@stellar-whatsapp/harness';
-import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
 import {
-  settlementSource,
-  settlementReversed,
-  centsToDollarString,
-} from '@stellar-whatsapp/intelligence';
+  formatMoneyWithCode,
+  formatQuoteAmount,
+  resolveLanguageCode,
+} from '@stellar-whatsapp/i18n';
+import { settlementSource, settlementReversed } from '@stellar-whatsapp/intelligence';
 import {
   assertFiatCustomerCopy,
   buildPasilloTransferSettledTemplatePayload,
@@ -332,13 +332,9 @@ export function mapSettlementReceiptStatus(status: string): RemittanceReceiptIma
   return 'pending';
 }
 
-export function formatReceiptMoneyDisplay(cents: number, currency: string): string {
-  const code = currency.trim().toUpperCase();
-  const formatted = centsToDollarString(cents);
-  if (code === 'USD') return `$${formatted} USD`;
-  if (code === 'EUR') return `€${formatted} EUR`;
-  return `${formatted} ${code}`;
-}
+/** Every word of the receipt picture is Spanish, whatever language the customer speaks. */
+const receiptMoney = (cents: number, currency: string) =>
+  formatMoneyWithCode(cents, currency, 'es');
 
 export function buildSettlementReceiptImageInput(
   params: BuildSettlementReceiptImageInputParams
@@ -378,13 +374,10 @@ export function buildSettlementReceiptImageInput(
     recipientName,
     destinationLabel: destinationParts.join(' - '),
     ...(maskedAccount ? { maskedAccount } : {}),
-    sendDisplay: formatReceiptMoneyDisplay(settlement.sendAmountCents, settlement.sendCurrency),
-    feeDisplay: formatReceiptMoneyDisplay(settlement.feeCents, settlement.sendCurrency),
-    fxRateDisplay: `1 ${settlement.sendCurrency} = ${settlement.fxRate} ${settlement.receiveCurrency}`,
-    receiveDisplay: formatReceiptMoneyDisplay(
-      settlement.receiveAmountCents,
-      settlement.receiveCurrency
-    ),
+    sendDisplay: receiptMoney(settlement.sendAmountCents, settlement.sendCurrency),
+    feeDisplay: receiptMoney(settlement.feeCents, settlement.sendCurrency),
+    fxRateDisplay: `1 ${settlement.sendCurrency} = ${formatQuoteAmount(settlement.fxRate, 'es')} ${settlement.receiveCurrency}`,
+    receiveDisplay: receiptMoney(settlement.receiveAmountCents, settlement.receiveCurrency),
     settledAt: settlement.updatedAt,
     ...(referralCode ? { referralCode } : {}),
   };
@@ -477,7 +470,11 @@ export async function deliverSettlementReceiptNotification(
     settlement.providerName ??
     bankMeta.bankName;
   const safeBankName = rawBank ? sanitizeReceiptCopyText(rawBank, 'Pasillo') : undefined;
-  const receiveAmountFormatted = receiptInput.receiveDisplay;
+  const receiveAmountFormatted = formatMoneyWithCode(
+    settlement.receiveAmountCents,
+    settlement.receiveCurrency,
+    locale
+  );
 
   const caption = buildSettlementReceiptCaption({
     locale,
@@ -575,7 +572,7 @@ export async function deliverSettlementReceiptNotification(
       };
     }
 
-    if (imageResult.classification?.code !== META_WINDOW_EXPIRED_CODE) {
+    if (!channel.consented || imageResult.classification?.code !== META_WINDOW_EXPIRED_CODE) {
       await store.recordAuditEvent({
         workspaceId: settlement.workspaceId,
         actorUserId: settlement.customerId,

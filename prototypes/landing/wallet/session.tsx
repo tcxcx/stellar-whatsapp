@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { subscribe, walletApi, WalletError, type Lang } from './api';
 import { labels } from './i18n';
 import { messageUrl } from './messages';
+import type { PhoneApp } from './phone-app';
 import {
   Bird,
   BrandText,
@@ -15,10 +16,13 @@ import {
 } from './ui';
 import { Wallet, remember } from './wallet';
 
-declare const journey: { queue: () => void };
-type Page = { dir: string; openMenu: string; entry: Localized['entries'] };
+declare const journey: { queue: () => void } | undefined;
+const queueJourney = () => typeof journey !== 'undefined' && journey.queue();
+export type Page = { dir: string; openMenu: string; entry: Localized['entries'] };
+const HELD_MS = 5_000;
 type SessionState =
-  | { kind: 'loading' | 'error' | 'unavailable' }
+  | { kind: 'loading' | 'unavailable' }
+  | { kind: 'error'; everywhere: boolean }
   | { kind: 'connect'; expired?: boolean }
   | { kind: 'code'; invalid?: boolean }
   | { kind: 'connected'; view: WalletView };
@@ -27,10 +31,12 @@ function Session({
   dialog,
   intent,
   openMenu,
+  app,
 }: {
   dialog: HTMLDialogElement;
   intent: string;
   openMenu: string;
+  app: PhoneApp | null;
 }) {
   const { auth: t, lang, contact, entries } = useLocale();
   const siblings = useRef<BroadcastChannel | null>(null);
@@ -38,6 +44,7 @@ function Session({
   const [disconnected, disconnect] = useState(false);
   const [stale, markStale] = useState(false);
   const [revision, reconnect] = useState(0);
+  const [visit, revisit] = useState(0);
   const generation = useRef(0);
   const pending = useRef(false);
   const title = useRef<HTMLHeadingElement>(null);
@@ -45,7 +52,8 @@ function Session({
   const state = session.kind;
   const connected = session.kind === 'connected';
   const expires = connected ? session.view.expiresAt : null;
-  const close = () => dialog.close();
+  const isExpired = session.kind === 'connect' && !!session.expired;
+  const close = () => (app ? void refresh() : dialog.close());
 
   const expire = useCallback(() => {
     generation.current++;
@@ -103,27 +111,68 @@ function Session({
   useEffect(() => {
     if (!connected) return;
     disconnect(false);
+    const since = Date.now();
     return subscribe(
       () => void refresh(),
-      () => disconnect(true)
+      () => {
+        // One that held was cut by the network or a sleeping phone, so the next one can hold too.
+        if (Date.now() - since > HELD_MS && !document.hidden) reconnect((n) => n + 1);
+        else disconnect(true);
+      }
     );
   }, [connected, revision, refresh]);
 
   useEffect(() => {
+    if (!disconnected) return;
+    const back = () => !document.hidden && reconnect((n) => n + 1);
+    document.addEventListener('visibilitychange', back);
+    return () => document.removeEventListener('visibilitychange', back);
+  }, [disconnected]);
+
+  useEffect(() => {
+    if (state === 'connected' || state === 'unavailable') app?.tell({ type: 'state', state });
+    if (state === 'connect')
+      app?.tell({ type: 'state', state: isExpired ? 'expired' : 'signed_out' });
+  }, [app, state, isExpired]);
+
+  useEffect(
+    () =>
+      app?.listen((message) => {
+        if (message === 'refresh') void refresh();
+        if (message === 'returned') void refresh().then(() => revisit((n) => n + 1));
+      }),
+    [app, refresh]
+  );
+
+  useEffect(() => {
     if (!expires) return;
-    const timeout = setTimeout(expire, Math.max(0, Date.parse(expires) - Date.now()));
+    let current = true;
+    // A form or another tab may have kept the session open since this screen last heard.
+    async function check() {
+      const end = await api.sessionEnd().catch(() => null);
+      if (!current) return;
+      if (!end || end <= expires!) return expire();
+      set((previous) =>
+        previous.kind === 'connected'
+          ? { ...previous, view: { ...previous.view, expiresAt: end } }
+          : previous
+      );
+    }
+    const timeout = setTimeout(check, Math.max(0, Date.parse(expires) - Date.now()));
     function visibility() {
-      if (!document.hidden && Date.now() >= Date.parse(expires!)) expire();
-      dialog.toggleAttribute('data-hidden', document.hidden);
+      const due = Date.now() >= Date.parse(expires!);
+      if (!document.hidden && due) void check();
+      dialog.toggleAttribute('data-hidden', document.hidden || due);
     }
     visibility();
     document.addEventListener('visibilitychange', visibility);
     return () => {
+      current = false;
       clearTimeout(timeout);
       dialog.removeAttribute('data-hidden');
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [dialog, expire, expires]);
+  }, [api, dialog, expire, expires]);
 
   useLayoutEffect(() => {
     dialog.dataset.state = state;
@@ -131,13 +180,13 @@ function Session({
     (codeInput.current ?? title.current)?.focus({ preventScroll: true });
   }, [dialog, state]);
 
-  async function authorize(code?: string) {
+  async function authorize(code?: string, everywhere = false) {
     if (pending.current) return;
     pending.current = true;
     const id = ++generation.current;
     set({ kind: 'loading' });
     try {
-      await api.session(code);
+      await api.session(code, everywhere);
       if (id !== generation.current) return;
       siblings.current?.postMessage(code ? 'login' : 'logout');
       if (code) await refresh();
@@ -147,7 +196,7 @@ function Session({
       }
     } catch (error) {
       if (id !== generation.current) return;
-      if (!code) set({ kind: 'error' });
+      if (!code) set({ kind: 'error', everywhere });
       else if (error instanceof WalletError && [400, 401, 422].includes(error.status))
         set({ kind: 'code', invalid: true });
       else set({ kind: 'unavailable' });
@@ -159,18 +208,22 @@ function Session({
   if (connected)
     return (
       <Wallet
-        key={session.view.profile.phone}
+        key={session.view.profile.phone + ' ' + visit}
+        app={app}
         initial={intent}
         view={session.view}
         api={api}
         refresh={refresh}
         close={close}
         logout={() => void authorize()}
+        logoutEverywhere={() => void authorize(undefined, true)}
         stale={stale}
         disconnected={disconnected}
         reconnect={() => (disconnected ? reconnect((n) => n + 1) : void refresh())}
       />
     );
+
+  if (app && state !== 'loading' && state !== 'error') return null;
 
   function chat(key: string, label: string) {
     const href = messageUrl(contact, entries[key]?.text ?? entries.menu!.text);
@@ -221,6 +274,7 @@ function Session({
           <button type="button" onClick={() => set({ kind: 'code' })}>
             {t.existing}
           </button>
+          {chat('logout', t.lostPhone)}
           {contact && <div className="activate">{chat('menu', openMenu)}</div>}
         </>
       )}
@@ -291,10 +345,10 @@ function Session({
           )}
         </>
       )}
-      {state === 'error' && (
+      {session.kind === 'error' && (
         <>
           <p role="alert">{t.failed}</p>
-          <button type="button" onClick={() => void authorize()}>
+          <button type="button" onClick={() => void authorize(undefined, session.everywhere)}>
             {t.retry}
           </button>
         </>
@@ -306,7 +360,8 @@ function Session({
 export function createAccount(
   dialog: HTMLDialogElement,
   marks: Localized['marks'],
-  phone: Promise<string | null>
+  phone: Promise<string | null>,
+  app: PhoneApp | null = null
 ) {
   const root = createRoot(dialog);
   let rerender: (() => void) | null = null;
@@ -326,7 +381,7 @@ export function createAccount(
       if (/^#(claim|pay|charge|alert|moneygram|pickup)\?/.test(url.hash)) url.hash = '';
       history.replaceState(null, '', url);
     }
-    journey.queue();
+    queueJourney();
   });
   addEventListener('pagehide', () => {
     root.render(null);
@@ -350,11 +405,11 @@ export function createAccount(
     rerender = () =>
       root.render(
         <LocaleContext.Provider value={{ ...strings, marks, contact, entries: copy.entry }}>
-          <Session key={key} dialog={dialog} intent={intent} openMenu={copy.openMenu} />
+          <Session key={key} dialog={dialog} intent={intent} openMenu={copy.openMenu} app={app} />
         </LocaleContext.Provider>
       );
     if (!dialog.open) dialog.showModal();
-    journey.queue();
+    queueJourney();
     rerender();
   };
 }

@@ -12,8 +12,8 @@ import {
   parseMinor,
   toWalletUrl,
 } from './api';
-import { field, PaymentSource, paymentSource } from './payments';
-import { rowId } from './dashboard';
+import { field, PaymentSource } from './payments';
+import { availableIn, rowId } from './dashboard';
 import {
   useLocale,
   useWallet,
@@ -25,6 +25,7 @@ import {
   Banknote,
   Blank,
   BrandText,
+  BrowserPasskey,
   Chat,
   Copy,
   Currency,
@@ -66,24 +67,21 @@ export function Exchange({ alertMode = false }: { alertMode?: boolean }) {
   const { capabilities, alerts } = view;
   const pairs = alertMode ? capabilities.alertPairs : capabilities.swapPairs;
   const [prefill] = useState(() => (alertMode ? alertPrefill(location.hash, pairs) : null));
-  const [origin, selectFrom] = useState(prefill?.fromCurrency ?? '');
+  const [origin, selectFrom] = useState(
+    () =>
+      prefill?.fromCurrency ??
+      view.insights.balanceContext.accounts.find((row) => rowId(row) === selected)?.currency ??
+      ''
+  );
   const [destination, selectTo] = useState(prefill?.toCurrency ?? '');
   const [direction, setDirection] = useState<'above' | 'below'>(prefill?.direction ?? 'above');
   const [rate, setRate] = useState(prefill?.rate ?? '');
   const fromOptions = unique(pairs.map((pair) => pair.fromCurrency));
   const fromCurrency = fromOptions.includes(origin) ? origin : fromOptions[0];
-  const source = paymentSource(view, selected, fromCurrency);
   const toOptions = unique(
     pairs.filter((pair) => pair.fromCurrency === fromCurrency).map((pair) => pair.toCurrency)
   );
   const toCurrency = toOptions.includes(destination) ? destination : toOptions[0];
-  const [asset, chooseAsset] = useState('');
-  const issuers = alertMode
-    ? []
-    : capabilities.swapPairs.filter(
-        (pair) => pair.fromCurrency === fromCurrency && pair.toCurrency === toCurrency
-      );
-  const target = asset ? issuers.find((pair) => pair.toAsset === asset) : issuers[0];
   const flip =
     fromCurrency &&
     toCurrency &&
@@ -103,30 +101,21 @@ export function Exchange({ alertMode = false }: { alertMode?: boolean }) {
     }
     const amountCents = parseMinor(String(data.get('amount')));
     if (!amountCents) return alert(t('invalidAmount'));
-    if (!target) return alert(t('noRate'));
-    return submit(
-      { kind: 'quote', fromCurrency, toCurrency, toAsset: target.toAsset, amountCents },
-      (result) => {
-        if (
-          !result.quote ||
-          result.quote.fromCurrency !== fromCurrency ||
-          result.quote.toCurrency !== toCurrency ||
-          result.quote.toAsset !== target.toAsset ||
-          result.quote.amountCents !== amountCents
-        )
-          return alert(t('noRate'));
-        go({ name: 'quote', quote: result.quote });
-      }
-    );
+    return submit({ kind: 'quote', fromCurrency, toCurrency, amountCents }, (result) => {
+      if (
+        !result.quote ||
+        result.quote.fromCurrency !== fromCurrency ||
+        result.quote.toCurrency !== toCurrency ||
+        result.quote.amountCents !== amountCents
+      )
+        return alert(t('noRate'));
+      go({ name: 'quote', quote: result.quote });
+    });
   }
   return (
     <>
       {fromCurrency && toCurrency ? (
-        <Form
-          submit={execute}
-          button={t(alertMode ? 'createAlert' : 'getQuote')}
-          disabled={!alertMode && (!source.compatible || !target)}
-        >
+        <Form submit={execute} button={t(alertMode ? 'createAlert' : 'getQuote')}>
           {alertMode ? (
             <div className="w-target">
               <span>{t('alertBase')}</span>
@@ -172,37 +161,10 @@ export function Exchange({ alertMode = false }: { alertMode?: boolean }) {
               currencies={toOptions}
               onCurrency={(currency) => {
                 selectTo(currency);
-                chooseAsset('');
                 setRate('');
               }}
             />
           </div>
-          {!alertMode && (
-            <>
-              {issuers.length > 1 && (
-                <>
-                  <p>{t('issuer')}</p>
-                  <div className="w-segment grid" role="group" aria-label={t('issuer')}>
-                    {issuers.map((pair) => (
-                      <button
-                        key={pair.toAsset}
-                        type="button"
-                        onClick={() => chooseAsset(pair.toAsset)}
-                        aria-pressed={target === pair}
-                      >
-                        {pair.issuer}
-                      </button>
-                    ))}
-                  </div>
-                </>
-              )}
-              <p>
-                {t('destination')} · {t('secondary')}
-                {issuers.length === 1 && target ? ' · ' + target.issuer : ''}
-              </p>
-              {!target && <p role="alert">{t('noRate')}</p>}
-            </>
-          )}
           {alertMode && (
             <>
               <div className="w-segment">
@@ -239,10 +201,7 @@ export function Exchange({ alertMode = false }: { alertMode?: boolean }) {
       ) : alertMode ? (
         <p className="w-caution">{t('noRate')}</p>
       ) : (
-        <>
-          <Blank />
-          <Chat kind="swap" />
-        </>
+        <Blank />
       )}
       {!alertMode && (capabilities.alertPairs.length > 0 || alerts.length > 0) && (
         <Action subtle onClick={() => go({ name: 'alerts' })}>
@@ -290,54 +249,35 @@ export function Exchange({ alertMode = false }: { alertMode?: boolean }) {
 
 export function Quote({ quote }: { quote: WalletQuote }) {
   const { t, lang } = useLocale();
-  const { submit, back, view, selected } = useWallet();
-  const { availableCents } = paymentSource(view, selected, quote.fromCurrency);
+  const { submit, back, view } = useWallet();
+  const availableCents = availableIn(view, quote.fromCurrency);
   const expired = useExpired(quote.expiresAt);
   const [limit, chooseLimit] = useState('');
-  const minimum = formatQuoteAmount(quote.minReceiveAmount, lang) + ' ' + quote.toCurrency;
-  const fee = formatQuoteAmount(quote.feeAmount, lang) + ' ' + quote.fromCurrency;
+  const { fromCurrency, toCurrency } = quote;
+  const amount = (cents: number, currency: string) =>
+    isolateLtr(money(lang, cents, currency), lang);
+  const rate = '1 ' + fromCurrency + ' = ' + formatQuoteAmount(quote.rate, lang) + ' ' + toCurrency;
   const terms: [string, string][] = [
-    [
-      t('source'),
-      isolateLtr(
-        formatQuoteAmount((quote.amountCents / 100).toFixed(2), lang) + ' ' + quote.fromCurrency,
-        lang
-      ),
-    ],
-    [t('destination'), t('secondary') + ' · ' + quote.issuer],
+    [t('source'), amount(quote.amountCents, fromCurrency)],
+    [t('minimum'), amount(quote.minimumReceiveCents, toCurrency)],
+    [t('exchangeRate'), isolateLtr(rate, lang)],
+    [t('fee'), amount(quote.feeCents, fromCurrency)],
+    [t('expires'), when(lang, quote.expiresAt)],
   ];
-  terms.push([t('minimum'), isolateLtr(minimum, lang)]);
-  terms.push([
-    t('exchangeRate'),
-    isolateLtr(
-      '1 ' +
-        quote.fromCurrency +
-        ' = ' +
-        formatQuoteAmount(quote.rate, lang) +
-        ' ' +
-        quote.toCurrency,
-      lang
-    ),
-  ]);
-  terms.push([t('fee'), isolateLtr(fee, lang)]);
-  terms.push([t('expires'), when(lang, quote.expiresAt)]);
   return (
     <>
       <div className="w-hero w-illustrated">
-        <Banknote key={quote.toCurrency} currency={quote.toCurrency} />
+        <Banknote key={toCurrency} currency={toCurrency} />
         <span>{t('target')}</span>
-        <bdi className="w-value" dir="ltr">
-          {formatQuoteAmount(quote.receiveAmount, lang, quote.toCurrency)}
-          <small> {quote.toCurrency}</small>
-        </bdi>
+        <Money cents={quote.receiveCents} currency={toCurrency} />
         <div className="w-pair">
-          <Currency currency={quote.fromCurrency} />
+          <Currency currency={fromCurrency} />
           <Icon name="forward" />
-          <Currency currency={quote.toCurrency} />
+          <Currency currency={toCurrency} />
         </div>
       </div>
       <Metrics items={terms} />
-      <PaymentSource currency={quote.fromCurrency} amountCents={quote.amountCents} />
+      <PaymentSource currency={fromCurrency} amountCents={quote.amountCents} />
       {expired ? (
         <>
           <p role="alert">{t('rateExpired')}</p>
@@ -349,7 +289,7 @@ export function Quote({ quote }: { quote: WalletQuote }) {
           <div className="w-form">
             <LimitChoice
               scope="fx_convert"
-              currency={quote.fromCurrency}
+              currency={fromCurrency}
               value={limit}
               select={chooseLimit}
             />
@@ -727,7 +667,7 @@ export function CashHistory({ screen }: { screen: Extract<Screen, { name: 'cashH
 }
 
 export function Cash() {
-  const { view, submit, alert, selected, api, task, go } = useWallet();
+  const { app, view, submit, alert, selected, api, task, go } = useWallet();
   const { t, description, lang } = useLocale();
   const {
     capabilities: { rampProviders },
@@ -742,9 +682,7 @@ export function Cash() {
     const active = view.insights.balanceContext.accounts.find((row) => rowId(row) === selected);
     const provider = prefill
       ? rampProviders.find((row) => row.id === 'moneygram' && row.modes.includes(prefill.mode))
-      : selected
-        ? rampProviders.find((row) => row.currency === active?.currency)
-        : rampProviders[0];
+      : (rampProviders.find((row) => row.currency === active?.currency) ?? rampProviders[0]);
     return provider ? optionKey(provider) : '';
   });
   const [preference, direction] = useState<'deposit' | 'withdraw'>(prefill?.mode ?? 'deposit');
@@ -761,8 +699,9 @@ export function Cash() {
   const [revision, reload] = useState(0);
   const expired = useExpired(estimate?.expiresAt);
   const selectedProvider = rampProviders.find((p) => optionKey(p) === option);
-  const { availableCents } = paymentSource(view, selected, selectedProvider?.currency);
-  const cashPartner = selectedProvider?.id === 'moneygram';
+  const availableCents = availableIn(view, selectedProvider?.currency);
+  const browserOnly = app && selectedProvider?.requiresPasskey;
+  const cashPartner = !browserOnly && selectedProvider?.id === 'moneygram';
   const prompt = selectedProvider?.requiresPasskey && !loginExpired ? login : undefined;
   useEffect(() => {
     if (!cashPartner) return;
@@ -810,6 +749,18 @@ export function Cash() {
     setInitial(undefined);
     choose(key);
   }
+  const providerChoice = selectedProvider && rampProviders.length > 1 && (
+    <label>
+      {t('provider')}
+      <select value={optionKey(selectedProvider)} onChange={(e) => changeProvider(e.target.value)}>
+        {rampProviders.map((provider) => (
+          <option value={optionKey(provider)} key={optionKey(provider)}>
+            {provider.name} · {provider.currency}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
   function readAmount(form: FormData) {
     const cents = parseMinor(String(form.get('amount')));
     if (!cents) alert(t('invalidAmount'));
@@ -829,7 +780,12 @@ export function Cash() {
           ))}
         </Group>
       )}
-      {selectedProvider ? (
+      {browserOnly ? (
+        <div className="w-form">
+          {providerChoice || <h3>{selectedProvider.name}</h3>}
+          <BrowserPasskey view="cash" />
+        </div>
+      ) : selectedProvider ? (
         <Form
           disabled={!supported || (mode === 'withdraw' && !availableCents)}
           submit={(form) => {
@@ -857,21 +813,7 @@ export function Cash() {
             </>
           }
         >
-          {rampProviders.length > 1 && (
-            <label>
-              {t('provider')}
-              <select
-                value={optionKey(selectedProvider)}
-                onChange={(e) => changeProvider(e.target.value)}
-              >
-                {rampProviders.map((provider) => (
-                  <option value={optionKey(provider)} key={optionKey(provider)}>
-                    {provider.name} · {provider.currency}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          {providerChoice}
           <div className="w-segment">
             {(['deposit', 'withdraw'] as const).map((key) => (
               <button
@@ -1077,8 +1019,8 @@ function PickupReference({ id }: { id: string }) {
 }
 
 function RampSession({ row, detailed }: { row: WalletView['cash'][number]; detailed?: boolean }) {
-  const { submit, view, selected, go } = useWallet();
-  const { availableCents } = paymentSource(view, selected, row.currency);
+  const { submit, view, go } = useWallet();
+  const availableCents = availableIn(view, row.currency);
   const { t, lang, description } = useLocale();
   const active = !useExpired(row.expiresAt);
   const url = active && toWalletUrl(row.url);

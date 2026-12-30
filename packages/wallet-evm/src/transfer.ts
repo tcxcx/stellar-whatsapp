@@ -7,10 +7,7 @@ import {
   verifyIntentIntegrity,
 } from '@stellar-whatsapp/wallet-core';
 import { encodeFunctionData, erc20Abi, isAddress, zeroAddress } from 'viem';
-import type { EvmTransactionSubmitInput } from './adapter';
 import { EVM_PINNED_CONTRACTS, type EvmSupportedNetwork, type EvmWalletEngine } from './constants';
-
-export const passkeyVerifiedSubmissions = new WeakSet<EvmTransactionSubmitInput>();
 
 export function isEvmNetwork(network: SupportedWalletNetwork): network is EvmSupportedNetwork {
   return Object.hasOwn(EVM_PINNED_CONTRACTS.networks, network);

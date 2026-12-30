@@ -1,12 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { UiSpecRenderer } from '@stellar-whatsapp/ui/json-render';
-import { toWalletUrl } from './api';
+import { isolateLtr } from '../../../packages/i18n/src/locales';
+import { formatMoneyWithoutCode } from '../../../packages/i18n/src/money';
 import {
   useLocale,
   useWallet,
   useExpired,
   Action,
-  Banknote,
   Blank,
   Chat,
   Copy,
@@ -16,21 +16,24 @@ import {
   Metrics,
   Money,
   Row,
-  ReceiptDelivery,
   Share,
   Status,
   money,
   when,
-  useWalletPage,
-  PageControls,
-  type Screen,
-  type WalletActivity,
   type WalletView,
 } from './ui';
+import { Near, Together } from './together';
 
-export const rowId = (row: WalletView['insights']['balanceContext']['accounts'][number]) =>
-  row.account + ':' + row.currency;
-const keyFor = (network: string) => (network.startsWith('stellar-') ? 'primary' : 'secondary');
+type Account = WalletView['insights']['balanceContext']['accounts'][number];
+export const rowId = (row: Account) => row.account + ':' + row.currency;
+export const isMain = (row: Account) => row.account === 'primary';
+/** What the main account holds in a currency. Null while nobody knows. */
+export function availableIn(view: WalletView, currency: string | undefined) {
+  if (view.balances === null) return null;
+  const { accounts } = view.insights.balanceContext;
+  return accounts.find((row) => isMain(row) && row.currency === currency)?.availableCents ?? 0;
+}
+const isTest = ({ network }: WalletView['accounts'][number]) => /test|sandbox/i.test(network);
 export const actionable = (vote: WalletView['approvals'][number]) =>
   vote.status === 'pending' && Date.parse(vote.expiresAt) > Date.now();
 
@@ -57,6 +60,33 @@ function DotMatrix({ savings = false }: { savings?: boolean }) {
   );
 }
 
+/** What a wallet without money shows on the test network, in place of figures that are all zero. */
+function TestMoney({ amountCents, state }: NonNullable<WalletView['capabilities']['testMoney']>) {
+  const { submit, busy } = useWallet();
+  const { lang, t } = useLocale();
+  const words = (
+    <>
+      <bdi dir="ltr">{money(lang, amountCents)}</bdi>
+      <strong>{t(state === 'coming' ? 'testComing' : 'testOffer')}</strong>
+      <small>{t('testMeaning')}</small>
+    </>
+  );
+  return state === 'coming' ? (
+    <div className="glass w-gift" role="status">
+      {words}
+    </div>
+  ) : (
+    <button
+      type="button"
+      className="glass w-gift"
+      disabled={busy}
+      onClick={() => submit({ kind: 'test_money' })}
+    >
+      {words}
+    </button>
+  );
+}
+
 export function Home() {
   const { view, selected, go, tab } = useWallet();
   const { lang, t, auth } = useLocale();
@@ -65,21 +95,18 @@ export function Home() {
   const [privateMode, privacy] = useState(false);
   const wallet = balanceContext.accounts.find((row) => rowId(row) === selected);
   const byCurrency =
-    !selected && balanceContext.totalNetWorthUsdCents === null
-      ? balanceContext.totalsByCurrency
-      : [];
-  const amount = selected
-    ? (wallet?.availableCents ?? null)
-    : (byCurrency[0]?.totalCents ?? balanceContext.totalNetWorthUsdCents);
+    !wallet && balanceContext.totalNetWorthUsdCents === null ? balanceContext.totalsByCurrency : [];
+  const amount =
+    wallet?.availableCents ?? byCurrency[0]?.totalCents ?? balanceContext.totalNetWorthUsdCents;
   const target = wallet?.currency ?? byCurrency[0]?.currency ?? 'USD';
   const amountText = privateMode
     ? '••••••'
     : amount == null
       ? t('unavailable')
-      : money(lang, amount, target);
+      : formatMoneyWithoutCode(amount, target, lang);
   const rate = current7d.savingsRateBps;
-  const pending = approvals.filter(actionable);
-  const test = accounts.some(({ network }) => /test|sandbox/i.test(network));
+  const pending = view.requests.length + approvals.filter(actionable).length;
+  const test = accounts.some(isTest);
   const delta = (bps: number | null, unit: string) => {
     if (bps == null || privateMode) return t('week');
     return (
@@ -93,6 +120,14 @@ export function Home() {
     );
   };
   const open = () => go({ name: 'balances' });
+  const viewOnly = balanceContext.accounts
+    .filter((row) => !isMain(row))
+    .map((row) => isolateLtr(money(lang, row.availableCents, row.currency), lang));
+  const missing = [
+    ...balanceContext.unavailableAccounts.map((name) => t(name)),
+    ...(viewOnly.length ? [[t('secondary'), ...(privateMode ? [] : viewOnly)].join(' ')] : []),
+    ...balanceContext.unavailableSavings,
+  ];
   const primary = capabilities.sendCurrencies.length > 0;
   const secondary = capabilities.requestCurrencies.length ? 'request' : 'contacts';
   return (
@@ -121,7 +156,7 @@ export function Home() {
       <section className="glass w-balance">
         <div>
           <button type="button" onClick={open}>
-            {t(selected ? 'available' : byCurrency.length ? 'byCurrency' : 'balance')}
+            {t(wallet ? 'available' : byCurrency.length ? 'byCurrency' : 'balance')}
           </button>
           <button
             aria-label={t(privateMode ? 'show' : 'hide')}
@@ -149,17 +184,20 @@ export function Home() {
           <bdi
             dir={amount == null ? 'auto' : 'ltr'}
             style={
-              amount == null ? {} : { fontSize: Math.min(12.2, 148 / amountText.length) + 'cqw' }
+              amount == null
+                ? {}
+                : { fontSize: Math.min(12.2, 148 / (amountText.length + 2)) + 'cqw' }
             }
           >
             {amountText}
+            {amount != null && !privateMode && <small> {target}</small>}
           </bdi>
         </button>
         <div>
-          {pending.length ? (
+          {pending ? (
             <button type="button" className="w-await" onClick={() => go({ name: 'approvals' })}>
               <i />
-              {t('approvals')} · {pending.length}
+              {t('approvals')} · {pending}
             </button>
           ) : (
             <button type="button" onClick={() => tab('activity')}>
@@ -202,33 +240,43 @@ export function Home() {
           <Icon name={capabilities.swapPairs.length ? 'exchange' : 'next'} />
         </button>
       </div>
-      <div className="w-insights">
-        <button type="button" className="glass" onClick={() => go({ name: 'weekly' })}>
-          <bdi dir="ltr">{privateMode ? '••••' : money(lang, current7d.netSpendingUsdCents)}</bdi>
-          {t('weekly')}
-          <DotMatrix />
-          <small>{delta(current7d.spendingChangeBps, '%')}</small>
-        </button>
-        <button type="button" className="glass" onClick={() => go({ name: 'rate' })}>
-          <bdi dir="ltr">
-            {privateMode
-              ? '••••'
-              : rate == null
-                ? '···'
-                : new Intl.NumberFormat(lang + '-u-nu-latn', {
-                    style: 'percent',
-                    maximumFractionDigits: 1,
-                  }).format(rate / 10000)}
-          </bdi>
-          {t('rate')}
-          <DotMatrix savings />
-          <small>
-            {rate == null && !privateMode
-              ? t('missingRate')
-              : delta(current7d.savingsRateDeltaBps, t('points'))}
-          </small>
-        </button>
-      </div>
+      <Together privateMode={privateMode} />
+      {amount === 0 && capabilities.testMoney ? (
+        <TestMoney {...capabilities.testMoney} />
+      ) : (
+        <div className="w-insights">
+          <button type="button" className="glass" onClick={() => go({ name: 'weekly' })}>
+            <bdi dir="ltr">{privateMode ? '••••' : money(lang, current7d.netSpendingUsdCents)}</bdi>
+            {t('weekly')}
+            <DotMatrix />
+            <small>{delta(current7d.spendingChangeBps, '%')}</small>
+          </button>
+          <button type="button" className="glass" onClick={() => go({ name: 'rate' })}>
+            <bdi dir="ltr">
+              {privateMode
+                ? '••••'
+                : rate == null
+                  ? '···'
+                  : new Intl.NumberFormat(lang + '-u-nu-latn', {
+                      style: 'percent',
+                      maximumFractionDigits: 1,
+                    }).format(rate / 10000)}
+            </bdi>
+            {t('rate')}
+            <DotMatrix savings />
+            <small>
+              {rate == null && !privateMode
+                ? t('missingRate')
+                : delta(current7d.savingsRateDeltaBps, t('points'))}
+            </small>
+          </button>
+        </div>
+      )}
+      {missing.length > 0 && (
+        <p role="status">
+          {t('notIncluded')}: {missing.join(', ')}
+        </p>
+      )}
       {insights.fxNormalization.status !== 'complete' && (
         <p>
           {t('partial')} <bdi>{insights.fxNormalization.unquotedCurrencies.join(', ')}</bdi>
@@ -251,8 +299,22 @@ export function Balances() {
     totalsByCurrency,
     accounts,
     savingsVaultsUsdCents: savings,
+    unavailableAccounts,
   } = view.insights.balanceContext;
   const native = total === null && totalsByCurrency.length > 0;
+  const own = accounts.filter(isMain);
+  const others = accounts.filter((row) => !isMain(row));
+  const mainUnread = view.balances === null;
+  const othersUnread = unavailableAccounts.includes('secondary');
+  const describe = (row: (typeof accounts)[number]) => ({
+    title: /^[A-Z]{3}$/.test(row.currency) ? names.of(row.currency) : row.currency,
+    side: (
+      <>
+        <Money cents={row.availableCents} currency={row.currency} />
+        <Flag currency={row.currency} />
+      </>
+    ),
+  });
   return (
     <>
       <Group>
@@ -275,26 +337,30 @@ export function Balances() {
           ))}
         </Group>
       )}
-      {accounts.length ? (
+      {own.length || mainUnread ? (
         <Group title={t('available')}>
-          {accounts.map((row) => (
+          {own.map((row) => (
             <Row
               key={rowId(row)}
-              title={/^[A-Z]{3}$/.test(row.currency) ? names.of(row.currency) : row.currency}
+              {...describe(row)}
               detail={t(row.account)}
               selected={selected === rowId(row)}
               open={() => choose(rowId(row))}
-              side={
-                <>
-                  <Money cents={row.availableCents} currency={row.currency} />
-                  <Flag currency={row.currency} />
-                </>
-              }
             />
           ))}
+          {mainUnread && <Row title={t('primary')} side={t('unavailableStatus')} />}
         </Group>
       ) : (
-        <Blank>{t(view.balances ? 'noBalances' : 'unavailable')}</Blank>
+        <Blank>{t('noBalances')}</Blank>
+      )}
+      {(others.length > 0 || othersUnread) && (
+        <Group title={t('secondary')}>
+          {others.map((row) => (
+            <Row key={rowId(row)} {...describe(row)} />
+          ))}
+          {othersUnread && <Row title={t('unavailable')} />}
+          <p className="w-inset">{t('viewOnly')}</p>
+        </Group>
       )}
       {savings !== 0 && (
         <Group>
@@ -313,11 +379,23 @@ export function Balances() {
 }
 export function Receive() {
   const { t } = useLocale();
-  const { view, go, tab } = useWallet();
-  const { requestCurrencies, rampProviders, merchantCurrencies } = view.capabilities;
+  const { view, go, tab, submit } = useWallet();
+  const { requestCurrencies, rampProviders, merchantCurrencies, testMoney } = view.capabilities;
+  const [confirmed, confirm] = useState(false);
+  const account = view.accounts[0];
   return (
     <>
+      <Near to="receive" />
       <Group>
+        {testMoney && (
+          <Row
+            open={testMoney.state === 'offered' ? () => submit({ kind: 'test_money' }) : undefined}
+            title={t(testMoney.state === 'offered' ? 'testOffer' : 'testComing')}
+            detail={t('testMeaning')}
+            side={<Money cents={testMoney.amountCents} />}
+            leading={<Icon name="wallet" />}
+          />
+        )}
         {!!requestCurrencies.length && (
           <Row
             open={() => go({ name: 'request' })}
@@ -336,17 +414,25 @@ export function Receive() {
           <Row open={() => tab('cash')} title={t('cashIn')} leading={<Icon name="moneygram" />} />
         )}
       </Group>
-      {!!view.accounts.length && (
+      {account && (
         <Group title={t('addresses')}>
-          {view.accounts.map((row) => (
-            <div className="w-address" key={row.network}>
-              <h4>
-                {t(keyFor(row.network))} · <bdi>{row.network}</bdi>
-              </h4>
-              <bdi dir="ltr">{row.address}</bdi>
-              <Copy value={row.address} label={t('copyAddress')} />
-            </div>
-          ))}
+          <p className="w-inset">{t('receiveHow')}</p>
+          <Row title={t('receiveTokens')} detail={t('receiveMoney')} />
+          <Row title="Stellar" detail={t('receiveNetwork')} />
+          <Row title={t('receiveMemo')} detail="Memo" />
+          <p className="w-inset w-caution">{t('receiveOnly')}</p>
+          {isTest(account) && <p className="w-inset w-caution">{t('receiveTest')}</p>}
+          <div className="w-address">
+            {confirmed ? (
+              <>
+                <bdi dir="ltr">{account.address}</bdi>
+                <Copy value={account.address} label={t('copyAddress')} autoFocus />
+              </>
+            ) : (
+              <Action onClick={() => confirm(true)}>{t('receiveConfirm')}</Action>
+            )}
+          </div>
+          {confirmed && <p className="w-inset">{t('addressRefused')}</p>}
         </Group>
       )}
       <Chat />
@@ -450,165 +536,6 @@ export function Insights({ savings }: { savings: boolean }) {
   );
 }
 
-function activityItem(item: WalletActivity) {
-  if (item.kind === 'link_hold' || item.kind === 'link_return')
-    return {
-      description: item.kind,
-      icon: item.kind === 'link_hold' ? ('timer' as const) : ('reset' as const),
-    };
-  return {
-    description: item.category,
-    icon:
-      item.direction === 'inflow'
-        ? ('withdraw' as const)
-        : item.direction === 'outflow'
-          ? ('send' as const)
-          : ('swap' as const),
-  };
-}
-export function Activity({ screen }: { screen: Extract<Screen, { name: 'activity' }> }) {
-  const { view, api, go } = useWallet();
-  const { t, description, lang } = useLocale();
-  const { direction, pages } = screen;
-  const cursor = pages?.at(-1);
-  const query = useMemo(
-    () => (cursor || direction ? { cursor, direction } : undefined),
-    [cursor, direction]
-  );
-  const { page, feedback, refreshing } = useWalletPage(api.page, query);
-  const current = query ? page : view;
-  const entries = current?.activity ?? [];
-  const filter = direction === 'inflow' ? 'in' : direction === 'outflow' ? 'out' : 'all';
-  const pending = view.approvals.filter((a) => actionable(a) || a.status === 'submitted');
-  return (
-    <>
-      <Group>
-        <Row
-          open={() => go({ name: 'approvals' })}
-          title={t('approvals')}
-          leading={<Icon name="shield" />}
-          side={pending.length || null}
-        />
-        <Row open={() => go({ name: 'links' })} title={t('links')} leading={<Icon name="chat" />} />
-      </Group>
-      <div className="w-segment">
-        {(['all', 'in', 'out'] as const).map((id) => (
-          <button
-            type="button"
-            key={id}
-            aria-pressed={filter === id}
-            onClick={() => {
-              if (filter !== id)
-                go(
-                  {
-                    name: 'activity',
-                    direction: id === 'in' ? 'inflow' : id === 'out' ? 'outflow' : undefined,
-                  },
-                  true
-                );
-            }}
-          >
-            {t(id)}
-          </button>
-        ))}
-      </div>
-      {feedback ??
-        (entries.length ? (
-          <Group>
-            {entries.map((entry) => (
-              <Row
-                key={entry.id}
-                open={() => go({ name: 'receipt', id: entry.id })}
-                title={
-                  <bdi>
-                    {entry.label || description(activityItem(entry).description, 'payment')}
-                  </bdi>
-                }
-                detail={when(lang, entry.occurredAtMs)}
-                leading={<Icon name={activityItem(entry).icon} />}
-                side={
-                  entry.reversed ? (
-                    <Status value="reversed" />
-                  ) : (
-                    <Money
-                      cents={entry.amountCents}
-                      currency={entry.currency}
-                      negative={entry.direction === 'outflow'}
-                    />
-                  )
-                }
-              />
-            ))}
-          </Group>
-        ) : (
-          <Blank>{t('noActivity')}</Blank>
-        ))}
-      <PageControls
-        pages={pages}
-        next={current?.nextCursor}
-        disabled={refreshing}
-        change={(pages) => go({ name: 'activity', pages, direction }, true)}
-      />
-    </>
-  );
-}
-
-export function Receipt({ id }: { id: string }) {
-  const { view, api, tab } = useWallet();
-  const { t, description, lang } = useLocale();
-  const newest = view.activity.find((row) => row.id === id);
-  const query = useMemo(() => (newest ? undefined : { id }), [id, newest]);
-  const { page, feedback, refreshing } = useWalletPage(api.page, query);
-  if (feedback) return feedback;
-  if (refreshing) return <p role="status">{t('working')}</p>;
-  const item = newest ?? page?.activity[0];
-  if (!item)
-    return (
-      <>
-        <Blank>{t('refreshFailed')}</Blank>
-        <Action onClick={() => tab('activity')}>{t('activity')}</Action>
-      </>
-    );
-  const url = toWalletUrl(item.receiptUrl, location.origin, true);
-  return (
-    <>
-      <div className="w-hero w-receipt">
-        <Banknote key={item.currency} currency={item.currency} />
-        <Icon name={activityItem(item).icon} />
-        <Money
-          code={false}
-          cents={item.amountCents}
-          currency={item.currency}
-          negative={item.direction === 'outflow'}
-        />
-        <bdi>{item.label || description(activityItem(item).description, 'payment')}</bdi>
-        {item.reversed && <Status value="reversed" />}
-      </div>
-      <Group>
-        <Row
-          title={t('currency')}
-          side={
-            <span className="w-receipt-currency">
-              <bdi>{item.currency}</bdi>
-              <Flag currency={item.currency} />
-            </span>
-          }
-        />
-        <Row title={t('date')} side={when(lang, item.occurredAtMs)} />
-        {!item.reversed && <ReceiptDelivery value={item.receiptDelivery} />}
-        {item.referenceCode && (
-          <Row title={t('reference')} detail={<bdi>{item.referenceCode}</bdi>} />
-        )}
-      </Group>
-      {url && !item.reversed && (
-        <a className="w-submit" href={url} target="_blank" rel="noopener noreferrer">
-          {t('openReceipt')} <Icon name="send" />
-        </a>
-      )}
-    </>
-  );
-}
-
 export function Links() {
   const { view, go } = useWallet();
   const { t } = useLocale();
@@ -629,11 +556,38 @@ export function Links() {
   );
 }
 
-function PaymentLink({ link }: { link: WalletView['links'][number] }) {
+type PaymentLinkView = WalletView['links'][number];
+function useLink({ status, expiresAt }: PaymentLinkView) {
+  const expired = useExpired(expiresAt);
+  const active = !expired && ['open', 'funded'].includes(status);
+  return { expired, active };
+}
+
+export function LinkActions({ link }: { link: PaymentLinkView }) {
   const { submit } = useWallet();
+  const { t } = useLocale();
+  const { expired, active } = useLink(link);
+  return (
+    <>
+      {active && link.url && <Share href={link.url} phone={link.phone} />}
+      {link.kind === 'claimable_link' &&
+        (link.status === 'expired' || (expired && link.status === 'funded')) && (
+          <Action subtle onClick={() => submit({ kind: 'return_link', id: link.id })}>
+            {t('returnLink')}
+          </Action>
+        )}
+      {active && link.kind === 'payment_request' && (
+        <Action subtle onClick={() => submit({ kind: 'cancel_request', id: link.id })}>
+          {t('cancelRequest')}
+        </Action>
+      )}
+    </>
+  );
+}
+
+function PaymentLink({ link }: { link: PaymentLinkView }) {
   const { t, lang } = useLocale();
-  const expired = useExpired(link.expiresAt);
-  const active = !expired && ['open', 'funded'].includes(link.status);
+  const { active } = useLink(link);
   return (
     <Group>
       <Row
@@ -650,18 +604,7 @@ function PaymentLink({ link }: { link: WalletView['links'][number] }) {
           />
         }
       />
-      {active && link.url && <Share href={link.url} phone={link.phone} />}
-      {link.kind === 'claimable_link' &&
-        (link.status === 'expired' || (expired && link.status === 'funded')) && (
-          <Action subtle onClick={() => submit({ kind: 'return_link', id: link.id })}>
-            {t('returnLink')}
-          </Action>
-        )}
-      {active && link.kind === 'payment_request' && (
-        <Action subtle onClick={() => submit({ kind: 'cancel_request', id: link.id })}>
-          {t('cancelRequest')}
-        </Action>
-      )}
+      <LinkActions link={link} />
     </Group>
   );
 }

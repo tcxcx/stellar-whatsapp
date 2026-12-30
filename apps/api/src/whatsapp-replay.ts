@@ -1,12 +1,43 @@
 import { hashSecretToken, type D1DatabaseLike } from '@stellar-whatsapp/db';
-import type {
-  DurableWebhookReplayStore,
-  WhatsAppInteractiveReplyPayload,
+import {
+  WHATSAPP_LIMITS,
+  type DurableWebhookReplayStore,
+  type TakeWhatsAppUse,
+  type WhatsAppInteractiveReplyPayload,
 } from '@stellar-whatsapp/whatsapp';
 import { openValue, sealValue } from './approval/finality';
 import { walletStatement } from './wallet-session';
 
 const LEASE_MS = 120_000;
+
+export function d1WhatsAppUsage(db: D1DatabaseLike, clock: () => Date): TakeWhatsAppUse {
+  return async (use, whatsappUserId) => {
+    const { times, hours } = WHATSAPP_LIMITS[use];
+    const ms = clock().getTime();
+    const row = (await walletStatement(
+      db,
+      `INSERT INTO whatsapp_usage(usage_hash,used,resets_at_ms) VALUES (?,1,?)
+       ON CONFLICT(usage_hash) DO UPDATE SET
+         used=CASE WHEN resets_at_ms<=? THEN 1 ELSE used+1 END,
+         resets_at_ms=CASE WHEN resets_at_ms<=? THEN excluded.resets_at_ms ELSE resets_at_ms END
+       RETURNING used,resets_at_ms`,
+      await hashSecretToken(JSON.stringify(['whatsapp', use, whatsappUserId])),
+      ms + hours * 3_600_000,
+      ms,
+      ms
+    ).first()) as { used: number; resets_at_ms: number };
+    if (row.used === 1)
+      await walletStatement(
+        db,
+        `DELETE FROM whatsapp_usage WHERE usage_hash IN
+         (SELECT usage_hash FROM whatsapp_usage WHERE resets_at_ms<=? ORDER BY resets_at_ms LIMIT 16)`,
+        ms
+      ).run();
+    return row.used > times
+      ? { until: new Date(row.resets_at_ms), silent: row.used > 2 * times }
+      : null;
+  };
+}
 
 export function d1WhatsAppReplay(
   db: D1DatabaseLike,

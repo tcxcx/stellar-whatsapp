@@ -9,7 +9,9 @@
   "type": "module",
   "scripts": {
     "dev": "turbo run dev --parallel",
-    "dev:pasillo": "bun --filter @stellar-whatsapp/api build:wallet && bun scripts/dev-pasillo.ts",
+    "local": "bun --no-env-file scripts/local/start.ts",
+    "local:prove": "bun --no-env-file scripts/local/prove.ts",
+    "local:air": "bun --no-env-file scripts/local/air.ts",
     "dev:api": "bun --filter @stellar-whatsapp/api dev",
     "dev:memory": "bun --filter @stellar-whatsapp/memory dev",
     "dev:web": "bun --filter @stellar-whatsapp/web dev",
@@ -18,11 +20,12 @@
     "cf:build:web": "bun --filter @stellar-whatsapp/web cf:build",
     "cf:dry-run:memory": "bunx wrangler deploy --dry-run --config apps/memory/wrangler.jsonc",
     "cf:dry-run:api": "bunx wrangler deploy --dry-run --config apps/api/wrangler.jsonc",
+    "cf:dry-run:web": "bun run cf:build:web && bunx wrangler deploy --dry-run --config apps/web/wrangler.jsonc",
     "cf:dry-run": "bun run cf:dry-run:memory && bun run cf:dry-run:api",
     "cf:deploy:memory": "bunx wrangler deploy --config apps/memory/wrangler.jsonc",
-    "cf:deploy:api": "bunx wrangler deploy --config apps/api/wrangler.jsonc",
+    "cf:deploy:api": "CI=true bun run cf:d1:migrate:remote && bunx wrangler deploy --config apps/api/wrangler.jsonc",
     "cf:deploy:web": "bun run cf:build:web && bunx wrangler deploy --config apps/web/wrangler.jsonc",
-    "cf:deploy:all": "bun run cf:deploy:memory && bun run cf:deploy:api && bun run cf:deploy:web",
+    "cf:deploy:all": "CI=true bun run cf:d1:migrate:remote && bun run cf:deploy:memory && bun run cf:deploy:api && bun run cf:deploy:web",
     "cf:d1:migrate:local": "bunx wrangler d1 migrations apply stellar-whatsapp-db --local --config apps/api/wrangler.jsonc",
     "cf:d1:migrate:remote": "bunx wrangler d1 migrations apply stellar-whatsapp-db --remote --config apps/api/wrangler.jsonc",
     "test": "bun run test:ts",
@@ -35,6 +38,7 @@
     "whatsapp:flows": "bun scripts/whatsapp-flows.ts",
     "wallet:verify-assets": "bun packages/wallet-evm/scripts/verify-assets.ts",
     "wallet:readiness": "bun scripts/pasillo-readiness.ts",
+    "customer:erase": "bun scripts/erase-customer.ts",
     "harness:gate": "bun scripts/harness-gate.ts",
     "hono:agent": "bun scripts/hono-agent.ts",
     "scaffold:app": "bun scripts/scaffold-app.ts",
@@ -62,5 +66,8 @@
     "typescript": "^5.9.3",
     "wrangler": "4.160.1"
   },
-  "packageManager": "bun@1.4.4"
+  "packageManager": "bun@1.4.4",
+  "patchedDependencies": {
+    "@shopify/react-native-skia@2.14.0": "patches/@shopify%2Freact-native-skia@2.14.0.patch"
+  }
 }

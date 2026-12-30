@@ -4,13 +4,14 @@ import { merchantRecipientHash, receiptCallback } from '../whatsapp-receipts';
 import { receiptChannel, sendActivityReceipt, UNCONFIRMED_RECEIPT } from '../whatsapp-template';
 import { findWalletByPhone } from '../wallet/payment';
 import { workerStore } from '../worker-store';
+import { reportFailure } from '../failures';
 import {
   merchantSummary,
   reportDateBound,
   resolveEffectiveChargeState,
 } from '@stellar-whatsapp/intelligence';
 import { cashierCopy } from './copy';
-import type { SupportedLanguageCode } from '@stellar-whatsapp/i18n';
+import { formatMoneyWithCode, type SupportedLanguageCode } from '@stellar-whatsapp/i18n';
 import { resolveActiveLocale } from '../approval/pages';
 import {
   createMemoryHarnessStore,
@@ -59,7 +60,6 @@ import {
   type MerchantLeg,
 } from './proof';
 import {
-  formatMerchantMoney,
   merchantQrPayload,
   renderMerchantCheckoutPageHtml,
   renderMerchantNotFoundPageHtml,
@@ -317,7 +317,7 @@ export function formatMerchantCashierWhatsAppAlert(
   lang: SupportedLanguageCode = 'es'
 ): string {
   const settledCents = charge.paidAmountCents ?? charge.amountCents ?? 0;
-  const amountText = formatMerchantMoney(settledCents, charge.currency);
+  const amountText = formatMoneyWithCode(settledCents, charge.currency, lang);
   const locationParts = [charge.branchId, charge.registerId].filter(
     (part): part is string => typeof part === 'string' && part.trim().length > 0
   );
@@ -338,18 +338,6 @@ export function formatMerchantCashierWhatsAppAlert(
   lines.push(`${copy.reference}: ${waBold(reference)}`);
 
   return formatWhatsAppMarkdown(lines.join('\n'));
-}
-
-async function resolveChargeByCode(
-  store: HarnessStore,
-  code: string,
-  nowIso: string,
-  workspaceId?: string
-): Promise<MerchantChargeRecord | null> {
-  const charge =
-    (await store.getActiveMerchantChargeByCode(code, nowIso)) ??
-    (await store.getLatestMerchantChargeByCode(code));
-  return workspaceId && charge?.workspaceId !== workspaceId ? null : charge;
 }
 
 type ChargeData = z.infer<typeof CreateMerchantChargeSchema>;
@@ -704,9 +692,9 @@ export function mountMerchantRoutes<
         fetchImpl: options.fetchImpl,
       });
       if (outcome.webhooks.some((hook) => !hook.ok))
-        console.error('MERCHANT_TRANSITION_NOT_DELIVERED');
-    } catch {
-      console.error('MERCHANT_TRANSITION_UNAVAILABLE');
+        reportFailure('merchant_notice_not_delivered', { transition: event });
+    } catch (error) {
+      reportFailure('merchant_notice_failed', { transition: event }, error);
     }
   };
   const { hooks, settle } = createMerchantReceipts(
@@ -918,25 +906,6 @@ export function mountMerchantRoutes<
     }
   });
 
-  app.get('/v1/merchant/charges/code/:code', async (c) => {
-    c.header('cache-control', 'no-store');
-    const code = c.req.param('code').trim();
-    if (!SIX_DIGIT_CODE_RE.test(code)) {
-      return c.json(
-        { ok: false, code: 'INVALID_PAYMENT_CODE', error: 'Payment code must be 6 digits.' },
-        400
-      );
-    }
-    const store = await resolveStore(c.env);
-    const nowDate = nowFn();
-    const workspaceId = c.req.query('workspaceId')?.trim();
-    const charge = await resolveChargeByCode(store, code, nowDate.toISOString(), workspaceId);
-    if (!charge) {
-      return c.json({ ok: false, code: 'CHARGE_NOT_FOUND', error: 'Payment code not found.' }, 404);
-    }
-    return c.json(buildChargeStatusPayload(charge, nowDate), 200);
-  });
-
   app.get('/v1/merchant/charges/:id/qr.svg', async (c) => {
     const id = c.req.param('id').trim();
     const store = await resolveStore(c.env);
@@ -1067,8 +1036,11 @@ export function mountMerchantRoutes<
 
     const store = await resolveStore(c.env);
     const nowIso = nowFn().toISOString();
-    const charge = await resolveChargeByCode(store, paymentCode, nowIso, parsed.data.workspaceId);
-    if (!charge) {
+    const charge =
+      (await store.getActiveMerchantChargeByCode(paymentCode, nowIso)) ??
+      (await store.getLatestMerchantChargeByCode(paymentCode));
+    const { workspaceId } = parsed.data;
+    if (!charge || (workspaceId && charge.workspaceId !== workspaceId)) {
       return c.json({ ok: false, code: 'CHARGE_NOT_FOUND', error: 'Payment code not found.' }, 404);
     }
 

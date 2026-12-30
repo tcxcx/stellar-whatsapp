@@ -9,15 +9,19 @@ once and tells each authorized view which data changed.
 Persist the intent before submission. Treat a transaction hash as a way to
 locate a transaction. Treat confirmation as a separate fact. When a provider
 returns a confirmed transaction, run the same settlement logic in the request.
-When it returns a submission, wait for a signed push that matches the stored
-operation. Do not ask a client to check the chain on a timer.
+When it returns a submission, a signed push that matches the stored operation
+is the fast path. A durable check on the server is the safety net. It asks the
+network about the recorded transaction until the payment is final or can no
+longer be included. Both use the same settlement logic. A client never checks
+the chain.
 
 ```mermaid
 flowchart TD
   A["Owner approves an intent"] --> B["Submit once and persist the result"]
   B -->|Confirmed| C["Verify the transfer and update its operation"]
-  B -->|Submitted| D["Wait for a matching event"]
+  B -->|Submitted| D["Wait for a matching event or the next check"]
   E["Authenticated relay, chain or provider"] --> D
+  K["Payment check reads a Stellar node"] --> D
   D --> C
   E -->|Removed inclusion| F["Record the tombstone and reconcile affected proofs"]
   F --> G["Project the active cashflow and status"]
@@ -39,9 +43,7 @@ between senders. Configure the two chain sources with the [Turbo renderer](../..
 | `/v1/webhooks/goldsky`                                    | Arc ERC-20 stream. `x-webhook-secret` must match `GOLDSKY_WEBHOOK_SECRET`.                                                        | Transfer rows, indexed deletions and replacement inclusions.                                                                                                           |
 | `/v1/webhooks/stellar-events`                             | Stellar SAC stream and sponsor transaction sink. `x-webhook-secret` must match `STELLAR_WEBHOOK_SECRET`.                          | Contract events, operation and event indexes, deployment and approval receipts, ledger evidence and removals.                                                          |
 | `/v1/webhooks/transactions`                               | The relayer signs the [service request](../../packages/harness/src/hmac.ts) with `TRANSACTION_RECEIPT_SECRET`.                    | A [finality message](../../apps/api/src/approval/finality.ts) includes network, transaction hash, confirmed or failed status, block or ledger and optional block hash. |
-| `/v1/webhooks/fx-events`                                  | [FX request signature](../../apps/api/src/fx/stablefx/client.ts) in `X-Bufi-Motora-Fx-Signature` using `STABLEFX_HMAC_SECRET`.    | Advance the identified conversion on matching transfer, removal or attestation evidence.                                                                               |
 | `/v1/webhooks/fx-rates`                                   | Sign the exact JSON body with `FX_RATES_WEBHOOK_SECRET` and `x-harness-signature`.                                                | Evaluate opted-in alerts for the configured direction. A rate push cannot execute a swap.                                                                              |
-| `/v1/webhooks/treasury`                                   | Sign the exact JSON body with `TREASURY_WEBHOOK_SECRET` and `x-harness-signature`.                                                | Apply [treasury evidence](../../apps/api/src/treasury-receipts.ts) to an authorized transfer.                                                                          |
 | `/v1/webhooks/moneygram` and `/v1/webhooks/ramp?anchor=…` | Verify `Signature` or `X-Stellar-Signature` with the [pinned provider key](../../apps/api/src/ramp/provider.ts) and callback URL. | Match the anchor session and reconcile the provider state with the on-chain payment.                                                                                   |
 | `/v1/kyc/didit/webhook`                                   | Didit signature and timestamp bound to the registered verification session.                                                       | Update the matching identity check.                                                                                                                                    |
 
@@ -50,6 +52,12 @@ signatures use `signHmacPayload`. These sign different inputs. An internal
 service key does not authorize either production chain sink. The separate
 `/v1/webhooks/deposits` route takes a signed internal service request.
 Never give a chain indexer the internal service credential.
+
+Treasury rebalances and other dollar transfers between networks have no webhook.
+Each [transfer](../../apps/api/src/cctp-transfers.ts) reads both networks, and
+Circle or Axelar, on its own alarm until the money has arrived or provably never
+left. An arrival counts once its block is final. If the network drops a burn
+that it had confirmed, the transfer goes back a step and corrects its record.
 
 ## Stellar transaction evidence
 
@@ -100,6 +108,56 @@ Removing a deployment disables the linked wallet without deleting the
 owner’s passkey or lowering its counter. A surviving confirmation restores
 the same account. Transfer reversals follow the inclusion rules below.
 
+## When no event arrives
+
+The person who paid and the person who waits both need an answer, even when a
+push is lost. Before an approval is consumed, a claim is paid out or an account
+is deployed, the Worker arms one [payment check](../../apps/api/src/approval/payment-checks.ts)
+in the `PAYMENT_CHECKS` Durable Object. In production an approval is refused,
+and stays usable, when the check cannot be armed.
+
+The first check runs after 3 seconds. Each later wait is half the age of the
+broadcast, up to 5 minutes in the first hour and up to 6 hours after it. The
+checks stop after 7 days, because Stellar nodes keep transactions for that
+long. A payment without an answer by then stays unresolved and visible as
+stuck. A new step of the same approval starts the short waits again.
+
+A check reads the recorded hash with `getTransaction`. When a relay accepted a
+job without naming its transaction, the check asks the relay for the hash of
+that job first. It never sends a transaction. A payment that a push already
+settled is read once as well. The check goes on while a message to the person
+who was paid can still go out.
+
+| What the check finds                                      | What it does                                                                                                       |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| The transaction is in a ledger, successful or failed      | Files the result through `onTransactionFinality`, like a push. A second report of the same result changes nothing. |
+| The transaction moved money                               | Files each transfer like a push, so whoever was paid gets the message and sees it in an open wallet.               |
+| The transaction can no longer be included                 | Marks the payment as failed and releases what it reserved.                                                         |
+| The approval was taken up 2 minutes ago and never sent    | Marks the payment as failed. The journal then refuses a late broadcast.                                            |
+| The payment failed and still holds a request or a charge  | Releases it again. The release is safe to repeat.                                                                  |
+| No answer, or a node that does not hold the whole history | Leaves the payment open and checks again later.                                                                    |
+
+A missing transaction alone never proves a failure. The proof depends on who
+built the envelope:
+
+- The Worker built it. The envelope has a time bound of 60 seconds. The proof is
+  a node that holds every ledger of that window, has closed a ledger after it
+  and does not know the hash.
+- A relay built it. The relay may wrap one signed approval in several envelopes,
+  so its own "failed" status is not proof. The approval works once and expires
+  after 360 ledgers, about 30 minutes. Using it leaves a nonce entry on the
+  ledger for at least the network's minimum time. The proof is an expired
+  approval without that entry, read while the entry would still be visible.
+  That is possible for about 25 minutes, so the checks stay frequent until then.
+
+A relay can also create an account from a request that carries no signed
+approval. Such a creation has neither proof. After one hour the check looks for
+the account itself. It finishes the registration when the account exists and
+marks it as failed when it does not. No money is at stake, and the customer can
+start again.
+
+Arc payments have no such check. They need their push.
+
 ## What counts as paid
 
 | Journey                  | Evidence and projection                                                                                                                                                            |
@@ -107,7 +165,7 @@ the same account. Transfer reversals follow the inclusion rules below.
 | Wallet and WhatsApp send | Match the signed intent, source, destination, asset, network and amount to the confirmed operation. A late push enriches that payment.                                             |
 | Claim and request        | Funding, payout and return are different operations. Reserve the winner before submitting a redemption or return. A request closes on the payer's confirmed transfer.              |
 | Merchant POS             | Match the checkout and the merchant destination. Verify a refund independently. A browser redirect or a pasted hash cannot close a charge.                                         |
-| Conversion               | Keep the source burn, destination mint, trade debit and trade credit distinct. A signed attestation notification allows one Iris read. Verify trade execution against both assets. |
+| Conversion               | One transaction holds both sides. Match the currency and amount that left to the approval, and record what the network paid. The money that arrives is not announced as a deposit.  |
 | Deposit or withdrawal    | Require a matching session and settlement evidence. Opening the interactive page, signing the funding step and collecting cash are different states.                               |
 | Savings                  | Check the actual vault, its underlying asset and balance. Exclude movements between the owner's accounts and vaults from ordinary spending.                                        |
 
@@ -134,10 +192,13 @@ proof needed to resolve that ordering.
   ambiguous send stays unconfirmed. Do not resend just because the response
   was lost.
 - The claim deadline and an opted-in merchant report use Durable Object alarms
-  for the exact due event. Merchant webhooks can schedule a bounded retry of
-  an unsuccessful delivery. None of these alarms checks a chain or polls a provider.
-  A blocked or missed provider event requires redelivery or an explicit
-  authorized recovery action. There is no background sweep.
+  for the exact due event. A return that cannot be sent, or that the network
+  refuses or drops, is tried again until the money is back. The tries become
+  rarer with time, up to six hours apart. Merchant webhooks can schedule a
+  bounded retry of an unsuccessful delivery. Only the payment check reads a
+  chain, and only for a payment that Pasillo sent. A blocked or missed event
+  from any other provider requires redelivery or an explicit authorized
+  recovery action.
 
 ## Merchant reporting and callback delivery
 

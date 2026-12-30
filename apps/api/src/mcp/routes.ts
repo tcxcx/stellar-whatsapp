@@ -33,7 +33,6 @@ import {
   type McpCallerScope,
   type McpHttpBackend,
   type McpProviderConfig,
-  type McpServiceFetcher,
   parseToolsetsParam,
 } from './server';
 
@@ -65,7 +64,6 @@ export interface MountMcpRoutesDeps {
   readonly rustMemoryClient?: RustMemoryClient;
   readonly resolveRustMemoryClient?: (env?: McpRouteEnv) => RustMemoryClient | null;
   readonly httpBackend?: McpHttpBackend;
-  readonly fxService?: McpServiceFetcher;
   readonly providers?: McpProviderConfig;
   readonly capabilities?: ToolExecutorCapabilities;
   readonly resolveCapabilities?: (input: {
@@ -179,7 +177,6 @@ export function mountMcpRoutes<
       personalWalletStore: deps.personalWalletStore,
       rustMemoryClient: deps.resolveRustMemoryClient?.(env) ?? deps.rustMemoryClient,
       httpBackend: deps.httpBackend,
-      fxService: deps.fxService,
       providers: mergeProvidersFromEnv(deps.providers, env),
       capabilities: resolvedCapabilities,
       workerLoader: deps.workerLoader ?? env?.CODE_LOADER,

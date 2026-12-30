@@ -6,22 +6,38 @@ import {
   type HarnessStore,
   hashSecretToken,
 } from '@stellar-whatsapp/db';
-import type { ChannelBotDeps } from '@stellar-whatsapp/whatsapp';
+import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
+import { unavailableAccounts } from '@stellar-whatsapp/intelligence';
+import type { ChannelBotDeps, InboundChannelMessage } from '@stellar-whatsapp/whatsapp';
 import type { Context } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
 import { z } from 'zod';
 import { resolveLiveCustomerBalances, type ResolveLiveCustomerBalancesInput } from './balances';
+import { reportFailure } from './failures';
+import { findWalletByPhone } from './wallet/payment';
 
-const codeTtl = 5 * 60;
-const sessionTtl = 30 * 60;
-const cookieName = '__Host-pasillo-wallet';
+const minute = 60;
+const hour = 60 * minute;
+const day = 24 * hour;
+const codeTtl = 5 * minute;
+/** In seconds. `idle` ends a session nobody uses. `longest` ends every session, used or not. */
+export const sessionLimits = {
+  browser: { idle: 30 * minute, longest: 12 * hour },
+  phone: { idle: 7 * day, longest: 30 * day },
+} as const;
+/** How the phone app's network libraries name themselves. A browser starts with Mozilla. */
+const phoneAgent = /^(?:okhttp|Pasillo)\/|\bCFNetwork\//;
+export const walletCookie = '__Host-pasillo-wallet';
 const cookieOptions = { httpOnly: true, secure: true, path: '/', sameSite: 'Strict' } as const;
 const redemption = z.strictObject({ code: z.string().regex(/^[0-9A-Fa-f]{16}$/) });
 const sessionRow = z.object({
   customer_id: z.string(),
   binding_hash: z.string(),
   expires_at: z.number().int(),
+  ends_at: z.number().int().nullable(),
+  idle_seconds: z.number().int(),
 });
+const sessionColumns = 'customer_id, binding_hash, expires_at, ends_at, idle_seconds';
 
 export function generateRandomTokenHex(byteLength: number) {
   return Array.from(crypto.getRandomValues(new Uint8Array(byteLength)), (byte) =>
@@ -109,6 +125,46 @@ export function walletLoginIssuer(
   };
 }
 
+/**
+ * Codes end too, because one that was just sent could still open a session. So do connected
+ * assistants, because a lost phone can have one that reads the balance.
+ */
+async function endSessions(db: D1DatabaseLike, customerId: string) {
+  await db.batch([
+    walletStatement(
+      db,
+      `UPDATE wallet_browser_sessions SET kind = 'revoked'
+      WHERE customer_id = ? AND kind IN ('session', 'code')`,
+      customerId
+    ),
+    walletStatement(
+      db,
+      'UPDATE mcp_tokens SET revoked_at = unixepoch() WHERE actor_id = ? AND revoked_at IS NULL',
+      customerId
+    ),
+  ]);
+}
+
+const signedOut = {
+  en: '*You are signed out on every device.* To use Pasillo again, ask for a new sign-in code.',
+  es: '*Cerramos tu sesión en todos tus dispositivos.* Para volver a usar Pasillo, pide un código de acceso nuevo.',
+  pt: '*Encerramos sua sessão em todos os seus dispositivos.* Para voltar a usar o Pasillo, peça um novo código de acesso.',
+  ar: '*سجّلنا خروجك من جميع أجهزتك.* لاستخدام Pasillo من جديد، اطلب رمز دخول جديدًا.',
+};
+
+/** Answers "Pasillo logout", because someone who lost their phone still has WhatsApp. */
+export async function receiveLogout(
+  input: { config: Config; store: HarnessStore; changed: (customerId: string) => void },
+  message: InboundChannelMessage
+) {
+  const command = /^pasillo logout(?: (en|es|pt|ar))?$/.exec(message.text.trim().toLowerCase());
+  const wallet = command && (await findWalletByPhone(input.store, message.externalUserId));
+  if (!wallet) return null;
+  await endSessions(input.config.db, wallet.customerId);
+  input.changed(wallet.customerId);
+  return signedOut[resolveLanguageCode(command[1] ?? wallet.locale, 'es')];
+}
+
 type BalanceOptions = Pick<
   ResolveLiveCustomerBalancesInput,
   'store' | 'liveRpc' | 'stellarAdapter' | 'fetchImpl' | 'now'
@@ -122,7 +178,10 @@ export async function authenticateWalletSessionCookie(
   | {
       readonly ok: true;
       readonly wallet: CustomerWalletRecord;
+      /** When the session ends if nobody uses it again. */
       readonly expiresAt: string;
+      /** When it ends however much it is used. */
+      readonly endsAt: string;
       readonly sessionHash: string;
     }
   | { readonly ok: false; readonly status: 401 | 403 }
@@ -133,7 +192,7 @@ export async function authenticateWalletSessionCookie(
     return { ok: false, status: 403 };
   }
   const now = Math.floor((options.now?.().getTime() ?? Date.now()) / 1000);
-  const token = getCookie(c, cookieName);
+  const token = getCookie(c, walletCookie);
   const digest =
     token && /^[a-f0-9]{64}$/.test(token)
       ? await hashSecretToken(token, 'wallet-browser:session:v1')
@@ -141,7 +200,7 @@ export async function authenticateWalletSessionCookie(
   if (!token || !digest) return { ok: false, status: 401 };
   const row = await walletStatement(
     db,
-    `SELECT customer_id, binding_hash, expires_at FROM wallet_browser_sessions
+    `SELECT ${sessionColumns} FROM wallet_browser_sessions
     WHERE kind = 'session' AND credential_hash = ? AND expires_at > ?`,
     digest,
     now
@@ -156,15 +215,40 @@ export async function authenticateWalletSessionCookie(
   ) {
     return { ok: false, status: 401 };
   }
+  const endsAt = session.ends_at ?? session.expires_at;
+  const renewed = Math.min(now + session.idle_seconds, endsAt);
+  let expiresAt = session.expires_at;
+  // A screen makes many requests a minute. Waiting for a thirtieth of the idle time saves writes.
+  if (renewed - expiresAt >= session.idle_seconds / 30) {
+    try {
+      await walletStatement(
+        db,
+        `UPDATE wallet_browser_sessions SET expires_at = ?
+        WHERE kind = 'session' AND credential_hash = ? AND expires_at < ?`,
+        renewed,
+        digest,
+        renewed
+      ).run();
+      expiresAt = renewed;
+    } catch (error) {
+      reportFailure('session_not_renewed', {}, error);
+    }
+  }
   return {
     ok: true,
     wallet,
     sessionHash: digest,
-    expiresAt: new Date(session.expires_at * 1000).toISOString(),
+    expiresAt: new Date(expiresAt * 1000).toISOString(),
+    endsAt: new Date(endsAt * 1000).toISOString(),
   };
 }
 
-export async function handleWalletSession(c: Context, config: Config, options: BalanceOptions) {
+/** `DELETE /v1/wallet/session` ends this session. `/v1/wallet/sessions` ends them all. */
+export async function handleWalletSession(
+  c: Context,
+  config: Config,
+  options: BalanceOptions & { changed: (customerId: string) => void }
+) {
   const { db, origin } = config;
   const requestOrigin = c.req.header('origin');
   const { method } = c.req;
@@ -173,24 +257,32 @@ export async function handleWalletSession(c: Context, config: Config, options: B
   }
   const now = Math.floor((options.now?.().getTime() ?? Date.now()) / 1000);
   const disconnected = () => c.json({ connected: false }, 401);
-  const token = method === 'POST' ? generateRandomTokenHex(32) : getCookie(c, cookieName);
+  const token = method === 'POST' ? generateRandomTokenHex(32) : getCookie(c, walletCookie);
   const digest =
     token && /^[a-f0-9]{64}$/.test(token)
       ? await hashSecretToken(token, 'wallet-browser:session:v1')
       : null;
 
   if (method === 'DELETE') {
-    if (digest) {
+    if (c.req.path.endsWith('/sessions')) {
+      const auth = await authenticateWalletSessionCookie(c, config, options);
+      if (!auth.ok) return c.json({ connected: false, code: 'NOT_CONNECTED' }, auth.status);
+      const { customerId } = auth.wallet;
+      await endSessions(db, customerId);
+      options.changed(customerId);
+    } else if (digest) {
       await walletStatement(
         db,
         "UPDATE wallet_browser_sessions SET kind = 'revoked' WHERE kind = 'session' AND credential_hash = ?",
         digest
       ).run();
     }
-    setCookie(c, cookieName, '', { ...cookieOptions, maxAge: 0 });
+    setCookie(c, walletCookie, '', { ...cookieOptions, maxAge: 0 });
     return c.json({ connected: false });
   }
   if (!token || !digest) return disconnected();
+  const { idle, longest } =
+    sessionLimits[phoneAgent.test(c.req.header('user-agent') ?? '') ? 'phone' : 'browser'];
   let row: unknown;
   if (method === 'POST') {
     if (c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
@@ -201,18 +293,20 @@ export async function handleWalletSession(c: Context, config: Config, options: B
     row = await walletStatement(
       db,
       `UPDATE wallet_browser_sessions
-      SET kind = 'session', credential_hash = ?, expires_at = ?
+      SET kind = 'session', credential_hash = ?, expires_at = ?, ends_at = ?, idle_seconds = ?
       WHERE kind = 'code' AND credential_hash = ? AND expires_at > ?
-      RETURNING customer_id, binding_hash, expires_at`,
+      RETURNING ${sessionColumns}`,
       digest,
-      now + sessionTtl,
+      now + idle,
+      now + longest,
+      idle,
       codeHash,
       now
     ).first();
   } else {
     row = await walletStatement(
       db,
-      `SELECT customer_id, binding_hash, expires_at FROM wallet_browser_sessions
+      `SELECT ${sessionColumns} FROM wallet_browser_sessions
       WHERE kind = 'session' AND credential_hash = ? AND expires_at > ?`,
       digest,
       now
@@ -228,7 +322,7 @@ export async function handleWalletSession(c: Context, config: Config, options: B
   )
     return disconnected();
   if (method === 'POST') {
-    setCookie(c, cookieName, token, { ...cookieOptions, maxAge: sessionTtl });
+    setCookie(c, walletCookie, token, { ...cookieOptions, maxAge: longest });
     return c.json({ connected: true });
   }
   const live =
@@ -246,7 +340,7 @@ export async function handleWalletSession(c: Context, config: Config, options: B
   if (live && (!live.wallet || (await hashBinding(origin, live.wallet)) !== session.binding_hash))
     return disconnected();
   const balances =
-    !live || live.rpcErrors?.length
+    !live || unavailableAccounts(live).includes('primary')
       ? null
       : live.balances.map(({ currency, availableCents, assetCode, network }) => ({
           currency,

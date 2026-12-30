@@ -22,7 +22,10 @@ export type ActionSuccess = {
 export type Execution = ActionSuccess & { privateLogin?: PendingSep45Login };
 export type ActionResult =
   | { status: 200; body: ActionSuccess; privateLogin?: PendingSep45Login }
-  | { status: 400 | 403 | 404 | 409 | 410 | 422 | 503; body: { ok: false; code: string } };
+  | {
+      status: 400 | 403 | 404 | 409 | 410 | 415 | 422 | 429 | 503;
+      body: { ok: false; code: string };
+    };
 export class WalletFailure extends Error {
   constructor(
     readonly code: string,

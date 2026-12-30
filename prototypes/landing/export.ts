@@ -11,36 +11,39 @@ const asset = (file: string, mime = 'image/webp') =>
 const json = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c');
 const shared = '../authorize/';
 const web = join(import.meta.dir, '../../apps/web');
-const client = await Bun.build({
-  entrypoints: [join(import.meta.dir, 'wallet/client.ts')],
-  target: 'browser',
-  format: 'iife',
-  minify: true,
-  define: { 'process.env.NODE_ENV': JSON.stringify('production') },
-  plugins: [
-    {
-      name: 'web-dependencies',
-      setup(build) {
-        build.onResolve(
-          {
-            filter:
-              /^(react|react\/jsx-runtime|react-dom\/client|@stellar-whatsapp\/ui\/(json-render|landing))$/,
-          },
-          (args) => ({ path: Bun.resolveSync(args.path, web) })
-        );
-      },
-    },
-  ],
-});
-if (!client.success) throw new AggregateError(client.logs, 'Wallet client build failed');
-const script = (await client.outputs.find((o) => o.path.endsWith('.js'))!.text()).replace(
-  /<\/script/gi,
-  '<\\/script'
-);
-const landingStyles = await client.outputs.find((o) => o.path.endsWith('.css'))!.text();
+export const webDependencies: Bun.BunPlugin = {
+  name: 'web-dependencies',
+  setup(build) {
+    build.onResolve(
+      { filter: /^(react(-dom)?(\/.+)?|@stellar-whatsapp\/ui\/(json-render|landing))$/ },
+      (args) => ({ path: Bun.resolveSync(args.path, web) })
+    );
+  },
+};
+async function bundle(file: string) {
+  const { success, logs, outputs } = await Bun.build({
+    entrypoints: [join(import.meta.dir, 'wallet', file)],
+    target: 'browser',
+    format: 'iife',
+    minify: true,
+    define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+    plugins: [webDependencies],
+  });
+  if (!success) throw new AggregateError(logs, 'Wallet build failed: ' + file);
+  const script = outputs.find((file) => file.path.endsWith('.js'));
+  if (!script) throw new Error('Missing wallet script: ' + file);
+  return {
+    script: (await script.text()).replace(/<\/script/gi, '<\\/script'),
+    styles: outputs.find((file) => file.path.endsWith('.css')),
+  };
+}
+const [{ script: client, styles }, { script: phoneClient }] = await Promise.all([
+  bundle('client.ts'),
+  bundle('phone.ts'),
+]);
+if (!styles) throw new Error('Missing landing styles');
+const landingStyles = await styles.text();
 const brand = '../../apps/web/public/brand/';
-
-const outputDir = join(import.meta.dir, '../../apps/api/public/wallet');
 
 export const launchMedia = [
   'launch-v1.mp4',
@@ -101,14 +104,17 @@ export function render(splitAssets = false, emit?: (file: string, content: strin
       },
     ])
   );
+  const networks = {
+    whatsapp: read('whatsapp.svg').toString(),
+    moneygram: photo('moneygram.svg', 'image/svg+xml'),
+  };
   const site = {
     content,
     currencies: supportedCurrencies,
     films,
     portrait: photo('evening.webp'),
     ridge: photo('ridge.webp'),
-    whatsapp: read('whatsapp.svg').toString(),
-    moneygram: photo('moneygram.svg', 'image/svg+xml'),
+    ...networks,
   };
   const art = Object.fromEntries(
     ['valley', 'crags', 'foil'].map((id) => [id, photo(id + '.webp')])
@@ -126,25 +132,39 @@ export function render(splitAssets = false, emit?: (file: string, content: strin
   ]
     .map(read)
     .join('\n');
-  const code = `
+  const walletParts = `
   const params=new URLSearchParams(location.search);
   const lessMotion=()=>params.get('reducedMotion')==='1'||matchMedia('(prefers-reduced-motion:reduce)').matches;
-  const brand='<img class="brand" src="${photo('brand.svg', 'image/svg+xml')}" alt="Pasillo">';
-  const art=${json(art)}, artwork=id=>art[id];
+  const walletArt=${json(notes)};
   ${read(shared + 'icons.js')}
   ${read(shared + 'flight.js')}
+  ${read('marks.js')}`;
+  const code = `
+  ${walletParts}
+  const brand='<img class="brand" src="${photo('brand.svg', 'image/svg+xml')}" alt="Pasillo">';
+  const art=${json(art)}, artwork=id=>art[id];
   ${read(shared + 'journey.js')}
   ${read('coins/scene.js')}
-  const walletArt=${json(notes)};
-  ${script};
+  ${client};
   ${read('site.js')}
   window.pasilloSite=window.mountLanding(${json(site)});
   ${read('contrast.js')}
   journey.setView('journey');
   window.pasilloSite.change();
   `;
+  const pages = Object.fromEntries(
+    Object.entries(content).map(([lang, { dir, openMenu, entry }]) => [
+      lang,
+      { dir, openMenu, entry },
+    ])
+  );
+  const phoneCode = `
+  ${walletParts}
+  const marks=marksOf(${json(networks)}), pages=${json(pages)};
+  ${phoneClient};
+  `;
   const digest = (input: string) => new Bun.CryptoHasher('sha256').update(input).digest('base64');
-  const blocked = recurringHandler(code);
+  const blocked = recurringHandler(code) ?? recurringHandler(phoneCode);
   if (blocked) throw Error('Recurring status checks are disabled in the wallet. Found ' + blocked);
   const hash = digest(code);
   const css =
@@ -158,8 +178,6 @@ export function render(splitAssets = false, emit?: (file: string, content: strin
   const styleHash = digest(css);
   const assetUrl = (name: string, integrity: string) =>
     '/wallet/' + name + '?v=' + encodeURIComponent(integrity);
-  emit?.('app.js', code);
-  emit?.('app.css', css);
   const scriptPolicy = emit ? "'self'" : "'sha256-" + hash + "'";
   const stylesheet = emit
     ? '<link rel="stylesheet" href="' +
@@ -168,9 +186,29 @@ export function render(splitAssets = false, emit?: (file: string, content: strin
       styleHash +
       '">'
     : '<style>' + css + '</style>';
-  const run = emit
-    ? '<script src="' + assetUrl('app.js', hash) + '" integrity="sha256-' + hash + '"></script>'
-    : '<script>' + code + '</script>';
+  const load = (name: string, integrity: string) =>
+    '<script src="' +
+    assetUrl(name, integrity) +
+    '" integrity="sha256-' +
+    integrity +
+    '"></script>';
+  const run = emit ? load('app.js', hash) : '<script>' + code + '</script>';
+  emit?.('app.js', code);
+  emit?.('app.css', css);
+  emit?.('phone.js', phoneCode);
+  emit?.(
+    'phone.html',
+    `<!doctype html>
+  <html lang="es"><head><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <title>Pasillo</title>
+  ${stylesheet}</head>
+  <body>
+  <dialog id="account" aria-labelledby="account-title"></dialog>
+  ${load('phone.js', digest(phoneCode))}</body></html>`
+  );
   return `<!doctype html>
   <html lang="es"><head><meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="script-src ${scriptPolicy}; object-src 'none'; base-uri 'none'">
@@ -190,7 +228,9 @@ export function render(splitAssets = false, emit?: (file: string, content: strin
 }
 
 if (import.meta.main) {
-  const split = Bun.argv.includes('--assets');
+  const [mode, publicDir = join(import.meta.dir, '../../apps/api/public')] = Bun.argv.slice(2);
+  const split = mode === '--assets';
+  const outputDir = join(publicDir, 'wallet');
   if (split) {
     const copy = (to: string, from: string) =>
       Bun.write(join(outputDir, to), read(from), { createPath: true });

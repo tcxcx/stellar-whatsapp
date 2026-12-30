@@ -116,7 +116,7 @@ export const PASILLO_WHATSAPP_TEMPLATES: readonly PasilloTemplateSpec[] = [
     category: 'UTILITY',
     languages: [...SUPPORTED_LANGUAGE_CODES],
     libraryTemplateName: 'payment_confirmation_3',
-    purpose: 'Async multicurrency Stellar -> Arc conversion receipt outside the 24-hour window.',
+    purpose: 'Async currency conversion receipt outside the 24-hour window.',
     bodyParamCount: 3,
   },
   {

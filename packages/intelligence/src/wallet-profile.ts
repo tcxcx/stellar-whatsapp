@@ -1,5 +1,5 @@
 import {
-  formatLocaleMoney,
+  formatMoneyWithCode,
   formatTemplate,
   getMessages,
   LOCALE_CATALOG,
@@ -133,7 +133,7 @@ export interface PortfolioBalanceSummary {
   readonly savingsUnavailable?: boolean;
   readonly balances: ReadonlyArray<{
     readonly currency: string;
-    readonly formattedAmount: string;
+    readonly availableCents: number;
   }>;
 }
 
@@ -711,12 +711,26 @@ export async function saveWalletContactAlias(
   };
 }
 
-function normalizeMatchToken(raw: string): string {
+export function normalizeMatchToken(raw: string): string {
   return raw
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u0300-\u036f\u064b-\u065f\u0670]/g, '')
+    .replace(/\s+/g, ' ')
     .toLowerCase()
     .trim();
+}
+
+function nameWords(raw: string): string[] {
+  return normalizeMatchToken(raw).match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+}
+
+/** Whole words only, so that "Ana" is never found inside "Mariana". */
+export function nameFits(asked: string, saved: string): boolean {
+  const words = nameWords(asked);
+  const known = nameWords(saved);
+  return words.length
+    ? words.every((word) => known.includes(word))
+    : normalizeMatchToken(asked) === normalizeMatchToken(saved);
 }
 
 export function resolveContactFromProfile(
@@ -740,13 +754,12 @@ export function resolveContactFromProfile(
   }
 
   for (const contact of profile.contacts) {
-    const aliasNorm = normalizeMatchToken(contact.alias);
-    const displayNorm = normalizeMatchToken(contact.displayName);
     const fedNorm = contact.federationHandle ? contact.federationHandle.toLowerCase() : '';
     const domNorm = contact.sorobanDomain ? contact.sorobanDomain.toLowerCase() : '';
     if (
-      (aliasNorm.length >= 3 && needle.includes(aliasNorm)) ||
-      (displayNorm.length >= 3 && needle.includes(displayNorm)) ||
+      [contact.alias, contact.displayName].some(
+        (name) => normalizeMatchToken(name).length >= 3 && nameFits(name, needle)
+      ) ||
       (fedNorm.length >= 3 && needle.includes(fedNorm)) ||
       (domNorm.length >= 3 && needle.includes(domNorm))
     ) {
@@ -799,18 +812,14 @@ export function evaluateTransferAgainstPersonalSecurity(
     );
   }
 
-  const combinedText = [
-    transfer.recipientName,
-    transfer.recipientAddress,
-    transfer.handle,
-    transfer.memo,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase();
+  const combinedText = normalizeMatchToken(
+    [transfer.recipientName, transfer.recipientAddress, transfer.handle, transfer.memo]
+      .filter(Boolean)
+      .join(' ')
+  );
 
   for (const term of profile.security.blockedTermsOrAddresses) {
-    if (term.trim() && combinedText.includes(term.trim().toLowerCase())) {
+    if (term.trim() && combinedText.includes(normalizeMatchToken(term))) {
       blocked = true;
       warnings.push(formatTemplate(securityMessages.blockedTerm, { term }));
     }
@@ -830,10 +839,10 @@ export function evaluateTransferAgainstPersonalSecurity(
     profile.security.requireExplicitConfirmAboveCents !== undefined &&
     transfer.amountCents > profile.security.requireExplicitConfirmAboveCents
   ) {
-    const limit = formatLocaleMoney(
+    const limit = formatMoneyWithCode(
       profile.security.requireExplicitConfirmAboveCents,
       transfer.currency ?? profile.displayCurrency ?? 'USD',
-      LOCALE_CATALOG[resolvedLang].defaultLocale
+      resolvedLang
     );
     warnings.push(formatTemplate(securityMessages.aboveThreshold, { limit }));
   }
@@ -1000,13 +1009,6 @@ export function parseNaturalPreferenceUpdate(message: string): Record<string, un
   return Object.keys(patch).length > 0 ? patch : null;
 }
 
-function sanitizeBalanceCurrencyCode(raw: string): string {
-  const upper = raw.trim().toUpperCase();
-  if (upper === 'USDC') return 'USD';
-  if (upper === 'EURC') return 'EUR';
-  return upper;
-}
-
 export function formatProfileSummaryReply(
   profile: PersonalWalletProfile,
   lang: WalletLanguage | undefined
@@ -1040,50 +1042,6 @@ export function formatProfileSummaryReply(
     `- ${msgs.whatsapp.approvalCards.fieldRecipient}: ${profile.contacts.length}`,
     `- ${msgs.approval.riskWarningTitle}: ${profile.security.warnOnUnfamiliarAddress ? 'on' : 'off'}`,
   ].join('\n');
-}
-
-export function formatPortfolioReply(
-  portfolio: PortfolioBalanceSummary,
-  spanish: boolean,
-  language?: WalletLanguage
-): string {
-  const effectiveLang = resolveLanguageCode(language ?? (spanish ? 'es' : 'en'), 'en');
-  const catalog = LOCALE_CATALOG[effectiveLang];
-  const lines = portfolio.balances.map(
-    (entry) => `- ${sanitizeBalanceCurrencyCode(entry.currency)}: ${entry.formattedAmount}`
-  );
-  if (portfolio.totalDisplayUsdCents == null) {
-    const messages = getMessages(effectiveLang, 'en');
-    return [
-      messages.whatsapp.menu.rowBalanceTitle,
-      ...lines,
-      ...(portfolio.savingsUnavailable ? [messages.stellar.savingsUnavailable] : []),
-    ].join('\n');
-  }
-  const totalFormatted =
-    effectiveLang === 'en'
-      ? `${formatLocaleMoney(portfolio.totalDisplayUsdCents, 'USD', 'en-US')} USD`
-      : formatLocaleMoney(portfolio.totalDisplayUsdCents, 'USD', catalog.defaultLocale);
-
-  if (portfolio.balances.length === 0) {
-    if (effectiveLang === 'es') {
-      return `Tu saldo disponible actualmente es de ${totalFormatted}.`;
-    }
-    if (effectiveLang === 'en') {
-      return `Your available balance is currently ${totalFormatted}.`;
-    }
-    const msgs = getMessages(effectiveLang, 'en');
-    return `${msgs.whatsapp.menu.sectionWallet} · ${msgs.whatsapp.menu.rowBalanceTitle}: ${totalFormatted}`;
-  }
-
-  if (effectiveLang === 'es') {
-    return `Tu saldo total es de ${totalFormatted}:\n${lines.join('\n')}`;
-  }
-  if (effectiveLang === 'en') {
-    return `Your total balance is ${totalFormatted}:\n${lines.join('\n')}`;
-  }
-  const msgs = getMessages(effectiveLang, 'en');
-  return `${msgs.whatsapp.menu.sectionWallet} · ${msgs.whatsapp.menu.rowBalanceTitle}: ${totalFormatted}\n${lines.join('\n')}`;
 }
 
 export function formatPersonalProfileForPrompt(

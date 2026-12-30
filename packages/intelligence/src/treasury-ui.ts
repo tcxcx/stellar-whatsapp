@@ -11,6 +11,7 @@ import {
   TREASURY_CHAIN_REGISTRY,
   type TreasuryBridgeRail,
   type TreasuryChainId,
+  treasuryPlace,
   type TreasuryTransferMode,
   type TreasuryTransferStatus,
 } from '@stellar-whatsapp/wallet-core';
@@ -45,6 +46,14 @@ export interface TreasuryRailReadinessView {
   readonly rail: TreasuryBridgeRail;
   readonly ready: boolean;
   readonly reason?: string;
+}
+
+/** What the treasury holds in one place. */
+export interface TreasuryHoldingView {
+  readonly network: string;
+  readonly asset: 'USDC' | 'ITS_TOKEN';
+  /** Null when the network did not answer, which is not the same as holding nothing. */
+  readonly usdCents: number | null;
 }
 
 export interface TreasuryStatusPolicyView {
@@ -91,6 +100,7 @@ export interface TreasuryTransferSummaryView {
 }
 
 export interface BuildTreasuryStatusUiSpecInput {
+  readonly holdings?: readonly TreasuryHoldingView[];
   readonly policy: TreasuryStatusPolicyView | null;
   readonly usage?: TreasuryUsageView | null;
   readonly railReadiness: readonly TreasuryRailReadinessView[];
@@ -147,18 +157,10 @@ export interface BuildTreasuryApprovalUiSpecInput {
 
 export interface BuildTreasuryTrackUiSpecInput {
   readonly transfer: TreasuryTransferSummaryView;
-  readonly liveTrackingAvailable: boolean;
 }
 
 export type FormatTreasuryWhatsAppCardInput =
-  | {
-      readonly kind: 'status';
-      readonly policy: TreasuryStatusPolicyView | null;
-      readonly usage?: TreasuryUsageView | null;
-      readonly railReadiness: readonly TreasuryRailReadinessView[];
-      readonly recentTransfers?: readonly TreasuryTransferSummaryView[];
-      readonly environment?: 'testnet' | 'mainnet';
-    }
+  | ({ readonly kind: 'status' } & BuildTreasuryStatusUiSpecInput)
   | {
       readonly kind: 'quote';
       readonly quote: BuildTreasuryQuoteUiSpecInput;
@@ -166,7 +168,6 @@ export type FormatTreasuryWhatsAppCardInput =
   | {
       readonly kind: 'track';
       readonly transfer: TreasuryTransferSummaryView;
-      readonly liveTrackingAvailable: boolean;
     }
   | {
       readonly kind: 'approval';
@@ -210,9 +211,20 @@ export function formatTreasuryRailLabel(rail: TreasuryBridgeRail): string {
   }
 }
 
+export function formatTreasuryAssetLabel(asset: string): string {
+  return asset === 'ITS_TOKEN' ? 'Axelar’s version of the dollar' : asset;
+}
+
 export function formatTreasuryChainLabel(chainId: string): string {
   const spec = TREASURY_CHAIN_REGISTRY[chainId as TreasuryChainId];
   return spec ? spec.displayName : chainId;
+}
+
+function formatNetworkFee(chainId: string, minor: string | null | undefined): string | null {
+  const spec = TREASURY_CHAIN_REGISTRY[chainId as TreasuryChainId];
+  if (!spec || !minor) return null;
+  const whole = Number(minor) / 10 ** spec.nativeGasDecimals;
+  return `${whole.toLocaleString('en-US', { maximumSignificantDigits: 4 })} ${spec.nativeGasAsset}`;
 }
 
 function formatEtaSeconds(seconds: number): string {
@@ -281,15 +293,32 @@ function resolveTransferId(transfer: TreasuryTransferSummaryView): string {
 
 function resolveTransferAmountDisplay(transfer: TreasuryTransferSummaryView): string {
   if (typeof transfer.amountUsdCents === 'number' && Number.isFinite(transfer.amountUsdCents)) {
-    return `${formatUsdCents(transfer.amountUsdCents)} (${transfer.asset})`;
+    return `${formatUsdCents(transfer.amountUsdCents)} (${formatTreasuryAssetLabel(transfer.asset)})`;
   }
   const minor = transfer.amountMinor ?? transfer.amountSourceMinor ?? '0';
-  return `${minor} ${transfer.asset}`;
+  return `${minor} ${formatTreasuryAssetLabel(transfer.asset)}`;
 }
+
+const holdingLabel = ({ network, asset }: TreasuryHoldingView) =>
+  treasuryPlace(network) + (asset === 'USDC' ? '' : `, ${formatTreasuryAssetLabel(asset)}`);
+
+const holdingAmount = ({ usdCents }: TreasuryHoldingView) =>
+  usdCents === null ? 'Could not be read right now' : formatUsdCents(usdCents);
 
 export function buildTreasuryStatusUiSpec(input: BuildTreasuryStatusUiSpecInput): TreasuryUiSpec {
   const blocks: TreasuryUiBlock[] = [];
   const environment = input.policy?.environment ?? input.environment ?? 'testnet';
+
+  if (input.holdings?.length)
+    blocks.push({
+      type: 'MetricGrid',
+      title: 'Where the money is',
+      items: input.holdings.map((holding) => ({
+        label: holdingLabel(holding),
+        value: holdingAmount(holding),
+        tone: holding.usdCents === null ? 'warning' : 'neutral',
+      })),
+    });
 
   if (!input.policy) {
     blocks.push({
@@ -352,7 +381,7 @@ export function buildTreasuryStatusUiSpec(input: BuildTreasuryStatusUiSpecInput)
         {
           label: 'Single-Move Cap',
           value: formatUsdCents(policy.maxSingleTransferUsdCents),
-          delta: policy.allowedAssets.join(', ') || 'No assets',
+          delta: policy.allowedAssets.map(formatTreasuryAssetLabel).join(', ') || 'No assets',
           tone: 'neutral',
         },
         {
@@ -423,19 +452,21 @@ export function buildTreasuryQuoteUiSpec(input: BuildTreasuryQuoteUiSpecInput): 
     blocks.push({
       type: 'AlertBanner',
       tone: 'warning',
-      title: 'Finality and routing notice',
+      title: input.executionAvailable === false ? 'Not ready to send' : 'Before you approve',
       body: input.warnings.join(' '),
     });
   }
 
+  const asset = formatTreasuryAssetLabel(input.asset);
   const amountDisplay =
     typeof input.amountUsdCents === 'number' && Number.isFinite(input.amountUsdCents)
       ? formatUsdCents(input.amountUsdCents)
-      : `${input.amountMinor ?? '0'} ${input.asset}`;
+      : `${input.amountMinor ?? '0'} ${asset}`;
   const feeDisplay =
     typeof input.bridgeFeeUsdCents === 'number' && Number.isFinite(input.bridgeFeeUsdCents)
       ? formatUsdCents(input.bridgeFeeUsdCents)
       : 'Unavailable';
+  const networkFee = formatNetworkFee(input.sourceChain, input.nativeGasFeeStroopsOrWei);
   const etaDisplay =
     typeof input.estimatedSeconds === 'number' && Number.isFinite(input.estimatedSeconds)
       ? formatEtaSeconds(input.estimatedSeconds)
@@ -454,15 +485,13 @@ export function buildTreasuryQuoteUiSpec(input: BuildTreasuryQuoteUiSpecInput): 
       {
         label: 'Amount',
         value: amountDisplay,
-        delta: input.mode ? `${input.asset} · ${input.mode}` : input.asset,
+        delta: input.mode ? `${asset} · ${input.mode}` : asset,
         tone: 'neutral',
       },
       {
         label: 'Bridge Fee',
         value: feeDisplay,
-        ...(input.nativeGasFeeStroopsOrWei
-          ? { delta: `Gas ${input.nativeGasFeeStroopsOrWei}` }
-          : {}),
+        ...(networkFee ? { delta: `Network fee up to ${networkFee}` } : {}),
         tone: 'neutral',
       },
       {
@@ -575,7 +604,7 @@ export function buildTreasuryApprovalUiSpec(
           id: 'staged',
           label: 'Transfer ready for review',
           status: 'completed',
-          detail: `${amountDisplay} ${input.asset ?? ''}`.trim(),
+          detail: `${amountDisplay} ${formatTreasuryAssetLabel(input.asset ?? '')}`.trim(),
         },
         {
           id: 'passkey',
@@ -617,33 +646,37 @@ export function buildTreasuryApprovalUiSpec(
 
 function trackingNotice(transfer: TreasuryTransferSummaryView): string | null {
   if (transfer.submissionUncertain)
-    return 'The signer has not confirmed submission. The spending limit stays reserved. Do not submit again.';
-  if (transfer.errorCode === 'TREASURY_SOURCE_REMOVED')
-    return 'The source confirmation was reversed. Waiting for a replacement receipt.';
-  if (transfer.errorCode === 'TREASURY_DESTINATION_REMOVED')
-    return 'The destination confirmation was reversed. Delivery is pending.';
-  if (transfer.status === 'approved')
-    return 'The operator approved this transfer. It has not been submitted.';
-  if (transfer.status === 'source_submitted') return 'Submitted. Waiting for source confirmation.';
-  if (transfer.status === 'attesting_or_verifying')
-    return 'Source confirmed. Waiting for destination confirmation.';
-  return null;
+    return 'This is taking longer than usual. Pasillo is checking with the networks. Nothing will be sent twice.';
+  switch (transfer.status) {
+    case 'approved':
+      return 'Approved. The money is about to leave.';
+    case 'source_submitted':
+      return 'Sent. Waiting for the first network to confirm it.';
+    case 'attesting_or_verifying':
+      return 'It left. Waiting for it to arrive.';
+    case 'failed':
+    case 'expired':
+    case 'cancelled':
+      return 'No money moved.';
+    default:
+      return null;
+  }
 }
 
 export function buildTreasuryTrackUiSpec(input: BuildTreasuryTrackUiSpecInput): TreasuryUiSpec {
-  const { transfer, liveTrackingAvailable } = input;
+  const { transfer } = input;
   const transferId = resolveTransferId(transfer);
   const railLabel = formatTreasuryRailLabel(transfer.rail);
   const route = `${formatTreasuryChainLabel(transfer.sourceChain)} -> ${formatTreasuryChainLabel(transfer.destinationChain)}`;
   const blocks: TreasuryUiBlock[] = [];
 
   const notice = trackingNotice(transfer);
-  if (notice || !liveTrackingAvailable) {
+  if (notice) {
     blocks.push({
       type: 'AlertBanner',
       tone: transfer.submissionUncertain || transfer.errorCode ? 'warning' : 'info',
       title: 'Transfer status',
-      body: notice ?? 'Status reflects the latest verified transfer event.',
+      body: notice,
     });
   }
 
@@ -660,7 +693,7 @@ export function buildTreasuryTrackUiSpec(input: BuildTreasuryTrackUiSpecInput): 
       {
         label: 'Amount',
         value: resolveTransferAmountDisplay(transfer),
-        delta: transfer.submissionUncertain ? 'Submission unverified' : transfer.status,
+        delta: transfer.submissionUncertain ? 'being checked' : transfer.status,
         tone: mapTransferStatusTone(transfer.status),
       },
     ],
@@ -699,7 +732,7 @@ export function buildTreasuryTrackUiSpec(input: BuildTreasuryTrackUiSpecInput): 
       {
         id: 'source',
         label: 'Source chain submission',
-        status: hasSubmitted ? 'completed' : isFailed ? 'failed' : 'active',
+        status: isFailed ? 'failed' : hasSubmitted ? 'completed' : 'active',
         ...(transfer.sourceTxHash
           ? { detail: `Source tx ${transfer.sourceTxHash.slice(0, 14)}...` }
           : {}),
@@ -750,6 +783,13 @@ const transferStatusCopy = {
   expired: 'Expired',
 } satisfies Record<TreasuryTransferStatus, string>;
 
+function transferStatusLabel({ status, submissionUncertain }: TreasuryTransferSummaryView) {
+  if (submissionUncertain) return 'Being checked';
+  return Object.hasOwn(transferStatusCopy, status)
+    ? transferStatusCopy[status as TreasuryTransferStatus]
+    : 'Unverified';
+}
+
 function treasuryAmount(cents: number | null | undefined) {
   return typeof cents === 'number' && Number.isSafeInteger(cents) && cents >= 0
     ? formatUsdCents(cents)
@@ -760,8 +800,13 @@ export function formatTreasuryWhatsAppCard(input: FormatTreasuryWhatsAppCardInpu
   const lines: string[] = [];
   switch (input.kind) {
     case 'status': {
-      const { policy, usage, railReadiness, recentTransfers } = input;
+      const { holdings = [], policy, usage, railReadiness, recentTransfers = [] } = input;
       lines.push(waBold('Treasury Status'));
+      for (const holding of holdings)
+        lines.push(`- ${holdingLabel(holding)}: ${waBold(holdingAmount(holding))}`);
+      const known = holdings.flatMap(({ usdCents }) => usdCents ?? []);
+      if (known.length > 1 && known.length === holdings.length)
+        lines.push('- Total: ' + waBold(formatUsdCents(known.reduce((sum, cents) => sum + cents))));
       if (policy) {
         lines.push(
           '- Transfers: ' +
@@ -771,12 +816,12 @@ export function formatTreasuryWhatsAppCard(input: FormatTreasuryWhatsAppCardInpu
           '- Remaining this week: ' + waBold(treasuryAmount(usage?.weeklyRemainingUsdCents))
         );
       } else lines.push('- Set up a spending policy before requesting a transfer.');
-      if (railReadiness.length)
+      if (policy?.enabled && !policy.killSwitchEngaged && !railReadiness.some((r) => r.ready))
+        lines.push('- ' + (railReadiness[0]?.reason ?? 'Nothing can be moved right now.'));
+      for (const transfer of recentTransfers.slice(0, 3))
         lines.push(
-          '- Configured services: ' + waBold(String(railReadiness.filter((r) => r.ready).length))
+          `- ${treasuryAmount(transfer.amountUsdCents)}, ${treasuryPlace(transfer.sourceChain)} → ${treasuryPlace(transfer.destinationChain)}: ${waBold(transferStatusLabel(transfer))}`
         );
-      if (recentTransfers?.length)
-        lines.push('- Recent transfers: ' + waBold(String(recentTransfers.length)));
       if ((policy?.environment ?? input.environment) === 'testnet') lines.push('- Test account');
       break;
     }
@@ -791,30 +836,25 @@ export function formatTreasuryWhatsAppCard(input: FormatTreasuryWhatsAppCardInpu
       if (quote.estimatedSeconds != null && quote.estimatedSeconds > 0)
         lines.push('- Estimated delivery: ' + waBold(formatEtaSeconds(quote.estimatedSeconds)));
       if (quote.executionAvailable === false || !quote.policyDecision)
-        lines.push('- Estimate only. This transfer is unavailable.');
+        lines.push(
+          '- ' + (quote.warnings?.join(' ') || 'Estimate only. This transfer cannot be sent yet.')
+        );
       else
         lines.push(
           '- Spending policy: ' + waBold(quote.policyDecision.allowed ? 'Allowed' : 'Blocked')
         );
-      if (quote.warnings?.length)
-        lines.push('- Review the notices in the wallet before continuing.');
       break;
     }
     case 'track': {
       const { transfer } = input;
-      const status = Object.hasOwn(transferStatusCopy, transfer.status)
-        ? transferStatusCopy[transfer.status as TreasuryTransferStatus]
-        : 'Unverified';
       lines.push(
         waBold('Treasury Transfer Status'),
         '- Reference: ' + waBold(resolveTransferId(transfer)),
         '- Amount: ' + waBold(treasuryAmount(transfer.amountUsdCents)),
-        '- Status: ' + waBold(transfer.submissionUncertain ? 'Submission unverified' : status)
+        '- Status: ' + waBold(transferStatusLabel(transfer))
       );
       const notice = trackingNotice(transfer);
       if (notice) lines.push(notice);
-      else if (!input.liveTrackingAvailable)
-        lines.push('Status reflects the latest verified transfer event.');
       break;
     }
     case 'approval': {

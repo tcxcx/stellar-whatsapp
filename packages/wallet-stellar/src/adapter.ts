@@ -34,9 +34,9 @@ import {
   assertApprovedAccountWasmHash,
   assertSafeSessionRuleRemoval,
   findPinnedStellarYieldVault,
-  MAX_RESOURCE_FEE_STROOPS,
   STELLAR_LEDGERS_PER_DAY,
   STELLAR_PINNED_CONTRACTS,
+  STELLAR_SIGNATURE_LEDGERS,
   STELLAR_USDC_DECIMALS,
   type StellarNetwork,
   type StellarYieldVaultAction,
@@ -44,7 +44,13 @@ import {
 import { callSorobanJsonRpc, type StellarFetch } from './stellar-rpc';
 import type { BeforeStellarBroadcast, StellarRelayerProxy } from './relayer-proxy';
 import {
+  buildStellarExchangeAuthEntry,
+  type StellarExchange,
+  stellarExchangeCall,
+} from './exchange';
+import {
   bytesToHex,
+  maxResourceFeeStroops,
   type RelayerSubmissionResult,
   stellarSubmissionReceipt,
   stellarTransactionHash,
@@ -53,23 +59,19 @@ import {
   attachWebAuthnSignatureToAuthEntry,
   buildAddGuardianThresholdRuleHostFunction,
   buildAddSpendingLimitRuleHostFunction,
-  buildCctpDepositForBurnHostFunction,
   buildCreateContractV2HostFunction,
   buildRemoveSessionContextRuleHostFunction,
   buildUnsignedAddContextRuleAuthEntry,
-  buildUnsignedApproveAuthEntry,
-  buildUnsignedDepositForBurnAuthEntry,
   buildUnsignedRemoveContextRuleAuthEntry,
   buildUnsignedTransferAuthEntry,
   buildUnsignedYieldVaultAuthEntry,
-  buildUsdcSacApproveHostFunction,
   buildUsdcSacTransferHostFunction,
   buildYieldVaultActionHostFunction,
   computePreimageV1AuthDigest,
   type CreateSmartAccountArtifact,
   credentialIdToBytes,
   deriveSorobanAuthNonce,
-  encodeEvmAddressToBytes32,
+  passkeyRuleIds,
   type SmartAccountSignerInput,
   spkiBase64UrlToUncompressedP256,
 } from './soroban-xdr';
@@ -128,20 +130,18 @@ export interface DeployStellarAccountResult {
 }
 
 export type PreparedSorobanStepKind =
-  | 'usdc_approve'
-  | 'cctp_deposit_for_burn'
   | 'add_spending_limit_rule'
   | 'add_guardian_rule'
   | 'yield_deposit'
-  | 'yield_withdraw';
+  | 'yield_withdraw'
+  | 'currency_exchange';
 
 export type PreparedSorobanStepFunctionName =
-  | 'approve'
-  | 'deposit_for_burn'
   | 'add_context_rule'
   | 'deposit'
   | 'withdraw'
-  | 'submit';
+  | 'submit'
+  | 'swap_chained';
 
 export interface PreparedSorobanStep {
   readonly kind: PreparedSorobanStepKind;
@@ -208,6 +208,16 @@ export interface PrepareYieldVaultStepInput {
   readonly expirationLedger?: number;
 }
 
+export interface PrepareExchangeStepInput extends Pick<
+  StellarExchange,
+  'fromAsset' | 'poolIndex' | 'amountStroops' | 'minimumStroops'
+> {
+  readonly account: WalletAccountRecord;
+  readonly nonce: string;
+  readonly expiresAt?: string;
+  readonly expirationLedger?: number;
+}
+
 export interface InspectContractInstanceInput {
   readonly network: StellarNetwork;
   readonly contractAddress: string;
@@ -218,19 +228,6 @@ export interface ContractInstanceInspectionResult {
   readonly wasmHash?: string;
   readonly isApprovedOzV080: boolean;
   readonly isKnownVulnerable: boolean;
-}
-
-export interface PrepareCctpBurnStepsInput {
-  readonly account: WalletAccountRecord;
-  readonly intent: CanonicalTransferIntent;
-  readonly arcRecipientAddress: string;
-  readonly maxFeeStroops?: string;
-}
-
-export interface PreparedCctpBurnStepsResult extends PreparedTransaction {
-  readonly steps: readonly [PreparedSorobanStep, PreparedSorobanStep];
-  readonly payloadEncoding: 'soroban-auth-xdr';
-  readonly sponsorMode: 'oz-channels';
 }
 
 export interface SubmitSignedSorobanStepInput {
@@ -272,10 +269,10 @@ export interface StellarWalletAdapter extends WalletAdapter {
   getDeploymentArtifact(accountAddress: string): CreateSmartAccountArtifact | undefined;
   hydratePasskey(accountAddress: string, passkey: PasskeyPublicCredential): Promise<void>;
   deployAccount(input: DeployStellarAccountInput): Promise<DeployStellarAccountResult>;
-  prepareCctpBurnSteps(input: PrepareCctpBurnStepsInput): Promise<PreparedCctpBurnStepsResult>;
   prepareSpendingLimitRule(input: PrepareSpendingLimitRuleInput): Promise<PreparedSorobanStep>;
   prepareGuardianRule(input: PrepareGuardianRuleInput): Promise<PreparedSorobanStep>;
   prepareYieldVaultStep(input: PrepareYieldVaultStepInput): Promise<PreparedSorobanStep>;
+  prepareExchangeStep(input: PrepareExchangeStepInput): Promise<PreparedSorobanStep>;
   inspectContractInstance(
     input: InspectContractInstanceInput
   ): Promise<ContractInstanceInspectionResult>;
@@ -328,8 +325,6 @@ const READ_ONLY_DUMMY_PUBLIC_KEY = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 function createReadOnlyDummyAccount(): Account {
   return new Account(READ_ONLY_DUMMY_PUBLIC_KEY, '0');
 }
-const SIGNATURE_EXPIRATION_LEDGER_WINDOW = 720;
-const ARC_CCTP_DESTINATION_DOMAIN = 26;
 
 function assertNoRawPrivateKeysSafe(payload: unknown): void {
   assertNoRawPrivateKeys(
@@ -499,6 +494,74 @@ export function verifiedStellarTransfer(prepared: PreparedTransaction) {
   }
 }
 
+function renewStep(step: PreparedSorobanStep): PreparedSorobanStep {
+  const { networkPassphrase, contextRuleIds } = step;
+  const expirationLedger = step.expirationLedger + 1;
+  const { credentials, rootInvocation } = xdr.SorobanAuthorizationEntry.fromXdr(
+    step.authEntryXdr,
+    'base64'
+  );
+  if (credentials.type !== 'sorobanCredentialsAddress')
+    throw new Error('Unexpected Soroban credentials.');
+  const { address, nonce, signature } = credentials.address;
+  const authEntry = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+      new xdr.SorobanAddressCredentials({
+        address,
+        nonce,
+        signature,
+        signatureExpirationLedger: expirationLedger,
+      })
+    ),
+    rootInvocation,
+  });
+  const digest = computePreimageV1AuthDigest({
+    networkPassphrase,
+    authEntry,
+    expirationLedger,
+    contextRuleIds,
+  });
+  return {
+    ...step,
+    expirationLedger,
+    authEntryXdr: authEntry.toXdr('base64'),
+    authDigestPreimageXdr: digest.preimageXdrBase64,
+    signaturePayloadHex: digest.signaturePayloadHex,
+    authDigestHex: digest.authDigestHex,
+    authDigestBase64Url: digest.authDigestBase64Url,
+  };
+}
+
+/**
+ * The same operation under a new challenge, so a signature that was already used cannot approve it.
+ * The network nonce stays the same, which keeps a second execution impossible on the ledger.
+ */
+export function renewStellarAuthorization(
+  prepared: PreparedTransaction,
+  steps: readonly PreparedSorobanStep[]
+): { readonly unsignedPayload: string; readonly steps: readonly PreparedSorobanStep[] } {
+  if (steps.length) {
+    const renewed = steps.map(renewStep);
+    return {
+      steps: renewed,
+      unsignedPayload: JSON.stringify({ ...JSON.parse(prepared.unsignedPayload), steps: renewed }),
+    };
+  }
+  const envelope = verifiedStellarTransfer(prepared);
+  if (!envelope) throw new Error('STELLAR_TRANSFER_MISMATCH');
+  return {
+    steps,
+    unsignedPayload: JSON.stringify(
+      transferEnvelope(
+        prepared.intent,
+        prepared.intentHash,
+        envelope.expirationLedger + 1,
+        envelope.accountWasmHash
+      )
+    ),
+  };
+}
+
 export function createStellarWalletAdapter(
   config: StellarWalletAdapterConfig = {}
 ): StellarWalletAdapter {
@@ -541,7 +604,7 @@ export function createStellarWalletAdapter(
     if (typeof latest.sequence !== 'number' || !Number.isInteger(latest.sequence)) {
       throw new Error('Soroban RPC "getLatestLedger" returned an invalid sequence.');
     }
-    return latest.sequence + SIGNATURE_EXPIRATION_LEDGER_WINDOW;
+    return latest.sequence + STELLAR_SIGNATURE_LEDGERS;
   }
 
   async function resolveDefaultWebAuthnSigner(
@@ -572,13 +635,14 @@ export function createStellarWalletAdapter(
     expirationLedger?: number
   ) {
     const net = getNetworkConfig(network);
+    const func = xdr.HostFunction.fromXdr(funcXdr, 'base64');
     const tx = new TransactionBuilder(createReadOnlyDummyAccount(), {
       fee: BASE_FEE,
       networkPassphrase: net.networkPassphrase,
     })
       .addOperation(
         Operation.invokeHostFunction({
-          func: xdr.HostFunction.fromXdr(funcXdr, 'base64'),
+          func,
           auth: authXdrs.map((value) => xdr.SorobanAuthorizationEntry.fromXdr(value, 'base64')),
         })
       )
@@ -612,7 +676,7 @@ export function createStellarWalletAdapter(
     )
       throw new Error('SOROBAN_SIMULATION_UNAVAILABLE');
     const fee = BigInt(result.minResourceFee);
-    if (fee > MAX_RESOURCE_FEE_STROOPS) throw new Error('SOROBAN_SIMULATION_REJECTED');
+    if (fee > maxResourceFeeStroops(func)) throw new Error('SOROBAN_SIMULATION_REJECTED');
     return fee;
   }
 
@@ -936,7 +1000,8 @@ export function createStellarWalletAdapter(
         );
         if (input.includeXlm) {
           const xlm = await simulateSacBalance(network, tokens.XLM.contractId, address);
-          if (xlm !== null && xlm > 0n) balances.push(stellarBalance('XLM', xlm));
+          if (xlm === null) throw new Error('Incomplete Stellar balance result.');
+          if (xlm > 0n) balances.push(stellarBalance('XLM', xlm));
         }
         return balances;
       }
@@ -1021,178 +1086,6 @@ export function createStellarWalletAdapter(
         intent: input.intent,
         intentHash,
         unsignedPayload: JSON.stringify(sorobanAuthEnvelope),
-        payloadEncoding: 'soroban-auth-xdr',
-        sponsorMode: 'oz-channels',
-      };
-    },
-
-    async prepareCctpBurnSteps(input) {
-      assertNoRawPrivateKeys(input.intent);
-      assertApprovedAccountWasmHash(input.account.codeHashOrWasmHash);
-      assertAdminRuleSurvival({
-        remainingDefaultAdminRules: 1,
-        remainingActiveAdminSigners: 1,
-      });
-      if (input.intent.family !== 'stellar') {
-        throw new Error('StellarWalletAdapter only accepts stellar intents.');
-      }
-      if (input.intent.actionKind === 'raw_contract_call') {
-        throw new Error('Arbitrary Soroban contract calls are forbidden.');
-      }
-      if (input.intent.asset !== 'USDC') {
-        throw new Error('CCTP v2 Stellar burns require native USDC.');
-      }
-      if (input.intent.assetDecimals !== STELLAR_USDC_DECIMALS) {
-        throw new Error('Stellar SAC assets require 7 decimal places.');
-      }
-      if (
-        input.intent.network !== 'stellar-testnet' &&
-        input.intent.network !== 'stellar-mainnet'
-      ) {
-        throw new Error(`Unsupported Stellar network "${input.intent.network}".`);
-      }
-      if (input.account.network !== input.intent.network) {
-        throw new Error(
-          `Account network "${input.account.network}" does not match intent network "${input.intent.network}".`
-        );
-      }
-
-      const net = getNetworkConfig(input.intent.network);
-      const mintRecipientBytes32 = encodeEvmAddressToBytes32(input.arcRecipientAddress);
-      const maxFeeStroops = input.maxFeeStroops ?? '0';
-      const intentHash = await computeIntentHash(input.intent);
-      const expirationLedger = await resolveExpirationLedger(input.intent.network);
-      const contextRuleIds = [0] as const;
-
-      const approveNonceLabel = `${input.intent.nonce}:approve`;
-      const approveAuthNonce = deriveSorobanAuthNonce(approveNonceLabel);
-      const approveHostFn = buildUsdcSacApproveHostFunction({
-        tokenContract: net.usdcSac,
-        fromAddress: input.account.address,
-        spenderAddress: net.tokenMessengerMinter,
-        amountStroops: input.intent.amountMinor,
-        expirationLedger,
-      });
-      const approveAuthEntry = buildUnsignedApproveAuthEntry({
-        smartAccountAddress: input.account.address,
-        tokenContract: net.usdcSac,
-        spenderAddress: net.tokenMessengerMinter,
-        amountStroops: input.intent.amountMinor,
-        expirationLedger,
-        nonce: approveAuthNonce,
-        signatureExpirationLedger: expirationLedger,
-      });
-      const approveDigest = computePreimageV1AuthDigest({
-        networkPassphrase: net.networkPassphrase,
-        authEntry: approveAuthEntry,
-        expirationLedger,
-        contextRuleIds,
-      });
-
-      const approveStep: PreparedSorobanStep = {
-        kind: 'usdc_approve',
-        scheme: 'preimage-v1',
-        networkPassphrase: net.networkPassphrase,
-        smartAccount: input.account.address,
-        accountWasmHash: input.account.codeHashOrWasmHash,
-        verifierContract: net.webAuthnVerifier,
-        contractAddress: net.usdcSac,
-        sacContract: net.usdcSac,
-        functionName: 'approve',
-        args: {
-          from: input.account.address,
-          spender: net.tokenMessengerMinter,
-          amountStroops: input.intent.amountMinor,
-          expirationLedger,
-        },
-        intentHash,
-        nonce: approveNonceLabel,
-        authNonce: approveAuthNonce.toString(),
-        expiresAt: input.intent.expiresAt,
-        expirationLedger,
-        contextRuleIds,
-        hostFunctionXdr: approveHostFn.toXdr('base64'),
-        authEntryXdr: approveAuthEntry.toXdr('base64'),
-        authDigestPreimageXdr: approveDigest.preimageXdrBase64,
-        signaturePayloadHex: approveDigest.signaturePayloadHex,
-        authDigestHex: approveDigest.authDigestHex,
-        authDigestBase64Url: approveDigest.authDigestBase64Url,
-      };
-
-      const burnNonceLabel = `${input.intent.nonce}:burn`;
-      const burnAuthNonce = deriveSorobanAuthNonce(burnNonceLabel);
-      const burnHostFn = buildCctpDepositForBurnHostFunction({
-        network: input.intent.network,
-        callerAddress: input.account.address,
-        amountStroops: input.intent.amountMinor,
-        destinationDomain: ARC_CCTP_DESTINATION_DOMAIN,
-        mintRecipientEvmAddress: input.arcRecipientAddress,
-        burnToken: net.usdcSac,
-        maxFeeStroops,
-        minFinalityThreshold: 1000,
-      });
-      const burnAuthEntry = buildUnsignedDepositForBurnAuthEntry({
-        network: input.intent.network,
-        smartAccountAddress: input.account.address,
-        amountStroops: input.intent.amountMinor,
-        destinationDomain: ARC_CCTP_DESTINATION_DOMAIN,
-        mintRecipientEvmAddress: input.arcRecipientAddress,
-        burnToken: net.usdcSac,
-        maxFeeStroops,
-        minFinalityThreshold: 1000,
-        nonce: burnAuthNonce,
-        signatureExpirationLedger: expirationLedger,
-      });
-      const burnDigest = computePreimageV1AuthDigest({
-        networkPassphrase: net.networkPassphrase,
-        authEntry: burnAuthEntry,
-        expirationLedger,
-        contextRuleIds,
-      });
-
-      const burnStep: PreparedSorobanStep = {
-        kind: 'cctp_deposit_for_burn',
-        scheme: 'preimage-v1',
-        networkPassphrase: net.networkPassphrase,
-        smartAccount: input.account.address,
-        accountWasmHash: input.account.codeHashOrWasmHash,
-        verifierContract: net.webAuthnVerifier,
-        contractAddress: net.tokenMessengerMinter,
-        sacContract: net.usdcSac,
-        functionName: 'deposit_for_burn',
-        args: {
-          caller: input.account.address,
-          amountStroops: input.intent.amountMinor,
-          destinationDomain: ARC_CCTP_DESTINATION_DOMAIN,
-          mintRecipientEvmAddress: input.arcRecipientAddress,
-          mintRecipientBytes32Hex: bytesToHex(mintRecipientBytes32),
-          burnToken: net.usdcSac,
-          maxFeeStroops,
-          minFinalityThreshold: 1000,
-        },
-        intentHash,
-        nonce: burnNonceLabel,
-        authNonce: burnAuthNonce.toString(),
-        expiresAt: input.intent.expiresAt,
-        expirationLedger,
-        contextRuleIds,
-        hostFunctionXdr: burnHostFn.toXdr('base64'),
-        authEntryXdr: burnAuthEntry.toXdr('base64'),
-        authDigestPreimageXdr: burnDigest.preimageXdrBase64,
-        signaturePayloadHex: burnDigest.signaturePayloadHex,
-        authDigestHex: burnDigest.authDigestHex,
-        authDigestBase64Url: burnDigest.authDigestBase64Url,
-      };
-
-      const steps = [approveStep, burnStep] as const;
-      return {
-        intent: input.intent,
-        intentHash,
-        steps,
-        unsignedPayload: JSON.stringify({
-          scheme: 'cctp-v2-stellar-bundle',
-          steps,
-        }),
         payloadEncoding: 'soroban-auth-xdr',
         sponsorMode: 'oz-channels',
       };
@@ -1393,7 +1286,6 @@ export function createStellarWalletAdapter(
       const authNonce = deriveSorobanAuthNonce(nonce);
       const expiresAt =
         input.expiresAt ?? new Date(nowFn().getTime() + 15 * 60 * 1000).toISOString();
-      const contextRuleIds = [0] as const;
 
       const hostFn = buildYieldVaultActionHostFunction({
         network: input.account.network,
@@ -1416,6 +1308,7 @@ export function createStellarWalletAdapter(
         nonce: authNonce,
         signatureExpirationLedger: expirationLedger,
       });
+      const contextRuleIds = passkeyRuleIds(authEntry);
       const digest = computePreimageV1AuthDigest({
         networkPassphrase: net.networkPassphrase,
         authEntry,
@@ -1472,6 +1365,61 @@ export function createStellarWalletAdapter(
         expirationLedger,
         contextRuleIds,
         hostFunctionXdr: hostFn.toXdr('base64'),
+        authEntryXdr: authEntry.toXdr('base64'),
+        authDigestPreimageXdr: digest.preimageXdrBase64,
+        signaturePayloadHex: digest.signaturePayloadHex,
+        authDigestHex: digest.authDigestHex,
+        authDigestBase64Url: digest.authDigestBase64Url,
+      };
+    },
+
+    async prepareExchangeStep(input) {
+      const { account, nonce, fromAsset, poolIndex, amountStroops, minimumStroops } = input;
+      assertApprovedAccountWasmHash(account.codeHashOrWasmHash);
+      const { network, address: owner } = account;
+      if (network !== 'stellar-testnet' && network !== 'stellar-mainnet')
+        throw new Error(`Unsupported Stellar network "${network}".`);
+      const net = getNetworkConfig(network);
+      const exchange = { network, owner, fromAsset, poolIndex, amountStroops, minimumStroops };
+      const call = stellarExchangeCall(exchange);
+      const expirationLedger = input.expirationLedger ?? (await resolveExpirationLedger(network));
+      const authNonce = deriveSorobanAuthNonce(nonce);
+      const authEntry = buildStellarExchangeAuthEntry(exchange, {
+        nonce: authNonce,
+        signatureExpirationLedger: expirationLedger,
+      });
+      const contextRuleIds = passkeyRuleIds(authEntry);
+      const digest = computePreimageV1AuthDigest({
+        networkPassphrase: net.networkPassphrase,
+        authEntry,
+        expirationLedger,
+        contextRuleIds,
+      });
+      const args = {
+        fromAsset,
+        poolIndex,
+        amountStroops: amountStroops.toString(),
+        minimumStroops: minimumStroops.toString(),
+      };
+      const kind = 'currency_exchange';
+      return {
+        kind,
+        scheme: 'preimage-v1',
+        networkPassphrase: net.networkPassphrase,
+        smartAccount: owner,
+        accountWasmHash: account.codeHashOrWasmHash,
+        verifierContract: net.webAuthnVerifier,
+        contractAddress: Address.fromScAddress(call.contractAddress).toString(),
+        sacContract: ALLOWED_SAC_ASSETS[network][fromAsset].contractId,
+        functionName: 'swap_chained',
+        args,
+        intentHash: await computeStepIntentHash({ kind, network, owner, ...args, nonce }),
+        nonce,
+        authNonce: authNonce.toString(),
+        expiresAt: input.expiresAt ?? new Date(nowFn().getTime() + 5 * 60 * 1000).toISOString(),
+        expirationLedger,
+        contextRuleIds,
+        hostFunctionXdr: xdr.HostFunction.hostFunctionTypeInvokeContract(call).toXdr('base64'),
         authEntryXdr: authEntry.toXdr('base64'),
         authDigestPreimageXdr: digest.preimageXdrBase64,
         signaturePayloadHex: digest.signaturePayloadHex,
@@ -1544,7 +1492,8 @@ export function createStellarWalletAdapter(
       if (
         input.estimatedResourceFeeStroops !== undefined &&
         (!/^\d+$/.test(input.estimatedResourceFeeStroops) ||
-          BigInt(input.estimatedResourceFeeStroops) > MAX_RESOURCE_FEE_STROOPS)
+          BigInt(input.estimatedResourceFeeStroops) >
+            maxResourceFeeStroops(xdr.HostFunction.fromXdr(input.step.hostFunctionXdr, 'base64')))
       ) {
         throw new Error('Estimated Soroban resource fee exceeds relayer safety ceiling.');
       }
@@ -1683,16 +1632,15 @@ export function createStellarWalletAdapter(
         return failure('Transfer amount must be positive.');
       try {
         const parsed = JSON.parse(unsignedPayload);
-        const isBundle =
-          parsed?.scheme === 'cctp-v2-stellar-bundle' || parsed?.scheme === 'soroban-action-bundle';
+        const isBundle = parsed?.scheme === 'soroban-action-bundle';
         const bundle = isBundle && Array.isArray(parsed.steps) ? parsed.steps : null;
         if (
           isBundle &&
           ![
             'update_spending_policy',
-            'cross_chain_cctp_rebalance',
             'yield_deposit',
             'yield_withdraw',
+            'currency_exchange',
           ].includes(intent.actionKind)
         )
           return failure('INVALID_SOROBAN_INVOCATION');

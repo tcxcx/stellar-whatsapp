@@ -14,14 +14,23 @@ import type {
   WalletView,
   WalletAction,
   WalletQuote,
-  WalletActivity,
   WalletCharge,
 } from '../../../apps/api/src/wallet/contract';
-import { toWalletUrl, type WalletApi, type Incoming, type CommandResult } from './api';
+import {
+  toWalletUrl,
+  type WalletApi,
+  type Incoming,
+  type CommandResult,
+  type HistoryFilter,
+} from './api';
 import { labels } from './i18n';
 import { messageUrl } from './messages';
+import type { PhoneApp } from './phone-app';
+import { formatMoneyWithoutCode, moneyLocale } from '../../../packages/i18n/src/money';
+import { money } from './money';
 
-export type { WalletView, WalletAction, WalletQuote, WalletActivity, WalletCharge };
+export { money };
+export type { WalletView, WalletAction, WalletQuote, WalletCharge };
 export type Tab = 'home' | 'activity' | 'merchant' | 'cash' | 'more';
 export type Screen =
   | {
@@ -48,7 +57,7 @@ export type Screen =
         | 'savings';
     }
   | { name: 'send' | 'request'; phone?: string }
-  | { name: 'activity'; pages?: string[]; direction?: 'inflow' | 'outflow' }
+  | { name: 'activity'; pages?: string[]; filter?: HistoryFilter }
   | { name: 'cashHistory'; pages?: string[] }
   | { name: 'receipt'; id: string }
   | { name: 'payment'; incoming: Incoming }
@@ -74,6 +83,7 @@ export type CommandHandler = (
   resetLogin?: () => void
 ) => Promise<void>;
 export interface WalletState {
+  app: PhoneApp | null;
   view: WalletView;
   api: WalletApi;
   screen: Screen;
@@ -86,6 +96,7 @@ export interface WalletState {
   busy: boolean;
   task: (run: () => Promise<void>) => Promise<void>;
   logout: () => void;
+  logoutEverywhere: () => void;
   alert: (message: string) => void;
   remember: (id: string) => void;
 }
@@ -190,6 +201,7 @@ type SymbolName =
   | 'check'
   | 'close'
   | 'more'
+  | 'receipt'
   | 'chat';
 declare const icon: (name: SymbolName) => string;
 declare const walletArt: Record<string, { note: string; preview: string; flag: string | null }>;
@@ -339,20 +351,6 @@ export function Avatar({
   );
 }
 
-export function money(lang: string, cents: number, currency = 'USD') {
-  if (!/^[A-Z]{3}$/.test(currency))
-    return new Intl.NumberFormat(lang + '-u-nu-latn', {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(cents / 100);
-  return new Intl.NumberFormat(lang + '-u-nu-latn', {
-    style: 'currency',
-    currency,
-    currencyDisplay: 'narrowSymbol',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(cents / 100);
-}
 export function when(lang: string, at: string | number, dateOnly = false) {
   const date = new Date(at);
   return Number.isFinite(date.getTime())
@@ -367,18 +365,19 @@ export function when(lang: string, at: string | number, dateOnly = false) {
 export function Money({
   cents,
   currency = 'USD',
-  negative = false,
+  plus = false,
   code = true,
 }: {
   cents: number;
   currency?: string;
-  negative?: boolean;
+  plus?: boolean;
   code?: boolean;
 }) {
   const { lang } = useLocale();
   return (
     <bdi className="w-value" dir="ltr">
-      {money(lang, negative ? -cents : cents, currency)}
+      {plus && cents > 0 && '+'}
+      {formatMoneyWithoutCode(cents, currency, lang)}
       {code && <small> {currency}</small>}
     </bdi>
   );
@@ -394,7 +393,7 @@ const deliveryLabels = {
   unconfirmed: 'receiptUnconfirmed',
 } as const;
 
-export function ReceiptDelivery({ value }: { value: WalletActivity['receiptDelivery'] }) {
+export function ReceiptDelivery({ value }: { value?: keyof typeof deliveryLabels }) {
   const { t } = useLocale();
   if (!value) return null;
   return (
@@ -405,11 +404,11 @@ export function ReceiptDelivery({ value }: { value: WalletActivity['receiptDeliv
   );
 }
 
-export function Status({ value }: { value: string }) {
+export function Status({ value, children }: { value: string; children?: ReactNode }) {
   const { description } = useLocale();
   return (
     <span className="w-status" data-status={value}>
-      {description(value)}
+      {children ?? description(value)}
     </span>
   );
 }
@@ -517,7 +516,7 @@ export function Amount({
   title?: string;
   initial?: string;
 }) {
-  const { t } = useLocale();
+  const { t, lang } = useLocale();
   return (
     <div className="w-amount">
       <Banknote key={artwork} currency={artwork} />
@@ -533,7 +532,7 @@ export function Amount({
           autoComplete="off"
           maxLength={16}
           dir="ltr"
-          placeholder="0.00"
+          placeholder={(0).toLocaleString(moneyLocale(lang), { minimumFractionDigits: 2 })}
         />
         <Currency {...{ currency, currencies, onCurrency }} />
       </div>
@@ -682,7 +681,15 @@ export function Form({
   );
 }
 
-export function Copy({ value, label }: { value: string; label: string }) {
+export function Copy({
+  value,
+  label,
+  autoFocus,
+}: {
+  value: string;
+  label: string;
+  autoFocus?: boolean;
+}) {
   const { t } = useLocale();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -694,6 +701,7 @@ export function Copy({ value, label }: { value: string; label: string }) {
     <button
       className="w-secondary"
       type="button"
+      autoFocus={autoFocus}
       onClick={async () => {
         try {
           await navigator.clipboard.writeText(value);
@@ -720,6 +728,17 @@ export function Share({ href, phone }: { href: string; phone?: string }) {
       </a>
       <Copy value={url} label={t('copyLink')} />
     </div>
+  );
+}
+export function BrowserPasskey({ view }: { view: 'cash' | 'webhooks' }) {
+  const { t, lang } = useLocale();
+  return (
+    <>
+      <p>{t('browserPasskey')}</p>
+      <a className="w-submit" href={`/wallet/?lang=${lang}&view=${view}`}>
+        {t('continueInBrowser')}
+      </a>
+    </>
   );
 }
 export function Chat({ kind = 'menu' }: { kind?: string }) {

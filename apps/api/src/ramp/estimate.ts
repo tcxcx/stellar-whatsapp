@@ -5,7 +5,6 @@ import {
   type CashProvider,
   type CashAvailability,
   centsToDollarString,
-  isProviderNotConfiguredError,
   isRemittanceCountryCode,
   listCorridors,
   ProviderNotConfiguredError,
@@ -16,7 +15,7 @@ import {
   anchorDisplayName,
   listVerifiedStellarAnchors,
 } from '@stellar-whatsapp/wallet-stellar';
-import { type extractLiveFxRate, QuoteSchema } from './domain';
+import { QuoteSchema } from './domain';
 import { AnchorError, rampConfig, type RampProviderEnv } from './provider';
 
 export function cashMarkets(raw?: string) {
@@ -159,12 +158,14 @@ export async function moneyGramTerms(env: RampProviderEnv | undefined, fetchImpl
   };
 }
 
+export type EuroPrice = NonNullable<Parameters<typeof priceCashWithdrawal>[2]>;
+
 export async function estimateCashWithdrawal(
   input: unknown,
   env: RampProviderEnv | undefined,
   now: Date,
   fetchImpl: typeof fetch | undefined,
-  convert: (amount: string) => Promise<ReturnType<typeof extractLiveFxRate>>
+  convertEuros?: (amount: string) => Promise<EuroPrice>
 ): Promise<ToolRemittanceEstimate> {
   const parsed = QuoteSchema.safeParse(input);
   if (!parsed.success) throw new AnchorError('INVALID_ESTIMATE_REQUEST', 400);
@@ -192,25 +193,13 @@ export async function estimateCashWithdrawal(
   if (!provider.ok || !cashFees(terms)) {
     throw new AnchorError('RAMP_FEES_UNAVAILABLE', 503);
   }
-  let expiresAt = now.getTime() + route.ttlSeconds * 1000;
-  let fx: ReturnType<typeof extractLiveFxRate> | undefined;
-  let requiresStableFx = false;
-  if (sendCurrency === 'EUR') {
-    fx = await convert(centsToDollarString(sendAmountCents)).catch((err) => {
-      if (isProviderNotConfiguredError(err)) throw err;
-      throw new AnchorError('RAMP_FX_UNAVAILABLE', 502);
-    });
-    const arcNetwork = network === 'stellar-mainnet' ? 'arc-mainnet' : 'arc-testnet';
-    if (
-      (fx.settlementNetwork !== network && fx.settlementNetwork !== arcNetwork) ||
-      (fx.expiresAt !== null && !(Date.parse(fx.expiresAt) > now.getTime()))
-    ) {
-      throw new AnchorError('RAMP_FX_MISMATCH', 502);
-    }
-    if (fx.expiresAt !== null) expiresAt = Math.min(expiresAt, Date.parse(fx.expiresAt));
-    requiresStableFx = fx.settlementNetwork === arcNetwork;
-  }
-  const price = priceCashWithdrawal(parsed.data, terms, fx);
+  const euros =
+    sendCurrency === 'EUR'
+      ? await convertEuros?.(centsToDollarString(sendAmountCents)).catch(() => {
+          throw new AnchorError('RAMP_FX_UNAVAILABLE', 502);
+        })
+      : undefined;
+  const price = priceCashWithdrawal(parsed.data, terms, euros);
   if (!price.ok) {
     switch (price.reason) {
       case 'below_fee':
@@ -241,7 +230,6 @@ export async function estimateCashWithdrawal(
     feeCents: price.feeCents,
     receiveAmountCents: price.receiveAmountCents,
     fxRate: price.fxRate,
-    requiresStableFx,
-    expiresAt: new Date(expiresAt).toISOString(),
+    expiresAt: new Date(now.getTime() + route.ttlSeconds * 1000).toISOString(),
   };
 }

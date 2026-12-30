@@ -1,64 +1,67 @@
 import * as Haptics from 'expo-haptics';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Fund } from '@stellar-whatsapp/nearby';
+import { useCallback, useEffect, useState } from 'react';
 import {
   BackHandler,
-  Image,
   Linking,
   Platform,
-  Pressable,
   StyleSheet,
-  Text,
   useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import type { Api, Overview } from './api';
-import { money } from './dots';
-import { Drop } from './drop/drop';
-import { useMagnet } from './drop/magnet';
-import { DROP_RADIUS, homeOf } from './drop/scene';
-import { type Event, pullFor, roleOf, type State } from './meeting/machine';
-import { newKey, useMeeting } from './meeting/use-meeting';
+import { newKey } from './approval';
+import { useAwake } from './awake';
+import { useMagnet } from './lava/magnet';
+import { Lava } from './lava/room';
+import { homeOf, scaleOf } from './lava/scene';
+import { type Point, RADIUS } from './lava/shape';
+import { Logo } from './logo';
+import { type Event, holdFor, roleOf, type State } from './meeting/machine';
+import type { MeetingFlow } from './meeting/use-meeting';
 import { wordsFor } from './meeting/words';
-import { Button, color, Copy, font, Keypad, Title } from './ui';
+import { NumberPill } from './pill';
+import { Bar, Button, Copy, Keypad, Panel, Row, Tabs } from './ui';
+import { money, t } from './words/spoken';
 
-const arrive = () =>
+export const arrive = () =>
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 
-type NearbyProps = {
-  readonly api: Api;
-  readonly overview: Overview;
-  readonly onSignedOut: () => void;
-  readonly onPaid: () => void;
+export const richest = (funds: readonly Fund[]) =>
+  [...funds].sort((a, b) => (b.availableCents ?? 0) - (a.availableCents ?? 0));
+
+export function Nearby(props: {
+  readonly meeting: MeetingFlow;
+  readonly funds: readonly Fund[];
+  /** Where the drop was on the page that led here. */
+  readonly drop: Point | null;
+  readonly onSplit: () => void;
+  readonly onClose: () => void;
   readonly onTuning?: () => void;
-};
-export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyProps) {
-  const [state, send] = useMeeting(api, onSignedOut);
+}) {
+  const { meeting, funds, drop, onClose, onTuning } = props;
+  const { state, send, closeness } = meeting;
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const role = roleOf(state);
   // The kit takes its zero when it starts, so it starts while the phones are still apart.
   const inFlow = role !== null && state.at !== 'stopped';
   const { tooClose, ...magnet } = useMagnet(inFlow);
+  useAwake(inFlow);
 
-  const joined = state.at === 'choosing' || state.at === 'review' || state.at === 'showing';
+  const hold = holdFor(state);
   useEffect(() => {
-    if (joined) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-  }, [joined]);
+    if (hold > 0) void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+  }, [hold]);
   const paid = state.at === 'sent' || state.at === 'received';
-  const refresh = useRef(onPaid);
-  refresh.current = onPaid;
   useEffect(() => {
-    if (paid) refresh.current();
-  }, [paid]);
-  useEffect(() => {
-    if (state.at === 'home') return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
-      send({ type: 'cancel' });
+      if (state.at === 'home') onClose();
+      else send({ type: 'cancel' });
       return true;
     });
     return () => back.remove();
-  }, [send, state.at]);
+  }, [send, onClose, state.at]);
   const [arrived, setArrived] = useState(false);
   const onArrive = useCallback(() => {
     arrive();
@@ -67,108 +70,111 @@ export function Nearby({ api, overview, onSignedOut, onPaid, onTuning }: NearbyP
   useEffect(() => {
     if (!paid) setArrived(false);
   }, [paid]);
-  // The neck and the crossing drop pass through the space the logo uses.
-  const logo = !(state.at === 'approving' || state.at === 'settling' || (paid && !arrived));
+  const crossing = paid && !arrived;
+  const letGoAt = 'letGoAt' in state ? state.letGoAt : null;
+  const number = !paid && 'number' in state ? state.number : null;
 
-  const [title, line] = wordsFor(state);
-  const below = height - homeOf(0, height).y - DROP_RADIUS;
+  const [title, line] = crossing
+    ? [role === 'receiver' ? t.nearby.arriving : t.nearby.leaving, '']
+    : wordsFor(t, state);
+  const below = height - homeOf(0, height).y - RADIUS * scaleOf(height);
   const amount = role === 'sender' || paid ? ('amount' in state ? state.amount : null) : null;
 
   return (
     <View style={styles.screen}>
-      <Drop
-        // A new attempt starts from rest. The same attempt keeps one drop from start to finish.
-        key={role ?? 'home'}
+      <Lava
         role={role === 'receiver' ? 'receiver' : 'sender'}
         amount={amount}
-        pull={pullFor(state)}
-        landing={role === 'receiver' && !(state.at === 'showing' && state.number !== null)}
+        closeness={closeness}
+        hold={hold}
+        landing={role === 'receiver' && state.at !== 'stopped'}
         magnet={magnet}
-        strained={state.at === 'approving' || state.at === 'settling' || state.at === 'incoming'}
-        confirmed={paid}
+        from={drop}
+        letGoAt={letGoAt}
         onArrive={onArrive}
       />
-      <Pressable
-        accessibilityRole="image"
-        accessibilityLabel="Pasillo"
-        onLongPress={onTuning}
-        style={[styles.brand, { top: insets.top + 8, opacity: logo ? 1 : 0 }]}
-      >
-        <Image source={require('../assets/brand.png')} style={styles.lockup} resizeMode="contain" />
-      </Pressable>
-      {state.at === 'showing' && state.number !== null ? (
-        <Text
-          style={[styles.number, { top: homeOf(0, height).y - 60 }]}
-          accessibilityLabel={`Your number is ${[...String(state.number)].join(' ')}`}
-        >
-          {state.number}
-        </Text>
-      ) : null}
-      <View style={[styles.panel, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-        <View style={styles.words} accessibilityLiveRegion="polite">
-          <Title>{title}</Title>
-          {line ? <Copy>{line}</Copy> : null}
-          {tooClose ? (
-            <Copy style={styles.warning}>Move the magnet a little farther away.</Copy>
-          ) : null}
+      <Logo closeness={closeness} linked={paid ? !arrived : hold > 0} onLongPress={onTuning} />
+      {state.at === 'home' ? (
+        <View style={[styles.bar, { top: insets.top }]}>
+          <Bar onClose={onClose} />
         </View>
+      ) : null}
+      {number !== null ? (
+        <NumberPill number={number} matched={hold === 1} top={insets.top + 8} />
+      ) : null}
+      <Panel title={title} line={line} warning={tooClose ? t.moveMagnet : null}>
         <Actions
           state={state}
+          crossing={crossing}
           send={send}
-          overview={overview}
-          rowHeight={Math.min(56, Math.max(40, (below - insets.bottom - 200) / 4))}
+          funds={funds}
+          onSplit={props.onSplit}
+          rowHeight={Math.min(56, Math.max(40, (below - insets.bottom - 250) / 4))}
         />
-      </View>
+      </Panel>
     </View>
   );
 }
 
 function Actions(props: {
   readonly state: State;
+  readonly crossing: boolean;
   readonly send: (event: Event) => void;
-  readonly overview: Overview;
+  readonly funds: readonly Fund[];
+  readonly onSplit: () => void;
   readonly rowHeight: number;
 }) {
-  const { state, send, overview } = props;
-  const cancel = <Button kind="quiet" label="Cancel" onPress={() => send({ type: 'cancel' })} />;
+  const { state, send, funds } = props;
+  const cancel = <Button kind="quiet" label={t.cancel} onPress={() => send({ type: 'cancel' })} />;
   switch (state.at) {
     case 'home': {
-      const currencies = overview.capabilities.sendCurrencies;
+      const [first] = richest(funds);
+      const amounts = richest(funds).flatMap(({ availableCents, currency }) =>
+        availableCents ? [money(availableCents, currency)] : []
+      );
       return (
         <>
-          <Copy>{have(overview, currencies)}</Copy>
-          {currencies.map((currency) => (
+          {amounts.length ? <Copy>{t.home.have(amounts)}</Copy> : null}
+          {first ? (
             <Button
-              key={currency}
-              label={currencies.length > 1 ? `Send ${NAMES[currency]}` : 'Send'}
-              onPress={() => send({ type: 'send', currency })}
+              label={t.home.send}
+              onPress={() => send({ type: 'send', currency: first.currency })}
             />
-          ))}
-          <Button kind="quiet" label="Receive" onPress={() => send({ type: 'receive' })} />
+          ) : null}
+          <Row>
+            <Button kind="quiet" label={t.home.receive} onPress={() => send({ type: 'receive' })} />
+            <Button kind="quiet" label={t.home.split} onPress={props.onSplit} />
+          </Row>
         </>
       );
     }
     case 'amount': {
       const { cents, currency } = state.amount;
-      const most = available(overview, currency);
-      const tooMuch = most !== null && cents > most;
+      const most = funds.find((fund) => fund.currency === currency)?.availableCents;
+      const tooMuch = most != null && cents > most;
+      const pick = (amount: typeof state.amount) => send({ type: 'pick', amount });
       return (
         <>
+          {funds.length > 1 ? (
+            <Tabs
+              options={t.currencies}
+              value={currency}
+              onChange={(next) => pick({ cents, currency: next })}
+            />
+          ) : null}
           <Keypad
             cents={cents}
             rowHeight={props.rowHeight}
-            onChange={(next) => send({ type: 'pick', cents: next })}
+            onChange={(next) => pick({ cents: next, currency })}
           />
-          <View style={styles.row}>
-            <View style={styles.grow}>{cancel}</View>
-            <View style={styles.grow}>
-              <Button
-                label={tooMuch ? 'More than you have' : 'Next'}
-                disabled={cents === 0 || tooMuch}
-                onPress={() => send({ type: 'look' })}
-              />
-            </View>
-          </View>
+          <Row>
+            {cancel}
+            <Button
+              label={tooMuch ? t.nearby.notEnough : t.next}
+              disabled={cents === 0 || tooMuch}
+              onPress={() => send({ type: 'look' })}
+            />
+          </Row>
         </>
       );
     }
@@ -179,33 +185,33 @@ function Actions(props: {
       return (
         <>
           {canRetry ? (
-            <Button label="Try again" onPress={() => send({ type: 'retry_radio' })} />
+            <Button label={t.tryAgain} onPress={() => send({ type: 'retry_radio' })} />
           ) : null}
           {settings ? (
-            <Button kind="quiet" label="Open Settings" onPress={() => openSettings(problem)} />
+            <Button kind="quiet" label={t.openSettings} onPress={() => openSettings(problem)} />
           ) : null}
-          <Button kind="quiet" label="Back" onPress={() => send({ type: 'done' })} />
+          <Button kind="quiet" label={t.back} onPress={() => send({ type: 'done' })} />
         </>
       );
     }
     case 'choosing':
       return (
         <>
-          <View style={styles.row}>
+          <Row>
             {state.choices.map((number) => (
               <Button
                 key={number}
                 kind="choice"
                 label={String(number)}
-                disabled={state.answered}
+                disabled={state.answer !== null}
                 onPress={() => send({ type: 'answer', number })}
               />
             ))}
-          </View>
+          </Row>
           <Button
             kind="quiet"
-            label="None of these"
-            disabled={state.answered}
+            label={t.noneOfThese}
+            disabled={state.answer !== null}
             onPress={() => send({ type: 'answer', number: null })}
           />
         </>
@@ -214,7 +220,7 @@ function Actions(props: {
       return (
         <>
           <Button
-            label={state.payment.kind === 'failed' ? 'Try again' : 'Review and approve'}
+            label={state.payment.kind === 'failed' ? t.tryAgain : t.approve}
             disabled={state.payment.kind === 'preparing'}
             onPress={() => send({ type: 'approve', key: newKey() })}
           />
@@ -224,21 +230,33 @@ function Actions(props: {
     case 'approving':
       return state.sheetOpen ? null : (
         <>
-          <Button label="Open approval again" onPress={() => send({ type: 'reopen' })} />
-          <Button kind="quiet" label="Cancel payment" onPress={() => send({ type: 'cancel' })} />
+          <Button label={t.reopen} onPress={() => send({ type: 'reopen' })} />
+          <Button
+            kind="quiet"
+            label={t.nearby.cancelPayment}
+            onPress={() => send({ type: 'cancel' })}
+          />
         </>
       );
     case 'settling':
-      return null;
+      return <Button kind="quiet" label={t.close} onPress={() => send({ type: 'cancel' })} />;
     case 'incoming':
-      return state.approved ? null : (
-        <Button kind="quiet" label="Stop waiting" onPress={() => send({ type: 'cancel' })} />
+      return (
+        <Button
+          kind="quiet"
+          label={state.approved ? t.close : t.nearby.stopWaiting}
+          onPress={() => send({ type: 'cancel' })}
+        />
       );
     case 'sent':
     case 'received':
-      return <Button label="Done" onPress={() => send({ type: 'done' })} />;
+      return props.crossing ? (
+        <Button kind="quiet" label={t.close} onPress={() => send({ type: 'done' })} />
+      ) : (
+        <Button label={t.done} onPress={() => send({ type: 'done' })} />
+      );
     case 'stopped':
-      return <Button label="Start again" onPress={() => send({ type: 'done' })} />;
+      return <Button label={t.nearby.startAgain} onPress={() => send({ type: 'done' })} />;
     default:
       return cancel;
   }
@@ -256,39 +274,7 @@ function openSettings(problem: 'off' | 'denied' | 'location_off') {
   opened.catch(() => {});
 }
 
-const NAMES = { USD: 'dollars', EUR: 'euros' } as const;
-/** Null while the server has no fresh balance. It checks again when the payment is prepared. */
-function available(overview: Overview, currency: 'USD' | 'EUR') {
-  const held = overview.balances?.filter((balance) => balance.currency === currency);
-  return held ? held.reduce((sum, balance) => sum + balance.availableCents, 0) : null;
-}
-function have(overview: Overview, currencies: readonly ('USD' | 'EUR')[]) {
-  const amounts = currencies.flatMap((currency) => {
-    const cents = available(overview, currency);
-    return cents === null ? [] : [money(cents, currency)];
-  });
-  return amounts.length
-    ? `You have ${amounts.join(' and ')}.`
-    : 'Your balance is not available right now.';
-}
-
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: color.night },
-  brand: { position: 'absolute', alignSelf: 'center' },
-  lockup: { width: 108, height: 45 },
-  number: {
-    position: 'absolute',
-    alignSelf: 'center',
-    color: color.cloud,
-    fontFamily: font.strong,
-    fontSize: 104,
-    lineHeight: 120,
-    letterSpacing: 4,
-    fontVariant: ['tabular-nums'],
-  },
-  panel: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 24, gap: 12 },
-  words: { gap: 8, paddingBottom: 12 },
-  warning: { color: color.warning },
-  row: { flexDirection: 'row', gap: 12 },
-  grow: { flex: 1 },
+  screen: { flex: 1 },
+  bar: { position: 'absolute', left: 0, right: 0 },
 });

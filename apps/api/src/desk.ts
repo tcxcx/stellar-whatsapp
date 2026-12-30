@@ -69,7 +69,7 @@ export async function handleDesk<E extends { Bindings: ApiWorkerEnv }>(
     return streamDeskEvents(
       c.env.WALLET_EVENTS,
       actorId,
-      Date.parse(auth.expiresAt),
+      Date.parse(auth.endsAt),
       c.req.raw.signal
     );
   }

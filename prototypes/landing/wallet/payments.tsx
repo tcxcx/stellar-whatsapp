@@ -10,7 +10,9 @@ import {
   type Preview,
   type LinkStatus,
 } from './api';
-import { actionable, rowId } from './dashboard';
+import { actionable, availableIn, rowId } from './dashboard';
+import { RequestsToPay } from './history';
+import { Near } from './together';
 import {
   useLocale,
   useWallet,
@@ -42,20 +44,6 @@ type Payment = Extract<WalletAction, { kind: 'send' }>;
 const cleanPhone = (raw: string) => ascii(raw).replace(/[ ().-]/g, '');
 const phoneShape = /^\+?[1-9]\d{6,14}$/;
 
-export function paymentSource(
-  view: WalletView,
-  selected: string | null,
-  currency: string | undefined
-) {
-  const balance = view.insights.balanceContext;
-  const main = balance.accounts.find(
-    (row) => row.account === 'primary' && row.currency === currency
-  );
-  const compatible = !selected || (main !== undefined && rowId(main) === selected);
-  const availableCents = compatible && view.balances !== null ? (main?.availableCents ?? 0) : null;
-  return { compatible, availableCents };
-}
-
 export function PaymentSource({
   currency,
   amountCents,
@@ -63,18 +51,9 @@ export function PaymentSource({
   currency: string;
   amountCents?: number | null;
 }) {
-  const { view, selected, go } = useWallet();
+  const { view } = useWallet();
   const { t } = useLocale();
-  const { compatible, availableCents } = paymentSource(view, selected, currency);
-  if (!compatible)
-    return (
-      <>
-        <p className="w-caution">{t('chooseMain')}</p>
-        <Action subtle onClick={() => go({ name: 'balances' })}>
-          {t('balances')}
-        </Action>
-      </>
-    );
+  const availableCents = availableIn(view, currency);
   return (
     <Group>
       <Row
@@ -135,37 +114,31 @@ export function Compose({
   request?: boolean;
   initialPhone?: string;
 }) {
-  const { view, submit, alert, selected, setSelected, go } = useWallet();
+  const { view, submit, alert, selected } = useWallet();
   const { t } = useLocale();
   const { sendCurrencies, claimCurrencies, requestCurrencies } = view.capabilities;
   const [mode, setMode] = useState<Payment['recipient']['kind']>('phone');
   const [phone, setPhone] = useState(initialPhone ?? '');
   const [limit, chooseLimit] = useState('');
-  const [preferred, select] = useState(() =>
-    selected
-      ? view.insights.balanceContext.accounts.find((row) => rowId(row) === selected)?.currency
-      : (request ? requestCurrencies : sendCurrencies)[0]
+  const [preferred, select] = useState(
+    () => view.insights.balanceContext.accounts.find((row) => rowId(row) === selected)?.currency
   );
   const currencies = request
     ? requestCurrencies
     : mode === 'link'
       ? claimCurrencies
       : sendCurrencies;
-  const currency = currencies.find((c) => c === preferred);
-  const source = paymentSource(view, selected, currency);
+  const currency = currencies.find((c) => c === preferred) ?? currencies[0];
+  const availableCents = availableIn(view, currency);
   const modes: Payment['recipient']['kind'][] = [
     ...(sendCurrencies.length ? (['phone', 'wallet'] as const) : []),
     ...(claimCurrencies.length ? (['link'] as const) : []),
   ];
-  if (!currency || !source.compatible)
+  if (!currency)
     return (
       <>
-        <Blank>{t(selected || preferred ? 'chooseMain' : 'noProvider')}</Blank>
-        {selected || preferred ? (
-          <Action onClick={() => go({ name: 'balances' })}>{t('balances')}</Action>
-        ) : (
-          <Chat kind={request ? 'menu' : 'send'} />
-        )}
+        <Blank />
+        <Chat kind={request ? 'menu' : 'send'} />
       </>
     );
   const contacts = view.contacts.filter(
@@ -187,8 +160,8 @@ export function Compose({
         currency,
         note,
       });
-    if (source.availableCents === null) return alert(t('unavailable'));
-    if (amountCents > source.availableCents) return alert(t('overBalance'));
+    if (availableCents === null) return alert(t('unavailable'));
+    if (amountCents > availableCents) return alert(t('overBalance'));
     const address = field(data, 'address');
     if (mode === 'wallet' && (!address || !/^[GCM][A-Z2-7]{55,68}$/.test(address)))
       return alert(t('invalidAddress'));
@@ -210,15 +183,9 @@ export function Compose({
     });
   }
   return (
-    <Form submit={send} disabled={!request && !source.availableCents}>
-      <Amount
-        currency={currency}
-        currencies={currencies}
-        onCurrency={(next) => {
-          setSelected(null);
-          select(next);
-        }}
-      />
+    <Form submit={send} disabled={!request && !availableCents}>
+      {!request && <Near to="send" />}
+      <Amount currency={currency} currencies={currencies} onCurrency={select} />
       {request ? (
         <p>
           {t('destination')} · {t('primary')}
@@ -472,7 +439,7 @@ export function ClaimStatus({ id, status }: { id: string; status: 'submitted' | 
 }
 
 export function IncomingPayment({ incoming }: { incoming: Incoming }) {
-  const { api, submit, task, go, alert, view, selected } = useWallet();
+  const { api, submit, task, go, alert, view } = useWallet();
   const { t } = useLocale();
   const [item, set] = useState<Preview>();
   const [failed, fail] = useState(false);
@@ -513,7 +480,7 @@ export function IncomingPayment({ incoming }: { incoming: Incoming }) {
       </>
     );
   const openAmount = item.amountCents === null;
-  const { availableCents } = paymentSource(view, selected, item.currency);
+  const availableCents = availableIn(view, item.currency);
   function apply(form: FormData) {
     if (!item) return;
     if (incoming.kind === 'claimable_link') {
@@ -545,6 +512,7 @@ export function IncomingPayment({ incoming }: { incoming: Incoming }) {
       )}
       <Group>
         <Row title={t(redeem ? 'receiveLink' : 'pay')} detail={<bdi>{item.label}</bdi>} />
+        {item.note && <Row title={t('note')} detail={<bdi>{item.note}</bdi>} />}
       </Group>
       {!redeem && <PaymentSource currency={item.currency} amountCents={item.amountCents} />}
       {!redeem && <p>{t('approvalHint')}</p>}
@@ -555,31 +523,38 @@ export function IncomingPayment({ incoming }: { incoming: Incoming }) {
 export function Approvals() {
   const { view, go } = useWallet();
   const { lang, t, description } = useLocale();
-  const approvals = view.approvals;
-  return approvals.length ? (
-    <Group>
-      {approvals.map((item) => (
-        <Row
-          key={item.id}
-          open={() => go({ name: 'approval', id: item.id })}
-          title={<bdi>{item.label || description(item.kind, 'approvalHint')}</bdi>}
-          detail={
-            <>
-              {when(lang, item.createdAt)}
-              <br />
-              <Status value={item.status} />
-            </>
-          }
-          side={
-            item.amountCents > 0 ? (
-              <Money cents={item.amountCents} currency={item.currency} />
-            ) : null
-          }
-        />
-      ))}
-    </Group>
-  ) : (
-    <Blank>{t('noApprovals')}</Blank>
+  const { approvals, requests, links } = view;
+  if (!approvals.length && !requests.length) return <Blank>{t('noApprovals')}</Blank>;
+  /** Confirming a request or a link only creates it, so its own record says where it stands. */
+  const statusOf = ({ status, linkId }: (typeof approvals)[number]) =>
+    (status === 'confirmed' && links.find((link) => link.id === linkId)?.status) || status;
+  return (
+    <>
+      <RequestsToPay />
+      {approvals.length > 0 && (
+        <Group title={requests.length > 0 && t('approvals')}>
+          {approvals.map((item) => (
+            <Row
+              key={item.id}
+              open={() => go({ name: 'approval', id: item.id })}
+              title={<bdi>{item.label || description(item.kind, 'approvalHint')}</bdi>}
+              detail={
+                <>
+                  {when(lang, item.createdAt)}
+                  <br />
+                  <Status value={statusOf(item)} />
+                </>
+              }
+              side={
+                item.amountCents > 0 ? (
+                  <Money cents={item.amountCents} currency={item.currency} />
+                ) : null
+              }
+            />
+          ))}
+        </Group>
+      )}
+    </>
   );
 }
 

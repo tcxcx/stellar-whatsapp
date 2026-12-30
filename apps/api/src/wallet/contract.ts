@@ -1,3 +1,4 @@
+import type { ActivityEntry, ActivityLine } from '@stellar-whatsapp/activity';
 import {
   type CashProvider,
   fxAlertFields,
@@ -132,10 +133,6 @@ export const walletActionSchema = z.discriminatedUnion('kind', [
     kind: z.literal('quote'),
     fromCurrency: currency,
     toCurrency: currency,
-    toAsset: z
-      .string()
-      .regex(/^[A-Z0-9]{2,16}$/)
-      .optional(),
     amountCents: cents,
   }),
   z.strictObject({ kind: z.literal('swap'), quoteId: id, delegationId: id.optional() }),
@@ -150,6 +147,7 @@ export const walletActionSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('cashout'), id }),
   z.strictObject({ kind: z.literal('receipt_preference'), enabled: z.boolean() }),
+  z.strictObject({ kind: z.literal('test_money') }),
   z.strictObject({ kind: z.literal('kyc') }),
   z.strictObject({
     kind: z.literal('savings'),
@@ -192,26 +190,19 @@ export type WalletChargePage = {
 };
 export const chargeLookup = z.strictObject({ id });
 export type WalletReceiptStatus = import('@stellar-whatsapp/intelligence').WalletReceiptStatus;
-export type WalletActivity = import('@stellar-whatsapp/intelligence').WalletActivity & {
-  receiptUrl?: string;
-};
 export type WalletQuote = {
   quoteId: string;
   fromCurrency: string;
   toCurrency: string;
   amountCents: number;
   receiveCents: number;
-  receiveAmount: string;
-  fromAsset: string;
-  toAsset: string;
-  issuer: string;
-  feeCents: number | null;
+  minimumReceiveCents: number;
+  feeCents: number;
   rate: string;
   expiresAt: string;
-  minimumReceiveCents?: number;
-  minReceiveAmount: string;
-  feeAmount: string;
 };
+/** Dollars to try Pasillo with. They exist only on the test network. */
+export type TestMoney = { amountCents: number; state: 'offered' | 'coming' };
 export interface WalletView extends WalletChargePage {
   ok: true;
   expiresAt: string;
@@ -229,8 +220,10 @@ export interface WalletView extends WalletChargePage {
     | null;
   insights: WalletInsightsSnapshot;
   insightsSpec?: WalletInsightsUiSpec;
-  activity: WalletActivity[];
+  activity: ActivityEntry[];
   nextCursor: string | null;
+  /** Requests sent to this customer that they can pay now. */
+  requests: ActivityLine[];
   approvals: {
     id: string;
     kind: string;
@@ -282,7 +275,7 @@ export interface WalletView extends WalletChargePage {
     requestCurrencies: z.infer<typeof fiat>[];
     merchantWebhooks: boolean;
     merchantCurrencies: z.infer<typeof fiat>[];
-    swapPairs: { fromCurrency: string; toCurrency: string; toAsset: string; issuer: string }[];
+    swapPairs: { fromCurrency: string; toCurrency: string }[];
     rampProviders: CashProvider[];
     vaults: { id: string; name: string; currency: string; balanceCents: number }[];
     verification: boolean;
@@ -291,5 +284,6 @@ export interface WalletView extends WalletChargePage {
     permissions: boolean;
     permissionBounds: typeof preparationBounds;
     alertPairs: AlertPair[];
+    testMoney: TestMoney | null;
   };
 }

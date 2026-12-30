@@ -1,5 +1,6 @@
 import type {
   ChannelsFuncAuthRequest,
+  ChannelsGetTransactionRequest,
   ChannelsTransactionResponse,
   ChannelsXdrRequest,
 } from '@openzeppelin/relayer-plugin-channels/dist/client';
@@ -10,6 +11,7 @@ import {
   Operation,
   rpc,
   scValToNative,
+  type Transaction,
   TransactionBuilder,
   xdr,
 } from '@stellar/stellar-sdk';
@@ -20,27 +22,34 @@ import {
   BLEND_V2_REQUEST_TYPE,
   findPinnedStellarYieldVault,
   getStellarNetworkContracts,
-  MAX_RESOURCE_FEE_STROOPS,
+  STELLAR_ENVELOPE_SECONDS,
   STELLAR_PINNED_CONTRACTS,
   type StellarNetwork,
   type StellarYieldVaultDescriptor,
 } from './constants';
+import { parseStellarExchangeCall } from './exchange';
 import {
   assembleSorobanSubmission,
+  maxResourceFeeStroops,
   stellarInvocationHash,
   stellarEnvelopeInvocation,
   type BeforeStellarBroadcast,
   bytesToHex,
   type RelayerSubmissionResult,
   stellarSubmissionReceipt,
+  type StellarBroadcastLimit,
   type StellarSubmissionReceipt,
+  stellarTransactionHash,
 } from './submission';
+import { type FeePayerDatabase, sendInTurn } from './fee-payer-turns';
+import { pause, type Wait } from './stellar-rpc';
 
 export {
   stellarReceiptAccounts,
   stellarEnvelopeDetails,
   stellarEnvelopeInvocation,
   type BeforeStellarBroadcast,
+  type StellarBroadcastLimit,
 } from './submission';
 export type { RelayerSubmissionResult, StellarSubmissionReceipt } from './submission';
 
@@ -70,6 +79,7 @@ export interface StellarRelayerEnv {
   readonly STELLAR_SPONSOR_SECRET?: string;
   readonly STELLAR_SOROBAN_RPC_URL?: string;
   readonly STELLAR_ALLOW_CCTP_CONTRACTS?: string;
+  readonly DB?: FeePayerDatabase;
 }
 
 export interface ValidateRelayerHostFunctionInput {
@@ -91,6 +101,7 @@ export type ValidatedRelayerHostFunction =
 export interface ChannelsClientLike {
   submitSorobanTransaction(request: ChannelsFuncAuthRequest): Promise<ChannelsTransactionResponse>;
   submitTransaction?(request: ChannelsXdrRequest): Promise<ChannelsTransactionResponse>;
+  getTransaction?(request: ChannelsGetTransactionRequest): Promise<ChannelsTransactionResponse>;
 }
 
 export interface SubmitRelayerHostFunctionInput {
@@ -118,14 +129,21 @@ export interface OpenZeppelinChannelsRelayerProxyConfig {
 
 export interface OpenZeppelinChannelsRelayerProxy extends StellarRelayerProxy {
   submitHostFunction(input: SubmitRelayerHostFunctionInput): Promise<StellarSubmissionReceipt>;
+  /** The envelope hash of a job the relay accepted earlier, once it has built the envelope. */
+  findTransactionHash(transactionId: string): Promise<string | undefined>;
 }
+
+type StellarNode = Pick<rpc.Server, 'getAccount' | 'simulateTransaction' | 'sendTransaction'>;
 
 export interface SorobanRpcRelayerProxyConfig {
   readonly feePayerSecret: string;
   readonly rpcUrl?: string;
   readonly allowCctpContracts?: boolean;
   readonly timeoutSeconds?: number;
-  readonly rpcServer?: Pick<rpc.Server, 'getAccount' | 'simulateTransaction' | 'sendTransaction'>;
+  readonly rpcServer?: StellarNode;
+  /** Shared by everything that sends from this fee payer. */
+  readonly db?: FeePayerDatabase;
+  readonly wait?: Wait;
 }
 
 export interface SorobanRpcRelayerProxy extends StellarRelayerProxy {
@@ -307,20 +325,18 @@ function assertValidBlendV2SubmitArgs(
 export function validateRelayerHostFunction(
   input: ValidateRelayerHostFunctionInput
 ): ValidatedRelayerHostFunction {
-  if (
-    input.estimatedResourceFeeStroops < 0n ||
-    input.estimatedResourceFeeStroops > MAX_RESOURCE_FEE_STROOPS
-  ) {
-    throw new Error(
-      `SECURITY_BLOCK: Estimated resource fee ${input.estimatedResourceFeeStroops.toString()} stroops exceeds MAX_RESOURCE_FEE_STROOPS (${MAX_RESOURCE_FEE_STROOPS.toString()}).`
-    );
-  }
-
   let hostFunction: xdr.HostFunction;
   try {
     hostFunction = xdr.HostFunction.fromXdr(input.funcXdrBase64, 'base64');
   } catch {
     throw new Error('SECURITY_BLOCK: Invalid Soroban HostFunction base64 XDR.');
+  }
+
+  const ceiling = maxResourceFeeStroops(hostFunction);
+  if (input.estimatedResourceFeeStroops < 0n || input.estimatedResourceFeeStroops > ceiling) {
+    throw new Error(
+      `SECURITY_BLOCK: Estimated resource fee ${input.estimatedResourceFeeStroops.toString()} stroops exceeds MAX_RESOURCE_FEE_STROOPS (${ceiling.toString()}).`
+    );
   }
 
   if (hostFunction.type === 'hostFunctionTypeCreateContractV2') {
@@ -383,6 +399,10 @@ export function validateRelayerHostFunction(
       if (functionName === 'add_context_rule') assertPasskeySpendingRule(invoke.args, net);
       return { kind: 'invoke_contract', contractAddress, functionName };
     }
+
+    const exchange = parseStellarExchangeCall(input.network, invoke);
+    if (exchange && exchange.owner === input.allowedSmartAccountAddress)
+      return { kind: 'invoke_contract', contractAddress, functionName };
 
     const pinnedVault = findPinnedStellarYieldVault(input.network, contractAddress);
     if (pinnedVault && (pinnedVault.allowedMethods as readonly string[]).includes(functionName)) {
@@ -541,7 +561,7 @@ async function postChannelsRequest(
     readonly timeoutMs: number;
     readonly fetchImpl: typeof fetch;
   },
-  request: ChannelsFuncAuthRequest
+  request: ChannelsFuncAuthRequest | { readonly getTransaction: ChannelsGetTransactionRequest }
 ): Promise<ChannelsTransactionResponse> {
   const base = trimTrailingSlashes(config.baseUrl);
   const endpoint = config.pluginId
@@ -590,7 +610,54 @@ async function postChannelsRequest(
     )
       return { hash: details.hash, status: 'pending', transactionId: null };
   }
+  if (
+    body?.success === false &&
+    data &&
+    typeof data === 'object' &&
+    'code' in data &&
+    typeof data.code === 'string' &&
+    REFUSED_BEFORE_SEND.has(data.code)
+  )
+    throw new StellarRelayRefused(data.code);
   throw new Error('Missing Channels transaction hash.');
+}
+
+function signedAuthorization(authXdrs: readonly string[]): StellarBroadcastLimit['authorization'] {
+  for (const encoded of authXdrs) {
+    const { credentials } = xdr.SorobanAuthorizationEntry.fromXdr(encoded, 'base64');
+    if (credentials.type !== 'sorobanCredentialsAddress') continue;
+    const { address, nonce, signatureExpirationLedger } = credentials.address;
+    return {
+      address: Address.fromScAddress(address).toString(),
+      nonce: nonce.toString(),
+      expirationLedger: signatureExpirationLedger,
+    };
+  }
+}
+
+// The Channels plugin raises these before it hands the envelope to the network.
+const REFUSED_BEFORE_SEND: ReadonlySet<string> = new Set([
+  'ACCOUNT_NOT_FOUND',
+  'API_KEY_REQUIRED',
+  'ASSEMBLY_FAILED',
+  'AUTH_EXPIRY_TOO_SHORT',
+  'FAILED_TO_GET_SEQUENCE',
+  'FEE_LIMIT_EXCEEDED',
+  'INVALID_PARAMS',
+  'INVALID_SIGNATURE',
+  'NO_CHANNELS_CONFIGURED',
+  'POOL_CAPACITY',
+  'RELAYER_UNAVAILABLE',
+  'SIMULATION_FAILED',
+  'SIMULATION_NETWORK_ERROR',
+  'SIMULATION_RPC_FAILURE',
+  'SIMULATION_SIGNED_AUTH_VALIDATION_FAILED',
+]);
+
+export class StellarRelayRefused extends Error {
+  constructor(readonly code: string) {
+    super('The relayer refused the signed invocation before sending it.');
+  }
 }
 
 export class StellarRelayQueued extends Error {
@@ -609,7 +676,18 @@ export function createOpenZeppelinChannelsRelayerProxy(
   }
   const fetchImpl: typeof fetch =
     config.fetchImpl ?? (((input, init) => globalThis.fetch(input, init)) as typeof fetch);
-  const timeoutMs = config.timeoutMs ?? 30_000;
+  const post = (request: Parameters<typeof postChannelsRequest>[1]) =>
+    postChannelsRequest(
+      {
+        baseUrl: config.baseUrl as string,
+        apiKey: config.apiKey as string,
+        pluginId: config.pluginId,
+        apiKeyHeader: config.apiKeyHeader,
+        timeoutMs: config.timeoutMs ?? 30_000,
+        fetchImpl,
+      },
+      request
+    );
 
   async function submitHostFunction(
     input: SubmitRelayerHostFunctionInput
@@ -640,21 +718,13 @@ export function createOpenZeppelinChannelsRelayerProxy(
       ...(input.fundRelayerId !== undefined ? { fundRelayerId: input.fundRelayerId } : {}),
     };
 
-    await input.beforeBroadcast?.(stellarInvocationHash(input));
+    await input.beforeBroadcast?.(stellarInvocationHash(input), undefined, {
+      authorization: signedAuthorization(input.authXdrs),
+    });
     try {
       const data = config.channelsClient
         ? await config.channelsClient.submitSorobanTransaction(request)
-        : await postChannelsRequest(
-            {
-              baseUrl: config.baseUrl as string,
-              apiKey: config.apiKey as string,
-              pluginId: config.pluginId,
-              apiKeyHeader: config.apiKeyHeader,
-              timeoutMs,
-              fetchImpl,
-            },
-            request
-          );
+        : await post(request);
 
       if (
         data?.status === 'pending' &&
@@ -671,7 +741,7 @@ export function createOpenZeppelinChannelsRelayerProxy(
       // Relayer failure can describe a monitoring error after the envelope reached Stellar.
       return receipt.status === 'failed' ? { ...receipt, status: 'submitted' } : receipt;
     } catch (error) {
-      if (error instanceof StellarRelayQueued) throw error;
+      if (error instanceof StellarRelayQueued || error instanceof StellarRelayRefused) throw error;
       throw new Error('Unable to verify the Channels transaction hash.');
     }
   }
@@ -690,8 +760,19 @@ export function createOpenZeppelinChannelsRelayerProxy(
         beforeBroadcast: input.beforeBroadcast,
       });
     },
+    async findTransactionHash(transactionId) {
+      const job = config.channelsClient
+        ? await config.channelsClient.getTransaction?.({ transactionId })
+        : await post({ getTransaction: { transactionId } });
+      return job?.hash ? stellarTransactionHash(job.hash) : undefined;
+    },
   };
 }
+
+// Both waits together, 28 and 7 seconds, must end within the 45 seconds that the approval page gives a
+// request.
+const TURN_TRIES = 15;
+const OFFER = { tries: 8, waitMs: 1_000 };
 
 export function createSorobanRpcRelayerProxy(
   config: SorobanRpcRelayerProxyConfig
@@ -704,7 +785,23 @@ export function createSorobanRpcRelayerProxy(
     );
   }
 
-  const timeoutSeconds = config.timeoutSeconds ?? 60;
+  const timeoutSeconds = config.timeoutSeconds ?? STELLAR_ENVELOPE_SECONDS;
+
+  const { db, wait = pause } = config;
+
+  /** False when the network refused the envelope. The same envelope can only be included once. */
+  async function offer(server: StellarNode, envelope: Transaction, txHash: string) {
+    for (let tries = 1; ; tries++) {
+      // The node may already have accepted this envelope when the response is lost.
+      const answer = await server.sendTransaction(envelope).catch(() => undefined);
+      if (answer?.hash?.toLowerCase() !== txHash) return true;
+      const behind =
+        answer.status === 'TRY_AGAIN_LATER' || answer.errorResult?.result.type === 'txBadSeq';
+      if (!behind) return answer.status !== 'ERROR';
+      if (tries === OFFER.tries) return false;
+      await wait(OFFER.waitMs);
+    }
+  }
 
   async function submitHostFunction(
     input: SubmitRelayerHostFunctionInput
@@ -729,15 +826,26 @@ export function createSorobanRpcRelayerProxy(
       throw new Error(
         'STELLAR_MEMO_UNSUPPORTED: Soroban payments cannot include a transaction memo.'
       );
-    const sourceAccount = await server.getAccount(feePayerPublicKey);
-    const tx = new TransactionBuilder(sourceAccount, {
-      fee: BASE_FEE,
-      networkPassphrase: net.networkPassphrase,
-    })
-      .addOperation(Operation.invokeHostFunction({ func, auth }))
-      .setTimeout(timeoutSeconds)
-      .build();
+    return sendInTurn(
+      { db, wait, tries: TURN_TRIES },
+      async () =>
+        new TransactionBuilder(await server.getAccount(feePayerPublicKey), {
+          fee: BASE_FEE,
+          networkPassphrase: net.networkPassphrase,
+        })
+          .addOperation(Operation.invokeHostFunction({ func, auth }))
+          .setTimeout(timeoutSeconds)
+          .build(),
+      (tx) => broadcast(input, server, tx)
+    );
+  }
 
+  /** Rejects only when nothing was sent. */
+  async function broadcast(
+    input: SubmitRelayerHostFunctionInput,
+    server: StellarNode,
+    tx: Transaction
+  ): Promise<StellarSubmissionReceipt> {
     const sim = await server.simulateTransaction(tx);
     const assembled = assembleSorobanSubmission(tx, sim);
     assembled.sign(feePayer);
@@ -746,16 +854,14 @@ export function createSorobanRpcRelayerProxy(
     if (input.beforeBroadcast) {
       const digest = stellarEnvelopeInvocation(input.network, txHash, assembled.toXDR());
       if (!digest) throw new Error('Invalid Stellar invocation.');
-      await input.beforeBroadcast(digest, txHash);
+      await input.beforeBroadcast(digest, txHash, {
+        maxTime: Number(assembled.timeBounds?.maxTime) || undefined,
+      });
     }
-    // The node may already have accepted this envelope when the response is lost.
-    const sendRes = await server.sendTransaction(assembled).catch(() => undefined);
-    const rejected =
-      sendRes?.hash?.toLowerCase() === txHash &&
-      (sendRes.status === 'ERROR' || sendRes.status === 'TRY_AGAIN_LATER');
+    const sent = await offer(server, assembled, txHash);
     return {
       txHash,
-      status: rejected ? 'failed' : 'submitted',
+      status: sent ? 'submitted' : 'failed',
     };
   }
 
@@ -801,6 +907,7 @@ export function createStellarRelayerFromEnv(
     return createSorobanRpcRelayerProxy({
       feePayerSecret: sponsorSecret,
       ...(rpcUrl ? { rpcUrl } : {}),
+      ...(env.DB ? { db: env.DB } : {}),
       allowCctpContracts,
     });
   }

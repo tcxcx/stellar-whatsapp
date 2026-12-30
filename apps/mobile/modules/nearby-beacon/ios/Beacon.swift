@@ -50,7 +50,8 @@ enum BeaconFailure: String, Error {
 final class Beacon: NSObject {
   typealias Completion = (BeaconFailure?) -> Void
 
-  private static let prefix = "50415349"
+  /// The fourth byte says what kind of signal it is, and JavaScript reads that.
+  private static let prefix = "504153"
   private static let rssiUnavailable = 127
 
   var onSighting: ((_ uuid: String, _ rssi: Int) -> Void)?
@@ -67,6 +68,9 @@ final class Beacon: NSObject {
   private var lastAccess: BeaconAccess?
   private var awaitingAccess: [(BeaconAccess) -> Void] = []
   private var awaitingAdvertising: [Completion] = []
+
+  /// Never prompts. False also covers a person who has not been asked yet.
+  static var isAllowed: Bool { CBManager.authorization == .allowedAlways }
 
   /// Creating the managers is what shows the permission prompt, so nothing else may create them.
   func requestAccess(_ completion: @escaping (BeaconAccess) -> Void) {

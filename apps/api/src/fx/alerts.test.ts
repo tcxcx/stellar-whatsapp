@@ -3,7 +3,6 @@ import { createMemoryHarnessStore } from '@stellar-whatsapp/db';
 import { HARNESS_SIGNATURE_HEADER, signHmacPayload } from '@stellar-whatsapp/harness';
 import { fxAlertConsent } from '@stellar-whatsapp/intelligence';
 import { createApiApp, type ApiWorkerEnv } from '../app';
-import { MOTORA_FX_SIGNATURE_HEADER, signMotoraFxRequest } from './stablefx';
 import { signServiceRequest } from '../service-auth';
 
 const now = () => new Date('2026-12-20T01:00:00.000Z');
@@ -132,21 +131,6 @@ test('a reused FX secret closes privileged service routes', async () => {
   const internal = await signServiceRequest(mcp, feedKey, now());
   expect((await app.fetch(internal, { ...config, HARNESS_HMAC_SECRET: feedKey })).status).toBe(503);
   const request = new Request('https://wallet.example/v1/audit?workspaceId=personal');
-  const path = '/v1/fx/execute';
-  const signature = await signMotoraFxRequest({
-    secret: feedKey,
-    method: 'POST',
-    path,
-    body: '{}',
-    timestampSeconds: now().getTime() / 1000,
-  });
-  const execute = () =>
-    app.request(
-      path,
-      { method: 'POST', headers: { [MOTORA_FX_SIGNATURE_HEADER]: signature }, body: '{}' },
-      { ...config, STABLEFX_HMAC_SECRET: feedKey }
-    );
-  expect((await execute()).status).toBe(503);
   const signed = await signServiceRequest(request, feedKey, now());
   expect((await app.fetch(signed, { ...config, HARNESS_HMAC_SECRET: feedKey })).status).toBe(503);
 });

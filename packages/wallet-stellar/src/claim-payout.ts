@@ -1,35 +1,20 @@
-import {
-  Account,
-  Address,
-  BASE_FEE,
-  Keypair,
-  Operation,
-  rpc,
-  StrKey,
-  TransactionBuilder,
-  xdr,
-} from '@stellar/stellar-sdk';
+import { Address, Keypair, StrKey, TransactionBuilder } from '@stellar/stellar-sdk';
+import { payFromAccount, type StellarNodeEnv, stellarNodes } from './account-payment';
 import {
   ALLOWED_SAC_ASSETS,
   getStellarNetworkContracts,
   STELLAR_PINNED_CONTRACTS,
   type StellarNetwork,
 } from './constants';
-import { assertSafeStellarHttpsUrl } from './sep-anchor';
+import type { FeePayerDatabase } from './fee-payer-turns';
 import { buildUsdcSacTransferHostFunction } from './soroban-xdr';
-import { callSorobanJsonRpc, type StellarFetch } from './stellar-rpc';
-import {
-  assembleSorobanSubmission,
-  bytesToHex,
-  type StellarSubmissionReceipt,
-  stellarTransactionHash,
-} from './submission';
+import type { StellarFetch, Wait } from './stellar-rpc';
+import { bytesToHex, type StellarSubmissionReceipt, stellarTransactionHash } from './submission';
 
-export interface StellarClaimEscrowEnv {
+export interface StellarClaimEscrowEnv extends StellarNodeEnv {
   readonly STELLAR_CLAIM_ESCROW_SECRET?: string;
   readonly STELLAR_CLAIM_ESCROW_ADDRESS?: string;
-  readonly STELLAR_HORIZON_URL?: string;
-  readonly STELLAR_SOROBAN_RPC_URL?: string;
+  readonly DB?: FeePayerDatabase;
 }
 
 export interface StellarClaimPayoutInput {
@@ -129,7 +114,7 @@ async function verifyFunding(
 export async function submitStellarClaimPayout(
   env: StellarClaimEscrowEnv,
   input: StellarClaimPayoutInput,
-  options: { readonly fetchImpl?: StellarFetch } = {}
+  options: { readonly fetchImpl?: StellarFetch; readonly wait?: Wait } = {}
 ): Promise<StellarSubmissionReceipt> {
   const signer = escrowSigner(env);
   if (!signer) throw new Error('STELLAR_CLAIM_ESCROW_NOT_CONFIGURED');
@@ -159,91 +144,12 @@ export async function submitStellarClaimPayout(
     throw new Error('Invalid Stellar claim recipient.');
   }
 
-  const net = getStellarNetworkContracts(network);
-  const horizon = assertSafeStellarHttpsUrl(
-    env.STELLAR_HORIZON_URL?.trim() || net.horizonUrl,
-    'Horizon'
-  ).replace(/\/$/, '');
-  const rpcUrl = assertSafeStellarHttpsUrl(
-    env.STELLAR_SOROBAN_RPC_URL?.trim() || net.sorobanRpcUrl,
-    'Soroban RPC'
-  );
+  const { horizon } = stellarNodes(env, network);
   const fetchImpl = options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
   await verifyFunding(fetchImpl, horizon, funding);
-  const accountResponse = await fetchImpl(horizon + '/accounts/' + escrowAddress, {
-    redirect: 'manual',
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!accountResponse.ok) throw new Error('Stellar claim escrow account unavailable.');
-  const account = (await accountResponse.json()) as { account_id?: string; sequence?: string };
-  if (
-    account.account_id !== escrowAddress ||
-    typeof account.sequence !== 'string' ||
-    !/^\d{1,19}$/.test(account.sequence)
-  ) {
-    throw new Error('Invalid Stellar claim escrow account.');
-  }
-  const func = buildUsdcSacTransferHostFunction({
-    tokenContract: token.contractId,
-    fromAddress: escrowAddress,
-    toAddress: recipientAddress,
-    amountStroops: amountMinor,
-  });
-  if (func.type !== 'hostFunctionTypeInvokeContract') throw new Error('Invalid claim transfer.');
-  const auth = new xdr.SorobanAuthorizationEntry({
-    credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
-    rootInvocation: new xdr.SorobanAuthorizedInvocation({
-      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-        func.invokeContract
-      ),
-      subInvocations: [],
-    }),
-  });
-  const tx = new TransactionBuilder(new Account(escrowAddress, account.sequence), {
-    networkPassphrase: net.networkPassphrase,
-    fee: BASE_FEE,
-  })
-    .addOperation(Operation.invokeHostFunction({ func, auth: [auth] }))
-    .setTimeout(60)
-    .build();
-  const raw = await callSorobanJsonRpc<rpc.Api.RawSimulateTransactionResponse>(
-    fetchImpl,
-    rpcUrl,
-    'simulateTransaction',
-    { transaction: tx.toXdr() }
+  return payFromAccount(
+    env,
+    { signer, network, asset, amountMinor, recipientAddress, beforeBroadcast },
+    options
   );
-  const signed = assembleSorobanSubmission(tx, rpc.parseRawSimulation(raw));
-  signed.sign(signer);
-  const txHash = bytesToHex(signed.hash());
-  const body = new URLSearchParams({ tx: signed.toXdr() });
-  await beforeBroadcast(txHash);
-
-  // A dropped Horizon response can follow inclusion. Keep this exact hash for reconciliation.
-  try {
-    const response = await fetchImpl(horizon + '/transactions', {
-      method: 'POST',
-      redirect: 'manual',
-      body,
-      signal: AbortSignal.timeout(30_000),
-    });
-    const result = (await response.json()) as {
-      hash?: string;
-      successful?: boolean;
-      ledger?: number;
-      extras?: { result_codes?: { transaction?: string } };
-    };
-    if (response.status === 400 && result.extras?.result_codes?.transaction === 'tx_failed') {
-      return { status: 'failed', txHash };
-    }
-    if (
-      response.ok &&
-      result.hash?.toLowerCase() === txHash &&
-      typeof result.successful === 'boolean' &&
-      Number.isSafeInteger(result.ledger) &&
-      (result.ledger ?? 0) > 0
-    ) {
-      return { status: result.successful ? 'confirmed' : 'failed', txHash, ledger: result.ledger };
-    }
-  } catch {}
-  return { status: 'submitted', txHash };
 }

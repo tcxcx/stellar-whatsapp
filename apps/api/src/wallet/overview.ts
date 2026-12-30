@@ -2,7 +2,7 @@ import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
 import { webhookAccess } from './webhooks';
 import { linkedWhatsAppIdentity } from '../whatsapp-template';
 import { walletPolicy, resolveEffectiveWalletPolicy, limitView } from '../approval/limits';
-import { fxAlertViews } from '@stellar-whatsapp/intelligence';
+import { fxAlertViews, unavailableAccounts } from '@stellar-whatsapp/intelligence';
 import {
   ownsAnchorSession,
   merchantChargePage,
@@ -17,7 +17,6 @@ import {
 import { readVerification } from './verification';
 import { fiat } from './contract';
 import {
-  deployedArcAddress,
   refundRetryAt,
   merchantReceiptDelivery,
   type MerchantChargeRecord,
@@ -30,34 +29,16 @@ import { parseStoredApprovalSession } from '../approval/routes';
 import { sharedClaimCode, claimUrl, matchesClaimCode } from '../approval/claim-code';
 import { addressedPhone } from '../approval/claims';
 import { resolveLiveCustomerBalances } from '../balances';
-import { receiptState, walletActivity } from '@stellar-whatsapp/intelligence';
+import { receiptState } from '@stellar-whatsapp/intelligence';
 import { readCustomerWalletInsights } from '../cashflow';
-import {
-  walletCashPage,
-  cashSummary,
-  cashTimeline,
-  type ActivityQuery,
-} from '@stellar-whatsapp/intelligence';
+import { walletCashPage, cashSummary, cashTimeline } from '@stellar-whatsapp/intelligence';
+import { activity, payableRequests } from './activity';
 import { readAnchorWithdrawal } from '../ramp/settlement';
 import { readContacts } from './contacts';
+import { testMoney } from './test-money';
 import type { WalletAction, WalletCharge, WalletChargePage, WalletView } from './contract';
 import type { WalletContext } from './context';
 import { WalletFailure } from './operations';
-
-export async function activity(ctx: WalletContext, query: ActivityQuery = {}) {
-  const page = await walletActivity(ctx, query);
-  if (!page) throw new WalletFailure('INVALID_CURSOR', 400);
-  if ('id' in query && !page.activity.length) throw new WalletFailure('RECEIPT_UNAVAILABLE', 404);
-  return {
-    ...page,
-    activity: page.activity.map((row) => ({
-      ...row,
-      receiptUrl: row.referenceCode
-        ? '/v1/wallet/receipts/' + encodeURIComponent(row.referenceCode) + '.png'
-        : undefined,
-    })),
-  };
-}
 
 export async function cashHistory(
   ctx: WalletContext,
@@ -227,6 +208,8 @@ export async function approvalView(ctx: WalletContext, record: WalletApprovalSes
   };
 }
 
+const payingRequest = z.object({ actionMetadata: z.object({ requestId: z.string() }) });
+
 export async function getWalletFeatures(
   ctx: WalletContext,
   savings?: WalletSavings,
@@ -238,8 +221,6 @@ export async function getWalletFeatures(
   const rampProviders = tools.cashProviders?.(wallet) ?? [];
   const needsExchange =
     !action ||
-    action.kind === 'swap' ||
-    action.kind === 'quote' ||
     (action.kind === 'permission' &&
       action.terms.allowedActions.some((name) => name.endsWith('fx_convert')));
   const vaults = canSubmit && enabled ? (savings?.vaults ?? []) : [];
@@ -249,7 +230,7 @@ export async function getWalletFeatures(
     requestCurrencies: enabled ? [...fiat.options] : [],
     merchantWebhooks: !action && (await webhookAccess(ctx)),
     merchantCurrencies: secret ? [...fiat.options] : [],
-    swapPairs: enabled && canSubmit && needsExchange ? (await ctx.swaps()).swapPairs : [],
+    swapPairs: enabled && needsExchange ? await ctx.swaps().swapPairs() : [],
     rampProviders,
     vaults,
     verification: !!(secret && tools.startKycSession),
@@ -261,6 +242,7 @@ export async function getWalletFeatures(
       secret && (!action || action.kind === 'alert')
         ? ((await tools.resolveFxAlerts?.(wallet))?.pairs ?? [])
         : [],
+    testMoney: action ? null : await testMoney(ctx),
   };
 }
 
@@ -294,6 +276,7 @@ export async function walletOverview(
   const [
     stats,
     page,
+    requests,
     available,
     contacts,
     sessions,
@@ -315,6 +298,7 @@ export async function walletOverview(
       fetchLiveFxRate: ctx.tools.fetchLiveFxRate,
     }),
     activity(ctx),
+    payableRequests(ctx),
     getWalletFeatures(ctx, live.savings),
     readContacts(ctx),
     store.listWalletApprovalSessions(customerId, undefined, now.toISOString()),
@@ -337,6 +321,12 @@ export async function walletOverview(
   const approvals = (await Promise.all(sessions.map((row) => approvalView(ctx, row)))).filter(
     (row) => row !== null
   );
+  // A payment that waits for the passkey is already one of the approvals.
+  const underway = new Set(
+    sessions
+      .filter((row) => walletApprovalState(row, now) === 'pending')
+      .map((row) => payingRequest.safeParse(row.prepared).data?.actionMetadata.requestId)
+  );
   const wrappedLinks = new Map<string, string>();
   for (const session of sessions) {
     const result = session.executionResult;
@@ -358,7 +348,8 @@ export async function walletOverview(
     },
     profile: {
       receiptOptIn: noticeIdentity
-        ? noticeIdentity.receiptOptIn && !noticeIdentity.optedOutAt
+        ? !noticeIdentity.optedOutAt &&
+          (noticeIdentity.receiptOptIn || !noticeIdentity.receiptChoiceAt)
         : null,
       name: wallet.displayName,
       phone: wallet.whatsappUserId!,
@@ -375,14 +366,9 @@ export async function walletOverview(
       nowIso: now.toISOString(),
     }),
     capabilities: available,
-    accounts: [
-      { network, address: wallet.stellarAddress },
-      ...(deployedArcAddress(wallet)
-        ? [{ network: wallet.arcNetwork, address: wallet.arcAddress }]
-        : []),
-    ],
+    accounts: [{ network, address: wallet.stellarAddress }],
     balances:
-      live.walletLinked && !live.rpcErrors?.length
+      live.walletLinked && !unavailableAccounts(live).includes('primary')
         ? live.balances.map(({ currency, assetCode, network: source, availableCents }) => ({
             currency,
             assetCode,
@@ -393,6 +379,7 @@ export async function walletOverview(
     insights: stats.insights,
     insightsSpec: stats.uiSpec,
     ...page,
+    requests: requests.filter((line) => !underway.has(line.next?.id)),
     approvals,
     ...charges,
     links: await Promise.all(

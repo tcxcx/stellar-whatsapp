@@ -10,45 +10,52 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { type Api, ApiError } from './api';
+import { RestingLava } from './lava/room';
 import { Button, color, Copy, font, Title } from './ui';
+import { language, t } from './words/spoken';
 
 export function Shell(props: {
   readonly title: string;
   readonly line: string;
   readonly onTuning?: () => void;
+  readonly isTyping?: boolean;
   readonly children?: React.ReactNode;
 }) {
   const insets = useSafeAreaInsets();
   return (
-    <KeyboardAvoidingView
-      behavior="padding"
-      style={[
-        styles.screen,
-        { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 20) },
-      ]}
-    >
-      <Pressable
-        accessibilityRole="image"
-        accessibilityLabel="Pasillo"
-        onLongPress={props.onTuning}
+    <KeyboardAvoidingView behavior="padding" style={styles.screen}>
+      <RestingLava drained={props.isTyping} />
+      <View
+        style={[
+          styles.page,
+          { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 20) },
+        ]}
       >
-        <Image source={require('../assets/brand.png')} style={styles.lockup} resizeMode="contain" />
-      </Pressable>
-      <View style={styles.space} />
-      <View style={styles.words}>
-        <Title>{props.title}</Title>
-        <Copy>{props.line}</Copy>
+        <Pressable
+          accessibilityRole="image"
+          accessibilityLabel="Pasillo"
+          onLongPress={props.onTuning}
+        >
+          <Image
+            source={require('../assets/brand.png')}
+            style={styles.lockup}
+            resizeMode="contain"
+          />
+        </Pressable>
+        <View style={styles.space} />
+        <View style={styles.words}>
+          <Title>{props.title}</Title>
+          <Copy>{props.line}</Copy>
+        </View>
+        {props.children}
       </View>
-      {props.children}
     </KeyboardAvoidingView>
   );
 }
 
-const PROBLEMS = {
-  code: 'That code did not work. Ask for a new one in WhatsApp.',
-  network: 'We could not reach Pasillo. Check your connection and try again.',
-  whatsapp: 'We could not open WhatsApp. Send "Pasillo login en" to Pasillo there.',
-} as const;
+/** Pasillo answers this message with a code, in the same language. */
+const ASK = `Pasillo login ${language}`;
+const { problems } = t.connect;
 
 export function Connect(props: {
   readonly api: Api;
@@ -59,7 +66,8 @@ export function Connect(props: {
   const { api, expired, onConnected } = props;
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<keyof typeof PROBLEMS | null>(null);
+  const [isTyping, setTyping] = useState(false);
+  const [problem, setProblem] = useState<keyof typeof problems | null>(null);
   const [number, setNumber] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -85,29 +93,27 @@ export function Connect(props: {
     }
   }
   function openWhatsApp() {
-    Linking.openURL(`https://wa.me/${number}?text=${encodeURIComponent('Pasillo login en')}`).catch(
-      () => setProblem('whatsapp')
+    Linking.openURL(`https://wa.me/${number}?text=${encodeURIComponent(ASK)}`).catch(() =>
+      setProblem('whatsapp')
     );
   }
 
   return (
     <Shell
-      title={expired ? 'Connect again' : 'Connect your wallet'}
-      line="Get a code in WhatsApp and enter it here."
+      title={expired ? t.connect.again : t.connect.title}
+      line={t.connect.line}
       onTuning={props.onTuning}
+      isTyping={isTyping}
     >
-      <Button
-        kind="quiet"
-        label="Get a code in WhatsApp"
-        disabled={!number}
-        onPress={openWhatsApp}
-      />
+      <Button kind="quiet" label={t.connect.getCode} disabled={!number} onPress={openWhatsApp} />
       <TextInput
-        accessibilityLabel="Code from WhatsApp"
-        placeholder="Code from WhatsApp"
+        accessibilityLabel={t.connect.code}
+        placeholder={t.connect.code}
         placeholderTextColor="#a49ab9"
         value={code}
         onChangeText={setCode}
+        onFocus={() => setTyping(true)}
+        onBlur={() => setTyping(false)}
         autoCapitalize="none"
         autoCorrect={false}
         autoComplete="one-time-code"
@@ -117,11 +123,11 @@ export function Connect(props: {
       />
       {problem ? (
         <Copy style={styles.warning} accessibilityLiveRegion="polite">
-          {PROBLEMS[problem]}
+          {problem === 'whatsapp' ? problems.whatsapp(ASK) : problems[problem]}
         </Copy>
       ) : null}
       <Button
-        label={busy ? 'Connecting' : 'Connect'}
+        label={busy ? t.connect.connecting : t.connect.connect}
         disabled={busy || clean.length !== 16}
         onPress={() => void connect()}
       />
@@ -130,7 +136,8 @@ export function Connect(props: {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: color.night, paddingHorizontal: 24, gap: 12 },
+  screen: { flex: 1 },
+  page: { flex: 1, paddingHorizontal: 24, gap: 12 },
   lockup: { width: 108, height: 45, alignSelf: 'center' },
   space: { flex: 1 },
   words: { gap: 8, paddingBottom: 12 },

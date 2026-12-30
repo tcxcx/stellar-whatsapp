@@ -30,15 +30,21 @@ test('a verified phone has one personal workspace under concurrent registration 
       passkeyCounter: 0,
       holdings: [],
     });
-    await Promise.all([connectWalletOwner(store, wallet), connectWalletOwner(store, wallet)]);
+    const wroteAt = '2026-10-01T09:00:00.000Z';
+    await Promise.all([
+      connectWalletOwner(store, wallet, wroteAt),
+      connectWalletOwner(store, wallet, wroteAt),
+    ]);
     expect(await store.listUserWorkspaces(identity.customerId)).toMatchObject([
       { role: 'owner', workspaceId: identity.workspaceId },
     ]);
     expect(await store.listUserWorkspaces(peer.customerId)).toHaveLength(0);
-    expect((await store.getActiveChannelIdentity('whatsapp', phone))?.userId).toBe(
-      identity.customerId
-    );
-    await connectWalletOwner(store, { ...wallet, workspaceId: peer.workspaceId });
+    expect(await store.getActiveChannelIdentity('whatsapp', phone)).toMatchObject({
+      userId: identity.customerId,
+      lastInboundAt: wroteAt,
+      receiptChoiceAt: null,
+    });
+    await connectWalletOwner(store, { ...wallet, workspaceId: peer.workspaceId }, wroteAt);
     expect(await store.getWorkspace(peer.workspaceId)).toBeNull();
   } finally {
     close();

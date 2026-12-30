@@ -40,6 +40,7 @@ export function connectMcpView(
   const number = whatsappNumber?.replace(/^\+/, '');
   const translations = {
     en: {
+      moneyLocale: 'en-US',
       next: 'Next',
       codeEnded: 'Payment code expired',
       tryAgain: 'Refresh to check the current status.',
@@ -77,11 +78,12 @@ export function connectMcpView(
       link: 'Authorize your WhatsApp number in Pasillo.',
       balance: 'Balances',
       primary: 'Main account',
-      secondary: 'Currency account',
+      secondary: 'View-only account',
       savings: 'Savings',
       unavailable: 'Unavailable',
     },
     es: {
+      moneyLocale: 'es-EC',
       next: 'Siguiente',
       codeEnded: 'Código de pago vencido',
       tryAgain: 'Actualiza para comprobar el estado.',
@@ -119,11 +121,12 @@ export function connectMcpView(
       link: 'Autoriza tu número de WhatsApp en Pasillo.',
       balance: 'Saldos',
       primary: 'Cuenta principal',
-      secondary: 'Cuenta de cambio',
+      secondary: 'Cuenta de solo consulta',
       savings: 'Ahorros',
       unavailable: 'No disponible',
     },
     pt: {
+      moneyLocale: 'pt-BR',
       next: 'Próxima',
       codeEnded: 'Código de pagamento expirado',
       tryAgain: 'Atualize para conferir o status.',
@@ -161,11 +164,12 @@ export function connectMcpView(
       link: 'Autorize seu número do WhatsApp no Pasillo.',
       balance: 'Saldos',
       primary: 'Conta principal',
-      secondary: 'Conta de câmbio',
+      secondary: 'Conta somente para consulta',
       savings: 'Poupança',
       unavailable: 'Indisponível',
     },
     ar: {
+      moneyLocale: 'en-US',
       next: 'التالي',
       codeEnded: 'انتهت صلاحية رمز الدفع',
       tryAgain: 'حدّث للتحقق من الحالة.',
@@ -203,7 +207,7 @@ export function connectMcpView(
       link: 'أكّد رقم واتساب في باسيو.',
       balance: 'الأرصدة',
       primary: 'الحساب الرئيسي',
-      secondary: 'حساب العملات',
+      secondary: 'حساب للعرض فقط',
       savings: 'المدخرات',
       unavailable: 'غير متاح',
     },
@@ -654,7 +658,7 @@ export function connectMcpView(
           (direction !== 'above' && direction !== 'below')
         )
           throw new Error();
-        const rate = new Intl.NumberFormat(document.documentElement.lang, {
+        const rate = new Intl.NumberFormat(copy.moneyLocale, {
           maximumFractionDigits: 6,
         }).format(rateMicros / 1_000_000);
         const comparison = direction === 'above' ? ' ≥ ' : ' ≤ ';
@@ -828,11 +832,17 @@ export function connectMcpView(
     money(cents: number, currency: string) {
       if (!Number.isSafeInteger(cents) || cents < 0 || !/^[A-Z]{3}$/.test(currency))
         throw new Error();
-      return new Intl.NumberFormat(document.documentElement.lang, {
-        style: 'currency',
-        currency,
-        minimumFractionDigits: 2,
-      }).format(cents / 100);
+      // The form of formatMoneyWithCode, which a page made of plain text cannot import.
+      const english = new Intl.NumberFormat('en-US', { style: 'currency', currency });
+      const digits = cents % 100 ? 2 : english.resolvedOptions().maximumFractionDigits;
+      const sign = english.format(0).replace(/\d.*$/, '');
+      const amount = (Math.abs(cents) / 100).toLocaleString(copy.moneyLocale, {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      });
+      return (
+        (cents < 0 ? '-' : '') + (sign.startsWith(currency) ? '' : sign) + amount + ' ' + currency
+      );
     },
     balances(data: Record<string, any>) {
       if (data.walletLinked === false) {
@@ -840,17 +850,17 @@ export function connectMcpView(
         offerConnection(true);
         return;
       }
-      if (!Array.isArray(data.currencies) || !data.currencies.length) throw new Error();
+      if (!Array.isArray(data.currencies)) throw new Error();
       const rows =
         Array.isArray(data.accounts) && data.accounts.length ? data.accounts : data.currencies;
-      const items = rows.map(({ account, currency, availableCents }) => {
-        const name =
-          account === 'primary' ? copy.primary : account === 'secondary' ? copy.secondary : '';
-        return {
-          label: name ? name + ' · ' + currency : currency,
-          value: money(availableCents, currency),
-        };
-      });
+      const names: Record<string, string> = { primary: copy.primary, secondary: copy.secondary };
+      const items = rows.map(({ account, currency, availableCents }) => ({
+        label: names[account] ? names[account] + ' · ' + currency : currency,
+        value: money(availableCents, currency),
+      }));
+      for (const account of data.unavailableAccounts ?? [])
+        items.push({ label: names[account]!, value: copy.unavailable });
+      if (!items.length) throw new Error();
       if (data.savingsBalanceCents === null || data.savingsBalanceCents > 0) {
         items.push({
           label: copy.savings,

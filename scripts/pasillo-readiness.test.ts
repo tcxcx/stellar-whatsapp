@@ -59,10 +59,9 @@ test('release checks separate local testnet defaults, runtime secrets and pendin
 test('release reads region, passkey and event requirements from the selected config', () => {
   const profile = deployment();
   profile.api.vars.STELLAR_NETWORK = 'stellar-testnet';
-  profile.api.vars.STABLEFX_ENVIRONMENT = 'sandbox';
-  profile.api.vars.STABLEFX_CHAIN_ID = '5042002';
   profile.api.vars.APPROVAL_RP_ID = 'example.invalid';
   profile.api.triggers = { crons: ['*/5 * * * *'] };
+  profile.api.ratelimits = [];
   const report = evaluateRelease(profile, 'testnet', {
     api: new Set([
       'GOLDSKY_WEBHOOK_SECRET',
@@ -75,9 +74,10 @@ test('release reads region, passkey and event requirements from the selected con
   expect(report.find((row) => row.feature === 'Payment events')?.issues).toEqual([]);
   expect(report.find((row) => row.feature === 'Network')?.issues).not.toContain('STELLAR_NETWORK');
   expect(report.find((row) => row.feature === 'Passkeys')?.issues).toContain('APPROVAL_RP_ID');
-  expect(report.find((row) => row.feature === 'Event delivery')?.issues).toContain(
-    'api.triggers.crons'
-  );
+  expect(report.find((row) => row.feature === 'Event delivery')?.issues).toEqual([
+    'api.triggers.crons',
+    'REQUEST_LIMITS',
+  ]);
 });
 
 test('the release schema builds from the first migration and upgrades the existing history without gaps', () => {
@@ -211,18 +211,10 @@ test('release reports rejected configuration values without including credential
   const profile = deployment();
   Object.assign(profile.api.vars, {
     STELLAR_NETWORK: 'stellar-testnet',
-    STABLEFX_CHAIN_ID: '5042002',
-    STABLEFX_ENVIRONMENT: 'sandbox',
-    LIFI_ENABLED: 'false',
-    STELLAR_ALLOW_CCTP_CONTRACTS: 'false',
-    STABLEFX_ALLOW_PRINCIPAL_FLOW: 'true',
+    ARC_RPC_URL: 'http://localhost',
   });
   const privateValue = crypto.randomUUID();
   const credentials = {
-    STABLEFX_BASE_URL: 'https://api-sandbox.circle.com',
-    STABLEFX_PRINCIPAL_ADDRESS: '0x' + '0'.repeat(40),
-    ARC_SPONSOR_PRIVATE_KEY: 'invalid',
-    LIFI_API_KEY: privateValue,
     STELLAR_CLAIM_ESCROW_SECRET: privateValue,
     WHATSAPP_ACTIVITY_TEMPLATE: 'not a template',
     WHATSAPP_MERCHANT_REPORT_LANGUAGE: 'xy',
@@ -232,8 +224,8 @@ test('release reports rejected configuration values without including credential
     MONEYGRAM_WEBHOOK_PUBLIC_KEY: privateValue,
     SEP24_WEBHOOK_KEYS: '{}',
     STELLAR_SAVINGS_VAULTS: privateValue,
-    TREASURY_ROUTES: '[]',
-    ARC_SUBMITTER_URL: 'http://localhost',
+    TREASURY_STELLAR_SECRET: privateValue,
+    TREASURY_EVM_PRIVATE_KEY: privateValue,
   };
   const keys = {
     api: new Set(Object.keys(credentials)),
@@ -242,14 +234,9 @@ test('release reports rejected configuration values without including credential
   };
   const local = evaluateRelease(profile, 'testnet', keys, credentials);
   const missing = local.flatMap((row) => row.issues);
-  expect(missing).toContain('STELLAR_ALLOW_CCTP_CONTRACTS');
-  expect(missing).toContain('ARC_DEX_API_URL or LIFI_ENABLED');
   expect(missing).toContain('RAMP_ESTIMATE_TTL_SECONDS');
   for (const key of [
-    'STABLEFX_BASE_URL',
-    'STABLEFX_PRINCIPAL_ADDRESS',
-    'STABLEFX_INSTITUTIONAL_KYB_APPROVED',
-    'ARC_SUBMITTER_URL',
+    'ARC_RPC_URL',
     'STELLAR_CLAIM_ESCROW_SECRET',
     'WHATSAPP_ACTIVITY_TEMPLATE',
     'WHATSAPP_MERCHANT_REPORT_LANGUAGE',
@@ -257,8 +244,9 @@ test('release reports rejected configuration values without including credential
     'MONEYGRAM_CONTRACT_ACCOUNTS_ENABLED',
     'SEP24_WEBHOOK_KEYS',
     'STELLAR_SAVINGS_VAULTS',
-    'TREASURY_ROUTES',
-    'ARC_SPONSOR_PRIVATE_KEY',
+    'TREASURY_WORKSPACE_ID',
+    'TREASURY_STELLAR_SECRET',
+    'TREASURY_EVM_PRIVATE_KEY',
   ])
     expect(missing).toContain(key);
   expect(JSON.stringify(local)).not.toContain(privateValue);
@@ -405,4 +393,24 @@ test('sponsor pushes require the active RPC fee payer and never print a key', ()
       STELLAR_RECEIPT_ACCOUNTS: [sponsor.publicKey(), escrow.publicKey()].join(','),
     })
   ).toEqual([]);
+});
+
+test('no deploy of the API can leave a migration behind', async () => {
+  const { scripts } = (await Bun.file(new URL('../package.json', import.meta.url)).json()) as {
+    scripts: Record<string, string>;
+  };
+  const steps = (name: string): string[] =>
+    scripts[name]!.split(' && ').flatMap((step) => {
+      const [, setting = '', nested] = /^(CI=true )?bun run (\S+)$/.exec(step) ?? [];
+      return nested ? steps(nested).map((inner) => setting + inner) : [step];
+    });
+  // Asked whether to continue, wrangler takes a "no" as success and the deploy would go on.
+  const migrates = /^CI=true .*wrangler d1 migrations apply .* --remote/;
+  const deploys = /wrangler deploy (?!.*--dry-run).*apps\/api\//;
+  const releases = Object.keys(scripts).filter((name) =>
+    steps(name).some((step) => deploys.test(step))
+  );
+  expect(releases).toContain('cf:deploy:all');
+  for (const name of releases)
+    expect(steps(name)[0], `${name} starts with the migrations`).toMatch(migrates);
 });

@@ -1,6 +1,6 @@
 import { stellarReceiptAccounts } from '../../packages/wallet-stellar/src/submission';
 import { readFileSync } from 'node:fs';
-import { getCanonicalArcRegistry } from '../../apps/api/src/fx/stablefx/registry';
+import { arcTransferLog, getCanonicalArcRegistry } from '../../apps/api/src/fx/stablefx/registry';
 import { ALLOWED_SAC_ASSETS } from '../../packages/wallet-stellar/src/constants';
 
 function contracts(values: string[], pattern: RegExp) {
@@ -23,8 +23,8 @@ export function renderTurbo(stage: string, origin: string, receiptAccounts?: str
   const stellar = Object.values(ALLOWED_SAC_ASSETS[`stellar-${stage}`]).map(
     (asset) => asset.contractId
   );
-  const arc = getCanonicalArcRegistry(stage === 'mainnet' ? 5042 : 5042002).assetList.map((asset) =>
-    asset.address.toLowerCase()
+  const arc = getCanonicalArcRegistry(stage === 'mainnet' ? 5042 : 5042002).assetList.map(
+    (asset) => arcTransferLog(asset).address
   );
   const template = new URL('../goldsky/pasillo-deposits.pipeline.yaml', import.meta.url);
   const accounts = stellarReceiptAccounts(receiptAccounts);

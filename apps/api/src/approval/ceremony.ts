@@ -2,6 +2,18 @@ import type { SupportedLanguageCode } from '@stellar-whatsapp/i18n';
 
 export const ceremonyCopy = (language: SupportedLanguageCode) => {
   const local = (en: string, es: string, pt: string, ar: string) => ({ en, es, pt, ar })[language];
+  const checking = local(
+    'We’re checking this operation. Don’t repeat it until you see the result.',
+    'Estamos revisando esta operación. No la repitas hasta ver el resultado.',
+    'Estamos verificando esta operação. Não a repita até ver o resultado.',
+    'نتحقق من هذه العملية الآن. لا تكررها حتى تظهر النتيجة.'
+  );
+  const done = local(
+    'You already approved this. There’s no need to repeat it.',
+    'Ya confirmaste esta operación. No hace falta repetirla.',
+    'Você já confirmou esta operação. Não é preciso repetir.',
+    'لقد أكّدت هذه العملية بالفعل. لا داعي لتكرارها.'
+  );
   return {
     openWallet: local('Open wallet', 'Abrir billetera', 'Abrir carteira', 'فتح المحفظة'),
     details: local(
@@ -17,11 +29,22 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
         'Aguardando confirmação…',
         'بانتظار التأكيد…'
       ),
-      unknown: local(
-        'We couldn’t verify the result. Check the status before trying again.',
-        'No pudimos verificar el resultado. Consulta el estado antes de volver a intentarlo.',
-        'Não foi possível verificar o resultado. Consulte o status antes de tentar novamente.',
-        'تعذّر التحقق من النتيجة. راجع الحالة قبل المحاولة من جديد.'
+      unknown: checking,
+      unconfirmed: checking,
+      submitted: checking,
+      approved: done,
+      completed: done,
+      retry: local(
+        'Nothing was sent. You can approve again.',
+        'No se envió nada. Puedes confirmar otra vez.',
+        'Nada foi enviado. Você pode confirmar outra vez.',
+        'لم يُرسل شيء. يمكنك التأكيد مرة أخرى.'
+      ),
+      refused: local(
+        'Nothing was sent. If your balance covers it, you can approve again.',
+        'No se envió nada. Si tu saldo alcanza, puedes confirmar otra vez.',
+        'Nada foi enviado. Se o seu saldo for suficiente, você pode confirmar outra vez.',
+        'لم يُرسل شيء. إذا كان رصيدك كافيًا، يمكنك التأكيد مرة أخرى.'
       ),
       paused: local(
         'Live updates paused. Check the latest status.',
@@ -30,10 +53,10 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
         'توقفت التحديثات المباشرة. تحقّق من الحالة الحالية.'
       ),
       failed: local(
-        'The operation failed. Review the details in your wallet.',
-        'La operación falló. Revisa los detalles en tu billetera.',
-        'A operação falhou. Confira os detalhes na carteira.',
-        'لم تكتمل العملية. راجع التفاصيل في محفظتك.'
+        'Nothing was sent, and this link no longer works. Ask for a new one in WhatsApp.',
+        'No se envió nada y este enlace ya no sirve. Pide uno nuevo en WhatsApp.',
+        'Nada foi enviado e este link não funciona mais. Peça um novo no WhatsApp.',
+        'لم يُرسل شيء ولم يعد هذا الرابط صالحًا. اطلب رابطًا جديدًا في WhatsApp.'
       ),
       rejected: local(
         'Authorization declined.',
@@ -58,6 +81,12 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
         'Esta autorización venció. Consulta el estado en tu billetera.',
         'Esta autorização expirou. Consulte o status na carteira.',
         'انتهت صلاحية هذا التفويض. راجع الحالة في محفظتك.'
+      ),
+      exchange_refused: local(
+        'Nothing was exchanged and your money has not moved. The rate or your balance may have changed. Request a new rate.',
+        'No se hizo el cambio y tu dinero no se movió. Pudo variar el tipo de cambio o tu saldo. Solicita otra cotización.',
+        'A conversão não foi feita e seu dinheiro não se moveu. A cotação ou o seu saldo pode ter mudado. Solicite outra cotação.',
+        'لم يتم الصرف ولم يتحرك مالك. ربما تغيّر السعر أو رصيدك. اطلب سعرًا جديدًا.'
       ),
     },
     checkStatus: local('Check status', 'Consultar estado', 'Consultar status', 'تحقّق من الحالة'),
@@ -163,6 +192,63 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
       'Confirmar rebalanceamento de tesouraria',
       'تأكيد إعادة موازنة الخزينة'
     ),
+    treasuryPolicyTitle: local(
+      'Review treasury policy',
+      'Revisa la política de tesorería',
+      'Revise a política de tesouraria',
+      'مراجعة سياسة الخزينة'
+    ),
+    treasuryApproved: local(
+      'Rebalance approved',
+      'Rebalanceo aprobado',
+      'Rebalanceamento aprovado',
+      'تمت الموافقة على إعادة الموازنة'
+    ),
+    treasuryMoving: local(
+      'Pasillo is moving the money now. Ask in the chat to see when it arrives.',
+      'Pasillo ya está moviendo el dinero. Pregunta en el chat para saber cuándo llega.',
+      'O Pasillo já está movendo o dinheiro. Pergunte no chat para saber quando chega.',
+      'ينقل Pasillo المال الآن. اسأل في المحادثة لمعرفة موعد وصوله.'
+    ),
+    arrives: local(
+      'Arrives, at least',
+      'Llega, como mínimo',
+      'Chega, no mínimo',
+      'الحد الأدنى الذي سيصل'
+    ),
+    networkFee: local(
+      'Network cost, at most',
+      'Costo de red, como máximo',
+      'Custo de rede, no máximo',
+      'تكلفة الشبكة كحد أقصى'
+    ),
+    deliveryFee: local(
+      'If Circle cannot deliver it, at most',
+      'Si Circle no puede entregarlo, como máximo',
+      'Se a Circle não conseguir entregar, no máximo',
+      'إذا تعذّر على Circle التسليم، كحد أقصى'
+    ),
+    lumens: local('lumens', 'lúmenes', 'lumens', 'لومن'),
+    axelarDollar: local(
+      'Axelar’s version of the dollar',
+      'versión del dólar de Axelar',
+      'versão do dólar da Axelar',
+      'نسخة Axelar من الدولار'
+    ),
+    axelarArrival: local(
+      'What arrives on {place} is Axelar’s version of the dollar, not Circle’s. Pasillo cannot bring it back from there yet.',
+      'Lo que llega a {place} es la versión del dólar de Axelar, no la de Circle. Pasillo todavía no puede traerla de vuelta.',
+      'O que chega em {place} é a versão do dólar da Axelar, não a da Circle. O Pasillo ainda não consegue trazê-la de volta.',
+      'ما يصل إلى {place} هو نسخة Axelar من الدولار، وليس نسخة Circle. لا يستطيع Pasillo إعادتها من هناك بعد.'
+    ),
+    route: local('Route', 'Ruta', 'Rota', 'المسار'),
+    accountEnding: local(
+      'Account ending in {end}',
+      'Cuenta terminada en {end}',
+      'Conta com final {end}',
+      'الحساب المنتهي بـ {end}'
+    ),
+    testMoney: local('Test money', 'Dinero de prueba', 'Dinheiro de teste', 'أموال تجريبية'),
     withdrawalTitle: local(
       'Confirm savings withdrawal',
       'Confirmar retiro de ahorros',
@@ -184,6 +270,16 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
       'Este enlace sirve para solicitar un pago. No saldrá dinero de tu billetera.',
       'Este link serve para solicitar um pagamento. Nenhum valor sairá da sua carteira.',
       'ينشئ هذا الإجراء رابط طلب دفعة. لن يُخصم أي مبلغ من محفظتك.'
+    ),
+    splitTitle: local('Split the bill', 'Dividir la cuenta', 'Dividir a conta', 'تقسيم الفاتورة'),
+    splitDone: local('Bill split', 'Cuenta dividida', 'Conta dividida', 'تم تقسيم الفاتورة'),
+    splitBill: local('The bill', 'La cuenta', 'A conta', 'الفاتورة'),
+    splitYours: local('Your part', 'Tu parte', 'Sua parte', 'حصتك'),
+    splitHint: local(
+      'Each person approves their own part. No money leaves your wallet.',
+      'Cada persona aprueba su parte. No saldrá dinero de tu billetera.',
+      'Cada pessoa aprova a própria parte. Nenhum valor sairá da sua carteira.',
+      'يوافق كل شخص على حصته. لن يُخصم أي مبلغ من محفظتك.'
     ),
     linkHint: local(
       'You authorize this link and a return to your wallet after {days} days if unclaimed. Share it only with the recipient.',
