@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import type { Bill } from '@stellar-whatsapp/nearby';
+import { type Bill, progressOf } from '@stellar-whatsapp/nearby';
 import type { GuestSplit, HostSplit } from '../api';
 import {
   canRequest,
@@ -9,7 +9,6 @@ import {
   type Hosting,
   isWaiting,
   landed,
-  progressOf,
   radioFor,
   sharesFor,
   START,
@@ -324,17 +323,53 @@ test('a table that opened after the person left is closed again', () => {
 
 test('the phone speaks for the table only while people are gathering', () => {
   const { state } = play(...opened(ana));
-  expect(radioFor(state)).toEqual({ hear: 'echo', say: { kind: 'table', beacon: 'b1' } });
-  expect(radioFor(step(state, { type: 'page', page: 'list' })[0])).toBeNull();
-  expect(radioFor(step(state, { type: 'cancel' })[0])).toBeNull();
+  expect(radioFor(state, null)).toEqual({ hear: 'echo', say: { kind: 'table', beacon: 'b1' } });
+  expect(radioFor(step(state, { type: 'page', page: 'list' })[0], null)).toBeNull();
+  expect(radioFor(step(state, { type: 'cancel' })[0], null)).toBeNull();
 });
 
-const sat = [{ type: 'join', beacon: 'b1' }, view(asGuest())] as const;
+/** Held to a table long enough, or a few steps away from it. */
+const feels = (beacon: string, near = true) =>
+  ({
+    type: 'sense',
+    heard: { [beacon]: { dbm: near ? -40 : -75, seenAt: 9_000, closeSince: near ? 1_000 : null } },
+    now: 9_000,
+  }) as const;
+const sat = [feels('b1'), view(asGuest())] as const;
 const owing = asGuest({
   state: 'requested',
   choices: null,
   seat: { ...maya, state: 'asked', shareCents: 1962 },
   requestId: 'inv_1',
+});
+
+test('holding a phone to a table joins it, from the first screen or from the search', () => {
+  const join = [{ op: 'join', beacon: 'b1' }];
+  expect(commands(play(feels('b1', false)).effects)).toEqual([]);
+  expect(commands(play(feels('b1')).effects)).toEqual(join as never);
+  const searching = play({ type: 'scan' }, { type: 'search' });
+  expect(searching.state.at).toBe('searching');
+  expect(radioFor(searching.state, 'b1')).toEqual({
+    hear: 'table',
+    say: { kind: 'echo', beacon: 'b1' },
+  });
+  expect(commands(step(searching.state, feels('b1'))[1])).toEqual(join as never);
+  // Someone who is pointing the camera at a bill is opening a table of their own.
+  expect(commands(play({ type: 'scan' }, feels('b1')).effects)).toEqual([]);
+});
+
+test('a phone that left a table joins it again only after they were apart, or when asked to', () => {
+  const left = play(...sat, { type: 'cancel' }).state;
+  expect(step(left, feels('b1'))).toEqual([left, []]);
+  expect(commands(step(left, feels('b2'))[1])).toHaveLength(1);
+  const [apart] = step(left, feels('b1', false));
+  expect(commands(step(apart, feels('b1'))[1])).toHaveLength(1);
+  const [scanning] = step(left, { type: 'scan' });
+  const [searching] = step(scanning, { type: 'search' });
+  expect(commands(step(searching, feels('b1'))[1])).toHaveLength(1);
+  const closed = asGuest({ state: 'closed', choices: null });
+  const wrong = play(...sat, { type: 'answer', number: 118 }, view(closed), { type: 'done' });
+  expect(step(wrong.state, feels('b1'))).toEqual([wrong.state, []]);
 });
 
 test('matching the number is what seats a guest', () => {

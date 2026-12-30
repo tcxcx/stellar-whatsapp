@@ -8,6 +8,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { type Api, ApiError, createApi, type Overview, parseOrigin } from './api';
 import { Connect, Shell } from './connect';
 import { HistoryScreen } from './history';
+import { LavaRoom } from './lava/room';
 import { Nearby } from './nearby';
 import { OpenSplits, SplitScreen, useSplit } from './split';
 import { Button, color } from './ui';
@@ -76,13 +77,15 @@ function Wallet({ onTuning }: { readonly onTuning?: () => void }) {
       );
     case 'in':
       return (
-        <SignedIn
-          api={api}
-          overview={session.overview}
-          onSignedOut={onSignedOut}
-          onPaid={() => void load()}
-          onTuning={onTuning}
-        />
+        <LavaRoom>
+          <SignedIn
+            api={api}
+            overview={session.overview}
+            onSignedOut={onSignedOut}
+            onPaid={() => void load()}
+            onTuning={onTuning}
+          />
+        </LavaRoom>
       );
   }
 }
@@ -115,6 +118,7 @@ function SignedIn(props: {
     <Nearby
       {...props}
       onSplit={() => split.send({ type: 'scan' })}
+      onTables={split.sense}
       onHistory={() => setIsReading(true)}
     >
       <OpenSplits api={api} send={split.send} onSignedOut={onSignedOut} />

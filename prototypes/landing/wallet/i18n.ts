@@ -569,6 +569,12 @@ const strings = {
     'Confira o código ou link de pagamento. Ele pode ter expirado.',
     'تحقق من الرمز أو رابط الدفع. ربما انتهت صلاحيته.',
   ],
+  notPaidYet: [
+    'The money hasn’t left yet and is still in the link. Try again in a moment.',
+    'El dinero todavía no salió y sigue en el enlace. Inténtalo de nuevo en un momento.',
+    'O dinheiro ainda não saiu e continua no link. Tente de novo em instantes.',
+    'لم يخرج المال بعد وما زال في الرابط. حاول مرة أخرى بعد قليل.',
+  ],
   share: [
     'Share on WhatsApp',
     'Compartir por WhatsApp',
@@ -1198,6 +1204,7 @@ const errors: Record<string, Key> = {
   SELF_PAYMENT: 'noSelf',
   WRONG_RECIPIENT: 'invalidLink',
   CLAIM_UNAVAILABLE: 'invalidLink',
+  PAYOUT_UNAVAILABLE: 'notPaidYet',
   REQUEST_UNAVAILABLE: 'invalidLink',
   CHARGE_UNAVAILABLE: 'invalidLink',
   INSUFFICIENT_BALANCE: 'overBalance',

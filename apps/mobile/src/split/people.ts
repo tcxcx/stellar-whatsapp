@@ -21,8 +21,11 @@ export function initialsOf(names: readonly string[]): string[] {
   });
 }
 
-/** What a person typed, as "+15125550100". Null while it is not a full international number. */
+/**
+ * What a person typed or pasted, as "+15125550100". It has to start with a country code, with or
+ * without the "+". Null while it is not a whole number.
+ */
 export function phoneFrom(text: string): string | null {
-  const clean = text.replace(/[\s().-]/g, '').replace(/^00/, '+');
-  return /^\+[1-9]\d{6,14}$/.test(clean) ? clean : null;
+  const digits = text.replace(/\D/g, '').replace(/^00/, '');
+  return /^[1-9]\d{6,14}$/.test(digits) ? `+${digits}` : null;
 }

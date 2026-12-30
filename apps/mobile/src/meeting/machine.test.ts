@@ -116,7 +116,12 @@ test('both phones can feel each other from the first moment until the review', (
   for (const at of [received, showing]) expect(says(at)).toEqual(receiver);
   expect(radioFor(play(look).state, null)).toEqual({ hear: 'person', say: null });
   expect(says(approving)).toBeNull();
-  expect(says([])).toBeNull();
+});
+
+test('at rest the phone feels for a table, and a radio that is off is no trouble there', () => {
+  const { state } = play([]);
+  expect(radioFor(state, beacon)).toEqual({ hear: 'table', say: { kind: 'echo', beacon } });
+  expect(step(state, { type: 'radio', problem: 'off' })).toEqual([state, []]);
 });
 
 test('the lava holds on harder with each step the two people take', () => {
@@ -127,6 +132,13 @@ test('the lava holds on harder with each step the two people take', () => {
   const matched = [...showing, seen(view({ role: 'receiver', state: 'ready', person }))];
   expect(holdFor(play(showing).state)).toBeLessThan(1);
   expect(holdFor(play(matched).state)).toBe(1);
+});
+
+test('the drops are still linked when the money leaves, on both phones', () => {
+  const sent = play([...approving, seen(paying('sender', 'confirmed'))]).state;
+  const got = play([...showing, seen(paying('receiver', 'confirmed'))]).state;
+  expect([sent.at, got.at]).toEqual(['sent', 'received']);
+  expect([holdFor(sent), holdFor(got)]).toEqual([1, 1]);
 });
 
 test('both phones keep showing the number they matched', () => {

@@ -236,19 +236,21 @@ export function stepTable(before: Table, goal: Goal, elapsed: number): Table {
   const seconds = Math.min(elapsed, LONGEST);
   const middle = move(before.middle, { ...goal.middle, half: 0, tied: true }, HELD, seconds);
   const seats: Record<string, Blob> = {};
+  // Whoever was coming closer is the person who sits down next, so their arm carries on as theirs.
+  const arms = { ...before.seats };
+  const coming = arms[COMING];
+  if (Object.keys(goal.seats).some((id) => !arms[id])) delete arms[COMING];
   for (const [id, place] of Object.entries(goal.seats)) {
-    // Whoever was coming closer is the person who sits down next, so their arm carries on.
     // Someone who joins the list from far away starts on their own line.
     const { x, y, r } = before.middle;
     const from =
-      before.seats[id] ??
-      before.seats[COMING] ??
+      arms[id] ??
+      (id === COMING ? undefined : coming) ??
       still(...((r > 1 ? [x, y] : [place.x, place.y]) as [number, number]), 0);
     seats[id] = move(from, place, place.tied ? TIED : TORN, seconds);
   }
-  for (const [id, blob] of Object.entries(before.seats)) {
-    if (goal.seats[id] || (id === COMING && Object.keys(goal.seats).some((k) => !before.seats[k])))
-      continue;
+  for (const [id, blob] of Object.entries(arms)) {
+    if (goal.seats[id]) continue;
     const { x, y } = before.middle;
     const back = move(blob, { x, y, r: 0, half: 0, tied: true }, TORN, seconds);
     if (back.r > 1) seats[id] = back;

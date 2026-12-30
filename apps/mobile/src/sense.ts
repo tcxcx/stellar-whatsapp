@@ -10,10 +10,13 @@ type Sense = {
   readonly radioFor: (toward: string | null) => Radio | null;
   /** The phone this one already deals with. Without it, the lava leans toward the strongest. */
   readonly partner: string | null;
+  /** How many are already here. The phone that just sat down is no longer one to reach for. */
+  readonly seated?: number;
   /** Keeps time without a radio, for a state that runs out. */
   readonly timed?: boolean;
   readonly onSense?: (heard: Signals, now: number) => void;
-  readonly onBlocked: (problem: RadioProblem) => void;
+  /** Null once the radio works again. */
+  readonly onRadio: (problem: RadioProblem | null) => void;
 };
 /**
  * Feels the phones around. Sightings come many times a second, so `closeness` moves the lava without
@@ -42,8 +45,20 @@ export function useSense(options: Sense) {
       const now = Date.now();
       sense(hear(signals.current, beacon, rssi, now), now);
     },
-    onBlocked: options.onBlocked,
+    onRadio: options.onRadio,
   });
+  // People and tables are felt one kind at a time, so what was near before says nothing now.
+  const hears = radio?.hear ?? null;
+  useEffect(() => () => void (signals.current = {}), [hears]);
+  // Whoever sits down has an arm of their own from that moment, so the lava stops reaching at once.
+  const { seated } = options;
+  useEffect(
+    () => () => {
+      signals.current = {};
+      closeness.value = 0;
+    },
+    [closeness, seated]
+  );
   const active = radio !== null || !!options.timed;
   useEffect(() => {
     if (!active) {

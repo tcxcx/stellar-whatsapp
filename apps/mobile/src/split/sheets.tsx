@@ -28,7 +28,7 @@ export function Sheets(props: {
     case 'invite':
       return split.table?.inviteUrl ? (
         <Invite
-          title={split.title ?? 'Shared bill'}
+          title={split.title}
           url={split.table.inviteUrl}
           onPhone={() => onOpen({ sheet: 'phone' })}
           onClose={close}
@@ -48,12 +48,12 @@ export function Sheets(props: {
 }
 
 function Invite(props: {
-  readonly title: string;
+  readonly title: string | null;
   readonly url: string;
   readonly onPhone: () => void;
   readonly onClose: () => void;
 }) {
-  const text = `Join me for ${props.title}. Open this in WhatsApp to sit at my table: ${props.url}`;
+  const text = `${props.title ? `Join me for ${props.title}. ` : ''}Open this in WhatsApp to sit at my table: ${props.url}`;
   return (
     <Sheet
       title="Invite someone"
@@ -75,7 +75,7 @@ function AddByPhone(props: {
   readonly onClose: () => void;
 }) {
   const [name, setName] = useState('');
-  const [typed, setTyped] = useState('+');
+  const [typed, setTyped] = useState('');
   const phone = phoneFrom(typed);
   return (
     <Sheet

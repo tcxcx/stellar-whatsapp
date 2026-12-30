@@ -68,6 +68,17 @@ test('the arm of someone coming closer becomes theirs when they sit down', () =>
   expect(Math.abs(seated.seats.maya!.y - coming.seats[COMING]!.y)).toBeLessThan(2);
 });
 
+test('nobody has two arms while their phone is still felt for a moment', () => {
+  const near = { ...star(1), seats: { [COMING]: star(1).seats.maya! } };
+  const both = star(2);
+  const felt = { ...both, seats: { maya: both.seats.maya!, [COMING]: both.seats.leo! } };
+  let table = run(run(setTable(), near, 1), felt, 2 / 60);
+  for (let i = 0; i < 30; i++) {
+    expect(table.seats[COMING]?.r ?? 0).toBeLessThan(TIP * 0.4);
+    table = stepTable(table, star(1), 1 / 60);
+  }
+});
+
 test('the lava goes back into the drop when someone leaves', () => {
   const two = run(setTable(), star(2), 1);
   const one = run(two, star(1), 1.5);

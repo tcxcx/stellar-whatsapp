@@ -2,7 +2,6 @@ import * as Haptics from 'expo-haptics';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
   BackHandler,
-  Image,
   Linking,
   Platform,
   Pressable,
@@ -16,13 +15,15 @@ import type { Api, Overview } from './api';
 import { newKey } from './approval';
 import { money } from './dots';
 import { useAwake } from './awake';
-import { Drop } from './lava/drop';
 import { useMagnet } from './lava/magnet';
+import { Lava } from './lava/room';
 import { homeOf, scaleOf } from './lava/scene';
 import { RADIUS } from './lava/shape';
+import { Logo } from './logo';
+import type { Signals } from './meeting/closeness';
 import { type Event, holdFor, roleOf, type State } from './meeting/machine';
 import { useMeeting } from './meeting/use-meeting';
-import { wordsFor } from './meeting/words';
+import { crossingWords, wordsFor } from './meeting/words';
 import { NumberPill } from './pill';
 import { Button, color, Copy, CURRENCIES, font, Keypad, Panel, Row, Tabs } from './ui';
 
@@ -36,13 +37,14 @@ type NearbyProps = {
   readonly onPaid: () => void;
   readonly onTuning?: () => void;
   readonly onSplit: () => void;
+  readonly onTables: (heard: Signals, now: number) => void;
   readonly onHistory: () => void;
   /** Bills that are still open. They show only while nothing else is going on. */
   readonly children?: ReactNode;
 };
 export function Nearby(props: NearbyProps) {
   const { api, overview, onSignedOut, onPaid, onTuning } = props;
-  const { state, send, closeness } = useMeeting(api, onSignedOut);
+  const { state, send, closeness } = useMeeting(api, onSignedOut, props.onTables);
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const role = roleOf(state);
@@ -79,21 +81,17 @@ export function Nearby(props: NearbyProps) {
   useEffect(() => {
     if (!paid) setArrived(false);
   }, [paid]);
-  // The lava and the number use the space around the logo from the moment two phones are linked.
-  const logo = hold === 0 && !(paid && !arrived);
+  const crossing = paid && !arrived;
   const letGoAt = 'letGoAt' in state ? state.letGoAt : null;
   const number = !paid && 'number' in state ? state.number : null;
 
-  const landing = state.at === 'received' && !arrived;
-  const [title, line] = landing ? ['Here it comes', ''] : wordsFor(state);
+  const [title, line] = crossing ? crossingWords[role ?? 'sender'] : wordsFor(state);
   const below = height - homeOf(0, height).y - RADIUS * scaleOf(height);
   const amount = role === 'sender' || paid ? ('amount' in state ? state.amount : null) : null;
 
   return (
     <View style={styles.screen}>
-      <Drop
-        // A new attempt starts from rest. The same attempt keeps one drop from start to finish.
-        key={role ?? 'home'}
+      <Lava
         role={role === 'receiver' ? 'receiver' : 'sender'}
         amount={amount}
         closeness={closeness}
@@ -103,14 +101,7 @@ export function Nearby(props: NearbyProps) {
         letGoAt={letGoAt}
         onArrive={onArrive}
       />
-      <Pressable
-        accessibilityRole="image"
-        accessibilityLabel="Pasillo"
-        onLongPress={onTuning}
-        style={[styles.brand, { top: insets.top + 8, opacity: logo ? 1 : 0 }]}
-      >
-        <Image source={require('../assets/brand.png')} style={styles.lockup} resizeMode="contain" />
-      </Pressable>
+      <Logo closeness={closeness} linked={paid ? !arrived : hold > 0} onLongPress={onTuning} />
       {state.at === 'home' ? (
         <Pressable
           accessibilityRole="button"
@@ -135,6 +126,7 @@ export function Nearby(props: NearbyProps) {
         {state.at === 'home' ? props.children : null}
         <Actions
           state={state}
+          crossing={crossing}
           send={send}
           overview={overview}
           onSplit={props.onSplit}
@@ -147,6 +139,7 @@ export function Nearby(props: NearbyProps) {
 
 function Actions(props: {
   readonly state: State;
+  readonly crossing: boolean;
   readonly send: (event: Event) => void;
   readonly overview: Overview;
   readonly onSplit: () => void;
@@ -272,7 +265,11 @@ function Actions(props: {
       );
     case 'sent':
     case 'received':
-      return <Button label="Done" onPress={() => send({ type: 'done' })} />;
+      return props.crossing ? (
+        <Button kind="quiet" label="Close" onPress={() => send({ type: 'done' })} />
+      ) : (
+        <Button label="Done" onPress={() => send({ type: 'done' })} />
+      );
     case 'stopped':
       return <Button label="Start again" onPress={() => send({ type: 'done' })} />;
     default:
@@ -312,9 +309,7 @@ function have(overview: Overview, currencies: readonly ('USD' | 'EUR')[]) {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: color.night },
-  brand: { position: 'absolute', alignSelf: 'center' },
-  lockup: { width: 108, height: 45 },
+  screen: { flex: 1 },
   history: { position: 'absolute', right: 24 },
   historyLabel: { color: color.iris, fontFamily: font.strong, fontSize: 15, lineHeight: 24 },
 });

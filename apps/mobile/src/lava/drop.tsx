@@ -16,13 +16,19 @@ import { fuse, nextTick, type Nudge, type Tick } from './feel';
 import { makeBench } from './bench';
 import type { Magnet } from './magnet';
 import { bench } from './one-bench';
+import { lava } from './one-lava';
 import { CROSS, ridersOf } from './pour';
 import { nearness, restFor, type Role, stepReach } from './reach';
-import { type Frame, homeOf, LANDED } from './scene';
+import { type Frame, homeOf, LANDED, LET_GO } from './scene';
 import { HOME, type Point } from './shape';
 import { drawStage, makePaints } from './stage';
 
 const DOT_WIDTH = 132;
+/** Milliseconds without a drop on screen, after which it does not matter where it was. */
+const FORGOTTEN = 250;
+/** Seconds. */
+const FILLS_IN = 0.7;
+const APPEARS_IN = 0.35;
 const softTick = () => void Haptics.selectionAsync().catch(() => {});
 const heavy = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
 
@@ -66,10 +72,11 @@ export function Drop({
   const motion = useAnimatedSensor(SensorType.ACCELEROMETER);
   const held = useSharedValue<Point>({ x: 0, y: 0 });
   const felt = useSharedValue<Nudge | null | undefined>(undefined);
-  const reach = useSharedValue(restFor(role));
-  const time = useSharedValue(0);
+  const { reach, time, full, drawnAt } = lava;
+  const rest = useMemo(() => restFor(role), [role]);
   const since = useSharedValue(-1);
   const tick = useSharedValue<Tick>({ level: 0, at: 0 });
+  const ink = useSharedValue(0);
   const picture = useSharedValue(useMemo(() => createPicture(() => {}), []));
   const density = PixelRatio.get();
 
@@ -77,6 +84,13 @@ export function Drop({
     'worklet';
     const seconds = Math.min(timeSincePreviousFrame ?? 0, 100) / 1000;
     if (!calm) time.value += seconds;
+    const isStale = timestamp - drawnAt.value > FORGOTTEN;
+    // Once the money is across there is nothing left here to reach with.
+    const isEmpty = role === 'sender' && since.value > LANDED;
+    if (isStale || isEmpty || lava.role.value !== role) reach.value = rest;
+    if (isStale) full.value = 0;
+    lava.role.value = role;
+    drawnAt.value = timestamp;
     const waited = since.value;
     if (waited > -1) {
       since.value = waited + seconds;
@@ -85,7 +99,7 @@ export function Drop({
     // A nudge from before this drop was on screen does not count.
     const fresh = felt.value === undefined || nudge.value === felt.value ? null : nudge.value;
     felt.value = nudge.value;
-    if (!calm) {
+    if (!calm && !isEmpty) {
       const goal =
         hold === 1
           ? { x: 0, y: -1 }
@@ -104,6 +118,10 @@ export function Drop({
       tick.value = nextTick(before, nearness(reach.value), timestamp);
       if (tick.value.level > before.level) scheduleOnRN(softTick);
     }
+    if (role === 'receiver') full.value = since.value > LANDED ? 1 : 0;
+    else if (since.value > LET_GO) full.value = 0;
+    else full.value = calm ? 1 : Math.min(1, full.value + seconds / FILLS_IN);
+    ink.value = text ? Math.min(1, ink.value + seconds / APPEARS_IN) : 0;
     const table = (bench.value ??= makeBench());
     if (!table) return;
     const frame: Frame = {
@@ -111,12 +129,22 @@ export function Drop({
       time: time.value,
       reach: reach.value,
       since: since.value,
+      full: full.value,
       calm,
     };
     picture.value = createPicture(
       (canvas) => {
         'worklet';
-        drawStage(canvas, table, paints, { width, height, density, frame, landing, text, riders });
+        drawStage(canvas, table, paints, {
+          width,
+          height,
+          density,
+          frame,
+          landing,
+          text,
+          ink: ink.value,
+          riders,
+        });
       },
       { width, height }
     );

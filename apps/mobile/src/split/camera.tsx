@@ -49,7 +49,19 @@ export function CameraPage(props: {
         ))}
       </View>
       <View style={styles.words} accessibilityLiveRegion="polite">
-        {words ? <Copy style={styles.problem}>{words}</Copy> : null}
+        {words ? (
+          <Copy style={styles.problem}>{words}</Copy>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => send({ type: 'search' })}
+            style={({ pressed }) => [styles.join, pressed && styles.pressed]}
+          >
+            <Text style={styles.sideLabel} maxFontSizeMultiplier={1.3}>
+              Join a friend's table
+            </Text>
+          </Pressable>
+        )}
       </View>
       {isBlocked ? (
         <View style={styles.settings}>
@@ -123,6 +135,14 @@ const styles = StyleSheet.create({
   corner: { position: 'absolute', width: 34, height: 34, borderColor: '#ffffff' },
   words: { minHeight: 58, paddingHorizontal: 32, justifyContent: 'center' },
   problem: { color: color.cloud },
+  join: {
+    alignSelf: 'center',
+    height: 44,
+    paddingHorizontal: 20,
+    borderRadius: 22,
+    justifyContent: 'center',
+    backgroundColor: 'rgba(11, 7, 27, 0.62)',
+  },
   settings: { paddingHorizontal: 24, paddingBottom: 12 },
   controls: {
     flexDirection: 'row',

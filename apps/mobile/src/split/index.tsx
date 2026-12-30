@@ -1,3 +1,4 @@
+import { progressOf } from '@stellar-whatsapp/nearby';
 import { useEffect, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Api, Split } from '../api';
@@ -7,8 +8,9 @@ import { color, font } from '../ui';
 import { useWatch } from '../watch';
 import { GuestScreen } from './guest';
 import { Host } from './host';
-import { type Event, isWaiting, progressOf } from './machine';
+import { type Event, isWaiting } from './machine';
 import type { SplitFlow } from './use-split';
+import { titleOf } from './words';
 
 export { useSplit } from './use-split';
 
@@ -23,11 +25,15 @@ export function SplitScreen({ flow }: { readonly flow: SplitFlow }) {
     });
     return () => back.remove();
   }, [send]);
-  return state.at === 'joining' || state.at === 'guest' || state.at === 'stopped' ? (
-    <GuestScreen flow={flow} />
-  ) : (
-    <Host flow={flow} />
-  );
+  switch (state.at) {
+    case 'searching':
+    case 'joining':
+    case 'guest':
+    case 'stopped':
+      return <GuestScreen flow={flow} />;
+    default:
+      return <Host flow={flow} />;
+  }
 }
 
 const SHOWN = 2;
@@ -76,7 +82,7 @@ export function OpenSplits(props: {
     });
 }
 function cardWords(split: Split): readonly [string, string] {
-  const title = split.title ?? 'Shared bill';
+  const title = titleOf(split);
   if (split.role === 'host') {
     if (split.state === 'gathering')
       return [title, `${money(split.totalCents, split.currency)} to split`];

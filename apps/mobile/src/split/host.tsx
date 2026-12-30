@@ -1,4 +1,5 @@
 /** The phone of whoever paid the bill, from the camera until everyone is square. */
+import { progressOf } from '@stellar-whatsapp/nearby';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
@@ -15,12 +16,12 @@ import { POURED, unitFor } from './draw';
 import { Faces } from './faces';
 import { type Act, actFor, clearFor } from './glass';
 import { ListPage } from './list';
-import { type Event, type Hosting, progressOf, type State } from './machine';
+import type { Event, Hosting, State } from './machine';
 import { othersOf } from './people';
 import { type Open, Sheets } from './sheets';
 import { Stage, useBoard } from './stage';
 import type { SplitFlow } from './use-split';
-import { radioNote, refusal } from './words';
+import { radioNote, refusal, titleOf } from './words';
 
 const joined = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
 const released = () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
@@ -259,7 +260,10 @@ function Page(props: {
     case 'hosting':
       if (page === 'square')
         return (
-          <Panel title="All square." line={`${props.back} is back from ${state.split.title}.`}>
+          <Panel
+            title="All square."
+            line={`${props.back} is back${state.split.title ? ' from ' + state.split.title : ''}.`}
+          >
             <Button label="Done" onPress={() => send({ type: 'done' })} />
             <Button kind="quiet" label="See who paid" onPress={props.onReview} />
           </Panel>
@@ -269,7 +273,7 @@ function Page(props: {
       ) : (
         <>
           <View style={{ paddingTop: props.insetTop }}>
-            <Bar title={state.split.title ?? 'Shared bill'} onClose={() => leaveBill(send)} />
+            <Bar title={titleOf(state.split)} onClose={() => leaveBill(send)} />
           </View>
           <TablePage state={state} radioWords={props.radioWords} send={send} onOpen={onOpen} />
         </>
@@ -301,10 +305,10 @@ function TablePage(props: {
       title={table ? `Table ${table.number}` : 'The table is closed'}
       line={
         table
-          ? 'Hold their phone to yours. They choose this number.'
+          ? (radioWords ?? 'Hold their phone to yours. They choose this number.')
           : 'Nobody else can join. You can still split it.'
       }
-      warning={refusal(failed) ?? (table ? radioWords : null)}
+      warning={refusal(failed)}
     >
       {table ? (
         <Row>

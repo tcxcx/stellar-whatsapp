@@ -21,8 +21,10 @@ import {
   homeOf,
   isPouring,
   opacity,
+  ramp,
   REFORMED,
   scaleOf,
+  showsAmount,
   softness,
   turnedFrom,
 } from './scene';
@@ -83,6 +85,8 @@ export type Stage = {
   /** Marks where the money will land while a receiver waits. */
   readonly landing: boolean;
   readonly text: DotText | null;
+  /** How much of the amount can be seen, 0 to 1. It never just pops up. */
+  readonly ink: number;
   /** The drop each dot of the amount rides across. */
   readonly riders: readonly number[];
 };
@@ -127,7 +131,7 @@ export function drawStage(canvas: SkCanvas, bench: Bench, paints: Paints, stage:
     }
   );
 
-  if (text) {
+  if (text && showsAmount(frame)) {
     const size = amountScale(frame);
     const before = { ...frame, since: since - 1 / 60 };
     // At rest a dot has no length. While it rides, it is drawn along the way it came.
@@ -141,7 +145,9 @@ export function drawStage(canvas: SkCanvas, bench: Bench, paints: Paints, stage:
       points.push(at, { x: from.x + 0.01, y: from.y });
     }
     paints.amount.setStrokeWidth(text.radius * 2 * size);
-    paints.amount.setAlphaf(opacity(frame));
+    paints.amount.setAlphaf(
+      opacity(frame) * stage.ink * (sending && !pouring ? ramp(frame.full, 0.5, 1) : 1)
+    );
     canvas.drawPoints(PointMode.Lines, points, paints.amount);
   }
   canvas.restore();

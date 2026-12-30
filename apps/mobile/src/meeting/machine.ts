@@ -176,11 +176,15 @@ export function roleOf(state: State): 'sender' | 'receiver' | null {
 /**
  * The radio follows the state, so no exit path can leave it running. `toward` is the nearest phone
  * heard while looking, and answering it lets that phone feel this one coming before either has joined.
+ * At rest, the phone feels for a friend's table, so holding it there is enough to join.
  */
 export function radioFor(state: State, toward: string | null): Radio | null {
+  const echo = toward ? ({ kind: 'echo', beacon: toward } as const) : null;
   switch (state.at) {
+    case 'home':
+      return { hear: 'table', say: echo };
     case 'looking':
-      return { hear: 'person', say: toward ? { kind: 'echo', beacon: toward } : null };
+      return { hear: 'person', say: echo };
     case 'joining':
     case 'choosing':
     case 'review':
@@ -194,7 +198,8 @@ export function radioFor(state: State, toward: string | null): Radio | null {
 }
 /**
  * The least the lava reaches, 0 to 1, whatever the radio hears. Matching the number is what links two
- * phones, so from then on they stay linked on screen even if someone lifts one to read it.
+ * phones, so from then on they stay linked on screen even if someone lifts one to read it. A confirmed
+ * payment is let go a moment later, and it has to leave from a drop that is still linked.
  */
 export function holdFor(state: State): number {
   switch (state.at) {
@@ -208,6 +213,8 @@ export function holdFor(state: State): number {
     case 'approving':
     case 'settling':
     case 'incoming':
+    case 'sent':
+    case 'received':
       return 1;
     default:
       return 0;
@@ -376,7 +383,7 @@ export function step(state: State, event: Event): Step {
         ? stop(state, 'expired', [leave(state.run, state.meetingId)])
         : stay(state);
     case 'radio': {
-      if (!radioFor(state, null)) return stay(state);
+      if (state.at === 'home' || !radioFor(state, null)) return stay(state);
       const watched = watchedMeeting(state);
       return [
         {

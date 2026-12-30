@@ -56,10 +56,24 @@ function onThisPhone(value: unknown, local: (instant: string) => number): unknow
   );
 }
 
-/** `askedAt` and `heardAt` bracket the reply, so half the trip is taken out of the difference. */
-export function clockOf(serverNow: string, askedAt: number, heardAt: number) {
-  const ahead = (askedAt + heardAt) / 2 - Date.parse(serverNow);
-  return (instant: string) => Date.parse(instant) + ahead;
+/**
+ * The server read its clock somewhere between the question and the answer, so a slow reply says
+ * little about it. What every reply allows is kept, and together they soon agree on the difference.
+ */
+export function followClock() {
+  let least = Number.NEGATIVE_INFINITY;
+  let most = Number.POSITIVE_INFINITY;
+  return (serverNow: string, askedAt: number, heardAt: number) => {
+    const now = Date.parse(serverNow);
+    const from = askedAt - now;
+    const to = heardAt - now;
+    // Somebody set one of the clocks, so what was known before is about another time.
+    const isReset = from > most || to < least;
+    least = isReset ? from : Math.max(least, from);
+    most = isReset ? to : Math.min(most, to);
+    const ahead = (least + most) / 2;
+    return (instant: string) => Date.parse(instant) + ahead;
+  };
 }
 
 export class ApiError extends Error {
@@ -128,6 +142,7 @@ export function createApi(
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
   });
+  const clockAt = followClock();
   const review = z.looseObject({
     intentId: z.string().min(1),
     approvalUrl: z.url().refine((url) => new URL(url).origin === origin),
@@ -139,7 +154,7 @@ export function createApi(
   ): Promise<OnThisPhone<T>> {
     const askedAt = clock();
     const answer = await call(path, reply, init);
-    return onThisPhone(answer, clockOf(answer.now, askedAt, clock()));
+    return onThisPhone(answer, clockAt(answer.now, askedAt, clock()));
   }
   const meetingCall = (path: string, init?: RequestInit): Promise<Meeting> =>
     timed(path, meetingReply, init).then(({ meeting }) => meeting);
