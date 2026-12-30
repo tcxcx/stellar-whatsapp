@@ -298,6 +298,11 @@ test('a split whose server stopped halfway is finished by a second run, which te
     );
   // Zoe found the split in the app before anyone told her.
   expect((await f.pay('zoe', split.id)).status).toBe(200);
+  const [host] = (await f.splitsOf('ana')) as HostView[];
+  expect(byName(host!)).toMatchObject({
+    Maya: { messageUrl: expect.any(String) },
+    '•• 99': { state: 'paid', messageUrl: null },
+  });
   const before = rows();
   const everyone = (['ana', 'leo', 'maya', 'zoe'] as const).map((who) => f.owners[who].customerId);
   const second = await runAgain();
