@@ -124,14 +124,24 @@ export function walletLoginIssuer(
   };
 }
 
-/** Codes end too, because one that was just sent could still open a session. */
+/**
+ * Codes end too, because one that was just sent could still open a session. So do connected
+ * assistants, because a lost phone can have one that reads the balance.
+ */
 async function endSessions(db: D1DatabaseLike, customerId: string) {
-  await walletStatement(
-    db,
-    `UPDATE wallet_browser_sessions SET kind = 'revoked'
-    WHERE customer_id = ? AND kind IN ('session', 'code')`,
-    customerId
-  ).run();
+  await db.batch([
+    walletStatement(
+      db,
+      `UPDATE wallet_browser_sessions SET kind = 'revoked'
+      WHERE customer_id = ? AND kind IN ('session', 'code')`,
+      customerId
+    ),
+    walletStatement(
+      db,
+      'UPDATE mcp_tokens SET revoked_at = unixepoch() WHERE actor_id = ? AND revoked_at IS NULL',
+      customerId
+    ),
+  ]);
 }
 
 const signedOut = {

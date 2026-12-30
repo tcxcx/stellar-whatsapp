@@ -416,6 +416,26 @@ test.each(['the wallet page', 'WhatsApp'])(
   }
 );
 
+test('signing out everywhere also ends the assistants that this customer connected', async () => {
+  using f = await setup();
+  await f.store.upsertCustomerWallet(neighbour);
+  const env = { ...f.env, AUTH_SESSION_SECRET: '0123456789abcdef0123456789abcdef' };
+  const assistantOf = async ({ customerId: sub, workspaceId }: typeof wallet) => {
+    const grant = { sub, workspaceId, scope: 'personal', readOnly: true } as const;
+    const now = Date.parse('2026-12-20T00:00:00Z') / 1000;
+    const { token } = await testMcpToken(f.store, grant, env.AUTH_SESSION_SECRET, now);
+    const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    return () => f.app.request(origin + '/mcp', { method: 'POST', headers, body }, env);
+  };
+  const mine = await assistantOf(wallet);
+  const theirs = await assistantOf(neighbour);
+  expect((await mine()).status).toBe(200);
+  await f.webhook([{ id: 'lost', text: { body: 'Pasillo logout' } }]);
+  expect((await mine()).status).toBe(401);
+  expect((await theirs()).status).toBe(200);
+});
+
 test('signing out everywhere needs a session and the page it belongs to', async () => {
   using f = await setup();
   const { cookie, use } = await signIn(f, 'kept');
