@@ -1818,6 +1818,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       '/wallet',
       '/wallet/',
       '/wallet/index.html',
+      '/wallet/phone',
       '/robots.txt',
       '/sitemap.xml',
       '/manifest.webmanifest',

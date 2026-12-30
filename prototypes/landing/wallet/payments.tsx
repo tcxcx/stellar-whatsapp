@@ -10,8 +10,9 @@ import {
   type Preview,
   type LinkStatus,
 } from './api';
-import { actionable, isMain, rowId } from './dashboard';
+import { actionable, availableIn, rowId } from './dashboard';
 import { RequestsToPay } from './history';
+import { Near } from './together';
 import {
   useLocale,
   useWallet,
@@ -42,13 +43,6 @@ export const field = (data: FormData, key: string) =>
 type Payment = Extract<WalletAction, { kind: 'send' }>;
 const cleanPhone = (raw: string) => ascii(raw).replace(/[ ().-]/g, '');
 const phoneShape = /^\+?[1-9]\d{6,14}$/;
-
-/** What the main account holds in a currency. Null while nobody knows. */
-export function availableIn(view: WalletView, currency: string | undefined) {
-  if (view.balances === null) return null;
-  const { accounts } = view.insights.balanceContext;
-  return accounts.find((row) => isMain(row) && row.currency === currency)?.availableCents ?? 0;
-}
 
 export function PaymentSource({
   currency,
@@ -190,6 +184,7 @@ export function Compose({
   }
   return (
     <Form submit={send} disabled={!request && !availableCents}>
+      {!request && <Near to="send" />}
       <Amount currency={currency} currencies={currencies} onCurrency={select} />
       {request ? (
         <p>

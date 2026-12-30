@@ -4,8 +4,10 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Lang } from '../wallet/api';
 import { Balances, Home, Receive } from '../wallet/dashboard';
 import { labels } from '../wallet/i18n';
-import { Exchange, Quote } from '../wallet/trade';
+import { Compose } from '../wallet/payments';
+import { Cash, Exchange, Quote } from '../wallet/trade';
 import { LocaleContext, WalletContext, type WalletState, type WalletView } from '../wallet/ui';
+import { Webhooks } from '../wallet/webhooks';
 
 type BalanceContext = Pick<
   Parameters<typeof reduceWalletInsights>[0],
@@ -15,7 +17,10 @@ type BalanceContext = Pick<
 const screens = {
   home: Home,
   balances: Balances,
+  send: Compose,
   receive: Receive,
+  cash: Cash,
+  webhooks: Webhooks,
   swap: Exchange,
   quote: Quote as ComponentType,
 };
@@ -28,7 +33,9 @@ Object.assign(globalThis, {
 
 export function walletView(
   { accounts = [], unavailableAccounts = [] }: BalanceContext = {},
-  overrides: Partial<WalletView> & { capabilities?: Partial<WalletView['capabilities']> } = {}
+  overrides: Partial<Omit<WalletView, 'capabilities'>> & {
+    capabilities?: Partial<WalletView['capabilities']>;
+  } = {}
 ): WalletView {
   const currencies = accounts.filter((row) => row.account === 'primary');
   const held = (currency: string) =>
@@ -49,6 +56,8 @@ export function walletView(
     balances: unavailableAccounts.includes('primary') ? null : [],
     accounts: [{ network: 'stellar-testnet', address: 'C' + 'A'.repeat(55) }],
     activity: [],
+    cash: [],
+    contacts: [],
     requests: [],
     approvals: [],
     alerts: [],
@@ -58,6 +67,7 @@ export function walletView(
     capabilities: {
       sendCurrencies: ['USD', 'EUR'],
       requestCurrencies: [],
+      claimCurrencies: [],
       merchantCurrencies: [],
       swapPairs: [],
       rampProviders: [],
@@ -68,23 +78,28 @@ export function walletView(
   } as unknown as WalletView;
 }
 
-export function show(
+export function markup(
   name: keyof typeof screens,
   view: WalletView,
   lang: Lang = 'en',
   props: object = {},
-  selected: string | null = null
+  selected: string | null = null,
+  app: WalletState['app'] = null
 ) {
   const Screen = screens[name];
   const locale = { ...labels(lang), marks: (text: string) => text, contact: null, entries: {} };
-  const state = { view, selected, busy: false } as unknown as WalletState;
+  const state = { app, view, selected, busy: false } as unknown as WalletState;
   return renderToStaticMarkup(
     <LocaleContext.Provider value={locale}>
       <WalletContext.Provider value={state}>
         <Screen {...props} />
       </WalletContext.Provider>
     </LocaleContext.Provider>
-  )
+  );
+}
+
+export function show(...args: Parameters<typeof markup>) {
+  return markup(...args)
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ');
 }

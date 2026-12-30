@@ -148,9 +148,21 @@ export async function publicSite(request: Request, env?: Site) {
       );
   }
   if (!env?.ASSETS) return unavailable();
-  const asset = await env.ASSETS.fetch(new Request(origin + '/wallet/'));
+  const isPhone = url.pathname === '/wallet/phone';
+  const asset = await env.ASSETS.fetch(new Request(origin + (isPhone ? url.pathname : '/wallet/')));
   if (!asset.ok || !asset.headers.get('content-type')?.includes('text/html')) return unavailable();
   const shell = await asset.text();
+  const socket = origin.replace(/^http/, 'ws');
+  const policy = `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; connect-src 'self' ${socket}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self' data:; manifest-src 'self'`;
+  if (isPhone)
+    return new Response(shell, {
+      headers: {
+        ...type('text/html'),
+        'Cache-Control': 'no-cache',
+        'Content-Security-Policy': policy,
+        'X-Robots-Tag': 'noindex',
+      },
+    });
   const head = String(await metadata(origin, lang));
   const summary = String(await fallback(lang, env.PASILLO_WHATSAPP_NUMBER));
   const document = shell
@@ -161,13 +173,12 @@ export async function publicSite(request: Request, env?: Site) {
     .replace(/<title>[^<]+<\/title>\s*<meta name="description"[^>]*>/, () => head)
     .replace(/<noscript>[^<]*<\/noscript>/, () => summary);
   const isPublic = !url.search || url.search === '?lang=' + lang;
-  const socket = origin.replace(/^http/, 'ws');
   return new Response(document, {
     headers: {
       ...type('text/html'),
       'Cache-Control': isPublic ? 'no-cache' : 'private, no-store',
       'Content-Language': lang,
-      'Content-Security-Policy': `default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; connect-src 'self' ${socket}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self' data:; manifest-src 'self'`,
+      'Content-Security-Policy': policy,
       ...(!isPublic ? { 'X-Robots-Tag': 'noindex, nofollow, nosnippet' } : {}),
     },
   });

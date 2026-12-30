@@ -9,7 +9,7 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/wallet", "/wallet/", "/wallet/index.html"],
+    "run_worker_first": ["/wallet", "/wallet/", "/wallet/index.html", "/wallet/phone"],
   },
   "compatibility_date": "2026-03-01",
   "compatibility_flags": ["nodejs_compat"],

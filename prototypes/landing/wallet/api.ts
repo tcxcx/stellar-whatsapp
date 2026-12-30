@@ -9,6 +9,7 @@ import type {
   ActivityPage,
 } from '../../../packages/activity/src';
 import { activityText } from '../../../packages/activity/src/text';
+import { splitsReply } from '../../../packages/nearby/src/split';
 
 import type { moneyGramTerms } from '../../../apps/api/src/ramp/estimate';
 export type CashTerms = Awaited<ReturnType<typeof moneyGramTerms>>;
@@ -464,6 +465,29 @@ export function walletApi(
     async sessionEnd() {
       const { data } = await request<{ expiresAt: string }>('/v1/wallet/session');
       return data.expiresAt;
+    },
+    /** For the app, where a link cannot download the file. */
+    async historyTable(filter: HistoryFilter) {
+      const response = await dispatch(historyFile(lang, filter), {
+        credentials: 'same-origin',
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
+      });
+      if (response.status === 401) {
+        if (!abort.signal.aborted) expire?.();
+        throw new WalletError('NOT_CONNECTED', 401);
+      }
+      if (!response.ok) throw new WalletError('UNAVAILABLE', response.status);
+      if (response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'text/csv')
+        throw new WalletError('UNEXPECTED_RESPONSE');
+      return response.text();
+    },
+    async splits() {
+      const { data } = await request<unknown>(url + 'splits');
+      const reply = splitsReply.safeParse(data);
+      if (!reply.success) throw new WalletError('UNEXPECTED_RESPONSE');
+      return reply.data.splits;
     },
     async overview() {
       const params = new URLSearchParams({

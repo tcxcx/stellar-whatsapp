@@ -27,7 +27,8 @@
   height: 100vh;
   height: 100dvh;
   max-height: none;
-  padding: max(env(safe-area-inset-top), 10px) 0 max(env(safe-area-inset-bottom), 12px);
+  padding: max(env(safe-area-inset-top), var(--safe-top, 0px), 10px) 0
+    max(env(safe-area-inset-bottom), var(--safe-bottom, 0px), 12px);
   overscroll-behavior: contain;
   overflow: hidden;
   background: radial-gradient(
@@ -139,6 +140,10 @@
 .w-top button .icon {
   width: 20px;
   height: 20px;
+}
+.w-corner {
+  flex: none;
+  width: 44px;
 }
 .w-scroll {
   display: block;
@@ -340,6 +345,54 @@
   width: 5.7cqw;
   height: 5.7cqw;
 }
+.w-home:has(.w-together) {
+  grid-template-rows: 20cqw 40cqw 19.5cqw auto 53cqw;
+}
+.w-home:has(.w-together) .w-insights button.glass {
+  padding: 5cqw 1cqw 3cqw;
+}
+.w-together {
+  display: grid;
+  grid-template-columns: 1.62fr 1fr;
+  gap: var(--gap);
+}
+.w-home .w-together .glass {
+  align-items: center;
+  min-height: 24cqw;
+  font-weight: 655;
+  line-height: 1.2;
+}
+.w-home .w-together .glass:first-child {
+  justify-content: flex-start;
+  padding-inline-start: 2.6cqw;
+  gap: 2.4cqw;
+  background:
+    radial-gradient(ellipse 66% 120% at 22% 122%, #a56bff, #6420ec8c 52%, transparent), #1b0d43b3;
+}
+.w-home .w-together .w-bill {
+  grid-column: 1 / -1;
+  min-height: 17cqw;
+}
+.w-bill small {
+  display: block;
+  margin-top: 0.8cqw;
+  font-weight: 500;
+  font-size: max(13px, 3.3cqw);
+  color: #ede4ff;
+}
+.w-phones {
+  flex: none;
+  width: 21cqw;
+  overflow: visible;
+}
+.w-row .w-phones {
+  width: 62px;
+  margin-inline-start: -5px;
+}
+.w-drop {
+  transform-origin: 38px 27px;
+  filter: drop-shadow(0 0 5px #a673ff);
+}
 .w-insights {
   grid-template-columns: repeat(2, 1fr);
   gap: 1.28cqw;
@@ -442,6 +495,9 @@ button.w-gift strong {
 @media (max-height: 700px) {
   .w-home {
     grid-template-rows: max(60px, 18cqw) 40cqw 18.3cqw 53cqw;
+  }
+  .w-home:has(.w-together) {
+    grid-template-rows: max(60px, 18cqw) 40cqw 18.3cqw auto 53cqw;
   }
   .w-home .w-insights button.glass {
     padding: 5cqw 1cqw 3cqw;
@@ -1434,6 +1490,9 @@ button.w-gift strong {
   .w-page {
     animation: w-enter 0.23s var(--out);
   }
+  .w-drop {
+    animation: w-pull 3.6s ease-in-out infinite;
+  }
   .w-celebrate {
     animation: w-reveal 0.35s var(--out);
   }
@@ -1447,6 +1506,15 @@ button.w-gift strong {
     from {
       opacity: 0;
       transform: translateY(6px);
+    }
+  }
+  @keyframes w-pull {
+    0%,
+    100% {
+      transform: translateX(-2.6px) rotate(-7deg) scale(1.04, 0.96);
+    }
+    50% {
+      transform: translateX(2.6px) rotate(7deg) scale(0.96, 1.04);
     }
   }
   @keyframes w-reveal {

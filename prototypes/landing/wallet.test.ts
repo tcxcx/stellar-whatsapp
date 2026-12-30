@@ -246,6 +246,41 @@ test('an expired login while reading a payment closes the private view', async (
   expect(expired).toBeTrue();
 });
 
+test('only a complete list of bills reaches the phone dashboard', async () => {
+  const now = '2026-12-29T20:00:00.000Z';
+  const list = (reply: object) => walletApi('en', async () => Response.json(reply)).splits();
+  expect(await list({ ok: true, now, splits: [] })).toEqual([]);
+  await expect(list({ ok: true, now })).rejects.toThrow('UNEXPECTED_RESPONSE');
+  const incomplete = { role: 'host', state: 'requested' };
+  await expect(list({ ok: true, now, splits: [incomplete] })).rejects.toThrow(
+    'UNEXPECTED_RESPONSE'
+  );
+});
+
+test('a phone shares only the filtered CSV and closes an expired wallet instead of exporting it', async () => {
+  let expired = false;
+  const csv = 'Date,Amount\n2026-12-20,12.50';
+  let response = new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8' } });
+  const filter = { firstDay: '2026-12-20', currency: 'USD' };
+  const api = walletApi(
+    'es',
+    async (url, init) => {
+      expect(url).toBe(historyFile('es', filter));
+      expect(init.credentials).toBe('same-origin');
+      expect(init.cache).toBe('no-store');
+      return response;
+    },
+    { expire: () => (expired = true) }
+  );
+  expect(await api.historyTable(filter)).toBe(csv);
+  response = new Response('<html>Sign in</html>', { headers: { 'Content-Type': 'text/html' } });
+  await expect(api.historyTable(filter)).rejects.toThrow('UNEXPECTED_RESPONSE');
+  expect(expired).toBeFalse();
+  response = Response.json({ code: 'NOT_CONNECTED' }, { status: 401 });
+  await expect(api.historyTable(filter)).rejects.toThrow('NOT_CONNECTED');
+  expect(expired).toBeTrue();
+});
+
 test('signing out everywhere asks for every session, and an ended session returns to sign-in', async () => {
   const calls: string[] = [];
   let expired = false;

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { parseMinor, toWalletUrl } from './api';
-import { availableIn, PaymentSource } from './payments';
+import { availableIn } from './dashboard';
+import { PaymentSource } from './payments';
 import {
   useWallet,
   useLocale,
@@ -95,7 +96,7 @@ export function Tools() {
 
 export function Security() {
   const { view, go, logout, logoutEverywhere, submit, busy } = useWallet();
-  const { t, auth } = useLocale();
+  const { t, auth, lang } = useLocale();
   const { profile, capabilities, verification } = view;
   const expired = useExpired(verification.expiresAt);
   const status = expired ? 'expired' : verification.status;
@@ -171,6 +172,14 @@ export function Security() {
           <BrandText text={t('recoveryUnavailable')} />
         </p>
         {view.access?.priorGuardian && <p className="w-inset w-caution">{t('priorGuardian')}</p>}
+      </Group>
+      <Group>
+        {(['privacy', 'terms', 'data-deletion'] as const).map((page) => (
+          <a key={page} className="w-row" href={`/${page}?lang=${lang}`} target="_blank">
+            <span className="w-row-label">{t(page)}</span>
+            <Icon name="next" />
+          </a>
+        ))}
       </Group>
       <Action subtle onClick={logout}>
         {auth.logout}

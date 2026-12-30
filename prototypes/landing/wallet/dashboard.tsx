@@ -22,10 +22,17 @@ import {
   when,
   type WalletView,
 } from './ui';
+import { Near, Together } from './together';
 
 type Account = WalletView['insights']['balanceContext']['accounts'][number];
 export const rowId = (row: Account) => row.account + ':' + row.currency;
 export const isMain = (row: Account) => row.account === 'primary';
+/** What the main account holds in a currency. Null while nobody knows. */
+export function availableIn(view: WalletView, currency: string | undefined) {
+  if (view.balances === null) return null;
+  const { accounts } = view.insights.balanceContext;
+  return accounts.find((row) => isMain(row) && row.currency === currency)?.availableCents ?? 0;
+}
 const isTest = ({ network }: WalletView['accounts'][number]) => /test|sandbox/i.test(network);
 export const actionable = (vote: WalletView['approvals'][number]) =>
   vote.status === 'pending' && Date.parse(vote.expiresAt) > Date.now();
@@ -233,6 +240,7 @@ export function Home() {
           <Icon name={capabilities.swapPairs.length ? 'exchange' : 'next'} />
         </button>
       </div>
+      <Together privateMode={privateMode} />
       {amount === 0 && capabilities.testMoney ? (
         <TestMoney {...capabilities.testMoney} />
       ) : (
@@ -377,6 +385,7 @@ export function Receive() {
   const account = view.accounts[0];
   return (
     <>
+      <Near to="receive" />
       <Group>
         {testMoney && (
           <Row

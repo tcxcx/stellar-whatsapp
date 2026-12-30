@@ -150,7 +150,7 @@ function Filters({
   filter: HistoryFilter;
   change: (filter: HistoryFilter) => void;
 }) {
-  const { view } = useWallet();
+  const { app, api, task, view } = useWallet();
   const { t, lang } = useLocale();
   const { nearby, statuses, flows, columns, ...text } = activityText[lang];
   const kinds = { ...text.kinds, nearby };
@@ -249,17 +249,31 @@ function Filters({
           </label>
         </fieldset>
         <Action type="submit">{t('showResults')}</Action>
-        <a
-          className="w-secondary"
-          href={historyFile(lang, filter)}
-          download
-          onClick={(event) => {
-            const form = event.currentTarget.closest('form')!;
-            event.currentTarget.href = historyFile(lang, readFilter(form, tab));
-          }}
-        >
-          {t('exportHistory')}
-        </a>
+        {app ? (
+          <Action
+            subtle
+            onClick={(event) => {
+              const chosen = readFilter(event.currentTarget.form!, tab);
+              void task(async () =>
+                app.tell({ type: 'history', csv: await api.historyTable(chosen) })
+              );
+            }}
+          >
+            {t('exportHistory')}
+          </Action>
+        ) : (
+          <a
+            className="w-secondary"
+            href={historyFile(lang, filter)}
+            download
+            onClick={(event) => {
+              const form = event.currentTarget.closest('form')!;
+              event.currentTarget.href = historyFile(lang, readFilter(form, tab));
+            }}
+          >
+            {t('exportHistory')}
+          </a>
+        )}
         <p>{t('exportHint')}</p>
       </details>
       {chosen.length > 0 && (
@@ -347,11 +361,17 @@ function payRequest(go: (screen: Screen) => void, { next }: ActivityLine) {
 }
 
 function Next({ line }: { line: ActivityLine }) {
-  const { view, go } = useWallet();
+  const { app, view, go } = useWallet();
   const { t } = useLocale();
-  const { next } = line;
+  const { next, group, status } = line;
   const link = next?.kind === 'link' && view.links.find((row) => row.id === next.id);
   if (link) return <LinkActions link={link} />;
+  if (app && group && next?.kind !== 'approval' && status === 'waiting')
+    return (
+      <Action onClick={() => app.tell({ type: 'split', splitId: group.id })}>
+        {t('openTable')}
+      </Action>
+    );
   switch (next?.kind) {
     case 'pay':
       return <Action onClick={() => payRequest(go, line)}>{t('pay')}</Action>;

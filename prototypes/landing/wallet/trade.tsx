@@ -12,8 +12,8 @@ import {
   parseMinor,
   toWalletUrl,
 } from './api';
-import { availableIn, field, PaymentSource } from './payments';
-import { rowId } from './dashboard';
+import { field, PaymentSource } from './payments';
+import { availableIn, rowId } from './dashboard';
 import {
   useLocale,
   useWallet,
@@ -25,6 +25,7 @@ import {
   Banknote,
   Blank,
   BrandText,
+  BrowserPasskey,
   Chat,
   Copy,
   Currency,
@@ -666,7 +667,7 @@ export function CashHistory({ screen }: { screen: Extract<Screen, { name: 'cashH
 }
 
 export function Cash() {
-  const { view, submit, alert, selected, api, task, go } = useWallet();
+  const { app, view, submit, alert, selected, api, task, go } = useWallet();
   const { t, description, lang } = useLocale();
   const {
     capabilities: { rampProviders },
@@ -699,7 +700,8 @@ export function Cash() {
   const expired = useExpired(estimate?.expiresAt);
   const selectedProvider = rampProviders.find((p) => optionKey(p) === option);
   const availableCents = availableIn(view, selectedProvider?.currency);
-  const cashPartner = selectedProvider?.id === 'moneygram';
+  const browserOnly = app && selectedProvider?.requiresPasskey;
+  const cashPartner = !browserOnly && selectedProvider?.id === 'moneygram';
   const prompt = selectedProvider?.requiresPasskey && !loginExpired ? login : undefined;
   useEffect(() => {
     if (!cashPartner) return;
@@ -747,6 +749,18 @@ export function Cash() {
     setInitial(undefined);
     choose(key);
   }
+  const providerChoice = selectedProvider && rampProviders.length > 1 && (
+    <label>
+      {t('provider')}
+      <select value={optionKey(selectedProvider)} onChange={(e) => changeProvider(e.target.value)}>
+        {rampProviders.map((provider) => (
+          <option value={optionKey(provider)} key={optionKey(provider)}>
+            {provider.name} · {provider.currency}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
   function readAmount(form: FormData) {
     const cents = parseMinor(String(form.get('amount')));
     if (!cents) alert(t('invalidAmount'));
@@ -766,7 +780,12 @@ export function Cash() {
           ))}
         </Group>
       )}
-      {selectedProvider ? (
+      {browserOnly ? (
+        <div className="w-form">
+          {providerChoice || <h3>{selectedProvider.name}</h3>}
+          <BrowserPasskey view="cash" />
+        </div>
+      ) : selectedProvider ? (
         <Form
           disabled={!supported || (mode === 'withdraw' && !availableCents)}
           submit={(form) => {
@@ -794,21 +813,7 @@ export function Cash() {
             </>
           }
         >
-          {rampProviders.length > 1 && (
-            <label>
-              {t('provider')}
-              <select
-                value={optionKey(selectedProvider)}
-                onChange={(e) => changeProvider(e.target.value)}
-              >
-                {rampProviders.map((provider) => (
-                  <option value={optionKey(provider)} key={optionKey(provider)}>
-                    {provider.name} · {provider.currency}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          {providerChoice}
           <div className="w-segment">
             {(['deposit', 'withdraw'] as const).map((key) => (
               <button

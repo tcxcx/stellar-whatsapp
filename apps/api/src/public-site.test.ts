@@ -68,6 +68,28 @@ test('index entries serve localized public metadata without exposing private par
   }
 });
 
+test('the phone app gets the wallet alone, with the same rules and out of search engines', async () => {
+  const page = '<!doctype html><script src="/wallet/phone.js"></script>';
+  const asked: string[] = [];
+  const phoneEnv = {
+    ...env,
+    ASSETS: {
+      async fetch(request: Request) {
+        asked.push(request.url);
+        return new Response(page, { headers: { 'content-type': 'text/html' } });
+      },
+    },
+  };
+  const response = await app.request(site + '/wallet/phone?lang=pt&top=62', {}, phoneEnv);
+  expect(await response.text()).toBe(page);
+  expect(asked).toEqual([site + '/wallet/phone']);
+  const policy = response.headers.get('content-security-policy');
+  expect(policy).toContain("frame-ancestors 'none'");
+  expect(policy).toContain("connect-src 'self' wss://wallet.example;");
+  expect(policy).toBe((await get('/wallet/')).headers.get('content-security-policy'));
+  expect(response.headers.get('x-robots-tag')).toBe('noindex');
+});
+
 test('private queries, absent asset bindings and invalid public URLs never produce indexable wallet links', async () => {
   const hidden = await get('/wallet/?lang=en&token=doNotEcho&view=home');
   expect(hidden.headers.get('x-robots-tag')).toContain('noindex');

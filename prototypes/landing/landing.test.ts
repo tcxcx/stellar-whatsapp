@@ -50,15 +50,21 @@ test('the wallet export has no sample funds, sample QR or simulated actions', ()
   expect(html.includes('/v1/wallet/session')).toBe(true);
 });
 
-test('the page names the exact hash of the wallet code and style, so the browser runs them', () => {
+test('each wallet page loads its own verified script and the shared stylesheet', () => {
   const files = new Map<string, string>();
   const html = render(true, (name, body) => files.set(name, body));
-  const named = html.matchAll(/="\/wallet\/([^?"]+)\?[^"]+" integrity="sha256-([^"]+)"/g);
   const hash = (body: string) => new Bun.CryptoHasher('sha256').update(body).digest('base64');
-  expect(new Map(Array.from(named, ([, name, digest]) => [name, digest]))).toEqual(
-    new Map(Array.from(files, ([name, body]) => [name, hash(body)]))
-  );
-  expect(files.size).toBe(2);
+  expect([...files.keys()].sort()).toEqual(['app.css', 'app.js', 'phone.html', 'phone.js']);
+  for (const [page, script] of [
+    [html, 'app.js'],
+    [files.get('phone.html')!, 'phone.js'],
+  ] as const) {
+    const named = page.matchAll(/="\/wallet\/([^?"]+)\?[^"]+" integrity="sha256-([^"]+)"/g);
+    expect(Array.from(named, ([, name, digest]) => [name, digest])).toEqual([
+      ['app.css', hash(files.get('app.css')!)],
+      [script, hash(files.get(script)!)],
+    ]);
+  }
 });
 
 for (const currency of ['USD', 'EUR']) {

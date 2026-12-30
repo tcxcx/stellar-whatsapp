@@ -25,7 +25,8 @@ import {
 } from './api';
 import { labels } from './i18n';
 import { messageUrl } from './messages';
-import { formatMoneyWithoutCode } from '../../../packages/i18n/src/money';
+import type { PhoneApp } from './phone-app';
+import { formatMoneyWithoutCode, moneyLocale } from '../../../packages/i18n/src/money';
 import { money } from './money';
 
 export { money };
@@ -82,6 +83,7 @@ export type CommandHandler = (
   resetLogin?: () => void
 ) => Promise<void>;
 export interface WalletState {
+  app: PhoneApp | null;
   view: WalletView;
   api: WalletApi;
   screen: Screen;
@@ -199,6 +201,7 @@ type SymbolName =
   | 'check'
   | 'close'
   | 'more'
+  | 'receipt'
   | 'chat';
 declare const icon: (name: SymbolName) => string;
 declare const walletArt: Record<string, { note: string; preview: string; flag: string | null }>;
@@ -513,7 +516,7 @@ export function Amount({
   title?: string;
   initial?: string;
 }) {
-  const { t } = useLocale();
+  const { t, lang } = useLocale();
   return (
     <div className="w-amount">
       <Banknote key={artwork} currency={artwork} />
@@ -529,7 +532,7 @@ export function Amount({
           autoComplete="off"
           maxLength={16}
           dir="ltr"
-          placeholder="0.00"
+          placeholder={(0).toLocaleString(moneyLocale(lang), { minimumFractionDigits: 2 })}
         />
         <Currency {...{ currency, currencies, onCurrency }} />
       </div>
@@ -725,6 +728,17 @@ export function Share({ href, phone }: { href: string; phone?: string }) {
       </a>
       <Copy value={url} label={t('copyLink')} />
     </div>
+  );
+}
+export function BrowserPasskey({ view }: { view: 'cash' | 'webhooks' }) {
+  const { t, lang } = useLocale();
+  return (
+    <>
+      <p>{t('browserPasskey')}</p>
+      <a className="w-submit" href={`/wallet/?lang=${lang}&view=${view}`}>
+        {t('continueInBrowser')}
+      </a>
+    </>
   );
 }
 export function Chat({ kind = 'menu' }: { kind?: string }) {

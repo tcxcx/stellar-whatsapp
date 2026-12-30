@@ -5,7 +5,18 @@ import type {
   WebhookChange,
 } from '../../../apps/api/src/wallet/contract';
 import { WalletError, type WebhookPrompt } from './api';
-import { useWallet, useLocale, Action, Row, Group, Icon, Blank, Copy, useExpired } from './ui';
+import {
+  useWallet,
+  useLocale,
+  Action,
+  Row,
+  Group,
+  Icon,
+  Blank,
+  BrowserPasskey,
+  Copy,
+  useExpired,
+} from './ui';
 
 type Event = WebhookSummary['events'][number];
 const options = [
@@ -84,7 +95,7 @@ function LastDelivery({ row }: { row: WebhookSummary }) {
 }
 
 export function Webhooks() {
-  const { view, api, busy, task, alert } = useWallet();
+  const { app, view, api, busy, task, alert } = useWallet();
   const { t, auth, problem } = useLocale();
   const [revision, refresh] = useState(0);
   const [settings, save] = useState<WebhookSettings>();
@@ -96,7 +107,7 @@ export function Webhooks() {
   const expired = useExpired(page.step === 'review' ? page.prompt.expiresAt : null);
   const enabled = view.capabilities.merchantWebhooks;
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || app) return;
     let active = true;
     void api.webhooks().then(
       (data) => {
@@ -115,7 +126,7 @@ export function Webhooks() {
     return () => {
       active = false;
     };
-  }, [api, enabled, revision, view, problem, t]);
+  }, [api, app, enabled, revision, view, problem, t]);
 
   useLayoutEffect(() => {
     const head = title.current;
@@ -174,6 +185,7 @@ export function Webhooks() {
     });
   }
   if (!enabled) return <Blank>{t('hookAccess')}</Blank>;
+  if (app) return <BrowserPasskey view="webhooks" />;
   if (page.step === 'key')
     return (
       <>

@@ -2,18 +2,82 @@ import { expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { CashProvider } from '@stellar-whatsapp/intelligence';
 import { webDependencies } from './export';
 
 const { outputs } = await Bun.build({
   entrypoints: [join(import.meta.dir, 'testing/screens.tsx')],
   target: 'bun',
+  define: { 'window.location.hash': '""' },
   plugins: [webDependencies],
 });
 const folder = await mkdtemp(join(tmpdir(), 'pasillo-screens-'));
 const bundle = join(folder, 'screens.js');
 await Bun.write(bundle, outputs[0]!);
-const { show, walletView } = (await import(bundle)) as typeof import('./testing/screens');
+const { markup, show, walletView } = (await import(bundle)) as typeof import('./testing/screens');
 await rm(folder, { recursive: true });
+
+const app = {
+  tell() {
+    throw Error('Rendering a screen cannot send a message to the phone');
+  },
+  listen() {
+    throw Error('A static screen has no listener');
+  },
+};
+
+test('only the app offers nearby payments and a new split', () => {
+  const view = walletView();
+  for (const screen of ['home', 'send', 'receive'] as const) {
+    const mobile = show(screen, view, 'en', {}, null, app);
+    expect(mobile).toContain('Hold two phones together');
+    expect(mobile.includes('Split a bill')).toBe(screen === 'home');
+    expect(show(screen, view)).not.toMatch(/Hold two phones together|Split a bill/);
+  }
+  expect(show('home', view, 'es', {}, null, app)).toContain('Dividir cuenta');
+});
+
+const moneyGram: CashProvider = {
+  id: 'moneygram',
+  name: 'MoneyGram',
+  currency: 'USD',
+  modes: ['deposit'],
+  requiresPasskey: true,
+};
+
+test('wallet actions that require a browser passkey open the same section in the same language', () => {
+  const view = walletView(
+    {},
+    { capabilities: { merchantWebhooks: true, rampProviders: [moneyGram] } }
+  );
+  for (const screen of ['cash', 'webhooks'] as const) {
+    for (const lang of ['en', 'es', 'pt', 'ar'] as const) {
+      const mobile = markup(screen, view, lang, {}, null, app);
+      expect(mobile).toContain(`href="/wallet/?lang=${lang}&amp;view=${screen}"`);
+      expect(mobile).not.toContain('<form');
+      expect(markup(screen, view, lang)).not.toContain('href="/wallet/');
+    }
+    expect(markup(screen, walletView(), 'en', {}, null, app)).not.toContain('href="/wallet/');
+  }
+  expect(markup('cash', view)).toContain('<form');
+});
+
+test('the app keeps other cash providers available without a passkey handoff', () => {
+  const second: CashProvider = {
+    id: 'second',
+    name: 'Second provider',
+    currency: 'EUR',
+    modes: ['deposit'],
+  };
+  const cash = (...rampProviders: CashProvider[]) =>
+    markup('cash', walletView({}, { capabilities: { rampProviders } }), 'en', {}, null, app);
+  const external = cash(moneyGram, second);
+  expect(external).toContain('Second provider');
+  expect(external).toContain('Continue in browser');
+  const embedded = cash(second, moneyGram);
+  expect(embedded).toContain('<form');
+  expect(embedded).not.toContain('Continue in browser');
+});
 
 test('the wallet shows the money it can read and names the account it cannot', () => {
   const view = walletView({
