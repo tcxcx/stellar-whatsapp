@@ -1,5 +1,13 @@
 import { expect, test } from 'bun:test';
-import { bill, MAX_SEATS, progressOf, sharesOf, splitCommand, type HostView } from './index';
+import {
+  bill,
+  type HostView,
+  isWaiting,
+  MAX_SEATS,
+  progressOf,
+  sharesOf,
+  splitCommand,
+} from './index';
 
 const line = (id: string, cents: number) => ({ id, name: id, quantity: 1, cents });
 const dinner = {
@@ -37,6 +45,18 @@ test('cash and payments count as back, and whoever owes nothing is not waited fo
     backCents: 700,
     settled: true,
   });
+});
+
+test('a bill stops waiting for its host once it closes, and for a guest once they paid', () => {
+  expect(isWaiting({ role: 'host', state: 'gathering' })).toBe(true);
+  expect(isWaiting({ role: 'host', state: 'requested' })).toBe(true);
+  expect(isWaiting({ role: 'host', state: 'closed' })).toBe(false);
+  const waits = (state: HostView['seats'][number]['state']) =>
+    isWaiting({ role: 'guest', state: 'requested', seat: { state } });
+  expect(waits('asked')).toBe(true);
+  expect(waits('submitted')).toBe(true);
+  expect(waits('paid')).toBe(false);
+  expect(waits('cash')).toBe(false);
 });
 
 test('someone who left the table is not charged for their old picks', () => {

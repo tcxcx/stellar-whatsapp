@@ -5,7 +5,7 @@ import { beacon, letGoAt, now, number } from './shared';
 export const MAX_SEATS = 20;
 export const TABLE_SECONDS = 30 * 60;
 
-const splitId = z.string().regex(/^sp_[0-9a-f-]{36}$/);
+export const splitId = z.string().regex(/^sp_[0-9a-f-]{36}$/);
 const seatId = z.string().regex(/^st_[0-9a-f-]{36}$/);
 const itemId = z.string().regex(/^[a-z0-9_-]{1,40}$/);
 const cents = z.number().int().positive().max(10_000_000);
@@ -198,19 +198,6 @@ export const splitView = z.discriminatedUnion('role', [
 export type SplitView = z.infer<typeof splitView>;
 export type HostView = Extract<SplitView, { role: 'host' }>;
 export type GuestView = Extract<SplitView, { role: 'guest' }>;
-
-/** What was asked of the others, and how much of it has come back, in cash or through Pasillo. */
-export function progressOf({
-  seats,
-}: {
-  readonly seats: readonly Readonly<Pick<Seat, 'via' | 'state' | 'shareCents'>>[];
-}) {
-  const asked = seats.filter(({ via, shareCents }) => via !== 'host' && shareCents);
-  const back = asked.filter(({ state }) => state === 'paid' || state === 'cash');
-  const sum = (some: typeof asked) =>
-    some.reduce((cents, { shareCents }) => cents + shareCents!, 0);
-  return { askedCents: sum(asked), backCents: sum(back), settled: back.length === asked.length };
-}
 
 export const splitReply = z.strictObject({ ok: z.literal(true), now, split: splitView });
 export const splitsReply = z.strictObject({ ok: z.literal(true), now, splits: z.array(splitView) });
