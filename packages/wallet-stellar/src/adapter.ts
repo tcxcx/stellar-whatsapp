@@ -1285,7 +1285,6 @@ export function createStellarWalletAdapter(
       const authNonce = deriveSorobanAuthNonce(nonce);
       const expiresAt =
         input.expiresAt ?? new Date(nowFn().getTime() + 15 * 60 * 1000).toISOString();
-      const contextRuleIds = [0] as const;
 
       const hostFn = buildYieldVaultActionHostFunction({
         network: input.account.network,
@@ -1308,6 +1307,7 @@ export function createStellarWalletAdapter(
         nonce: authNonce,
         signatureExpirationLedger: expirationLedger,
       });
+      const contextRuleIds = passkeyRuleIds(authEntry);
       const digest = computePreimageV1AuthDigest({
         networkPassphrase: net.networkPassphrase,
         authEntry,

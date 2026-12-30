@@ -790,6 +790,36 @@ describe('@stellar-whatsapp/wallet-stellar native features', () => {
     expect(blendAuthEntry.rootInvocation.subInvocations).toHaveLength(1);
   });
 
+  test('a savings step is signed for every call it authorizes, the transfer inside a deposit included', async () => {
+    const { spkiBase64Url } = await generatePasskeyFixture();
+    const adapter = createStellarWalletAdapter({ defaultSignatureExpirationLedger: 6_500_000 });
+    const account = await adapter.createAccount({
+      customerId: 'cust_savings_rules',
+      network: 'stellar-testnet',
+      passkey: {
+        credentialId: bytesToBase64Url(new Uint8Array(24).fill(0x5e)),
+        publicKeySpkiBase64Url: spkiBase64Url,
+        rpId: 'approve.pasillo.app',
+        counter: 0,
+        createdAt: '2026-12-24T20:00:00.000Z',
+      },
+    });
+    for (const protocol of ['defindex', 'blend'] as const) {
+      const vaultAddress = getStellarYieldVault('stellar-testnet', protocol)!.contractId;
+      const rulesFor = async (action: 'deposit' | 'withdraw') =>
+        (
+          await adapter.prepareYieldVaultStep({
+            account,
+            vaultAddress,
+            action,
+            amountStroops: 250_000_000n,
+          })
+        ).contextRuleIds;
+      expect(await rulesFor('deposit')).toEqual([0, 0]);
+      expect(await rulesFor('withdraw')).toEqual([0]);
+    }
+  });
+
   test('encodes Blend v2 PoolContract.submit, auth sub-invocations, prepareYieldVaultStep, and fail-closed relayer validation across testnet and mainnet', async () => {
     const relayedCalls: Array<{ func: string; auth: readonly string[] }> = [];
     const relayerProxy = createOpenZeppelinChannelsRelayerProxy({
