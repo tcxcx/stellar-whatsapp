@@ -40,6 +40,7 @@ export function connectMcpView(
   const number = whatsappNumber?.replace(/^\+/, '');
   const translations = {
     en: {
+      moneyLocale: 'en-US',
       next: 'Next',
       codeEnded: 'Payment code expired',
       tryAgain: 'Refresh to check the current status.',
@@ -82,6 +83,7 @@ export function connectMcpView(
       unavailable: 'Unavailable',
     },
     es: {
+      moneyLocale: 'es-EC',
       next: 'Siguiente',
       codeEnded: 'Código de pago vencido',
       tryAgain: 'Actualiza para comprobar el estado.',
@@ -124,6 +126,7 @@ export function connectMcpView(
       unavailable: 'No disponible',
     },
     pt: {
+      moneyLocale: 'pt-BR',
       next: 'Próxima',
       codeEnded: 'Código de pagamento expirado',
       tryAgain: 'Atualize para conferir o status.',
@@ -166,6 +169,7 @@ export function connectMcpView(
       unavailable: 'Indisponível',
     },
     ar: {
+      moneyLocale: 'en-US',
       next: 'التالي',
       codeEnded: 'انتهت صلاحية رمز الدفع',
       tryAgain: 'حدّث للتحقق من الحالة.',
@@ -654,7 +658,7 @@ export function connectMcpView(
           (direction !== 'above' && direction !== 'below')
         )
           throw new Error();
-        const rate = new Intl.NumberFormat(document.documentElement.lang, {
+        const rate = new Intl.NumberFormat(copy.moneyLocale, {
           maximumFractionDigits: 6,
         }).format(rateMicros / 1_000_000);
         const comparison = direction === 'above' ? ' ≥ ' : ' ≤ ';
@@ -828,11 +832,17 @@ export function connectMcpView(
     money(cents: number, currency: string) {
       if (!Number.isSafeInteger(cents) || cents < 0 || !/^[A-Z]{3}$/.test(currency))
         throw new Error();
-      return new Intl.NumberFormat(document.documentElement.lang, {
-        style: 'currency',
-        currency,
-        ...(cents % 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {}),
-      }).format(cents / 100);
+      // The form of formatMoneyWithCode, which a page made of plain text cannot import.
+      const english = new Intl.NumberFormat('en-US', { style: 'currency', currency });
+      const digits = cents % 100 ? 2 : english.resolvedOptions().maximumFractionDigits;
+      const sign = english.format(0).replace(/\d.*$/, '');
+      const amount = (Math.abs(cents) / 100).toLocaleString(copy.moneyLocale, {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      });
+      return (
+        (cents < 0 ? '-' : '') + (sign.startsWith(currency) ? '' : sign) + amount + ' ' + currency
+      );
     },
     balances(data: Record<string, any>) {
       if (data.walletLinked === false) {

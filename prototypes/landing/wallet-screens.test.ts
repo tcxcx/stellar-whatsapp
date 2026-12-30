@@ -49,7 +49,7 @@ test('money that Pasillo cannot send is shown apart and never as available', () 
   });
   const home = show('home', view);
   expect(home).toContain('$100.00');
-  expect(home).toContain('Not included: View-only account $12.50 USD $200.00 MXN');
+  expect(home).toContain('Not included: View-only account $12.50 USD MX$200.00 MXN');
   const [spendable, viewOnly] = show('balances', view).split('View-only account');
   expect(spendable).toContain('$100.00');
   expect(spendable).not.toContain('12.50');

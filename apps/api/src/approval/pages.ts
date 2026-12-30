@@ -5,6 +5,7 @@ import { exchangeCents, type ExchangeTerms } from '../fx/exchange';
 import type { ClaimablePaymentLinkRecord, WalletApprovalSessionRecord } from '@stellar-whatsapp/db';
 import {
   formatMoneyWithCode,
+  moneyLocale,
   formatQuoteAmount,
   getLocaleBundle,
   normalizeSupportedLanguage,
@@ -190,8 +191,6 @@ export function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
-
-export const formatCents = formatMoneyWithCode;
 
 export function ltrSpan(value: string): string {
   return `<span dir="ltr">${escapeHtml(value)}</span>`;
@@ -543,16 +542,13 @@ export async function treasuryPolicyPreview(
   return { current, proposed, currentVersion, aliases };
 }
 
-function policyUsd(cents: number) {
-  return formatMoneyWithCode(cents, 'USD');
-}
-
 function treasuryPolicyRows(
   review: NonNullable<ParsedApprovalSession['treasuryPolicy']>,
   bundle: LocaleBundle
 ) {
   const { current, proposed, aliases, currentVersion } = review;
   const words = ceremonyCopy(bundle.language);
+  const usd = (cents: number) => formatMoneyWithCode(cents, 'USD', bundle.language);
   const local = (en: string, es: string, pt: string, ar: string) =>
     ({ en, es, pt, ar })[bundle.language];
   const none = local('None', 'Ninguno', 'Nenhum', 'لا يوجد');
@@ -626,11 +622,11 @@ function treasuryPolicyRows(
       ),
       (p) => p.allowedDestinationAddresses.map(identifier),
     ],
-    maxSingleTransferUsdCents: [words.perPayment, (p) => policyUsd(p.maxSingleTransferUsdCents)],
-    maxDailyVolumeUsdCents: [words.dailyLimit, (p) => policyUsd(p.maxDailyVolumeUsdCents)],
+    maxSingleTransferUsdCents: [words.perPayment, (p) => usd(p.maxSingleTransferUsdCents)],
+    maxDailyVolumeUsdCents: [words.dailyLimit, (p) => usd(p.maxDailyVolumeUsdCents)],
     maxWeeklyVolumeUsdCents: [
       local('Weekly limit', 'Límite semanal', 'Limite semanal', 'الحد الأسبوعي'),
-      (p) => policyUsd(p.maxWeeklyVolumeUsdCents),
+      (p) => usd(p.maxWeeklyVolumeUsdCents),
     ],
     cooldownSeconds: [
       local(
@@ -652,7 +648,7 @@ function treasuryPolicyRows(
         'Taxa máxima de transferência',
         'حد رسوم التحويل'
       ),
-      (p) => policyUsd(p.maxBridgeFeeUsdCents),
+      (p) => usd(p.maxBridgeFeeUsdCents),
     ],
     maxNativeGasStroops: [
       local(
@@ -774,18 +770,18 @@ function buildApprovalRowsHtml(input: {
   const meta = (field: string) => readMetaString(actionMetadata, field);
   const num = (field: string) => readMetaNumber(actionMetadata, field);
   const { displayCurrency: currency, displayAmountCents } = session.prepared.intent;
+  const money = (cents: number, code = currency) =>
+    formatMoneyWithCode(cents, code, bundle.language);
   const hint = meta('recipientHint');
   const phoneHint = !!hint && /^\+?[1-9]\d{6,14}$/.test(hint);
   const recipientHint = phoneHint ? '+' + hint.replace(/^\+/, '') : hint;
   const recipient = sanitizeCustomerWarningText(record.recipientDisplayName);
   const hero = (title: string) => amountHero(title, sendFormatted, currency);
   const daily = (field: string) =>
-    detailRow(words.dailyLimit, formatCents(num(field) ?? displayAmountCents, currency), true);
+    detailRow(words.dailyLimit, money(num(field) ?? displayAmountCents), true);
   const limit = (field: string) => {
     const value = num(field);
-    return value != null && value > 0
-      ? detailRow(words.perPayment, formatCents(value, currency), true)
-      : '';
+    return value != null && value > 0 ? detailRow(words.perPayment, money(value), true) : '';
   };
   switch (kind) {
     case 'cctp_convert': {
@@ -795,14 +791,14 @@ function buildApprovalRowsHtml(input: {
       const { receiveCents, minimumReceiveCents, feeCents } = exchangeCents(terms);
       return [
         amountHero(msgs.rowConvert, sendFormatted, fromCurrency, toCurrency),
-        detailRow(words.expected, formatCents(receiveCents, toCurrency), true),
-        detailRow(words.minimum, formatCents(minimumReceiveCents, toCurrency), true),
+        detailRow(words.expected, money(receiveCents, toCurrency), true),
+        detailRow(words.minimum, money(minimumReceiveCents, toCurrency), true),
         detailRow(
           words.rate,
-          `1 ${fromCurrency} = ${formatQuoteAmount(rate, 'en')} ${toCurrency}`,
+          `1 ${fromCurrency} = ${formatQuoteAmount(rate, bundle.language)} ${toCurrency}`,
           true
         ),
-        detailRow(words.fee, formatCents(feeCents, fromCurrency), true),
+        detailRow(words.fee, money(feeCents, fromCurrency), true),
         detailRow(words.expires, deadline(expiresAt, bundle.language)),
       ].join('');
     }
@@ -819,7 +815,7 @@ function buildApprovalRowsHtml(input: {
       if (split) {
         const { hostCents, guests } = partsOf(split);
         const row = (name: string, cents: number) =>
-          detailRow(sanitizeCustomerWarningText(name), formatCents(cents, currency), true);
+          detailRow(sanitizeCustomerWarningText(name), money(cents), true);
         return (
           hero(words.requestAmount) +
           row(split.bill.title ?? words.splitBill, split.bill.totalCents) +
@@ -904,18 +900,18 @@ function buildApprovalRowsHtml(input: {
     }
     case 'treasury_transfer': {
       const { recipientAddress, network } = session.prepared.intent;
-      const amount = (field: string, currency?: string) =>
-        formatQuoteAmount(meta(field) ?? '', bundle.language, currency);
+      const amount = (field: string) => formatQuoteAmount(meta(field) ?? '', bundle.language);
+      const dollars = (field: string) => `$${amount(field)} USD`;
       const cost = (field: string, coin: string | undefined) =>
         coin === 'USDC'
-          ? amount(field, 'USD')
+          ? dollars(field)
           : `${amount(field)} ${coin === 'XLM' ? words.lumens : coin}`;
       const deliveryCoin = meta('deliveryFeeCoin');
       return (
         hero(msgs.rowYouSend) +
         detailRow(words.route, record.bankDisplayName, true) +
-        detailRow(words.arrives, amount('minimumReceived', 'USD'), true) +
-        detailRow(words.fee, amount('maximumTransferFee', 'USD'), true) +
+        detailRow(words.arrives, dollars('minimumReceived'), true) +
+        detailRow(words.fee, dollars('maximumTransferFee'), true) +
         detailRow(words.networkFee, cost('maximumNetworkFee', meta('networkFeeCoin')), true) +
         (deliveryCoin
           ? detailRow(words.deliveryFee, cost('maximumDeliveryFee', deliveryCoin), true)
@@ -997,9 +993,10 @@ export function renderApprovalPageHtml(
   const receiveCents = prepared.intent.displayAmountCents;
   const currency = prepared.intent.displayCurrency;
 
-  const sendFormatted = formatCents(prepared.intent.displayAmountCents, currency);
-  const feeFormatted = formatCents(prepared.intent.displayFeeCents, currency);
-  const receiveFormatted = formatCents(receiveCents, currency);
+  const money = (cents: number) => formatMoneyWithCode(cents, currency, bundle.language);
+  const sendFormatted = money(prepared.intent.displayAmountCents);
+  const feeFormatted = money(prepared.intent.displayFeeCents);
+  const receiveFormatted = money(receiveCents);
   const destinationLabel = record.destinationCity
     ? `${record.bankDisplayName} · ${record.destinationCity}`
     : record.bankDisplayName;
@@ -1057,6 +1054,7 @@ export function renderApprovalPageHtml(
   const uiJson = safeJsonForInlineScript({
     transfer,
     requested,
+    moneyLocale: moneyLocale(bundle.language),
     details: words.details,
     funded: kind === 'claimable_link',
     to,
@@ -1250,8 +1248,12 @@ export function renderApprovalPageHtml(
       }
 
       function formatFiatAmount(cents, currency) {
-        const fraction = cents % 100 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {};
-        return new Intl.NumberFormat('en-US', { style: 'currency', currency, currencyDisplay: 'narrowSymbol', ...fraction }).format(cents / 100) + ' ' + currency;
+        // The form of formatMoneyWithCode, which this script cannot import.
+        const english = new Intl.NumberFormat('en-US', { style: 'currency', currency });
+        const digits = cents % 100 ? 2 : english.resolvedOptions().maximumFractionDigits;
+        const sign = english.format(0).replace(/\\d.*$/, '');
+        const amount = (cents / 100).toLocaleString(ui.moneyLocale, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+        return (sign.startsWith(currency) ? '' : sign) + amount + ' ' + currency;
       }
 
       function setBusy(busy) {
@@ -1840,7 +1842,7 @@ function paymentPage(
   const allowed = link.status === (claim ? 'funded' : 'open');
   const heading = claim ? words.receive : words.payment;
   const from = sanitizeCustomerWarningText(name) || bundle.messages.whatsapp.defaultCustomerName;
-  const amount = formatCents(link.amountCents, link.currency);
+  const amount = formatMoneyWithCode(link.amountCents, link.currency, bundle.language);
   const href = `/wallet/?lang=${bundle.language}#${kind}?id=${encodeURIComponent(link.id)}`;
   const rail =
     link.escrowMode === 'bank_deposit'

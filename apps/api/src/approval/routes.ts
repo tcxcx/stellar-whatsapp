@@ -82,8 +82,8 @@ import {
   type WalletApprovalSessionRecord,
   type WalletGuardianRecord,
 } from '@stellar-whatsapp/db';
-import {} from '@stellar-whatsapp/harness';
 import {
+  formatMoneyWithCode,
   isolateLtr,
   normalizeSupportedLocale,
   t,
@@ -175,7 +175,6 @@ import {
   APPROVAL_SESSION_KINDS,
   type ApprovalSessionKind,
   assertFiatCustomerCopy,
-  formatCents,
   type ParsedApprovalSession,
   renderApprovalPageHtml,
   renderClaimPageHtml,
@@ -3859,13 +3858,13 @@ export function mountApprovalRoutes<
     });
     const rMsgs = receiptBundle.messages.approval;
     const sMsgs = receiptBundle.messages.stellar;
-    const sendLabel = isolateLtr(
-      formatCents(
-        savings?.amountDisplayCents ?? prepared.intent.displayAmountCents,
-        prepared.intent.displayCurrency
-      ),
-      receiptBundle.language
-    );
+    const { displayAmountCents, displayCurrency } = prepared.intent;
+    const money = (cents: number, currency: string = displayCurrency) =>
+      isolateLtr(
+        formatMoneyWithCode(cents, currency, receiptBundle.language),
+        receiptBundle.language
+      );
+    const sendLabel = money(savings?.amountDisplayCents ?? displayAmountCents);
     const sendBold = waBold(sendLabel);
     const notice = (text: string) => {
       const body = formatWhatsAppMarkdown(sanitizeCustomerWarningText(text));
@@ -3881,12 +3880,7 @@ export function mountApprovalRoutes<
 
     let receiptBody: string;
     if (sessionKind === 'transfer') {
-      const receiveCents =
-        persistedSettlement?.receiveAmountCents ?? prepared.intent.displayAmountCents;
-      const receiveLabel = isolateLtr(
-        formatCents(receiveCents, prepared.intent.displayCurrency),
-        receiptBundle.language
-      );
+      const receiveLabel = money(persistedSettlement?.receiveAmountCents ?? displayAmountCents);
       const confirmedLine = t(rMsgs.receiptConfirmedTransfer, {
         summary: `${waBold(receiveLabel)} · ${waBold(record.recipientDisplayName)} (${record.bankDisplayName}, ${record.destinationCity})`,
       });
@@ -3896,18 +3890,17 @@ export function mountApprovalRoutes<
     } else if (sessionKind === 'cctp_convert') {
       const received = receivedInExchange(state);
       const receivedLabel = received
-        ? formatCents(received.amountCents, received.currency)
-        : record.recipientDisplayName;
+        ? money(received.amountCents, received.currency)
+        : isolateLtr(record.recipientDisplayName, receiptBundle.language);
       receiptBody = t(rMsgs.receiptConfirmedFx, {
-        summary: `${sendBold} → ${waBold(isolateLtr(receivedLabel, receiptBundle.language))}`,
+        summary: `${sendBold} → ${waBold(receivedLabel)}`,
       });
     } else if (sessionKind === 'policy_update') {
       const limitCents =
-        readNonNegativeInt(updatedOnchainPolicy?.['dailyLimitCents']) ??
-        prepared.intent.displayAmountCents;
+        readNonNegativeInt(updatedOnchainPolicy?.['dailyLimitCents']) ?? displayAmountCents;
       const limitCurrency =
-        readNonEmptyString(updatedOnchainPolicy?.['currency']) ?? prepared.intent.displayCurrency;
-      const limitLabel = isolateLtr(formatCents(limitCents, limitCurrency), receiptBundle.language);
+        readNonEmptyString(updatedOnchainPolicy?.['currency']) ?? displayCurrency;
+      const limitLabel = money(limitCents, limitCurrency);
       receiptBody = t(rMsgs.receiptConfirmedAction, {
         summary: t(sMsgs.spendingLimitSummary, { limit: waBold(limitLabel) }),
       });

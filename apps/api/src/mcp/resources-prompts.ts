@@ -1133,7 +1133,7 @@ export async function readMcpResource(
           approvalId: approval.id,
           actionType: approval.actionType,
           summary: scrubPii(approval.summary),
-          amountDisplay: formatMoneyWithCode(approval.amountCents, approval.currency),
+          amountDisplay: formatMoneyWithCode(approval.amountCents, approval.currency, 'en'),
           status,
           sourceChannel: approval.sourceChannel,
         },

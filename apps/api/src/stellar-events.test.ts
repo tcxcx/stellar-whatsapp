@@ -131,7 +131,7 @@ test('the dedicated Stellar secret admits native Turbo SAC rows once with their 
   ]);
   expect(await (await post([row])).json()).toMatchObject({ notified: 0, duplicates: 1 });
   expect(messages).toHaveLength(1);
-  expect(messages[0]).toContain('237.58 EUR');
+  expect(messages[0]).toContain('€237,58 EUR');
   expect(requests).toEqual([]);
 });
 

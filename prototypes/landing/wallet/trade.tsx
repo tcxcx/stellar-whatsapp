@@ -254,7 +254,7 @@ export function Quote({ quote }: { quote: WalletQuote }) {
   const [limit, chooseLimit] = useState('');
   const { fromCurrency, toCurrency } = quote;
   const amount = (cents: number, currency: string) =>
-    isolateLtr(money(lang, cents, currency) + ' ' + currency, lang);
+    isolateLtr(money(lang, cents, currency), lang);
   const rate = '1 ' + fromCurrency + ' = ' + formatQuoteAmount(quote.rate, lang) + ' ' + toCurrency;
   const terms: [string, string][] = [
     [t('source'), amount(quote.amountCents, fromCurrency)],
@@ -268,10 +268,7 @@ export function Quote({ quote }: { quote: WalletQuote }) {
       <div className="w-hero w-illustrated">
         <Banknote key={toCurrency} currency={toCurrency} />
         <span>{t('target')}</span>
-        <bdi className="w-value" dir="ltr">
-          {money(lang, quote.receiveCents, toCurrency)}
-          <small> {toCurrency}</small>
-        </bdi>
+        <Money cents={quote.receiveCents} currency={toCurrency} />
         <div className="w-pair">
           <Currency currency={fromCurrency} />
           <Icon name="forward" />

@@ -316,7 +316,7 @@ export function formatMerchantCashierWhatsAppAlert(
   lang: SupportedLanguageCode = 'es'
 ): string {
   const settledCents = charge.paidAmountCents ?? charge.amountCents ?? 0;
-  const amountText = formatMoneyWithCode(settledCents, charge.currency);
+  const amountText = formatMoneyWithCode(settledCents, charge.currency, lang);
   const locationParts = [charge.branchId, charge.registerId].filter(
     (part): part is string => typeof part === 'string' && part.trim().length > 0
   );

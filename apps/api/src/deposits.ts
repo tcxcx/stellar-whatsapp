@@ -14,6 +14,7 @@ import {
   formatTemplate,
   getMessages,
   isolateLtr,
+  resolveLanguageCode,
 } from '@stellar-whatsapp/i18n';
 import type { WalletPortfolioSummary } from '@stellar-whatsapp/intelligence';
 import { arcTransferLog, getCanonicalArcRegistry } from './fx/stablefx/registry';
@@ -48,7 +49,7 @@ export interface FormatInboundDepositMessageInput {
   readonly currency: string;
   readonly txHash: string;
   readonly senderAddress?: string | null;
-  readonly newBalanceText?: string | null;
+  readonly balances?: WalletPortfolioSummary['balances'];
   readonly locale?: DepositNotificationLocale;
 }
 
@@ -262,50 +263,6 @@ function scaleMinorUnits(raw: bigint, fromDecimals: number, toDecimals: number):
   return (raw + divisor / 2n) / divisor;
 }
 
-function formatBalanceEntry(entry: {
-  readonly currency: string;
-  readonly formattedAmount: string;
-}): string | null {
-  const code = entry.currency.trim().toUpperCase();
-  const formatted = entry.formattedAmount.trim();
-  if (!code || !formatted) {
-    return null;
-  }
-  return formatted.toUpperCase().endsWith(` ${code}`) ? formatted : `${formatted} ${code}`;
-}
-
-function extractPortfolioBalanceText(
-  portfolio: WalletPortfolioSummary,
-  currency: string
-): string | null {
-  const targetCurrency = currency.trim().toUpperCase();
-  const primary: string[] = [];
-  const secondary: string[] = [];
-
-  for (const entry of portfolio.balances) {
-    const label = formatBalanceEntry(entry);
-    if (!label) continue;
-    if (entry.currency.trim().toUpperCase() === targetCurrency) {
-      primary.push(label);
-    } else {
-      secondary.push(label);
-    }
-  }
-
-  const ordered = [...primary, ...secondary];
-  if (ordered.length > 0) {
-    return ordered.join(' · ');
-  }
-  if (
-    typeof portfolio.totalDisplayUsdCents === 'number' &&
-    Number.isFinite(portfolio.totalDisplayUsdCents) &&
-    portfolio.totalDisplayUsdCents >= 0
-  ) {
-    return formatMoneyWithCode(portfolio.totalDisplayUsdCents, 'USD');
-  }
-  return null;
-}
-
 export function resolveDepositAssetMeta(
   network: InboundDepositNetwork,
   asset: string
@@ -397,10 +354,6 @@ export function decimalAmountToMinor(value: string | number, decimals: number): 
   return minor > 0n ? minor.toString() : null;
 }
 
-export function formatDepositAmountText(amountDisplayCents: number, currency: string): string {
-  return `+${formatMoneyWithCode(amountDisplayCents, currency)}`;
-}
-
 function plainWhatsAppFieldLabel(label: string): string {
   return label.replace(/^\*+|\*+$/g, '').trim();
 }
@@ -413,22 +366,24 @@ function isUsable({ network, currency }: { network: InboundDepositNetwork; curre
 export function formatInboundDepositWhatsAppMessage(
   input: FormatInboundDepositMessageInput
 ): string {
-  const locale = input.locale ?? 'es';
-  const depositMsgs = getMessages(locale, 'es').whatsapp.deposit;
-  const amountText = isolateLtr(
-    formatDepositAmountText(input.amountDisplayCents, input.currency),
-    locale
-  );
-  const balance = asNonEmptyString(input.newBalanceText);
+  const lang = resolveLanguageCode(input.locale, 'es');
+  const depositMsgs = getMessages(lang, 'es').whatsapp.deposit;
+  const money = (cents: number, currency: string) => formatMoneyWithCode(cents, currency, lang);
+  const received = isolateLtr('+' + money(input.amountDisplayCents, input.currency), lang);
+  const first = (currency: string) => Number(currency === input.currency);
+  const balance = [...(input.balances ?? [])]
+    .sort((a, b) => first(b.currency) - first(a.currency))
+    .map(({ currency, availableCents }) => money(availableCents, currency))
+    .join(' · ');
   const lines = [
     depositMsgs.title,
     '',
-    formatTemplate(depositMsgs.receivedLine, { amount: amountText }),
+    formatTemplate(depositMsgs.receivedLine, { amount: received }),
   ];
   if (balance) {
     lines.push(
       '',
-      `${plainWhatsAppFieldLabel(depositMsgs.newBalanceLabel)} ${waBold(isolateLtr(balance, locale))}`
+      `${plainWhatsAppFieldLabel(depositMsgs.newBalanceLabel)} ${waBold(isolateLtr(balance, lang))}`
     );
   }
   lines.push('', isUsable(input) ? depositMsgs.footerCta : depositMsgs.footerViewOnly);
@@ -1214,7 +1169,7 @@ export async function processInboundDepositNotification(
     return { deposit: record, duplicate: !created, notified: false, reason: 'receipts_off' };
   const leaseMarker = `lease:${nowDate.getTime()}:${crypto.randomUUID()}`;
   const paidFor = await input.paidFor?.();
-  let newBalanceText: string | null = null;
+  let balances: WalletPortfolioSummary['balances'] | undefined;
   if (!paidFor && channel.kind === 'chat' && input.walletPortfolioProvider && isUsable(record)) {
     try {
       const portfolio = await input.walletPortfolioProvider({
@@ -1223,10 +1178,10 @@ export async function processInboundDepositNotification(
         customerId: input.wallet.customerId,
       });
       if (portfolio && !portfolio.liquid?.rpcErrors?.length) {
-        newBalanceText = extractPortfolioBalanceText(portfolio, record.currency);
+        balances = portfolio.balances;
       }
     } catch {
-      newBalanceText = null;
+      // The money arrived. The message only leaves the balance out.
     }
   }
 
@@ -1255,7 +1210,7 @@ export async function processInboundDepositNotification(
       currency: record.currency,
       txHash: record.txHash,
       senderAddress: record.senderAddress,
-      newBalanceText,
+      balances,
       locale: input.locale ?? input.wallet.locale ?? 'es',
     });
 

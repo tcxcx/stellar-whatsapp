@@ -27,7 +27,6 @@ import { type ApiWorkerEnv, createApiApp } from './app';
 import {
   centsToAmountMinor,
   decimalAmountToMinor,
-  formatDepositAmountText,
   formatInboundDepositWhatsAppMessage,
   minorToDisplayCents,
   parseEventLogIndexFromId,
@@ -373,18 +372,14 @@ describe('deposit helpers and formatting', () => {
     expect(decimalAmountToMinor(0, 6)).toBeNull();
     expect(decimalAmountToMinor('-5', 6)).toBeNull();
     expect(decimalAmountToMinor('not-a-number', 6)).toBeNull();
-
-    expect(formatDepositAmountText(2000, 'USD')).toBe('+$20.00 USD');
-    expect(formatDepositAmountText(5000, 'EUR')).toBe('+€50.00 EUR');
-    expect(formatDepositAmountText(10000, 'XLM')).toBe('+100.00 XLM');
   });
 
   test('a deposit message shows yen, won and Chilean pesos without cents', () => {
     for (const [cents, currency, amount] of [
-      [500_000, 'JPY', '¥5,000 JPY'],
-      [500_000, 'KRW', '₩5,000 KRW'],
-      [100_000_000, 'CLP', '$1,000,000 CLP'],
-      [500_050, 'MXN', '$5,000.50 MXN'],
+      [500_000, 'JPY', '¥5.000 JPY'],
+      [500_000, 'KRW', '₩5.000 KRW'],
+      [100_000_000, 'CLP', '1.000.000 CLP'],
+      [500_050, 'MXN', 'MX$5.000,50 MXN'],
     ] as const) {
       const message = formatInboundDepositWhatsAppMessage({
         network: 'arc-mainnet',
@@ -406,12 +401,12 @@ describe('deposit helpers and formatting', () => {
       currency: 'USD',
       txHash: 'abcd1234',
       senderAddress: STELLAR_SENDER_ADDRESS,
-      newBalanceText: '$20.00 USD',
+      balances: [{ currency: 'USD', availableCents: 2000 }],
       locale: 'es',
     });
     expect(esMsg).toContain('*¡Recibiste dinero en Pasillo!* 🎉');
-    expect(esMsg).toContain('Te acaban de depositar *+$20.00 USD* en tu cuenta.');
-    expect(esMsg).toContain('Nuevo saldo: *$20.00 USD*');
+    expect(esMsg).toContain('Te acaban de depositar *+$20,00 USD* en tu cuenta.');
+    expect(esMsg).toContain('Nuevo saldo: *$20,00 USD*');
     expect(esMsg).not.toMatch(/Stellar|Testnet|GAAH4O|abcd1234|USDC|https:/i);
     expect(esMsg).not.toContain('*Nuevo saldo:*');
     expect(esMsg).not.toContain('**');
@@ -424,7 +419,7 @@ describe('deposit helpers and formatting', () => {
       currency: 'EUR',
       txHash: '0x998877',
       senderAddress: ARC_SENDER_ADDRESS,
-      newBalanceText: '€50.00 EUR',
+      balances: [{ currency: 'EUR', availableCents: 5000 }],
       locale: 'en',
     });
     expect(enMsg).toContain('*You just received money on Pasillo!* 🎉');
@@ -723,9 +718,9 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
     expect(secretBody.notified).toBe(2);
     expect(secretBody.duplicates).toBe(0);
     expect(sentMessages).toHaveLength(2);
-    expect(sentMessages[0]?.body).toContain('*+$20.00 USD*');
+    expect(sentMessages[0]?.body).toContain('*+$20,00 USD*');
     expect(sentMessages[0]?.body).not.toMatch(/Stellar|aa11bb22cc33|https:/i);
-    expect(sentMessages[1]?.body).toContain('*+$15.00 USD*');
+    expect(sentMessages[1]?.body).toContain('*+$15,00 USD*');
 
     const replayRes = await app.request(
       '/v1/webhooks/stellar-events',
@@ -773,7 +768,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
     expect(hmacBody.processed).toBe(1);
     expect(hmacBody.notified).toBe(1);
     expect(sentMessages).toHaveLength(3);
-    expect(sentMessages[2]?.body).toContain('*+100.00 XLM*');
+    expect(sentMessages[2]?.body).toContain('*+100,00 XLM*');
   });
 
   test('POST /v1/webhooks/goldsky enforces fail-closed auth, processes batched Stellar + Arc Turbo rows, skips _gs_op deletions, and deduplicates replays', async () => {
@@ -888,8 +883,8 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
     ]);
     const bodies = sentMessages.map(({ body }) => body);
     expect(bodies).toHaveLength(2);
-    expect(bodies).toContainEqual(expect.stringContaining('*+$25.00 USD*'));
-    expect(bodies).toContainEqual(expect.stringContaining('*+€35.00 EUR*'));
+    expect(bodies).toContainEqual(expect.stringContaining('*+$25,00 USD*'));
+    expect(bodies).toContainEqual(expect.stringContaining('*+€35,00 EUR*'));
     for (const body of bodies)
       expect(body).not.toMatch(/Stellar|\bArc\b|gsstellar001122|gsarc001122|https:/i);
 
@@ -992,8 +987,8 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
     ]);
     expect(sentMessages).toHaveLength(4);
     const later = sentMessages.slice(2).map(({ body }) => body);
-    expect(later).toContainEqual(expect.stringContaining('*+$12.00 USD*'));
-    expect(later).toContainEqual(expect.stringContaining('*+$18.50 USD*'));
+    expect(later).toContainEqual(expect.stringContaining('*+$12,00 USD*'));
+    expect(later).toContainEqual(expect.stringContaining('*+$18,50 USD*'));
 
     const hmacGoldskyBody = JSON.stringify({
       eventId: '6440999-cafe0001-op-0-event-7',
@@ -1599,8 +1594,8 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       walletPortfolioProvider: async () => ({
         totalDisplayUsdCents: 2000,
         balances: [
-          { currency: 'USD', formattedAmount: '$15.00' },
-          { currency: 'EUR', formattedAmount: '€5.06' },
+          { currency: 'EUR', availableCents: 506 },
+          { currency: 'USD', availableCents: 1500 },
         ],
       }),
       sendWhatsAppReceiptImpl: async (input) => {
@@ -1610,7 +1605,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       now: FIXED_NOW,
     });
     expect(externalResult.notified).toBe(true);
-    expect(sent[0]?.body).toContain('Nuevo saldo: *$15.00 USD · €5.06 EUR*');
+    expect(sent[0]?.body).toContain('Nuevo saldo: *$15,00 USD · €5,06 EUR*');
     expect(sent[0]?.body).not.toContain('*Nuevo saldo:*');
     expect(sent[0]?.body).not.toContain('**');
 
@@ -1656,7 +1651,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       customerId: wallet.customerId,
     });
     expect(summary?.totalDisplayUsdCents).toBe(1500);
-    expect(summary?.balances).toEqual([{ currency: 'USD', formattedAmount: '$15.00' }]);
+    expect(summary?.balances).toEqual([{ currency: 'USD', availableCents: 1500 }]);
     const wrongWorkspace = await portfolioProvider({
       workspaceId: 'unrelated',
       actorId: wallet.customerId,
@@ -1672,12 +1667,12 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       currency: 'USD',
       txHash: 'pttx1234',
       senderAddress: STELLAR_SENDER_ADDRESS,
-      newBalanceText: '$20.00 USD',
+      balances: [{ currency: 'USD', availableCents: 2000 }],
       locale: 'pt',
     });
     expect(ptMsg).toContain('*Você acabou de receber dinheiro no Pasillo!* 🎉');
-    expect(ptMsg).toContain('*+$20.00 USD*');
-    expect(ptMsg).toContain('Novo saldo: *$20.00 USD*');
+    expect(ptMsg).toContain('*+$20,00 USD*');
+    expect(ptMsg).toContain('Novo saldo: *$20,00 USD*');
     expect(ptMsg).not.toMatch(/Stellar|pttx1234|https:/i);
     expect(ptMsg).not.toContain('*Novo saldo:*');
     expect(ptMsg).not.toContain('**');
@@ -1689,7 +1684,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
       currency: 'USD',
       txHash: 'artx1234',
       senderAddress: STELLAR_SENDER_ADDRESS,
-      newBalanceText: '$30.00 USD',
+      balances: [{ currency: 'USD', availableCents: 3000 }],
       locale: 'ar',
     });
     expect(arMsg).toContain('*لقد استلمت أموالًا عبر Pasillo!* 🎉');
@@ -1830,10 +1825,7 @@ describe('event-driven deposit webhook and receipt endpoints', () => {
     });
     expect(withSavings?.totalDisplayUsdCents).toBeNull();
     expect(withSavings?.liquid?.savings).toEqual({ vaults: [], unavailableSavings: ['DeFindex'] });
-    expect(withSavings?.balances).not.toContainEqual({
-      currency: 'USD (Savings)',
-      formattedAmount: '$100.00',
-    });
+    expect(withSavings?.balances).toEqual([]);
   });
 
   test('INV-30: acquires atomic notification lease across concurrent deposit events, reserves an ambiguous handoff, and scopes FX bridge suppression per customer', async () => {

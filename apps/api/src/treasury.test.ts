@@ -405,16 +405,23 @@ describe('the treasury API', () => {
             expect(page.status).toBe(200);
             const visible = extractVisibleHtmlText(await page.text());
             assertFiatCustomerCopy(visible);
+            const dollars = (amount: string) =>
+              ({
+                en: `$${amount} USD`,
+                es: `$${amount.replace('.', ',')} USD`,
+                pt: `$${amount.replace('.', ',')} USD`,
+                ar: `$${amount} USD`,
+              })[lang];
             for (const value of [
               weekly,
               freeze,
               destinations,
               outside,
-              '$25.00 USD',
-              '$50.00 USD',
-              '$150.00 USD',
+              dollars('25.00'),
+              dollars('50.00'),
+              dollars('150.00'),
               '1.25%',
-              '$0.42 USD',
+              dollars('0.42'),
               '934561',
               '135',
               'Circle',

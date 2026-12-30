@@ -104,7 +104,7 @@ export function renderMerchantCheckoutPageHtml(input: RenderMerchantCheckoutPage
     value ? `<div><dt>${label}</dt><dd dir="auto">${esc(value)}</dd></div>` : '';
   const amount =
     charge.fixedAmount && charge.amountCents
-      ? formatMoneyWithCode(charge.amountCents, charge.currency)
+      ? formatMoneyWithCode(charge.amountCents, charge.currency, lang)
       : null;
   const cfg = safeJsonForInlineScript({
     path,

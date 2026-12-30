@@ -490,10 +490,7 @@ function mapActionToTurnMessage(
     case 'approvals':
       return bot.queryApprovals;
     case 'quick_amount': {
-      const formatted =
-        formatFiatMinorUnits(parsedAction.amountCents, parsedAction.currency, 'en-US') +
-        ' ' +
-        parsedAction.currency;
+      const formatted = formatFiatMinorUnits(parsedAction.amountCents, parsedAction.currency, 'en');
       if (lang === 'es') return 'Quiero enviar ' + formatted + '.';
       if (lang === 'pt') return 'Quero enviar ' + formatted + '.';
       if (lang === 'ar') return 'أريد إرسال ' + formatted + '.';

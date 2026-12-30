@@ -892,13 +892,13 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       expect(html).toContain('Confirmar con huella o Face ID');
       if (!paying) expect(html).toContain('Cancelar envío');
       expect(html).toContain('Envías');
-      expect(html).toContain('$200.00 USD');
+      expect(html).toContain('$200,00 USD');
       if (paying) expect(html).toContain('tu mamá');
       else {
         expect(html).toContain('Comisión estimada');
-        expect(html).toContain('$0.00 USD');
+        expect(html).toContain('$0,00 USD');
         expect(html).toContain('tu mamá recibe');
-        expect(html).not.toContain('$199.20 USD');
+        expect(html).not.toContain('$199,20 USD');
         expect(html).toContain('MoneyGram Access · Quito, Ecuador');
       }
       const grant = htmlRes.headers.get('set-cookie');
@@ -3426,7 +3426,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     const ptFallbackHtml = await walletFallbackRes.text();
     expect(ptFallbackHtml).toContain('<html lang="pt" dir="ltr">');
     expect(ptFallbackHtml).toContain('Confirmar transferência');
-    expect(ptFallbackHtml).toContain('<span dir="ltr">$50.00 USD</span>');
+    expect(ptFallbackHtml).toContain('<span dir="ltr">$50,00 USD</span>');
     expect(() => assertFiatCustomerCopy(stripTagsAndAssets(ptFallbackHtml))).not.toThrow();
 
     const arRes = await app.request(
@@ -4286,7 +4286,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       expect(depHtmlRes.status).toBe(200);
       const depHtml = await depHtmlRes.text();
       expect(depHtml).toContain('Confirmar depósito de ahorro');
-      expect(depHtml).toContain('$100.00 USD');
+      expect(depHtml).toContain('$100,00 USD');
       expect(depHtml).not.toContain('5.20%');
       expect(depHtml).toContain(vault.name);
       expect(
@@ -4524,7 +4524,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(claimApproveHtmlRes.status).toBe(200);
     const claimApproveHtml = await claimApproveHtmlRes.text();
     expect(claimApproveHtml).toContain('Confirmar enlace de pago');
-    expect(claimApproveHtml).toContain('$25.00 USD');
+    expect(claimApproveHtml).toContain('$25,00 USD');
     expect(() => assertFiatCustomerCopy(stripTagsAndAssets(claimApproveHtml))).not.toThrow();
 
     const claimPrepRes = await app.request(
@@ -4641,7 +4641,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     const ptPayHtml = await ptPayPageRes.text();
     expect(ptPayHtml).toContain('<html lang="pt" dir="ltr">');
     expect(ptPayHtml).toContain('Pasillo · Solicitação de pagamento');
-    expect(ptPayHtml).toContain('<span dir="ltr">$45.00 USD</span>');
+    expect(ptPayHtml).toContain('<span dir="ltr">$45,00 USD</span>');
     expect(ptPayHtml).toContain('Valentina');
     expect(ptPayHtml).toContain('Revisar pagamento');
     expect(ptPayHtml).toContain('/wallet/?lang=pt#pay?id=preq_dinner_1');
@@ -4708,7 +4708,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     expect(anchorHtmlRes.status).toBe(200);
     const anchorHtml = await anchorHtmlRes.text();
     expect(anchorHtml).toContain('Confirmar retiro local');
-    expect(anchorHtml).toContain('$75.00 USD');
+    expect(anchorHtml).toContain('$75,00 USD');
     expect(() => assertFiatCustomerCopy(stripTagsAndAssets(anchorHtml))).not.toThrow();
 
     const anchorPrepRes = await app.request(
@@ -5203,7 +5203,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
     const esPayHtml = await esPayRes.text();
     expect(esPayHtml).toContain('Solicitud de pago');
     expect(esPayHtml).toContain('Lucía');
-    expect(esPayHtml).toContain('$125.00 USD');
+    expect(esPayHtml).toContain('$125,00 USD');
     expect(esPayHtml).toContain('Medio de entrega');
     expect(esPayHtml).toContain('Depósito bancario');
     expect(esPayHtml).toContain('Revisar pago');
@@ -5345,8 +5345,8 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       simulationVerified: false,
     });
     expect(pageHtml).toContain('Envíos semanales');
-    expect(pageHtml).toContain('$25.00 USD');
-    expect(pageHtml).toContain('$100.00 USD');
+    expect(pageHtml).toContain('$25,00 USD');
+    expect(pageHtml).toContain('$100,00 USD');
     expect(() => assertFiatCustomerCopy(stripTagsAndAssets(pageHtml))).not.toThrow();
 
     const noPasskeyRes = await app.request(`/v1/approvals/${staged.intentId}/authorize`, {
@@ -6762,7 +6762,7 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       expect(authJson.referenceCode).toBeDefined();
       expect(sentReceipts).toHaveLength(1);
       const receiptBody = sentReceipts[0]!.body;
-      expect(receiptBody).toContain('*$100.00 USD*');
+      expect(receiptBody).toContain('*$100,00 USD*');
       expect(receiptBody).toContain('*Elena Vera*');
       expect(receiptBody).toContain(`Referencia: *${authJson.referenceCode}*`);
       expect(receiptBody).not.toContain('**');

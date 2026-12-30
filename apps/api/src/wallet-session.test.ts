@@ -15,7 +15,8 @@ import {
   signHmacPayload,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
-import { permissionHash } from '@stellar-whatsapp/intelligence';
+import { historyTable, permissionHash } from '@stellar-whatsapp/intelligence';
+import { money } from '../../../prototypes/landing/wallet/money';
 import { Keypair } from '@stellar/stellar-sdk';
 import { createDiditKycClient, signDiditWebhookV2, type ScreenTransactionInput } from './didit';
 import { expect, test } from 'bun:test';
@@ -3776,7 +3777,11 @@ async function tapConfirm({
   await answered.promise;
   await Bun.sleep(5);
   const error = getElementById('error-box');
-  return { error: error.hidden ? null : error.textContent, canTapAgain: !actions.hidden };
+  return {
+    error: error.hidden ? null : error.textContent,
+    canTapAgain: !actions.hidden,
+    summary: getElementById('receipt-summary').textContent,
+  };
 }
 
 test('a customer changes dollars to euros and back with a passkey, and sees both amounts each time', async () => {
@@ -3790,7 +3795,7 @@ test('a customer changes dollars to euros and back with a passkey, and sees both
 
   const out = await f.exchange('USD', 'EUR', 2000);
   expect(out.quote).toMatchObject({ amountCents: 2000, receiveCents: 1698 });
-  for (const shown of ['$20.00 USD', '€16.98 EUR', '€16.89 EUR', '$0.03 USD'])
+  for (const shown of ['$20,00 USD', '€16,98 EUR', '€16,89 EUR', '$0,03 USD'])
     expect(out.page).toContain(shown);
   expect(out.page).not.toMatch(/USDC|EURC|Circle|Stellar|Arc\b/);
   expect(out.page).not.toContain('risk-warning-box"');
@@ -3808,7 +3813,7 @@ test('a customer changes dollars to euros and back with a passkey, and sees both
   expect(held().USDC).toBe(300_000_000n);
   expect(held().EURC).toBe(169_826_606n);
   expect(receipts).toHaveLength(1);
-  expect(receipts[0]).toMatch(/\*\$20\.00 USD\* → \*€16\.98 EUR\*/);
+  expect(receipts[0]).toMatch(/\*\$20,00 USD\* → \*€16,98 EUR\*/);
   const after = await f.read();
   expect(after.balances).toMatchObject([
     { currency: 'USD', availableCents: 3000 },
@@ -3818,7 +3823,7 @@ test('a customer changes dollars to euros and back with a passkey, and sees both
 
   const back = await f.exchange('EUR', 'USD', 1698);
   expect(back.prompt).toMatchObject({ customerView: { sendAmountCents: 1698, currency: 'EUR' } });
-  expect(back.page).toContain('€16.98 EUR');
+  expect(back.page).toContain('€16,98 EUR');
   const returned = await back.authorize();
   expect(returned.body).toMatchObject({
     status: 'approved',
@@ -3827,12 +3832,30 @@ test('a customer changes dollars to euros and back with a passkey, and sees both
   expect(world.sent.size).toBe(2);
   expect(held().USDC).toBeGreaterThan(490_000_000n);
   expect(receipts).toHaveLength(2);
-  expect(receipts[1]).toContain('*€16.98 EUR* → ');
+  expect(receipts[1]).toContain('*€16,98 EUR* → ');
   expect((await back.authorize()).status).toBe(409);
   expect(world.sent.size).toBe(2);
   const { insights, limits } = await f.read();
   expect(insights.current7d).toMatchObject({ grossSpendingUsdCents: 0, incomeUsdCents: 0 });
   expect(limits.spentLast24hCents).toBe(0);
+});
+
+test('a customer reads an amount the same way on the page, in the message, in history and in the wallet', async () => {
+  using f = await exchangeCustomer();
+  const out = await f.exchange('USD', 'EUR', 2000);
+  const confirmed = await tapConfirm(out);
+  const { activity } = await f.read();
+  for (const [place, shown] of Object.entries({
+    page: out.page,
+    'page after the passkey': confirmed.summary,
+    message: f.receipts[0]!,
+    history: JSON.stringify(historyTable('es', 'activity', activity)),
+    wallet: money('es', 2000, 'USD'),
+  })) {
+    expect([place, shown]).toEqual([place, expect.stringContaining('$20,00 USD')]);
+    expect(shown).not.toMatch(/20\.00|USD ?20|US\$/);
+  }
+  expect(out.page).toContain('1 USD = 0,85 EUR');
 });
 
 test('an exchange crosses no network, so there is no delivery to underpay and the money is held once', async () => {
@@ -3878,7 +3901,7 @@ test('an exchange the network confirms later finishes once, with one message, an
     for (const event of [...events, ...events])
       expect(await f.push(event)).toMatchObject({ notified: 0 });
     expect(receipts).toHaveLength(1);
-    expect(receipts[0]).toMatch(/\*\$20\.00 USD\* → \*€16\.98 EUR\*/);
+    expect(receipts[0]).toMatch(/\*\$20,00 USD\* → \*€16,98 EUR\*/);
     expect(await f.store.getWalletApprovalSession(out.intentId)).toMatchObject({
       executionResult: { status: 'approved', fxConversion: { currency: 'EUR' } },
     });
@@ -3898,7 +3921,7 @@ test('an exchange the relay had no room for is approved again on the same link',
     world.beforeExecution = () => {};
     throw new StellarRelayRefused('POOL_CAPACITY');
   };
-  expect(await tapConfirm(out)).toEqual({
+  expect(await tapConfirm(out)).toMatchObject({
     error: 'No se envió nada. Puedes confirmar otra vez.',
     canTapAgain: true,
   });
@@ -3935,7 +3958,7 @@ test('an exchange whose answer was lost is finished by the network and is never 
     executionResult: { status: 'approved', txHash },
   });
   expect(receipts).toHaveLength(1);
-  expect(receipts[0]).toMatch(/\*\$20\.00 USD\* → \*€16\.98 EUR\*/);
+  expect(receipts[0]).toMatch(/\*\$20,00 USD\* → \*€16,98 EUR\*/);
   expect(world.sent.size).toBe(1);
 });
 
@@ -3944,7 +3967,7 @@ test('an exchange moves nothing when the price passes the minimum the customer a
   const { owner, world, receipts } = f;
   const out = await f.exchange('USD', 'EUR', 2000);
   world.pools[0]!.reserves.EURC = (world.pools[0]!.reserves.EURC * 99n) / 100n;
-  expect(await tapConfirm(out)).toEqual({
+  expect(await tapConfirm(out)).toMatchObject({
     error:
       'No se hizo el cambio y tu dinero no se movió. Pudo variar el tipo de cambio o tu saldo. Solicita otra cotización.',
     canTapAgain: false,

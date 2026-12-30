@@ -25,6 +25,7 @@ import {
 } from './api';
 import { labels } from './i18n';
 import { messageUrl } from './messages';
+import { formatMoneyWithoutCode } from '../../../packages/i18n/src/money';
 import { money } from './money';
 
 export { money };
@@ -371,7 +372,8 @@ export function Money({
   const { lang } = useLocale();
   return (
     <bdi className="w-value" dir="ltr">
-      {money(lang, cents, currency, plus)}
+      {plus && cents > 0 && '+'}
+      {formatMoneyWithoutCode(cents, currency, lang)}
       {code && <small> {currency}</small>}
     </bdi>
   );

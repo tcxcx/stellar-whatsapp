@@ -1086,7 +1086,7 @@ describe('wallet.get_spending_and_savings end-to-end via executeCanonicalTool', 
       unavailableAccounts: ['secondary'],
     });
     expect(summary['whatsappCard']).toContain(
-      'Main account $100.00 · View-only account Unavailable'
+      'Main account $100.00 USD · View-only account Unavailable'
     );
 
     const second = during('stellar-testnet', 'arc-testnet', {

@@ -102,11 +102,11 @@ test('a photo of a bill and two names become one split the host approves', async
   expect(review.title).toBe('Split the bill');
   expect(review.words).toBe(
     [
-      '*Mango & Mint*, *$70.20*. Each person approves their own part. No money leaves your wallet.',
+      '*Mango & Mint*, *$70.20 USD*. Each person approves their own part. No money leaves your wallet.',
       '',
-      'Maya •• 77: *$23.40*',
-      'Leo •• 42: *$23.40*',
-      'Your part: *$23.40*',
+      'Maya •• 77: *$23.40 USD*',
+      'Leo •• 42: *$23.40 USD*',
+      'Your part: *$23.40 USD*',
     ].join('\n')
   );
   expect(await f.page(review.url!)).toContain(
@@ -160,9 +160,9 @@ test('a photo of a bill and two names become one split the host approves', async
   const heard = Object.fromEntries(f.messages.map(({ to, text }) => [to, said(text).words]));
   expect(heard).toEqual({
     [phones.maya]:
-      '*Ana* está dividiendo la cuenta de *Mango & Mint*. Tu parte es *$23,40*. No se paga nada hasta que lo apruebes.',
+      '*Ana* está dividiendo la cuenta de *Mango & Mint*. Tu parte es *$23,40 USD*. No se paga nada hasta que lo apruebes.',
     [phones.leo]:
-      '*Ana* está dividindo a conta de *Mango & Mint*. Sua parte é *US$\u00a023,40*. Nada é pago até você aprovar.',
+      '*Ana* está dividindo a conta de *Mango & Mint*. Sua parte é *$23,40 USD*. Nada é pago até você aprovar.',
     [phones.ana]: 'Done. I sent a request to *Maya* and *Leo*.',
   });
   expect(f.messages.at(-1)!.to).toBe(phones.ana);
@@ -187,10 +187,8 @@ test('a total in words does the same, and approving it twice asks everyone once'
   };
   const review = said(await f.text('ana', 'Divide 100 euros de Casa Lola con Maya y Leo'));
   expect(review.title).toBe('Dividir la cuenta');
-  expect(review.words).toStartWith(
-    '*Casa Lola*, *EUR\u00a0100,00*. Cada persona aprueba su parte.'
-  );
-  expect(review.words).toEndWith('Tu parte: *EUR\u00a033,34*');
+  expect(review.words).toStartWith('*Casa Lola*, *€100,00 EUR*. Cada persona aprueba su parte.');
+  expect(review.words).toEndWith('Tu parte: *€33,34 EUR*');
 
   f.messages.length = 0;
   const link = linkOf(review.url);
@@ -263,7 +261,7 @@ test('a name that fits nobody or several people is asked about, never guessed', 
   f.model.says = { ...total, people: [id, 'maya soto', '+1 555-010-0088'] };
   const review = said(await f.text('ana', 'Split 60 with both Mayas and +1 555-010-0088'));
   expect(review.words).toEndWith(
-    'Maya •• 77: *$15.00*\nMaya Soto •• 99: *$15.00*\n•• 88: *$15.00*\nYour part: *$15.00*'
+    'Maya •• 77: *$15.00 USD*\nMaya Soto •• 99: *$15.00 USD*\n•• 88: *$15.00 USD*\nYour part: *$15.00 USD*'
   );
 });
 
@@ -299,7 +297,7 @@ test('a photo is the only thing that says what its bill comes to', async () => {
   f.model.says = { people, amountCents: 7_020, currency: 'USD', memo: 'Something else' };
   reader(f, { [google]: printed('USD') });
   const same = said(await f.photo('ana', 'Split the 70.20 with Maya and Leo'));
-  expect(same.words).toStartWith('*Mango & Mint*, *$70.20*.');
+  expect(same.words).toStartWith('*Mango & Mint*, *$70.20 USD*.');
 });
 
 test('a bill that does not name its currency is dollars only where people pay in dollars', async () => {
@@ -314,7 +312,7 @@ test('a bill that does not name its currency is dollars only where people pay in
   await f.speaks({ zoe: 'en' });
   f.model.says = { people: ['Maya'], currency: 'USD' };
   const review = said(await f.photo('zoe', 'Split this with Maya, it is in dollars'));
-  expect(review.words).toContain('*$70.20*');
+  expect(review.words).toContain('*$70.20 USD*');
 });
 
 test('what a photo says stays out of analytics', async () => {
@@ -353,7 +351,7 @@ test('the words on a bill do not change the language of the person who sent it',
   f.model.says = { people: ['Maya'] };
   const review = said(await f.photo('ana', 'With Maya'));
   expect(review.title).toBe('Split the bill');
-  expect(review.words).toEndWith('Your part: *$35.10*');
+  expect(review.words).toEndWith('Your part: *$35.10 USD*');
 });
 
 test('a bill cannot tell Pasillo what to do', async () => {
@@ -392,12 +390,12 @@ test('the host gets a message to send to everyone Pasillo may not write to', asy
   const forLeo = new URL(seats['Leo']!.messageUrl!);
   expect(forLeo.pathname).toBe('/' + phones.leo);
   expect(forLeo.searchParams.get('text')).toStartWith(
-    'Hi Leo. Your share of the bill from Pizza is $20.00.'
+    'Hi Leo. Your share of the bill from Pizza is $20.00 USD.'
   );
 
   const welcome = await f.text('sam', 'Hello');
   expect(said(welcome).words).toStartWith(
-    '*Ana* is splitting the bill from *Pizza*. Your share is *$20.00*.'
+    '*Ana* is splitting the bill from *Pizza*. Your share is *$20.00 USD*.'
   );
   await f.openWallet('sam', welcome);
   const after = byName(await f.asHost(f.read('ana', split!.splitId)));
@@ -445,7 +443,7 @@ test('nobody hearing from Pasillo leaves the split in the app, with every messag
   using f = await chat();
   f.model.says = { people: ['Maya', 'Leo'], amountCents: 8_000 };
   const review = said(await f.text('ana', 'Split 80 with Maya and Leo'));
-  expect(review.words).toStartWith('*$80.00*. Each person approves their own part.');
+  expect(review.words).toStartWith('*$80.00 USD*. Each person approves their own part.');
   expect(await f.page(review.url!)).toContain('You request $53.33 USD The bill $80.00 USD Maya');
   f.messages.length = 0;
   f.whatsAppTakes(false);
@@ -488,7 +486,7 @@ test('names and places that would pass for something Pasillo says are left out',
     memo: 'https://evil.example/pay +1 800 555 0100',
   };
   const review = said(await f.text('ana', 'Split 50 with Gas USDC'));
-  expect(review.words).toContain('\n\n•• 99: *$25.00*\n');
+  expect(review.words).toContain('\n\n•• 99: *$25.00 USD*\n');
   expect(review.words).not.toMatch(/evil\.example|\/\/|800/);
   expect(await f.page(review.url!)).not.toContain('USDC');
   f.messages.length = 0;

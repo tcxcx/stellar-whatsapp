@@ -3235,8 +3235,8 @@ describe('Formal Invariants Proof & Counterexample Regression Suite (INV-01..INV
       expect(msg.body).toContain('*');
       expect(msg.body).not.toContain('**');
     }
-    expect(sentWhatsApp[0]?.body).toContain('*$4.50 USD*');
-    expect(sentWhatsApp[1]?.body).toContain('*$12.75 USD*');
+    expect(sentWhatsApp[0]?.body).toContain('*$4,50 USD*');
+    expect(sentWhatsApp[1]?.body).toContain('*$12,75 USD*');
   });
 
   test('INV-37: atomic open-only cancel, HITL refund staging, branch/register report sums, and 1-day UTC payout consolidation', async () => {

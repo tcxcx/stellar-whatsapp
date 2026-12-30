@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { UiSpecRenderer } from '@stellar-whatsapp/ui/json-render';
 import { isolateLtr } from '../../../packages/i18n/src/locales';
+import { formatMoneyWithoutCode } from '../../../packages/i18n/src/money';
 import {
   useLocale,
   useWallet,
@@ -68,7 +69,7 @@ export function Home() {
     ? '••••••'
     : amount == null
       ? t('unavailable')
-      : money(lang, amount, target);
+      : formatMoneyWithoutCode(amount, target, lang);
   const rate = current7d.savingsRateBps;
   const pending = view.requests.length + approvals.filter(actionable).length;
   const test = accounts.some(isTest);
@@ -87,9 +88,7 @@ export function Home() {
   const open = () => go({ name: 'balances' });
   const viewOnly = balanceContext.accounts
     .filter((row) => !isMain(row))
-    .map((row) =>
-      isolateLtr(money(lang, row.availableCents, row.currency) + ' ' + row.currency, lang)
-    );
+    .map((row) => isolateLtr(money(lang, row.availableCents, row.currency), lang));
   const missing = [
     ...balanceContext.unavailableAccounts.map((name) => t(name)),
     ...(viewOnly.length ? [[t('secondary'), ...(privateMode ? [] : viewOnly)].join(' ')] : []),
@@ -151,10 +150,13 @@ export function Home() {
           <bdi
             dir={amount == null ? 'auto' : 'ltr'}
             style={
-              amount == null ? {} : { fontSize: Math.min(12.2, 148 / amountText.length) + 'cqw' }
+              amount == null
+                ? {}
+                : { fontSize: Math.min(12.2, 148 / (amountText.length + 2)) + 'cqw' }
             }
           >
             {amountText}
+            {amount != null && !privateMode && <small> {target}</small>}
           </bdi>
         </button>
         <div>

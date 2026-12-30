@@ -22,7 +22,6 @@ import {
 } from '@stellar-whatsapp/harness';
 import {
   detectMessageLocale,
-  formatMoneyWithCode,
   getMessages,
   normalizeSupportedLanguage,
   type SupportedLanguageCode,
@@ -217,17 +216,6 @@ function sanitizeFiatCurrencyLabel(raw: string): string {
   if (upper === 'USDC') return 'USD';
   if (upper === 'EURC') return 'EUR';
   return upper;
-}
-
-export function formatCurrency(amountCents: number, currency: string): string {
-  return formatMoneyWithCode(amountCents, sanitizeFiatCurrencyLabel(currency));
-}
-
-function parseFormattedMoneyToCents(formatted: string): number {
-  const cleaned = formatted.replace(/[^0-9.-]/g, '');
-  const parsed = Number.parseFloat(cleaned);
-  if (!Number.isFinite(parsed) || parsed < 0) return 0;
-  return Math.round(parsed * 100);
 }
 
 /**
@@ -434,7 +422,7 @@ export async function runAgentTurn(input: RunAgentTurnInput): Promise<RunAgentTu
           const balances: LiveCurrencyBalance[] = [];
           for (const entry of portfolio.liquid ? [] : portfolio.balances) {
             const code = sanitizeFiatCurrencyLabel(entry.currency);
-            const cents = parseFormattedMoneyToCents(entry.formattedAmount);
+            const cents = entry.availableCents;
             balances.push({
               currency: code,
               availableCents: cents,

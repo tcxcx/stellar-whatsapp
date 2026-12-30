@@ -4,7 +4,7 @@ import { base64UrlToBytes, bytesToBase64Url } from '@stellar-whatsapp/wallet-cor
 import { anchorDisplayName, type StellarNetwork } from '@stellar-whatsapp/wallet-stellar';
 import type { UiSpec, StatusTableRow, TransferTimelineStep } from '@stellar-whatsapp/ui/spec';
 import { z } from 'zod';
-import { formatLocaleMoney, type SupportedLanguageCode } from '@stellar-whatsapp/i18n';
+import { formatMoneyWithCode, type SupportedLanguageCode } from '@stellar-whatsapp/i18n';
 import { hasPickupReference } from './transfer-status';
 
 type Customer = { customerId: string; workspaceId: string };
@@ -204,7 +204,7 @@ function stage(row: CashSummary) {
 }
 
 function amount(lang: SupportedLanguageCode, cents: number, currency: string) {
-  return formatLocaleMoney(cents, currency, lang, 'code');
+  return formatMoneyWithCode(cents, currency, lang);
 }
 
 export function historyTable(

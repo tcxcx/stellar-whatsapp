@@ -64,7 +64,7 @@ test('a euro-only wallet keeps its native balance when the portfolio has no doll
   expect(live.totalAvailableCents).toBe(23456);
   const portfolio = await createPasilloWalletPortfolioProvider(input)(wallet);
   expect(portfolio?.totalDisplayUsdCents).toBeNull();
-  expect(portfolio?.balances).toEqual([{ currency: 'EUR', formattedAmount: '€234.56' }]);
+  expect(portfolio?.balances).toEqual([{ currency: 'EUR', availableCents: 23_456 }]);
 });
 
 test('only a valid Stellar zero confirms an empty wallet', async () => {
@@ -256,7 +256,7 @@ test('an outage of one network keeps the money on the other in view and never sh
     liquidEurCents: 0,
   });
   const portfolio = await createPasilloWalletPortfolioProvider(withoutSecond)(wallet);
-  expect(portfolio?.balances).toEqual([{ currency: 'USD', formattedAmount: '$100.00' }]);
+  expect(portfolio?.balances).toEqual([{ currency: 'USD', availableCents: 10_000 }]);
   expect(portfolio?.totalDisplayUsdCents).toBe(10_000);
 
   const second = await resolveLiveCustomerBalances(without('primary'));

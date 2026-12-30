@@ -31,7 +31,7 @@ class ElementStub extends EventTarget {
   remove() {}
 }
 
-export function mcpAppHost(html: string, capabilities: object) {
+export function mcpAppHost(html: string, capabilities: object, hostContext: object = {}) {
   const script = html.match(/<script>([\s\S]*?)<\/script>/)![1]!;
   const sent: Packet[] = [];
   const parent = {
@@ -113,7 +113,7 @@ export function mcpAppHost(html: string, capabilities: object) {
     });
   receive({
     id: sent[0]!.id,
-    result: { protocolVersion: '2026-01-26', hostCapabilities: capabilities },
+    result: { protocolVersion: '2026-01-26', hostCapabilities: capabilities, hostContext },
   });
   return {
     sent,

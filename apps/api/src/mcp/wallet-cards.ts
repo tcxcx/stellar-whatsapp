@@ -1,7 +1,7 @@
 import { MERCHANT_REPORT_CADENCES } from '@stellar-whatsapp/db';
 import { encodeQrMatrix, MAX_QR_UTF8_BYTES } from '@stellar-whatsapp/harness';
 import {
-  formatLocaleMoney,
+  formatMoneyWithCode,
   resolveLanguageCode,
   type SupportedLanguageCode,
 } from '@stellar-whatsapp/i18n';
@@ -201,7 +201,7 @@ function cardBuilder(context: CardContext, args: Record<string, unknown>) {
   const lang = resolveLanguageCode(context.locale, 'en');
   const t = cardLabels(lang);
   const money = (n: number | null | undefined, code: string) =>
-    n == null ? t('unavailable') : formatLocaleMoney(n, code, lang, 'code');
+    n == null ? t('unavailable') : formatMoneyWithCode(n, code, lang);
   const day = (iso: string) =>
     new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeZone: 'UTC' }).format(Date.parse(iso));
   const time = (iso: string) =>

@@ -1,4 +1,4 @@
-import { formatLocaleMoney } from '@stellar-whatsapp/i18n';
+import { formatMoneyWithCode } from '@stellar-whatsapp/i18n';
 
 declare const canonicalDecimalBrand: unique symbol;
 declare const minorUnitsBrand: unique symbol;
@@ -182,13 +182,7 @@ export function parseFiatAmountInput(params: {
 export function formatFiatMinorUnits(
   minorUnits: bigint | number,
   currency: CustomerFiatCurrency,
-  locale?: string,
-  currencyDisplay: 'symbol' | 'code' = 'symbol'
+  locale?: string
 ): string {
-  return formatLocaleMoney(
-    Math.round(Number(minorUnits)),
-    currency,
-    locale?.trim() || 'es-EC',
-    currencyDisplay
-  );
+  return formatMoneyWithCode(Math.round(Number(minorUnits)), currency, locale?.trim() || 'es');
 }

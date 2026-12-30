@@ -28,7 +28,7 @@ test('the host hears once for each payment who paid, for which bill and how much
     await lands(f, 'leo');
   });
   expect(first).toEqual([
-    '*Leo* pagó su parte de *Mango & Mint*: *$27,54*. Van *$27,54* de *$45,36*.',
+    '*Leo* pagó su parte de *Mango & Mint*: *$27,54 USD*. Van *$27,54 USD* de *$45,36 USD*.',
   ]);
   const leosTx = f.lastTx();
 
@@ -38,7 +38,7 @@ test('the host hears once for each payment who paid, for which bill and how much
     await lands(f, 'maya');
   });
   expect(second).toEqual([
-    '*Maya* pagó su parte de *Mango & Mint*: *$17,82*. Ya pagaron todos: *$45,36*.',
+    '*Maya* pagó su parte de *Mango & Mint*: *$17,82 USD*. Ya pagaron todos: *$45,36 USD*.',
   ]);
 
   const again = await heard(f, async () => {
@@ -60,7 +60,7 @@ test('a payment the ledger check found first is announced once, by its transfer'
     await lands(f, 'leo');
   });
   expect(words).toEqual([
-    '*Leo* pagó su parte de *Mango & Mint*: *$27,54*. Van *$27,54* de *$45,36*.',
+    '*Leo* pagó su parte de *Mango & Mint*: *$27,54 USD*. Van *$27,54 USD* de *$45,36 USD*.',
   ]);
 });
 
@@ -79,7 +79,7 @@ test('a payment that something else is still settling is announced as what it is
   const words = await heard(f, () => lands(f, 'leo'));
   expect(f.requests('ana').map(({ status }) => status)).toContain('paying');
   expect(words).toEqual([
-    '*Leo* pagó su parte de *Mango & Mint*: *$27,54*. Van *$27,54* de *$45,36*.',
+    '*Leo* pagó su parte de *Mango & Mint*: *$27,54 USD*. Van *$27,54 USD* de *$45,36 USD*.',
   ]);
 });
 
@@ -94,7 +94,7 @@ test('a message WhatsApp refuses is sent later with what is back by then', async
   f.whatsAppTakes(true);
   await f.pay('maya', splitId);
   expect(await heard(f, () => lands(f, 'leo', leosTx))).toEqual([
-    '*Leo* pagó su parte de *Mango & Mint*: *$27,54*. Ya pagaron todos: *$45,36*.',
+    '*Leo* pagó su parte de *Mango & Mint*: *$27,54 USD*. Ya pagaron todos: *$45,36 USD*.',
   ]);
 });
 
@@ -122,7 +122,7 @@ test('the other way a deposit can be reported says the same', async () => {
     expect((await f.app.request(signed, {}, f.env)).status).toBe(200);
   });
   expect(words).toEqual([
-    '*Leo* pagó su parte de *Mango & Mint*: *$27,54*. Van *$27,54* de *$45,36*.',
+    '*Leo* pagó su parte de *Mango & Mint*: *$27,54 USD*. Van *$27,54 USD* de *$45,36 USD*.',
   ]);
 });
 
@@ -136,7 +136,7 @@ test('a part paid in cash counts as back, and nobody announces it', async () => 
     await lands(f, 'leo');
   });
   expect(words).toEqual([
-    '*Leo* pagó su parte de *Mango & Mint*: *$27,54*. Ya pagaron todos: *$45,36*.',
+    '*Leo* pagó su parte de *Mango & Mint*: *$27,54 USD*. Ya pagaron todos: *$45,36 USD*.',
   ]);
 });
 
@@ -155,24 +155,24 @@ test('the phones at the table still get the moment they share after the host has
 test('it is said in the language of the host, with or without a name for the bill', async () => {
   const says = {
     en: [
-      '*Leo* paid their part of *Mango & Mint*: *$27.54*. *$27.54* of *$45.36* is back.',
-      '*Leo* paid their part: *$27.54*. *$27.54* of *$45.36* is back.',
-      '*Maya* paid their part: *$17.82*. Everyone has paid: *$45.36*.',
+      '*Leo* paid their part of *Mango & Mint*: *$27.54 USD*. *$27.54 USD* of *$45.36 USD* is back.',
+      '*Leo* paid their part: *$27.54 USD*. *$27.54 USD* of *$45.36 USD* is back.',
+      '*Maya* paid their part: *$17.82 USD*. Everyone has paid: *$45.36 USD*.',
     ],
     es: [
-      '*Leo* pagó su parte de *Mango & Mint*: *$27,54*. Van *$27,54* de *$45,36*.',
-      '*Leo* pagó su parte: *$27,54*. Van *$27,54* de *$45,36*.',
-      '*Maya* pagó su parte: *$17,82*. Ya pagaron todos: *$45,36*.',
+      '*Leo* pagó su parte de *Mango & Mint*: *$27,54 USD*. Van *$27,54 USD* de *$45,36 USD*.',
+      '*Leo* pagó su parte: *$27,54 USD*. Van *$27,54 USD* de *$45,36 USD*.',
+      '*Maya* pagó su parte: *$17,82 USD*. Ya pagaron todos: *$45,36 USD*.',
     ],
     pt: [
-      '*Leo* pagou a própria parte da conta de *Mango & Mint*: *US$ 27,54*. Até agora: *US$ 27,54* de *US$ 45,36*.',
-      '*Leo* pagou a própria parte da conta: *US$ 27,54*. Até agora: *US$ 27,54* de *US$ 45,36*.',
-      '*Maya* pagou a própria parte da conta: *US$ 17,82*. Todos já pagaram: *US$ 45,36*.',
+      '*Leo* pagou a própria parte da conta de *Mango & Mint*: *$27,54 USD*. Até agora: *$27,54 USD* de *$45,36 USD*.',
+      '*Leo* pagou a própria parte da conta: *$27,54 USD*. Até agora: *$27,54 USD* de *$45,36 USD*.',
+      '*Maya* pagou a própria parte da conta: *$17,82 USD*. Todos já pagaram: *$45,36 USD*.',
     ],
     ar: [
-      'وصلت حصة *Leo* من فاتورة *Mango & Mint*: *27.54 US$*. وصل *27.54 US$* من أصل *45.36 US$*.',
-      'وصلت حصة *Leo*: *27.54 US$*. وصل *27.54 US$* من أصل *45.36 US$*.',
-      'وصلت حصة *Maya*: *17.82 US$*. دفع الجميع: *45.36 US$*.',
+      'وصلت حصة *Leo* من فاتورة *Mango & Mint*: *$27.54 USD*. وصل *$27.54 USD* من أصل *$45.36 USD*.',
+      'وصلت حصة *Leo*: *$27.54 USD*. وصل *$27.54 USD* من أصل *$45.36 USD*.',
+      'وصلت حصة *Maya*: *$17.82 USD*. دفع الجميع: *$45.36 USD*.',
     ],
   };
   const plain = (words: string) =>
@@ -215,8 +215,8 @@ test('a name or a title Pasillo may not repeat is left out', async () => {
       }))
     );
   expect(words).toEqual([
-    '*https: evil example Pasillo* pagó su parte: *$27,54*. Van *$27,54* de *$45,36*.',
-    '•• 77 pagó su parte: *$17,82*. Ya pagaron todos: *$45,36*.',
+    '*https: evil example Pasillo* pagó su parte: *$27,54 USD*. Van *$27,54 USD* de *$45,36 USD*.',
+    '•• 77 pagó su parte: *$17,82 USD*. Ya pagaron todos: *$45,36 USD*.',
   ]);
 });
 
@@ -224,7 +224,7 @@ test('money that belongs to no split keeps the usual message', async () => {
   using f = await tableFixture();
   const { splitId } = await f.asked();
   const usual = expect.stringMatching(
-    /depositar \*\+\$27\.54 USD\*.*\s+Nuevo saldo: \*\$100\.00 USD\*/
+    /depositar \*\+\$27,54 USD\*.*\s+Nuevo saldo: \*\$100,00 USD\*/
   );
   const deposit = await heard(f, () => f.moneyLands('ana', 2_754, { txHash: 'c'.repeat(64) }));
   expect(deposit).toEqual([usual]);

@@ -12,7 +12,7 @@ import {
   type TreasuryTransferStoreRecord,
 } from '@stellar-whatsapp/db';
 import { canonicalizeJsonValue } from '@stellar-whatsapp/harness';
-import { isolateLtr } from '@stellar-whatsapp/i18n';
+import { formatMoneyWithCode, isolateLtr } from '@stellar-whatsapp/i18n';
 import {
   canTransitionTreasuryTransferStatus,
   computeIntentHash,
@@ -23,7 +23,7 @@ import {
 import { z } from 'zod';
 import { ceremonyCopy } from './approval/ceremony';
 import { canonicalIntent } from './approval/intent';
-import { assertFiatCustomerCopy, formatCents } from './approval/pages';
+import { assertFiatCustomerCopy } from './approval/pages';
 import {
   CCTP_KEYS,
   type CctpEnv,
@@ -498,7 +498,7 @@ async function tellOwner(
   if (!whatsappAccessToken || !whatsappPhoneNumberId || !channel) return;
   const cents =
     outcome.at === 'done' ? Number(BigInt(outcome.received) / 10_000n) : transfer.amountUsdCents;
-  const amount = isolateLtr(formatCents(cents, 'USD'), channel.locale);
+  const amount = isolateLtr(formatMoneyWithCode(cents, 'USD', channel.locale), channel.locale);
   const { axelarDollar } = ceremonyCopy(channel.locale);
   const body = outcomeCopy(channel.locale, outcome, {
     amount: transfer.rail === 'axelar' ? `${amount} (${axelarDollar})` : amount,

@@ -21,6 +21,7 @@ import {
   HARNESS_SIGNATURE_HEADER,
   verifyHmacPayload,
 } from '@stellar-whatsapp/harness';
+import { formatMoneyWithCode } from '@stellar-whatsapp/i18n';
 import {
   buildTreasuryApprovalUiSpec,
   buildTreasuryQuoteUiSpec,
@@ -67,7 +68,7 @@ import {
 import { type Context, Hono } from 'hono';
 import type { BlankSchema, Schema } from 'hono/types';
 import { z } from 'zod';
-import { assertFiatCustomerCopy, formatCents, type ParsedApprovalSession } from './approval/pages';
+import { assertFiatCustomerCopy, type ParsedApprovalSession } from './approval/pages';
 import { axelarRoute, axelarSeconds, type AxelarTerms, quoteAxelar } from './axelar';
 import {
   cctpDeliveryCost,
@@ -1140,7 +1141,7 @@ async function accountProblem(
   if (!held) return unread(place);
   if (BigInt(held.usdc) < usdc)
     return notReady(
-      `The treasury account on ${place} holds ${formatCents(Number(BigInt(held.usdc) / 10_000n), 'USD')}. That is not enough.`
+      `The treasury account on ${place} holds ${formatMoneyWithCode(Number(BigInt(held.usdc) / 10_000n), 'USD', 'en')}. That is not enough.`
     );
   if (BigInt(held.coin) < coin)
     return notReady(`The treasury account on ${place} cannot pay the network fee.`);
@@ -1166,7 +1167,7 @@ function coinUsdCents(network: TreasuryChainId, amount: bigint): number {
 function coinLabel(network: TreasuryChainId, amount: bigint): string {
   const { nativeGasAsset, nativeGasDecimals } = TREASURY_CHAIN_REGISTRY[network];
   return nativeGasAsset === 'USDC'
-    ? formatCents(coinUsdCents(network, amount), 'USD')
+    ? formatMoneyWithCode(coinUsdCents(network, amount), 'USD', 'en')
     : `${minorUnitsToDecimal(amount.toString(), nativeGasDecimals)} ${nativeGasAsset}`;
 }
 

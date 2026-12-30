@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { formatMoneyWithCode } from '@stellar-whatsapp/i18n';
 import { mcpAppHost } from './testing/mcp-host';
 import { renderUiSpecToMcpAppHtml } from './mcp-app-html';
 
@@ -104,12 +105,29 @@ test('the balance card names an account it could not read instead of leaving its
     savingsBalanceCents: 0,
   };
   output('wallet.get_fiat_balance', {}, offline);
-  expect(element('main').innerHTML).toContain('$100.00');
+  expect(element('main').innerHTML).toContain('$100.00 USD');
   expect(element('main').innerHTML).toContain('View-only account');
   expect(element('main').innerHTML).toContain('Unavailable');
   output('wallet.get_fiat_balance', {}, { ...offline, currencies: [], accounts: [] });
   expect(element('main').innerHTML).toContain('View-only account');
   expect(element('main').innerHTML).toContain('Unavailable');
+});
+
+test('the balance card writes money like the rest of Pasillo in every language', () => {
+  const currencies = [
+    { currency: 'USD', availableCents: 123_450 },
+    { currency: 'EUR', availableCents: 1698 },
+    { currency: 'JPY', availableCents: 500_000 },
+    { currency: 'CHF', availableCents: 10_000 },
+  ];
+  for (const locale of ['en', 'es', 'pt', 'ar']) {
+    const { output, element } = mcpAppHost(html, {}, { locale });
+    output('wallet.get_fiat_balance', {}, { walletLinked: true, currencies });
+    for (const { currency, availableCents } of currencies)
+      expect(element('main').innerHTML).toContain(
+        formatMoneyWithCode(availableCents, currency, locale)
+      );
+  }
 });
 
 test('a new notification during a read discards the stale balance and a rejected subscription still permits refresh', () => {

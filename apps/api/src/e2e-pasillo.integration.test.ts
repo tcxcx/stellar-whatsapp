@@ -502,7 +502,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(await paidRes.json()).toMatchObject({ notified: 1 });
       const paidOutbound = outboundMessages.pop()!;
       expect(paidOutbound.to).toBe(CUSTOMER_WA_ID);
-      expect(paidOutbound.text?.body).toContain('$25.00');
+      expect(paidOutbound.text?.body).toContain('$25,00 USD');
       expect(outboundMessages).toHaveLength(2);
 
       const replayOnboardRes = await gateway.fetch(
@@ -577,7 +577,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       expect(fxCardOutbound.interactive.action.parameters.display_text).toBe(
         'Confirmar con FaceID'
       );
-      expect(fxCardOutbound.interactive.body.text).toContain('$20.00 USD');
+      expect(fxCardOutbound.interactive.body.text).toContain('$20,00 USD');
       expect(fxCardOutbound.interactive.body.text).toContain('EUR');
       assertNoCryptoJargon(
         `${fxCardOutbound.interactive.header?.text ?? ''} ${fxCardOutbound.interactive.body.text} ${fxCardOutbound.interactive.action.parameters.display_text}`
@@ -661,7 +661,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       const fxReceiptOutbound = outboundMessages[4]!;
       expect(fxReceiptOutbound.to).toBe(CUSTOMER_WA_ID);
       expect(fxReceiptOutbound.type).toBe('text');
-      expect(fxReceiptOutbound.text?.body).toContain('*$20.00 USD* → *€16.98 EUR*');
+      expect(fxReceiptOutbound.text?.body).toContain('*$20,00 USD* → *€16,98 EUR*');
       expect(fxReceiptOutbound.text?.body).toContain('confirmado');
       assertNoCryptoJargon(fxReceiptOutbound.text?.body ?? '');
 
@@ -860,7 +860,7 @@ describe('Pasillo end-to-end WhatsApp -> Passkey -> Balance -> FX -> Remittance 
       const txReceiptOutbound = outboundMessages[7]!;
       expect(txReceiptOutbound.to).toBe(CUSTOMER_WA_ID);
       expect(txReceiptOutbound.type).toBe('text');
-      expect(txReceiptOutbound.text?.body).toContain('$50.00 USD');
+      expect(txReceiptOutbound.text?.body).toContain('$50,00 USD');
       expect(
         await store.listWalletCashflowByTransaction({
           network: 'stellar-testnet',

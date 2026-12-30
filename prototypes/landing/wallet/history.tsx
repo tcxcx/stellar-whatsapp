@@ -11,6 +11,7 @@ import {
   waitsForMe,
 } from '../../../packages/activity/src/text';
 import { isolateLtr } from '../../../packages/i18n/src/locales';
+import { formatQuoteAmount } from '../../../packages/i18n/src/quote';
 import { historyFile, toWalletUrl, type HistoryFilter } from './api';
 import { actionable, LinkActions } from './dashboard';
 import { field } from './payments';
@@ -436,7 +437,9 @@ function Facts({ entry }: { entry: ActivityEntry }) {
       {rate && received && (
         <Row
           title={t('exchangeRate')}
-          side={<bdi dir="ltr">{`1 ${currency} = ${rate} ${received.currency}`}</bdi>}
+          side={
+            <bdi dir="ltr">{`1 ${currency} = ${formatQuoteAmount(rate, lang)} ${received.currency}`}</bdi>
+          }
         />
       )}
       {!!feeCents && <Row title={t('fee')} side={<Money cents={feeCents} currency={currency} />} />}

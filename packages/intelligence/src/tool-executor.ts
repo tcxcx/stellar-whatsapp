@@ -626,7 +626,7 @@ function sanitizeFiatCurrency(raw: string | undefined, fallback = 'USD'): string
 }
 
 function formatMoneyAmount(cents: number, currency: string): string {
-  return formatMoneyWithCode(cents, sanitizeFiatCurrency(currency));
+  return formatMoneyWithCode(cents, sanitizeFiatCurrency(currency), 'en');
 }
 
 function maskAccountLast4(accountNumber: string | null | undefined): string | undefined {

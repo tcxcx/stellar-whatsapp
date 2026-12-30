@@ -22,7 +22,7 @@ import {
   createCodeModeTools,
   isReadOnlyCodemodeExecuteTool,
 } from './tools/codemode-tools';
-import { formatCurrency, runAgentTurn, type WalletPortfolioSummary } from './turn-runner';
+import { runAgentTurn, type WalletPortfolioSummary } from './turn-runner';
 import {
   clearInMemoryPersonalWalletProfiles,
   createInMemoryPersonalWalletStore,
@@ -118,8 +118,8 @@ async function samplePortfolioProvider(): Promise<WalletPortfolioSummary> {
   return {
     totalDisplayUsdCents: 31_500,
     balances: [
-      { currency: 'USD', formattedAmount: '$250.00' },
-      { currency: 'EUR', formattedAmount: '€60.00' },
+      { currency: 'USD', availableCents: 25_000 },
+      { currency: 'EUR', availableCents: 6000 },
     ],
     wallet: {
       customerId: 'usr_demo',
@@ -362,9 +362,6 @@ describe('turn-runner & Code Mode tool branding', () => {
   test('drives real generateText tool loop for overview, HITL transfer & outbound staging, memory recall, copyable wallet address, and zero-tool bypass refusal', async () => {
     const store = createMemoryHarnessStore();
     const { workspace, user } = await store.seedDemoWorkspace();
-
-    expect(formatCurrency(123_456, 'USD')).toBe('$1,234.56 USD');
-    expect(formatCurrency(5_000, 'EURC')).toBe('€50.00 EUR');
 
     const overviewModel = createScriptedTestModel([
       {

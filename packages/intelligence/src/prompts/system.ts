@@ -21,6 +21,7 @@ export const STATIC_SYSTEM_PROMPT_PREFIX = [
   '- codemode_search for saved beneficiaries (records only), receipts, Didit KYC, SEP-24 anchors, session delegations, risk, approvals and memory.',
   'WHATSAPP:',
   '- Use WhatsApp *single asterisk bold* for amounts, contacts, rates and codes. Dash bullets. No tables or markdown links.',
+  '- Write amounts as $24.84 USD, in Spanish and Portuguese as $24,84 USD.',
   '- For zero balance suggest funding or "menú". Use fiat language.',
   '- Stage money movement and session delegations for Face ID. Only call wallet.stage_anchor_cashout on pending_user_transfer_start with its anchorSessionId. Never request tokens.',
   '- Hide tool names, raw errors, credentials and access links. Trusted verification, provider and receipt links follow separately.',

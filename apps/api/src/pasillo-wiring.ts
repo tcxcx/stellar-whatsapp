@@ -25,12 +25,10 @@ import {
 } from '@stellar-whatsapp/db';
 import {
   detectMessageLocale,
-  formatLocaleMoney,
   formatMoneyWithCode,
   formatTemplate,
   getMessages,
   isolateLtr,
-  LOCALE_CATALOG,
   resolveLanguageCode,
 } from '@stellar-whatsapp/i18n';
 import {
@@ -506,7 +504,6 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
       const cardMsgs = msgs.whatsapp.approvalCards;
       const approvalMsgs = msgs.approval;
       const stellarMsgs = msgs.stellar;
-      const intlLocale = LOCALE_CATALOG[resolvedLocale].defaultLocale;
       const { riskWarnings, riskLevel } = extractSanitizedRiskSignals(
         approval.payload,
         approvalMsgs.riskWarningBody
@@ -516,7 +513,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         const { fromCurrency, toCurrency } = terms;
         const amounts = exchangeCents(terms);
         const money = (cents: number, currency: string) =>
-          isolateLtr(formatMoneyWithCode(cents, currency), resolvedLocale);
+          isolateLtr(formatMoneyWithCode(cents, currency, resolvedLocale), resolvedLocale);
         const sendFormatted = money(amounts.amountCents, fromCurrency);
         const receiveFormatted = money(amounts.receiveCents, toCurrency);
         const minimum = money(amounts.minimumReceiveCents, toCurrency);
@@ -549,7 +546,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
       function savingsCardDetails(vault: string, amountCents: number) {
         const deposit = kind === 'yield_deposit';
         const amount = isolateLtr(
-          formatLocaleMoney(amountCents, 'USD', intlLocale),
+          formatMoneyWithCode(amountCents, 'USD', resolvedLocale),
           resolvedLocale
         );
         const summary = formatTemplate(
@@ -633,7 +630,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         );
         const amount =
           approval.amountCents > 0
-            ? ' · ' + formatLocaleMoney(approval.amountCents, approval.currency, intlLocale)
+            ? ' · ' + formatMoneyWithCode(approval.amountCents, approval.currency, resolvedLocale)
             : '';
         return {
           intentId: existing.intentId,
@@ -869,7 +866,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
           approvalMsgs.claimLinkHeading
         );
         const amountFormatted = isolateLtr(
-          formatLocaleMoney(amountCents, displayCurrency, intlLocale),
+          formatMoneyWithCode(amountCents, displayCurrency, resolvedLocale),
           resolvedLocale
         );
         const title = localRequest
@@ -968,7 +965,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
           fields: [
             {
               label: cardMsgs.fieldAmount,
-              value: formatLocaleMoney(row.maxDailyCents, currency, intlLocale),
+              value: formatMoneyWithCode(row.maxDailyCents, currency, resolvedLocale),
             },
           ],
         });
@@ -1029,7 +1026,7 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         });
 
         const limitFormatted = isolateLtr(
-          formatLocaleMoney(dailyLimitCents, policyCurrency, intlLocale),
+          formatMoneyWithCode(dailyLimitCents, policyCurrency, resolvedLocale),
           resolvedLocale
         );
         const summaryLine = formatTemplate(stellarMsgs.spendingLimitSummary, {
@@ -1182,7 +1179,10 @@ export function createPasilloChannelHooks(input: CreatePasilloWiringInput): Pasi
         fields: [
           {
             label: cardMsgs.fieldAmount,
-            value: isolateLtr(formatLocaleMoney(amountCents, currency, intlLocale), resolvedLocale),
+            value: isolateLtr(
+              formatMoneyWithCode(amountCents, currency, resolvedLocale),
+              resolvedLocale
+            ),
           },
           { label: cardMsgs.fieldBank, value: anchor },
         ],
@@ -1223,28 +1223,10 @@ export function createPasilloWalletPortfolioProvider(
     if (!wallet) return null;
     requireAvailableBalances(live);
     const value = await readWalletBalanceContext(live);
-    const balances = live.currencies
-      .filter((entry) => entry.availableCents > 0)
-      .map(({ currency, availableCents }) => ({
-        currency,
-        formattedAmount: formatLocaleMoney(availableCents, currency, 'en-US', 'narrowSymbol'),
-      }));
-    if (value.savingsVaultsUsdCents) {
-      balances.push({
-        currency: 'USD (Savings)',
-        formattedAmount: formatLocaleMoney(
-          value.savingsVaultsUsdCents,
-          'USD',
-          'en-US',
-          'narrowSymbol'
-        ),
-      });
-    }
-
     return {
       totalDisplayUsdCents: value.totalNetWorthUsdCents,
       savingsUnavailable: value.savingsVaultsUsdCents === null,
-      balances,
+      balances: live.currencies.filter((entry) => entry.availableCents > 0),
       liquid: {
         savings: live.savings,
         totalUsdCents: live.totalUsdCents,
