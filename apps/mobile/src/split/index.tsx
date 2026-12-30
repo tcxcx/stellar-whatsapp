@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { Api, Split } from '../api';
 import { useAwake } from '../awake';
+import { clearPhotos } from '../files';
 import { color, font } from '../ui';
 import { money, t } from '../words/spoken';
 import { useWatch } from '../watch';
@@ -18,6 +19,7 @@ export { useSplit } from './use-split';
 export function SplitScreen({ flow }: { readonly flow: SplitFlow }) {
   const { state, send } = flow;
   useAwake(true);
+  useEffect(() => clearPhotos, []);
   useEffect(() => {
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
       send({ type: 'cancel' });

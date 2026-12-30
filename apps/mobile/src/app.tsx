@@ -8,6 +8,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { Account } from './account';
 import { type Api, ApiError, createApi, type Overview, parseOrigin } from './api';
 import { Connect, Shell } from './connect';
+import { clearExports, clearPhotos } from './files';
 import { HistoryScreen } from './history';
 import { LavaRoom } from './lava/room';
 import { Nearby } from './nearby';
@@ -152,6 +153,10 @@ class Recover extends Component<{ readonly children: ReactNode }, { readonly bro
 export function App() {
   const [ready, failed] = useFonts({ Manrope_500Medium, Manrope_700Bold });
   const [tuning, setTuning] = useState(false);
+  useEffect(() => {
+    clearExports();
+    clearPhotos();
+  }, []);
   return (
     <SafeAreaProvider style={{ backgroundColor: color.night }}>
       <StatusBar style="light" />

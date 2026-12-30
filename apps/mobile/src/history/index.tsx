@@ -10,7 +10,6 @@ import {
   statusText,
 } from '@stellar-whatsapp/activity';
 import { formatLocaleMoney } from '@stellar-whatsapp/i18n';
-import { File, Paths } from 'expo-file-system';
 import { getCalendars } from 'expo-localization';
 import * as Sharing from 'expo-sharing';
 import { openBrowserAsync } from 'expo-web-browser';
@@ -29,6 +28,7 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { type Api, ApiError, isRefusal } from '../api';
 import { newKey, openApproval } from '../approval';
+import { clearExports, newExport } from '../files';
 import { Bar, Button, color, Copy, font, Tabs } from '../ui';
 import { useWatch } from '../watch';
 import { language, t } from '../words/spoken';
@@ -78,13 +78,10 @@ function useHistory(api: Api, tab: Tab, onSignedOut: () => void) {
   return { loaded, failed, loadOlder, retry: () => setAttempt(attempt + 1) };
 }
 
-/** It leaves the phone only through the share sheet, and is gone when this screen is. */
-const exported = () => new File(Paths.cache, `${t.history.file}.csv`);
 async function exportHistory(api: Api, tab: Tab) {
   const timeZone = getCalendars()[0]?.timeZone ?? 'UTC';
   const table = await api.activityFile(FILTERS[tab], timeZone, language);
-  const file = exported();
-  file.create({ overwrite: true });
+  const file = newExport(`${t.history.file}.csv`);
   // Excel needs the mark at the start to read accents, and reading the answer can drop it.
   file.write('\uFEFF' + table.replace(/^\uFEFF/, ''));
   await Sharing.shareAsync(file.uri, {
@@ -118,8 +115,7 @@ export function HistoryScreen(props: {
     });
     return () => {
       key.remove();
-      const file = exported();
-      if (file.exists) file.delete();
+      clearExports();
     };
   }, []);
   return (
