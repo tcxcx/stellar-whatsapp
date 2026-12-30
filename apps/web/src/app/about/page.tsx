@@ -11,7 +11,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { Navigation } from './interactions';
-import { HeroDemo, LaunchSections, PasilloMark, PreviewFilm } from '@stellar-whatsapp/ui/landing';
+import { LaunchSections, PasilloMark, PreviewFilm } from '@stellar-whatsapp/ui/landing';
 import {
   landingCopy as copy,
   getLocaleBundle,
@@ -173,13 +173,10 @@ export default async function AboutPage(props: Props) {
               </a>
             </div>
           </div>
-          <div id="message" className={styles.message}>
-            <HeroDemo key={language} copy={t} draft={entry.send.text} />
-          </div>
         </div>
       </section>
       <section className={styles.guide} id="guide">
-        <div className={styles.content}>
+        <div id="message" className={styles.content}>
           <div className={styles.explain}>
             <h2>{t.guide}</h2>
             <ol>

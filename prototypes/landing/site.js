@@ -28,7 +28,7 @@ window.mountLanding = function ({
     paused = false,
     manual = false,
     direction = 1;
-  let film, hero, guide, city, edge, bubble, shade, nav, turns, progress, player;
+  let film, hero, guide, city, edge, shade, nav, turns, progress, player;
   const tour = byId('tour');
   const stepHeight = () => tour.offsetHeight / 7;
   const open = () => !byId('account').open;
@@ -103,7 +103,6 @@ window.mountLanding = function ({
             <p>${marks(t.intro)}</p>
             <div class="actions">${entry()}<button data-stop="8" class="watch"><i>${play}</i>${t.watch}</button></div>
           </div>
-          <div class="draft"></div>
           <button class="explore" data-stop="2">${icon('down')}${t.tour}</button>
         </section>
         <section class="guide">
@@ -142,13 +141,12 @@ window.mountLanding = function ({
         <footer>${logo}${wallet}</footer>
       </div>`;
     const find = (s) => root.querySelector(s);
-    [film, hero, guide, city, edge, bubble, shade, nav, turns, progress, player] = [
+    [film, hero, guide, city, edge, shade, nav, turns, progress, player] = [
       '.reel video',
       '.welcome',
       '.guide',
       '.city',
       '.edge',
-      '.draft',
       '.shade',
       '.mast',
       '.page-turns',
@@ -320,7 +318,6 @@ window.mountLanding = function ({
       shade.style.opacity = 0.035 + 0.82 * focus;
       hero.style.opacity = 1 - ease(s, 0.11, 0.415);
       hero.style.transform = `translate3d(0,${-h * 0.47 * s}px,0)`;
-      bubble.style.transform = `translate3d(${x * 0.86}px,${y * 0.86 - h * 0.24 * s}px,0)`;
       guide.style.opacity = ease(s, 0.22, 0.59) * final;
       guide.firstElementChild.style.opacity = ease(s, 0.34, 0.69);
       guide.style.transform = `translate3d(0,${-h * 0.2 * offset}px,0)`;

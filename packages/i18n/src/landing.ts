@@ -17,18 +17,6 @@ type PageCopy = {
   steps: readonly Pair[];
   play: string;
   pause: string;
-  demo: {
-    label: string;
-    send: string;
-    question: string;
-    request: string;
-    review: string;
-    next: string;
-    confirm: string;
-    slide: string;
-    ready: string;
-    replay: string;
-  };
   magnetic: { title: string; body: string; soon: string };
   trailer: { title: string; play: string; fallback: string };
   safetyTitle: string;
@@ -70,18 +58,6 @@ export const landingCopy = {
     ],
     play: 'Reproducir ejemplo',
     pause: 'Pausar ejemplo',
-    demo: {
-      label: 'Ejemplo',
-      send: 'Enviar mensaje de ejemplo',
-      question: '¿A quién y cuánto quieres enviar?',
-      request: 'Envía $125 a Maya por la cena.',
-      review: 'Revisa el envío',
-      next: 'Continuar',
-      confirm: 'Confirmar envío de ejemplo',
-      slide: 'Desliza para confirmar',
-      ready: 'Enlace listo para Maya',
-      replay: 'Repetir ejemplo',
-    },
     magnetic: {
       title: 'Pagos magnéticos',
       body: 'Acerca tu teléfono al de la otra persona. Si aparece el mismo código en ambas pantallas, revisa el monto y confirma el envío en tu teléfono.',
@@ -147,18 +123,6 @@ export const landingCopy = {
     ],
     play: 'Play example',
     pause: 'Pause example',
-    demo: {
-      label: 'Demo',
-      send: 'Send demo message',
-      question: 'Who’s it for, and how much?',
-      request: 'Send Maya $125 for dinner.',
-      review: 'Review transfer',
-      next: 'Next step',
-      confirm: 'Confirm demo transfer',
-      slide: 'Slide to confirm',
-      ready: 'Payment link ready',
-      replay: 'Replay demo',
-    },
     magnetic: {
       title: 'Magnetic payments',
       body: 'Bring your phones together to send money. Check that the codes match on both screens, review the amount and approve on your phone.',
@@ -224,18 +188,6 @@ export const landingCopy = {
     ],
     play: 'Reproduzir exemplo',
     pause: 'Pausar exemplo',
-    demo: {
-      label: 'Exemplo',
-      send: 'Enviar mensagem de exemplo',
-      question: 'Para quem e quanto quer enviar?',
-      request: 'Envie US$ 125 para Maya pelo jantar.',
-      review: 'Confira o envio',
-      next: 'Continuar',
-      confirm: 'Confirmar envio de exemplo',
-      slide: 'Deslize para confirmar',
-      ready: 'Link de pagamento pronto',
-      replay: 'Repetir exemplo',
-    },
     magnetic: {
       title: 'Pagamentos magnéticos',
       body: 'Aproxime os dois celulares para enviar dinheiro. Veja se o código é o mesmo nas duas telas, confira o valor e confirme no seu celular.',
@@ -298,18 +250,6 @@ export const landingCopy = {
     ],
     play: 'تشغيل المثال',
     pause: 'إيقاف المثال مؤقتًا',
-    demo: {
-      label: 'مثال',
-      send: 'إرسال رسالة تجريبية',
-      question: 'لمن تريد الإرسال وكم المبلغ؟',
-      request: 'أرسل 125 دولارًا إلى مايا للعشاء.',
-      review: 'راجع الحوالة',
-      next: 'الخطوة التالية',
-      confirm: 'تأكيد الحوالة التجريبية',
-      slide: 'اسحب للتأكيد',
-      ready: 'رابط الدفع جاهز',
-      replay: 'أعد العرض',
-    },
     magnetic: {
       title: 'المدفوعات المغناطيسية',
       body: 'قرّبا الهاتفين من بعضهما لإرسال المال. تأكّد من تطابق الرمز على الشاشتين، ثم راجع المبلغ ووافق على التحويل من هاتفك.',

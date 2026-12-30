@@ -252,7 +252,7 @@
   pointer-events: none;
   z-index: 2;
 }
-#public #opening :is(a, button, .draft span) {
+#public #opening :is(a, button) {
   pointer-events: auto;
 }
 #public #opening [inert] * {
@@ -366,13 +366,6 @@
 }
 #public .watch svg {
   width: 1.05em;
-}
-#public .draft {
-  position: absolute;
-  inset-inline-end: 8%;
-  bottom: 13%;
-  width: min(37vw, 28em);
-  font-size: 1.08em;
 }
 #public .explore {
   position: absolute;
@@ -645,10 +638,6 @@
     font-size: 1em;
     padding: 0.94em 1.2em;
   }
-  #public .draft {
-    font-size: 1em;
-    inset-inline-end: 5%;
-  }
   #public .lead p {
     width: 46vw;
   }
@@ -713,12 +702,6 @@
   }
   #public .actions .enter {
     font-size: clamp(13px, 3.28vw, 17px);
-  }
-  #public .draft {
-    bottom: 51%;
-    inset-inline-start: var(--space);
-    width: min(88vw, 28em);
-    font-size: clamp(12px, 3.2vw, 17px);
   }
   #public .explore {
     position: static;
@@ -803,10 +786,6 @@
   #public .welcome {
     padding-top: 51svh;
   }
-  #public .draft {
-    bottom: 52%;
-    font-size: 12px;
-  }
   #public .lead p {
     margin: 0.7em 0 0.82em;
     line-height: 1.4;
@@ -832,9 +811,6 @@
   }
 }
 @media (max-height: 640px) and (max-aspect-ratio: 94/100) {
-  #public .hero-demo-row:first-child:has(+ .hero-demo-row) {
-    display: none;
-  }
   #public .edge {
     top: 44%;
   }
@@ -861,8 +837,7 @@
     display: none;
   }
   #public .watch,
-  #public .actions .enter,
-  #public .draft {
+  #public .actions .enter {
     font-size: 12px;
   }
   #public .actions .enter {
@@ -901,12 +876,6 @@
   }
 }
 @media (max-width: 780px) and (min-aspect-ratio: 94/100) {
-  #public .draft {
-    bottom: 4%;
-    font-size: 10.5px;
-    inset-inline-end: 3%;
-    width: 41vw;
-  }
   #public .watch {
     white-space: nowrap;
   }
@@ -915,9 +884,6 @@
   #public .lead {
     width: 51vw;
     margin-top: 2svh;
-  }
-  #public .draft {
-    bottom: 5%;
   }
   #public .guide {
     padding-inline: 5vw;
@@ -940,9 +906,6 @@
 @media (min-aspect-ratio: 7/10) and (max-aspect-ratio: 94/100) {
   #public .welcome {
     padding-top: 46svh;
-  }
-  #public .draft {
-    bottom: 57%;
   }
   #public h1 {
     font-size: 5.85svh;

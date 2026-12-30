@@ -2,11 +2,9 @@
 
 import type { landingCopy } from '@stellar-whatsapp/i18n';
 import { type RefObject, useEffect, useReducer, useRef } from 'react';
-import './hero-demo.css';
 import './pasillo-mark.css';
 import './landing.css';
 
-export { HeroDemo } from './hero-demo';
 export { PasilloMark } from './pasillo-mark';
 
 type Copy = (typeof landingCopy)[keyof typeof landingCopy];
