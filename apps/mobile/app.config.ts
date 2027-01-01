@@ -50,6 +50,7 @@ const config: ExpoConfig = {
   icon: './assets/icon.png',
   ios: {
     bundleIdentifier: id,
+    buildNumber: '4',
     supportsTablet: true,
     infoPlist: {
       UISupportedInterfaceOrientations: [

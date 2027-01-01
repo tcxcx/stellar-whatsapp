@@ -72,4 +72,10 @@
   "ai": {
     "binding": "AI",
   },
+  "services": [
+    {
+      "binding": "MEMORY",
+      "service": "pasillo-memory-testnet",
+    },
+  ],
 }

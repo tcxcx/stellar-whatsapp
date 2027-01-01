@@ -4,6 +4,7 @@ import {
   ensureD1Schema,
   type CustomerWalletRecord,
 } from '@stellar-whatsapp/db';
+import type { RustMemoryClient } from '@stellar-whatsapp/intelligence';
 import { describe, expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 import { createSqliteBackedD1Shim } from '../../../packages/db/src/d1-test-shim';
@@ -43,8 +44,8 @@ const LEGACY_RP_ID = 'stellar-whatsapp-approval.tomas-cordero-esp.workers.dev';
 const BRANDED_ORIGIN = 'https://api.pasillo.link';
 const BRANDED_RP_ID = 'api.pasillo.link';
 
-async function loadWranglerConfig(filename: string): Promise<WranglerConfig> {
-  const text = await Bun.file(resolve(import.meta.dir, '..', filename)).text();
+async function loadWranglerConfig(relativeToRepo: string): Promise<WranglerConfig> {
+  const text = await Bun.file(resolve(import.meta.dir, '../../..', relativeToRepo)).text();
   return Bun.JSONC.parse(text) as WranglerConfig;
 }
 
@@ -73,45 +74,74 @@ function makeWallet(passkeyRpId: string): CustomerWalletRecord {
   };
 }
 
-describe('branded testnet isolated Worker config', () => {
-  test('leaves the legacy Worker config untouched and isolates the branded testnet config', async () => {
-    const legacy = await loadWranglerConfig('wrangler.jsonc');
-    const branded = await loadWranglerConfig('wrangler.api-pasillo-testnet.jsonc');
+function makeStubMemoryClient(): RustMemoryClient {
+  return {
+    async eraseScope() {
+      return { ok: true, deletedMemories: 0 };
+    },
+  } as unknown as RustMemoryClient;
+}
 
-    expect(legacy.name).toBe('stellar-whatsapp-api');
-    expect(legacy.d1_databases?.[0]?.database_name).toBe('stellar-whatsapp-db');
-    expect(legacy.d1_databases?.[0]?.database_id).toBe(LEGACY_D1_ID);
-    expect(legacy.services).toEqual([{ binding: 'MEMORY', service: 'stellar-whatsapp-memory' }]);
+describe('branded testnet isolated Worker configs', () => {
+  test('leaves legacy API and memory configs untouched and isolates both branded testnet Workers', async () => {
+    const legacyApi = await loadWranglerConfig('apps/api/wrangler.jsonc');
+    const legacyMemory = await loadWranglerConfig('apps/memory/wrangler.jsonc');
+    const brandedApi = await loadWranglerConfig('apps/api/wrangler.api-pasillo-testnet.jsonc');
+    const brandedMemory = await loadWranglerConfig(
+      'apps/memory/wrangler.api-pasillo-testnet.jsonc'
+    );
 
-    expect(branded.name).toBe('pasillo-api-testnet');
-    expect(branded.name).not.toBe(legacy.name);
-    expect(branded.name).not.toBe('stellar-whatsapp-approval');
-    expect(branded.workers_dev).toBe(false);
-    expect(branded.preview_urls).toBe(false);
-    expect(branded.routes).toBeUndefined();
-    expect(branded.custom_domains).toBeUndefined();
-    expect(branded.services).toBeUndefined();
+    expect(legacyApi.name).toBe('stellar-whatsapp-api');
+    expect(legacyApi.d1_databases?.[0]?.database_name).toBe('stellar-whatsapp-db');
+    expect(legacyApi.d1_databases?.[0]?.database_id).toBe(LEGACY_D1_ID);
+    expect(legacyApi.services).toEqual([{ binding: 'MEMORY', service: 'stellar-whatsapp-memory' }]);
+    expect(legacyMemory.name).toBe('stellar-whatsapp-memory');
 
-    const db = branded.d1_databases?.[0];
+    expect(brandedMemory.name).toBe('pasillo-memory-testnet');
+    expect(brandedMemory.name).not.toBe(legacyMemory.name);
+    expect(brandedMemory.workers_dev).toBe(false);
+    expect(brandedMemory.preview_urls).toBe(false);
+    expect(brandedMemory.routes).toBeUndefined();
+    expect(brandedMemory.custom_domains).toBeUndefined();
+    expect(brandedMemory.vars['ENVIRONMENT']).toBe('production');
+    expect(brandedMemory.vars['MEMORY_AUTH_MAX_SKEW_SECS']).toBe('300');
+    expect(brandedMemory.durable_objects?.bindings.map((b) => b.name)).toEqual([
+      'MEMORY_BRAIN',
+      'MEMORY_VAULT',
+    ]);
+    for (const binding of brandedMemory.durable_objects?.bindings ?? []) {
+      expect(binding.script_name).toBeUndefined();
+    }
+
+    expect(brandedApi.name).toBe('pasillo-api-testnet');
+    expect(brandedApi.name).not.toBe(legacyApi.name);
+    expect(brandedApi.name).not.toBe('stellar-whatsapp-approval');
+    expect(brandedApi.workers_dev).toBe(false);
+    expect(brandedApi.preview_urls).toBe(false);
+    expect(brandedApi.routes).toBeUndefined();
+    expect(brandedApi.custom_domains).toBeUndefined();
+    expect(brandedApi.services).toEqual([{ binding: 'MEMORY', service: 'pasillo-memory-testnet' }]);
+
+    const db = brandedApi.d1_databases?.[0];
     expect(db?.binding).toBe('DB');
     expect(db?.database_name).toBe('pasillo-api-testnet-db');
     expect(db?.database_id).not.toBe(LEGACY_D1_ID);
     expect(UUID_RE.test(db?.database_id ?? '')).toBe(false);
     expect(db?.database_id).toContain('INVALID-PLACEHOLDER');
 
-    const legacyLimit = legacy.ratelimits?.[0]?.namespace_id;
-    const brandedLimit = branded.ratelimits?.[0]?.namespace_id;
+    const legacyLimit = legacyApi.ratelimits?.[0]?.namespace_id;
+    const brandedLimit = brandedApi.ratelimits?.[0]?.namespace_id;
     expect(brandedLimit).toBe('7282');
     expect(brandedLimit).not.toBe(legacyLimit);
 
-    for (const binding of branded.durable_objects?.bindings ?? []) {
+    for (const binding of brandedApi.durable_objects?.bindings ?? []) {
       expect(binding.script_name).toBeUndefined();
     }
   });
 
   test('pins testnet endpoints and exact api.pasillo.link provisional RP without legacy WhatsApp coupling', async () => {
-    const branded = await loadWranglerConfig('wrangler.api-pasillo-testnet.jsonc');
-    const vars = branded.vars as ApiWorkerEnv;
+    const brandedApi = await loadWranglerConfig('apps/api/wrangler.api-pasillo-testnet.jsonc');
+    const vars = brandedApi.vars as ApiWorkerEnv;
 
     expect(vars.ENVIRONMENT).toBe('production');
     expect(vars.STELLAR_NETWORK).toBe('stellar-testnet');
@@ -132,8 +162,8 @@ describe('branded testnet isolated Worker config', () => {
     expect(relyingPartyId(origin, vars.APPROVAL_RP_ID)).toBe(BRANDED_RP_ID);
   });
 
-  test('enforces api.pasillo.link origin and RP boundaries without touching legacy passkeys or memory', async () => {
-    const branded = await loadWranglerConfig('wrangler.api-pasillo-testnet.jsonc');
+  test('enforces api.pasillo.link origin, RP boundaries, and memory-gated deletion', async () => {
+    const brandedApi = await loadWranglerConfig('apps/api/wrangler.api-pasillo-testnet.jsonc');
     const { d1, sqlite } = createSqliteBackedD1Shim();
     try {
       await ensureD1Schema(d1);
@@ -147,7 +177,7 @@ describe('branded testnet isolated Worker config', () => {
       await store.upsertCustomerWallet(brandedWallet);
 
       const env: ApiWorkerEnv = {
-        ...(branded.vars as ApiWorkerEnv),
+        ...(brandedApi.vars as ApiWorkerEnv),
         DB: d1,
         REQUEST_LIMITS: {
           async limit() {
@@ -190,7 +220,7 @@ describe('branded testnet isolated Worker config', () => {
       expect(configRes.status).toBe(200);
       expect(await configRes.json()).toEqual({ ok: true, whatsappNumber: null });
 
-      const deletion = await checkWalletAccountDeletion({
+      const blockedDeletion = await checkWalletAccountDeletion({
         db: d1,
         wallet: brandedWallet,
         env,
@@ -199,8 +229,22 @@ describe('branded testnet isolated Worker config', () => {
         memoryClient: null,
         now: new Date('2026-12-30T00:00:00.000Z'),
       });
-      expect(deletion.eligible).toBe(false);
-      expect(deletion.blockers.map((blocker) => blocker.code)).toContain('MEMORY_UNAVAILABLE');
+      expect(blockedDeletion.eligible).toBe(false);
+      expect(blockedDeletion.blockers.map((blocker) => blocker.code)).toContain(
+        'MEMORY_UNAVAILABLE'
+      );
+
+      const eligibleDeletion = await checkWalletAccountDeletion({
+        db: d1,
+        wallet: brandedWallet,
+        env,
+        passkeyMatchesSite: true,
+        money: async () => [],
+        memoryClient: makeStubMemoryClient(),
+        now: new Date('2026-12-30T00:00:00.000Z'),
+      });
+      expect(eligibleDeletion.eligible).toBe(true);
+      expect(eligibleDeletion.blockers).toEqual([]);
     } finally {
       sqlite.close();
     }
