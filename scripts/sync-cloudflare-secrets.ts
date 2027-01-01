@@ -81,6 +81,10 @@ export const WORKER_SECRET_SPECS: readonly WorkerSecretSpec[] = [
       'DIDIT_AUTH_PUBLISHABLE_KEY',
       'DIDIT_AUTH_SECRET_KEY',
       'POSTHOG_PROJECT_TOKEN',
+      'REPLYUS_DESK_ORIGIN',
+      'REPLYUS_PUBLIC_CHANNEL_ID',
+      'REPLYUS_APP_CHANNEL_ID',
+      'REPLYUS_APP_SIGNING_KEY',
     ],
   },
   {

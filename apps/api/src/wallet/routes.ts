@@ -20,6 +20,13 @@ import { changeMeeting, readMeeting } from './nearby';
 import { runWalletCommand, WalletFailure } from './operations';
 import { scanReceipt } from './receipt';
 import { changeSplit, listSplits, readSplit } from './split';
+import { pasilloFaq, SUPPORT_CONTACT_EMAIL } from '../support/faq';
+import {
+  callReplyUsWidget,
+  resolveReplyUsAppConfig,
+  supportMessageInputSchema,
+} from '../support/replyus';
+import { normalizeSupportedLanguage } from '@stellar-whatsapp/i18n';
 
 const walletLocale = z.enum(['en', 'es', 'pt', 'ar']).optional();
 const cashPageQuery = z.union([
@@ -158,6 +165,56 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
     }
     case '/v1/wallet/deletion-check': {
       return c.json({ ok: true, ...(await ctx.checkAccountDeletion()) });
+    }
+    case '/v1/wallet/support': {
+      const appConfig = resolveReplyUsAppConfig(ctx.env);
+      if (req.method === 'GET') {
+        const localeInput = walletLocale.safeParse(req.query('locale'));
+        if (!localeInput.success) throw new WalletFailure('INVALID_OPTIONS', 400);
+        const lang = localeInput.data ?? normalizeSupportedLanguage(ctx.wallet.locale) ?? 'en';
+        const ticket = appConfig
+          ? await callReplyUsWidget({
+              config: appConfig,
+              userId: ctx.wallet.customerId,
+              workspaceId: ctx.wallet.workspaceId,
+              includeGuides: true,
+              now: ctx.now,
+              fetchImpl: ctx.fetchImpl,
+            })
+          : ({ status: 'unconfigured' } as const);
+        return c.json({
+          ok: true as const,
+          contactEmail: SUPPORT_CONTACT_EMAIL,
+          faq: pasilloFaq(lang),
+          ticket,
+        });
+      }
+      if (req.header('content-type')?.split(';')[0]?.trim() !== 'application/json')
+        throw new WalletFailure('JSON_REQUIRED', 400);
+      const raw = await req.text();
+      if (raw.length > 8192) throw new WalletFailure('INVALID_SUPPORT_MESSAGE', 400);
+      let body: unknown;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        throw new WalletFailure('INVALID_SUPPORT_MESSAGE', 400);
+      }
+      const parsed = supportMessageInputSchema.safeParse(body);
+      if (!parsed.success) throw new WalletFailure('INVALID_SUPPORT_MESSAGE', 400);
+      if (!appConfig) throw new WalletFailure('SUPPORT_NOT_CONFIGURED', 503);
+      const ticket = await callReplyUsWidget({
+        config: appConfig,
+        userId: ctx.wallet.customerId,
+        workspaceId: ctx.wallet.workspaceId,
+        message: parsed.data,
+        now: ctx.now,
+        fetchImpl: ctx.fetchImpl,
+      });
+      if (ticket.status === 'unavailable') {
+        if (ticket.reason === 'rate_limited') throw new WalletFailure('SUPPORT_RATE_LIMITED', 429);
+        throw new WalletFailure('SUPPORT_UNAVAILABLE', 503);
+      }
+      return c.json({ ok: true as const, ticket });
     }
     case '/v1/wallet/overview': {
       const options = overviewOptions.safeParse(req.query());

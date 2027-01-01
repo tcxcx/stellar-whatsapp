@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import { parseMinor, toWalletUrl, type WalletDeletionCheck } from './api';
+import {
+  parseMinor,
+  toWalletUrl,
+  type WalletDeletionCheck,
+  type WalletSupportSnapshot,
+} from './api';
 import { availableIn } from './dashboard';
 import { PaymentSource } from './payments';
 import {
@@ -20,6 +25,7 @@ import {
   Row,
   Status,
   money,
+  when,
 } from './ui';
 
 export function Tools() {
@@ -84,6 +90,11 @@ export function Tools() {
           title={t('security')}
           leading={<Icon name="shield" />}
           open={() => go({ name: 'security' })}
+        />
+        <Row
+          title={t('support')}
+          leading={<Icon name="chat" />}
+          open={() => go({ name: 'support' })}
         />
       </Group>
       <Chat />
@@ -174,6 +185,11 @@ export function Security() {
         {view.access?.priorGuardian && <p className="w-inset w-caution">{t('priorGuardian')}</p>}
       </Group>
       <Group>
+        <Row
+          title={t('support')}
+          leading={<Icon name="chat" />}
+          open={() => go({ name: 'support' })}
+        />
         {(['privacy', 'terms'] as const).map((page) => (
           <a key={page} className="w-row" href={`/${page}?lang=${lang}`} target="_blank">
             <span className="w-row-label">{t(page)}</span>
@@ -305,6 +321,164 @@ export function DeleteAccount({ initial }: { initial?: WalletDeletionCheck | nul
           <Action onClick={() => submit({ kind: 'delete_account' })}>{t('deleteConfirm')}</Action>
         </>
       )}
+    </>
+  );
+}
+
+export function Support({ initial }: { initial?: WalletSupportSnapshot | null } = {}) {
+  const { api, task, busy } = useWallet();
+  const { t, auth, lang } = useLocale();
+  const [snapshot, setSnapshot] = useState<WalletSupportSnapshot | null | undefined>(initial);
+  const [attempt, retry] = useState(0);
+  const [draft, setDraft] = useState('');
+  const [messageId, setMessageId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initial !== undefined) return;
+    let active = true;
+    setSnapshot(undefined);
+    void api.support().then(
+      (result) => {
+        if (active) setSnapshot(result);
+      },
+      () => {
+        if (active) setSnapshot(null);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, attempt, initial]);
+
+  if (snapshot === undefined) return <p role="status">{auth.loading}</p>;
+  if (snapshot === null)
+    return (
+      <>
+        <p role="alert" className="w-caution">
+          {t('supportUnavailable')}
+        </p>
+        <Action onClick={() => retry((n) => n + 1)}>{auth.retry}</Action>
+      </>
+    );
+
+  const trimmed = draft.trim();
+  const ticket = snapshot.ticket;
+  const sendMessage = () => {
+    if (!trimmed) return;
+    const id = messageId ?? crypto.randomUUID();
+    if (!messageId) setMessageId(id);
+    return task(async () => {
+      const sent = await api.sendSupportMessage({ id, text: trimmed });
+      setSnapshot((current) => (current ? { ...current, ticket: sent.ticket } : current));
+      setDraft('');
+      setMessageId(null);
+    });
+  };
+  const refreshThread = () =>
+    task(async () => {
+      setSnapshot(await api.support());
+    });
+
+  return (
+    <>
+      <Group title={t('supportTicketHeading')}>
+        {ticket.status === 'ready' ? (
+          <>
+            <p className="w-inset">{t('supportInboxNote')}</p>
+            {ticket.transcript.messages.length > 0 ? (
+              <div className="w-support-thread" role="log" aria-live="polite">
+                {ticket.transcript.messages.map((item) => (
+                  <article key={item.id} className="w-support-msg" data-role={item.role}>
+                    <header>
+                      <strong>
+                        {item.role === 'customer'
+                          ? t('supportYou')
+                          : item.role === 'notice'
+                            ? t('supportNotice')
+                            : item.ai
+                              ? t('supportAutomatedReply')
+                              : t('supportTeam')}
+                      </strong>
+                      {item.at && <small>{when(lang, item.at)}</small>}
+                    </header>
+                    <p>{item.text}</p>
+                  </article>
+                ))}
+              </div>
+            ) : (
+              <p className="w-inset">{t('supportEmptyThread')}</p>
+            )}
+            {ticket.transcript.handoff && (
+              <p className="w-inset" role="status">
+                {t('supportWaitingTeam')}
+              </p>
+            )}
+            {!ticket.transcript.handoff && ticket.transcript.checking && (
+              <p className="w-inset" role="status">
+                {t('supportChecking')}
+              </p>
+            )}
+            <div className="w-support-composer">
+              <Form
+                submit={() => void sendMessage()}
+                button={t('supportSend')}
+                disabled={!trimmed}
+              >
+                <label>
+                  <span>
+                    {t('supportMessageLabel')}
+                    <small>{trimmed.length}/2000</small>
+                  </span>
+                  <textarea
+                    rows={3}
+                    maxLength={2000}
+                    placeholder={t('supportMessagePlaceholder')}
+                    value={draft}
+                    disabled={busy}
+                    onChange={(event) => setDraft(event.target.value)}
+                  />
+                </label>
+              </Form>
+              <Action subtle onClick={() => void refreshThread()}>
+                {t('refresh')}
+              </Action>
+            </div>
+          </>
+        ) : ticket.status === 'unconfigured' ? (
+          <p className="w-inset">{t('supportNotConnected')}</p>
+        ) : (
+          <>
+            <p className="w-inset w-caution" role="alert">
+              {t(
+                ticket.reason === 'rate_limited' ? 'supportRateLimited' : 'supportUnavailable'
+              )}
+            </p>
+            <div className="w-support-composer">
+              <Action subtle onClick={() => retry((n) => n + 1)}>
+                {auth.retry}
+              </Action>
+            </div>
+          </>
+        )}
+      </Group>
+      <Group title={t('supportFaqHeading')}>
+        {snapshot.faq.map((item, idx) => (
+          <details key={item.id} className="w-faq-item" open={idx === 0}>
+            <summary>{item.question}</summary>
+            <p>{item.answer}</p>
+          </details>
+        ))}
+      </Group>
+      <Group title={t('supportContactHeading')}>
+        <Row
+          title={t('supportEmailLabel')}
+          detail={<bdi dir="ltr">{snapshot.contactEmail}</bdi>}
+        />
+        <a className="w-row" href={`/support?lang=${lang}`} target="_blank" rel="noopener noreferrer">
+          <span className="w-row-label">{t('supportPublicPage')}</span>
+          <Icon name="next" />
+        </a>
+      </Group>
     </>
   );
 }

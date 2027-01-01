@@ -323,3 +323,71 @@ test('security opens in-app account deletion and the delete screen shows factual
   expect(mismatchText).toContain('Your passkey is unavailable on this site.');
   expect(mismatchText).not.toContain('Continue with passkey');
 });
+
+test('tools and security open support, and the support screen renders FAQ, ticket states, and factual copy', () => {
+  const view = walletView({}, { verification: { status: 'not_started', url: null, expiresAt: null } });
+  expect(show('tools', view, 'en')).toContain('Help &amp; support');
+  expect(show('security', view, 'en')).toContain('Help &amp; support');
+
+  const readySnapshot = {
+    ok: true as const,
+    contactEmail: 'tomas@bufi.tech',
+    faq: [
+      {
+        id: 'sign-in',
+        question: 'How do I sign in to Pasillo?',
+        answer: 'Use the code sent to WhatsApp.',
+      },
+    ],
+    ticket: {
+      status: 'ready' as const,
+      transcript: {
+        business: { name: 'Pasillo', accent: '#0f766e' },
+        messages: [
+          {
+            id: 'msg_1',
+            role: 'customer' as const,
+            text: 'Can someone check my receipt?',
+            at: '2027-01-01T15:00:00.000Z',
+          },
+          {
+            id: 'msg_2',
+            role: 'agent' as const,
+            text: 'Checking now.',
+            at: '2027-01-01T15:02:00.000Z',
+          },
+        ],
+        handoff: true,
+        checking: false,
+      },
+    },
+  };
+
+  for (const lang of ['en', 'es', 'pt', 'ar'] as const) {
+    const text = show('support', view, lang, { initial: readySnapshot });
+    expect(text).not.toMatch(/USDC|EURC|XLM|Soroban|assigned\s+immediately|auto-assigned|7\s*days/i);
+  }
+  const readyHtml = markup('support', view, 'en', { initial: readySnapshot });
+  expect(readyHtml).toContain('<form');
+  expect(readyHtml).toContain('Can someone check my receipt?');
+  expect(readyHtml).toContain('Checking now.');
+  expect(readyHtml).toContain('This thread is waiting for a team member.');
+  expect(readyHtml).toContain('How do I sign in to Pasillo?');
+  expect(readyHtml).toContain('tomas@bufi.tech');
+  expect(readyHtml).toContain('href="/support?lang=en"');
+
+  const unconfiguredHtml = markup('support', view, 'en', {
+    initial: { ...readySnapshot, ticket: { status: 'unconfigured' as const } },
+  });
+  expect(unconfiguredHtml).not.toContain('<form');
+  expect(unconfiguredHtml).toContain('In-app support chat is not connected yet.');
+  expect(unconfiguredHtml).toContain('tomas@bufi.tech');
+
+  const rateLimitedHtml = markup('support', view, 'en', {
+    initial: {
+      ...readySnapshot,
+      ticket: { status: 'unavailable' as const, reason: 'rate_limited' as const },
+    },
+  });
+  expect(rateLimitedHtml).toContain('Too many messages sent.');
+});

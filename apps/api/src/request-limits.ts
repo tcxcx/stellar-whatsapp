@@ -42,6 +42,7 @@ export const requestLimits = {
     perMinute: 120,
     paths: [
       '/health',
+      '/support',
       '/approve/:intentId',
       '/onboard/:sessionId',
       '/claim/:claimId',

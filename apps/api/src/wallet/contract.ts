@@ -1,4 +1,14 @@
 import type { DeletionCheckResult } from './delete-account';
+export type { SupportFaqItem } from '../support/faq';
+export type {
+  SupportGuide,
+  SupportMessage,
+  SupportTicketState,
+  SupportTicketUnavailableReason,
+  SupportTranscript,
+  WalletSupportSendResult,
+  WalletSupportSnapshot,
+} from '../support/replyus';
 import type { ActivityEntry, ActivityLine } from '@stellar-whatsapp/activity';
 import {
   type CashProvider,

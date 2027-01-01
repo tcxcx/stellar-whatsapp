@@ -1962,3 +1962,58 @@ button.w-gift strong {
     grid-column: 1 / -1;
   }
 }
+
+.w-faq-item {
+  border-top: var(--outline);
+  padding: 12px 16px;
+}
+.w-faq-item:first-child {
+  border-top: 0;
+}
+.w-faq-item summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink);
+  list-style-position: outside;
+}
+.w-faq-item p {
+  margin: 8px 0 0;
+  color: #ded7f4;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.w-support-thread {
+  display: grid;
+  gap: 8px;
+  padding: 0 14px 12px;
+}
+.w-support-msg {
+  padding: 10px 13px;
+  border-radius: 16px;
+  border: var(--outline);
+  background: #0a052866;
+}
+.w-support-msg[data-role='customer'] {
+  background: #5326b04d;
+  border-color: #b893ff52;
+}
+.w-support-msg header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #d6c8ff;
+  margin-bottom: 4px;
+}
+.w-support-msg p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.w-support-composer {
+  display: grid;
+  gap: 10px;
+  padding: 8px 14px 14px;
+}

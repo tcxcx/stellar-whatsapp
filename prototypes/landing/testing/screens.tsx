@@ -8,7 +8,7 @@ import { BillGuest } from '../wallet/bill-screen';
 import { Balances, Home, Receive } from '../wallet/dashboard';
 import { labels } from '../wallet/i18n';
 import { Compose } from '../wallet/payments';
-import { DeleteAccount, Security } from '../wallet/tools';
+import { DeleteAccount, Security, Support, Tools } from '../wallet/tools';
 import { Cash, Exchange, Quote } from '../wallet/trade';
 import { LocaleContext, WalletContext, type WalletState, type WalletView } from '../wallet/ui';
 import { Webhooks } from '../wallet/webhooks';
@@ -30,8 +30,10 @@ const screens = {
   webhooks: Webhooks,
   swap: Exchange,
   quote: Quote as ComponentType,
+  tools: Tools,
   security: Security,
   deleteAccount: DeleteAccount as ComponentType,
+  support: Support as ComponentType,
 };
 Object.assign(globalThis, {
   icon: () => '',

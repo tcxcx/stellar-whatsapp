@@ -709,3 +709,65 @@ test('a range of days covers both days in full where the customer is, on the scr
     process.env.TZ = before;
   }
 });
+
+test('support and sendSupportMessage validate structured responses and reject malformed payloads', async () => {
+  const readyTicket = {
+    status: 'ready' as const,
+    transcript: {
+      business: { name: 'Pasillo', accent: '#0f766e' },
+      messages: [
+        {
+          id: 'msg_1',
+          role: 'customer' as const,
+          text: 'Hello support',
+          at: '2027-01-01T15:00:00.000Z',
+        },
+      ],
+      handoff: false,
+      checking: false,
+    },
+  };
+  const validSnapshot = {
+    ok: true as const,
+    contactEmail: 'tomas@bufi.tech',
+    faq: [{ id: 'sign-in', question: 'Q', answer: 'A' }],
+    ticket: readyTicket,
+  };
+  let payload: Record<string, unknown> = validSnapshot;
+  const calls: Array<{ url: string; method: string; body?: string }> = [];
+  const api = walletApi('es', async (url, init) => {
+    calls.push({ url, method: init?.method ?? 'GET', body: init?.body ? String(init.body) : undefined });
+    return Response.json(payload);
+  });
+
+  expect(await api.support()).toEqual(validSnapshot);
+  expect(calls[0]).toEqual({ url: '/v1/wallet/support?locale=es', method: 'GET', body: undefined });
+
+  const sentPayload = { ok: true as const, ticket: readyTicket };
+  payload = sentPayload;
+  const msg = { id: '11111111-2222-4333-8444-555555555555', text: 'Hello support' };
+  expect(await api.sendSupportMessage(msg)).toEqual(sentPayload);
+  expect(calls[1]).toEqual({
+    url: '/v1/wallet/support',
+    method: 'POST',
+    body: JSON.stringify(msg),
+  });
+
+  for (payload of [
+    { ...validSnapshot, contactEmail: 'invalid' },
+    { ...validSnapshot, faq: [{ id: 'x', question: 123, answer: 'A' }] },
+    { ...validSnapshot, ticket: { status: 'unknown' } },
+    { ...validSnapshot, ticket: { status: 'unavailable', reason: 'other' } },
+    {
+      ...validSnapshot,
+      ticket: {
+        status: 'ready',
+        transcript: { ...readyTicket.transcript, messages: [{ id: 'm', role: 'bot', text: 'x', at: 'now' }] },
+      },
+    },
+  ])
+    await expect(api.support()).rejects.toThrow('UNEXPECTED_RESPONSE');
+
+  payload = { ok: true, ticket: { status: 'unconfigured' } };
+  await expect(api.sendSupportMessage(msg)).rejects.toThrow('UNEXPECTED_RESPONSE');
+});

@@ -138,6 +138,9 @@ import {
   mountApprovalRoutes,
   type WalletApprovalEnv,
 } from './approval/routes';
+import { resolveActiveLocale } from './approval/pages';
+import { renderSupportPageHtml, supportPageCsp } from './support/page';
+import { resolveReplyUsPublicConfig, type SupportEnv } from './support/replyus';
 import { finalityMessage } from './approval/finality';
 import { STUCK_AFTER_MS, type WatchedPayment } from './approval/payment-checks';
 import { reportFailedRequest, reportFailure } from './failures';
@@ -220,7 +223,7 @@ const HTML_CEREMONY_CSP =
   "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 const API_DEFAULT_CSP = "frame-ancestors 'none'";
 const NOINDEX_ROBOTS_HEADER = 'noindex, nofollow, nosnippet, noimageindex';
-const PUBLIC_LEGAL_PATHS = new Set(['/privacy', '/terms', '/data-deletion']);
+const PUBLIC_LEGAL_PATHS = new Set(['/privacy', '/terms', '/data-deletion', '/support']);
 
 export interface CodeModeProviderConfig extends McpProviderConfig {
   readonly diditApiKey?: string;
@@ -236,7 +239,13 @@ const walletChanges = Symbol('wallet changes');
 const internalRequest = Symbol('local dispatch');
 
 export interface ApiWorkerEnv
-  extends RampWorkerEnv, WalletApprovalEnv, McpRouteEnv, MerchantWorkerEnv, TreasuryWorkerEnv {
+  extends
+    RampWorkerEnv,
+    WalletApprovalEnv,
+    McpRouteEnv,
+    MerchantWorkerEnv,
+    TreasuryWorkerEnv,
+    SupportEnv {
   readonly DB?: D1DatabaseLike;
   readonly WALLET_EVENTS?: WalletEventRooms;
   readonly IMAGES?: AvatarImages;
@@ -2597,6 +2606,18 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     return c.body(toml);
   });
 
+  app.get('/support', (c) => {
+    const bundle = resolveActiveLocale({
+      queryLang: c.req.query('lang'),
+      acceptLanguageHeader: c.req.header('accept-language'),
+      fallback: 'en',
+    });
+    const widget = resolveReplyUsPublicConfig(c.env);
+    const csp = supportPageCsp(widget);
+    if (csp) c.header('content-security-policy', csp);
+    return c.html(renderSupportPageHtml({ bundle, widget }), 200);
+  });
+
   app.get('/v1/pasillo/config', (c) =>
     c.json({ ok: true, whatsappNumber: whatsappNumber(c.env?.PASILLO_WHATSAPP_NUMBER) })
   );
@@ -2699,6 +2720,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     [
       '/v1/wallet/overview',
       '/v1/wallet/deletion-check',
+      '/v1/wallet/support',
       '/v1/wallet/cash-terms',
       '/v1/wallet/reports',
       '/v1/wallet/webhooks',
@@ -2715,6 +2737,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     walletHandler
   );
   app.post('/v1/wallet/preview', walletHandler);
+  app.post('/v1/wallet/support', walletHandler);
   app.post('/v1/wallet/cash-estimate', walletHandler);
   app.post('/v1/wallet/cash-reference', walletHandler);
   app.post('/v1/wallet/webhooks', walletHandler);

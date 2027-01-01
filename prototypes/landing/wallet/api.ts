@@ -29,10 +29,14 @@ import type {
   WalletCharge,
   WalletChargePage,
   WalletDeletionCheck,
+  WalletSupportSendResult,
+  WalletSupportSnapshot,
+  SupportTicketState,
+  SupportTranscript,
   WalletView,
   WalletQuote,
 } from '../../../apps/api/src/wallet/contract';
-export type { WalletDeletionCheck };
+export type { WalletDeletionCheck, WalletSupportSendResult, WalletSupportSnapshot };
 
 export type Lang = 'en' | 'es' | 'pt' | 'ar';
 
@@ -347,6 +351,44 @@ function retire(store: TabStore | undefined, id?: string) {
   }
 }
 
+function isSupportTranscript(value: unknown): value is SupportTranscript {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Partial<SupportTranscript>;
+  if (
+    !row.business ||
+    typeof row.business.name !== 'string' ||
+    (row.business.accent !== null && typeof row.business.accent !== 'string') ||
+    !Array.isArray(row.messages) ||
+    typeof row.handoff !== 'boolean' ||
+    typeof row.checking !== 'boolean' ||
+    (row.replyDueAt !== undefined && typeof row.replyDueAt !== 'string')
+  )
+    return false;
+  return row.messages.every(
+    (item) =>
+      Boolean(item) &&
+      typeof item.id === 'string' &&
+      (item.role === 'customer' || item.role === 'agent' || item.role === 'notice') &&
+      typeof item.text === 'string' &&
+      typeof item.at === 'string' &&
+      (item.ai === undefined || item.ai === true)
+  );
+}
+
+function isSupportTicketState(value: unknown): value is SupportTicketState {
+  if (!value || typeof value !== 'object' || !('status' in value)) return false;
+  const state = value as SupportTicketState;
+  if (state.status === 'unconfigured') return true;
+  if (state.status === 'unavailable')
+    return (
+      state.reason === 'rate_limited' ||
+      state.reason === 'channel_unavailable' ||
+      state.reason === 'upstream_error'
+    );
+  if (state.status === 'ready') return isSupportTranscript(state.transcript);
+  return false;
+}
+
 export function walletApi(
   lang: Lang,
   dispatch: (url: string, init: RequestInit) => Promise<Response> = fetch,
@@ -601,6 +643,37 @@ export function walletApi(
         data.externalCleanupPending.diditSessionCount < 0 ||
         typeof data.externalCleanupPending.posthogApplicable !== 'boolean'
       )
+        throw new WalletError('UNEXPECTED_RESPONSE');
+      return data;
+    },
+    async support() {
+      const { data } = await request<WalletSupportSnapshot>(
+        url + 'support?' + new URLSearchParams({ locale: lang })
+      );
+      if (
+        data.ok !== true ||
+        typeof data.contactEmail !== 'string' ||
+        !data.contactEmail.includes('@') ||
+        !Array.isArray(data.faq) ||
+        data.faq.some(
+          (item) =>
+            !item ||
+            typeof item.id !== 'string' ||
+            typeof item.question !== 'string' ||
+            typeof item.answer !== 'string'
+        ) ||
+        !isSupportTicketState(data.ticket)
+      )
+        throw new WalletError('UNEXPECTED_RESPONSE');
+      return data;
+    },
+    async sendSupportMessage(input: { id: string; text: string }) {
+      const { data } = await request<WalletSupportSendResult>(
+        url + 'support',
+        'POST',
+        JSON.stringify(input)
+      );
+      if (data.ok !== true || data.ticket?.status !== 'ready' || !isSupportTranscript(data.ticket.transcript))
         throw new WalletError('UNEXPECTED_RESPONSE');
       return data;
     },

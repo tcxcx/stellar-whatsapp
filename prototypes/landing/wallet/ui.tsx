@@ -51,6 +51,7 @@ export type Screen =
         | 'alerts'
         | 'security'
         | 'deleteAccount'
+        | 'support'
         | 'limits'
         | 'permissions'
         | 'newPermission'
