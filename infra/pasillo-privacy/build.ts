@@ -5,6 +5,7 @@ import { getLocaleBundle, SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18
 
 const VARIANTS = ['default', ...SUPPORTED_LANGUAGE_CODES] as const;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const CONFIRMED_PRIVACY_CONTACT_EMAIL = 'tomas@bufi.tech';
 
 export type LegalVariant = (typeof VARIANTS)[number];
 
@@ -39,7 +40,9 @@ export function parseContactEmail(raw?: string | null): string | null {
   return trimmed;
 }
 
-export function buildPrivacyPolicySpec(contactEmail?: string | null): PrivacyPolicySpec {
+export function buildPrivacyPolicySpec(
+  contactEmail: string | null = CONFIRMED_PRIVACY_CONTACT_EMAIL
+): PrivacyPolicySpec {
   const confirmedEmail = parseContactEmail(contactEmail);
   const contactParagraph = confirmedEmail
     ? `To request off-chain data erasure, email ${confirmedEmail} and confirm ownership from the WhatsApp phone number linked to your Pasillo wallet.`
@@ -146,7 +149,9 @@ export function renderPrivacyPageHtml(
 </html>`;
 }
 
-export function buildPrivacyPageMap(contactEmail?: string | null): Record<LegalVariant, string> {
+export function buildPrivacyPageMap(
+  contactEmail: string | null = CONFIRMED_PRIVACY_CONTACT_EMAIL
+): Record<LegalVariant, string> {
   const spec = buildPrivacyPolicySpec(contactEmail);
   const out = {} as Record<LegalVariant, string>;
   out.default = renderPrivacyPageHtml('en', spec);
@@ -156,13 +161,15 @@ export function buildPrivacyPageMap(contactEmail?: string | null): Record<LegalV
   return out;
 }
 
-export function renderGeneratedJson(contactEmail?: string | null): string {
+export function renderGeneratedJson(
+  contactEmail: string | null = CONFIRMED_PRIVACY_CONTACT_EMAIL
+): string {
   return JSON.stringify(buildPrivacyPageMap(contactEmail), null, 2) + '\n';
 }
 
-function readCliContactEmail(argv: readonly string[]): string | null {
+function readCliContactEmail(argv: readonly string[]): string {
   const flagIndex = argv.indexOf('--contact-email');
-  if (flagIndex === -1) return null;
+  if (flagIndex === -1) return CONFIRMED_PRIVACY_CONTACT_EMAIL;
   const value = argv[flagIndex + 1];
   if (!value || value.startsWith('--')) {
     throw new Error('Pass an email address after --contact-email.');

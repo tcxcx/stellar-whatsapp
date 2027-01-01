@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test';
 import { SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
 import {
   buildPrivacyPolicySpec,
+  CONFIRMED_PRIVACY_CONTACT_EMAIL,
   parseContactEmail,
   renderGeneratedJson,
   renderPrivacyPageHtml,
@@ -39,10 +40,11 @@ test('generated privacy HTML matches build.ts and omits broken legal links and u
   expect(html).toContain('withdrawn below one cent');
   expect(html).toContain('30 days');
   expect(html).toContain('<a href="/">Pasillo</a>');
+  expect(html).toContain(CONFIRMED_PRIVACY_CONTACT_EMAIL);
+  expect(html).toContain(`email ${CONFIRMED_PRIVACY_CONTACT_EMAIL}`);
 
   expect(html).not.toContain('href="/terms"');
   expect(html).not.toContain('href="/data-deletion"');
-  expect(html).not.toContain('tomas@bufi.tech');
   expect(html).not.toContain('7 calendar days');
   expect(html).not.toContain('request access to');
 });
@@ -75,6 +77,8 @@ test('supports trailing slash, localized titles, optional confirmed email, and H
 
   const withEmail = renderPrivacyPageHtml('en', buildPrivacyPolicySpec('privacy@pasillo.link'));
   expect(withEmail).toContain('privacy@pasillo.link');
+  const withoutEmail = renderPrivacyPageHtml('en', buildPrivacyPolicySpec(null));
+  expect(withoutEmail).not.toContain(CONFIRMED_PRIVACY_CONTACT_EMAIL);
   expect(() => parseContactEmail('not-an-email')).toThrow();
 });
 
