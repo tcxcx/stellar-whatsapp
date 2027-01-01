@@ -62,6 +62,7 @@ export type FinancialActionKind =
   | 'manage_signers'
   | 'initiate_recovery'
   | 'delegate_session_key'
+  | 'delete_account'
   | 'raw_contract_call';
 
 export interface PasskeyPublicCredential {

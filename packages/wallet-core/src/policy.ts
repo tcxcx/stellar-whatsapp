@@ -60,6 +60,7 @@ const STRONG_AUTH_ACTIONS = new Set<FinancialActionKind>([
   'delegate_session_key',
   'update_spending_policy',
   'update_treasury_policy',
+  'delete_account',
 ]);
 
 const TREASURY_LANE_ALLOWED_ACTIONS = new Set<FinancialActionKind>([

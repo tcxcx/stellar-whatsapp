@@ -274,3 +274,52 @@ test('a guest can review the itemized amount and only an unpaid request offers a
   expect(screen('cash')).toContain('Paid in cash');
   expect(screen('paid')).toContain('Split a bill');
 });
+
+test('security opens in-app account deletion and the delete screen shows factual blockers, external cleanup notice, and zero SLA promises', () => {
+  const view = walletView({}, { verification: { status: 'not_started', url: null, expiresAt: null } });
+  const securityHtml = markup('security', view, 'en');
+  expect(securityHtml).toContain('Delete account');
+  expect(securityHtml).toContain('href="/privacy?lang=en"');
+  expect(securityHtml).toContain('href="/terms?lang=en"');
+  expect(securityHtml).not.toContain('/data-deletion');
+
+  const eligibleCheck = {
+    ok: true as const,
+    eligible: true,
+    passkeyAvailable: true,
+    blockers: [],
+    retainedAccountingRows: 2,
+    erasedRecordCount: 9,
+    externalCleanupPending: { diditSessionCount: 1, posthogApplicable: true },
+  };
+  for (const lang of ['en', 'es', 'pt', 'ar'] as const) {
+    const text = show('deleteAccount', view, lang, { initial: eligibleCheck });
+    expect(text).not.toMatch(/USDC|EURC|XLM|Soroban|7\s*days|7\s*días|7\s*dias/i);
+  }
+  const eligibleText = show('deleteAccount', view, 'en', { initial: eligibleCheck });
+  expect(eligibleText).toContain('2 completed accounting record(s) will stay without your identity.');
+  expect(eligibleText).toContain(
+    '1 identity check record(s) exist with the verification provider and are not deleted automatically here.'
+  );
+  expect(eligibleText).toContain('Continue with passkey');
+
+  const blockedCheck = {
+    ...eligibleCheck,
+    eligible: false,
+    blockers: [
+      { code: 'BALANCE_REMAINING' as const, balances: ['12.30 USD', '5.00 USD (savings)'] },
+      { code: 'PENDING_ACTIVITY' as const, count: 1, areas: ['link' as const] },
+    ],
+  };
+  const blockedText = show('deleteAccount', view, 'en', { initial: blockedCheck });
+  expect(blockedText).toContain('12.30 USD');
+  expect(blockedText).toContain('5.00 USD (savings)');
+  expect(blockedText).toContain('Move or spend your remaining balance');
+  expect(blockedText).not.toContain('Continue with passkey');
+
+  const mismatchText = show('deleteAccount', view, 'en', {
+    initial: { ...eligibleCheck, passkeyAvailable: false },
+  });
+  expect(mismatchText).toContain('Your passkey is unavailable on this site.');
+  expect(mismatchText).not.toContain('Continue with passkey');
+});

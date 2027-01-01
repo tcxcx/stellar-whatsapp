@@ -38,6 +38,7 @@ export const APPROVAL_SESSION_KINDS = [
   'session_delegation',
   'payment_request',
   'treasury_transfer',
+  'account_deletion',
 ] as const;
 
 export type ApprovalSessionKind = (typeof APPROVAL_SESSION_KINDS)[number];
@@ -133,6 +134,12 @@ export const SESSION_KIND_CONFIG: Readonly<Record<ApprovalSessionKind, SessionKi
     headingKey: 'transferHeading',
 
     auditAction: 'approval.treasury_transfer.approved',
+    receiptTemplateKey: 'receiptConfirmedAction',
+  },
+  account_deletion: {
+    headingKey: 'policyHeading',
+
+    auditAction: 'approval.account_deletion.approved',
     receiptTemplateKey: 'receiptConfirmedAction',
   },
 };
@@ -926,6 +933,19 @@ function buildApprovalRowsHtml(input: {
         (network === 'stellar-testnet' ? `<p>${words.testMoney}</p>` : '')
       );
     }
+    case 'account_deletion': {
+      const retainedCount = num('retainedAccountingRows') ?? 0;
+      const retainedCopy =
+        retainedCount > 0
+          ? words.deleteRetainedCount.replace('{count}', String(retainedCount))
+          : words.deleteRetainedValue;
+      return (
+        `<p class="draft-note">${escapeHtml(words.deletePermanentNote)}</p>` +
+        detailRow(words.deleteRemovedLabel, words.deleteRemovedValue) +
+        detailRow(words.deleteRetainedLabel, retainedCopy) +
+        detailRow(words.deleteExternalLabel, words.deleteExternalValue)
+      );
+    }
     case 'transfer':
     default: {
       const phone = meta('recipientPhone');
@@ -967,6 +987,8 @@ function resolveSessionHeading(
       return words.delegationTitle;
     case 'treasury_transfer':
       return words.treasuryTitle;
+    case 'account_deletion':
+      return words.deleteAccountTitle;
     case 'transfer':
       if (session.actionMetadata?.['merchantRefundChargeId']) return words.refundTitle;
       if (session.actionMetadata?.['merchantChargeId']) return words.paymentTitle;
@@ -1008,17 +1030,23 @@ export function renderApprovalPageHtml(
           ? msgs.receiptTitle
           : kind === 'treasury_transfer'
             ? words.treasuryApproved
-            : words.confirmed;
+            : kind === 'account_deletion'
+              ? words.deleteAccountDone
+              : words.confirmed;
   const stageSend = transfer
     ? words.send
     : kind === 'cctp_convert'
       ? words.processingFx
-      : words.process;
+      : kind === 'account_deletion'
+        ? words.deletingAccount
+        : words.process;
   const stageDone = transfer
     ? words.done
     : kind === 'treasury_transfer'
       ? words.treasuryApproved
-      : words.confirmed;
+      : kind === 'account_deletion'
+        ? words.deleteAccountDone
+        : words.confirmed;
   const note = readMetaString(session.actionMetadata, 'note');
   const hint = readMetaString(session.actionMetadata, 'recipientHint')?.replace(/^\+/, '');
   const to = hint && /^[1-9]\d{6,14}$/.test(hint) ? hint : '';
@@ -1064,7 +1092,15 @@ export function renderApprovalPageHtml(
     receiptConfirmedFx: msgs.receiptConfirmedFx,
     receiptConfirmedTransfer: msgs.receiptConfirmedTransfer,
     receiptConfirmedAction:
-      kind === 'treasury_transfer' ? words.treasuryMoving : msgs.receiptConfirmedAction,
+      kind === 'treasury_transfer'
+        ? words.treasuryMoving
+        : kind === 'account_deletion'
+          ? words.deleteAccountReceipt
+          : msgs.receiptConfirmedAction,
+    deleteBalanceBlocked: words.deleteBalanceBlocked,
+    deletePendingBlocked: words.deletePendingBlocked,
+    deleteSharedBlocked: words.deleteSharedBlocked,
+    deleteUnavailable: words.deleteUnavailable,
     stageVerify: words.verify,
     stageSend,
     stageDone,
@@ -1282,6 +1318,24 @@ export function renderApprovalPageHtml(
         if (code === 'PROVIDER_NOT_CONFIGURED') {
           return ui.errorProviderUnavailable;
         }
+        if (code === 'BALANCE_REMAINING') {
+          return ui.deleteBalanceBlocked;
+        }
+        if (code === 'PENDING_ACTIVITY') {
+          return ui.deletePendingBlocked;
+        }
+        if (code === 'SHARED_WORKSPACE') {
+          return ui.deleteSharedBlocked;
+        }
+        if (
+          code === 'BALANCE_UNAVAILABLE' ||
+          code === 'MEMORY_UNAVAILABLE' ||
+          code === 'MEMORY_ERASE_FAILED' ||
+          code === 'ERASURE_CONFLICT' ||
+          code === 'DELETION_UNAVAILABLE'
+        ) {
+          return ui.deleteUnavailable;
+        }
         if (status === 409) {
           return usedMessage(authData);
         }
@@ -1387,6 +1441,8 @@ export function renderApprovalPageHtml(
             });
           } else if(ui.requested||ui.funded){
             receiptSummary.hidden=true;
+          } else if (prepared.sessionKind === 'account_deletion') {
+            receiptSummary.textContent = ui.receiptConfirmedAction;
           } else {
             receiptSummary.textContent = fmt(ui.receiptConfirmedAction, {
               summary: view.recipientName,

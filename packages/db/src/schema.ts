@@ -17,7 +17,8 @@ export type WalletApprovalSessionKind =
   | 'anchor_cashout'
   | 'session_delegation'
   | 'payment_request'
-  | 'treasury_transfer';
+  | 'treasury_transfer'
+  | 'account_deletion';
 export type BeneficiaryDeliveryRail = 'bank_deposit' | 'mobile_wallet' | 'cash_pickup';
 export type ReferralStatus = 'issued' | 'claimed' | 'qualified' | 'rewarded' | 'reversed';
 export type DraftFrequency = 'one_time' | 'daily' | 'weekly' | 'monthly';

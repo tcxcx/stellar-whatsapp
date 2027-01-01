@@ -28,9 +28,11 @@ import type {
   WalletAction,
   WalletCharge,
   WalletChargePage,
+  WalletDeletionCheck,
   WalletView,
   WalletQuote,
 } from '../../../apps/api/src/wallet/contract';
+export type { WalletDeletionCheck };
 
 export type Lang = 'en' | 'es' | 'pt' | 'ar';
 
@@ -555,6 +557,51 @@ export function walletApi(
       if (Date.parse(data.expiresAt) <= Date.now()) throw new WalletError('EXPIRED', 401);
       if (owner !== data.profile.phone) attempts.clear();
       owner = data.profile.phone;
+      return data;
+    },
+    async deletionCheck() {
+      const { data } = await request<WalletDeletionCheck>(url + 'deletion-check');
+      const validBlocker = (item: unknown) => {
+        if (!item || typeof item !== 'object' || !('code' in item)) return false;
+        const code = (item as { code: unknown }).code;
+        if (
+          code === 'SHARED_WORKSPACE' ||
+          code === 'BALANCE_UNAVAILABLE' ||
+          code === 'MEMORY_UNAVAILABLE'
+        )
+          return true;
+        if (code === 'BALANCE_REMAINING') {
+          const balances = (item as { balances?: unknown }).balances;
+          return Array.isArray(balances) && balances.every((entry) => typeof entry === 'string');
+        }
+        if (code === 'PENDING_ACTIVITY') {
+          const count = (item as { count?: unknown }).count;
+          const areas = (item as { areas?: unknown }).areas;
+          return (
+            Number.isSafeInteger(count) &&
+            (count as number) > 0 &&
+            Array.isArray(areas) &&
+            areas.every((entry) => typeof entry === 'string')
+          );
+        }
+        return false;
+      };
+      if (
+        data.ok !== true ||
+        typeof data.eligible !== 'boolean' ||
+        typeof data.passkeyAvailable !== 'boolean' ||
+        !Array.isArray(data.blockers) ||
+        !data.blockers.every(validBlocker) ||
+        !Number.isSafeInteger(data.retainedAccountingRows) ||
+        data.retainedAccountingRows < 0 ||
+        !Number.isSafeInteger(data.erasedRecordCount) ||
+        data.erasedRecordCount < 0 ||
+        !data.externalCleanupPending ||
+        !Number.isSafeInteger(data.externalCleanupPending.diditSessionCount) ||
+        data.externalCleanupPending.diditSessionCount < 0 ||
+        typeof data.externalCleanupPending.posthogApplicable !== 'boolean'
+      )
+        throw new WalletError('UNEXPECTED_RESPONSE');
       return data;
     },
     async cashTerms() {

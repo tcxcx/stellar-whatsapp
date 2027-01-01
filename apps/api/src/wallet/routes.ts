@@ -156,6 +156,9 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
         throw error;
       }
     }
+    case '/v1/wallet/deletion-check': {
+      return c.json({ ok: true, ...(await ctx.checkAccountDeletion()) });
+    }
     case '/v1/wallet/overview': {
       const options = overviewOptions.safeParse(req.query());
       if (!options.success) throw new WalletFailure('INVALID_OPTIONS', 400);

@@ -23,6 +23,7 @@ export const canonicalIntent = z.strictObject({
     'manage_signers',
     'initiate_recovery',
     'delegate_session_key',
+    'delete_account',
     'raw_contract_call',
   ]),
   family: z.enum(['stellar', 'evm']),
@@ -62,6 +63,7 @@ const actions: Record<ApprovalSessionKind, readonly FinancialActionKind[]> = {
   session_delegation: ['delegate_session_key'],
   payment_request: ['claimable_payment_link', 'p2p_fiat_transfer'],
   treasury_transfer: ['cross_chain_treasury_transfer'],
+  account_deletion: ['delete_account'],
 };
 
 export function intentProblem(
@@ -82,6 +84,18 @@ export function intentProblem(
     return 'NETWORK_MISMATCH';
   const treasury = kind === 'treasury_transfer' || intent.actionKind === 'update_treasury_policy';
   if (treasury !== (intent.lane === 'treasury_settlement')) return 'LANE_MISMATCH';
+  if (kind === 'account_deletion') {
+    if (
+      intent.amountMinor !== '0' ||
+      intent.feeMinor !== '0' ||
+      intent.displayAmountCents !== 0 ||
+      intent.displayFeeCents !== 0 ||
+      intent.recipientAddress !== intent.walletAddress ||
+      intent.beneficiaryId !== 'self_delete'
+    )
+      return 'ACTION_MISMATCH';
+    return null;
+  }
   if (['transfer', 'claimable_link', 'payment_request', 'cctp_convert'].includes(kind)) {
     const expectedAsset = intent.displayCurrency === 'USD' ? 'USDC' : 'EURC';
     if (
@@ -105,6 +119,7 @@ export function authorizationOnly(kind: string, intent: CanonicalTransferIntent)
   return (
     kind === 'session_delegation' ||
     kind === 'treasury_transfer' ||
+    kind === 'account_deletion' ||
     (kind === 'policy_update' && intent.actionKind === 'update_treasury_policy') ||
     (kind === 'payment_request' && intent.actionKind === 'claimable_payment_link')
   );

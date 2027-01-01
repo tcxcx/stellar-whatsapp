@@ -648,6 +648,38 @@ test('history pages keep the chosen filters and refuse mixed pages, malformed re
   expect((await api.page(id)).activity).toHaveLength(1);
 });
 
+test('deletionCheck validates structured eligibility responses and rejects malformed payloads', async () => {
+  const valid = {
+    ok: true as const,
+    eligible: false,
+    passkeyAvailable: true,
+    blockers: [
+      { code: 'BALANCE_REMAINING' as const, balances: ['4.50 USD'] },
+      { code: 'PENDING_ACTIVITY' as const, count: 2, areas: ['payment' as const, 'link' as const] },
+    ],
+    retainedAccountingRows: 1,
+    erasedRecordCount: 8,
+    externalCleanupPending: { diditSessionCount: 1, posthogApplicable: false },
+  };
+  let payload: Record<string, unknown> = valid;
+  const seen: string[] = [];
+  const api = walletApi('en', async (url) => {
+    seen.push(url);
+    return Response.json(payload);
+  });
+  expect(await api.deletionCheck()).toEqual(valid);
+  expect(seen).toEqual(['/v1/wallet/deletion-check']);
+  for (payload of [
+    { ...valid, eligible: 'yes' },
+    { ...valid, passkeyAvailable: null },
+    { ...valid, blockers: [{ code: 'UNKNOWN_BLOCKER' }] },
+    { ...valid, blockers: [{ code: 'PENDING_ACTIVITY', count: 0, areas: ['link'] }] },
+    { ...valid, retainedAccountingRows: -1 },
+    { ...valid, externalCleanupPending: { diditSessionCount: 0 } },
+  ])
+    await expect(api.deletionCheck()).rejects.toThrow('UNEXPECTED_RESPONSE');
+});
+
 test('a range of days covers both days in full where the customer is, on the screen and in the file', async () => {
   const { timeZone: before } = new Intl.DateTimeFormat().resolvedOptions();
   process.env.TZ = 'America/Guayaquil';

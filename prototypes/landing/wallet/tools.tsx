@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { parseMinor, toWalletUrl } from './api';
+import { useEffect, useState } from 'react';
+import { parseMinor, toWalletUrl, type WalletDeletionCheck } from './api';
 import { availableIn } from './dashboard';
 import { PaymentSource } from './payments';
 import {
@@ -174,12 +174,17 @@ export function Security() {
         {view.access?.priorGuardian && <p className="w-inset w-caution">{t('priorGuardian')}</p>}
       </Group>
       <Group>
-        {(['privacy', 'terms', 'data-deletion'] as const).map((page) => (
+        {(['privacy', 'terms'] as const).map((page) => (
           <a key={page} className="w-row" href={`/${page}?lang=${lang}`} target="_blank">
             <span className="w-row-label">{t(page)}</span>
             <Icon name="next" />
           </a>
         ))}
+        <Row
+          title={<span className="w-caution">{t('deleteAccount')}</span>}
+          leading={<Icon name="shield" />}
+          open={() => go({ name: 'deleteAccount' })}
+        />
       </Group>
       <Action subtle onClick={logout}>
         {auth.logout}
@@ -187,6 +192,119 @@ export function Security() {
       <Action subtle onClick={logoutEverywhere}>
         {auth.logoutEverywhere}
       </Action>
+    </>
+  );
+}
+
+export function DeleteAccount({ initial }: { initial?: WalletDeletionCheck | null } = {}) {
+  const { api, submit } = useWallet();
+  const { t, auth } = useLocale();
+  const [check, setCheck] = useState<WalletDeletionCheck | null | undefined>(initial);
+  const [attempt, retry] = useState(0);
+
+  useEffect(() => {
+    if (initial !== undefined) return;
+    let active = true;
+    setCheck(undefined);
+    void api.deletionCheck().then(
+      (result) => {
+        if (active) setCheck(result);
+      },
+      () => {
+        if (active) setCheck(null);
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [api, attempt, initial]);
+
+  if (check === undefined) return <p role="status">{auth.loading}</p>;
+  if (check === null)
+    return (
+      <>
+        <p role="alert" className="w-caution">
+          {t('deleteCheckUnavailable')}
+        </p>
+        <Action onClick={() => retry((n) => n + 1)}>{auth.retry}</Action>
+      </>
+    );
+
+  const canProceed = check.eligible && check.passkeyAvailable;
+
+  return (
+    <>
+      <Group title={t('deleteWhatGoes')}>
+        <p className="w-inset">{t('deleteWhatGoesBody')}</p>
+      </Group>
+      <Group title={t('deleteWhatStays')}>
+        <p className="w-inset">{t('deleteWhatStaysBody')}</p>
+        {check.retainedAccountingRows > 0 && (
+          <p className="w-inset">
+            {t('deleteRetainedCount').replace('{0}', String(check.retainedAccountingRows))}
+          </p>
+        )}
+      </Group>
+      <Group title={t('deleteExternal')}>
+        <p className="w-inset">{t('deleteExternalBody')}</p>
+        {check.externalCleanupPending.diditSessionCount > 0 && (
+          <p className="w-inset">
+            {t('deleteDiditNote').replace(
+              '{0}',
+              String(check.externalCleanupPending.diditSessionCount)
+            )}
+          </p>
+        )}
+        {check.externalCleanupPending.posthogApplicable && (
+          <p className="w-inset">{t('deletePostHogNote')}</p>
+        )}
+      </Group>
+      {!check.passkeyAvailable && (
+        <Group>
+          <p className="w-inset w-caution" role="alert">
+            {t('passkeySite')}
+          </p>
+        </Group>
+      )}
+      {check.blockers.length > 0 && (
+        <Group title={t('deleteBlockedTitle')}>
+          {check.blockers.map((blocker) => {
+            if (blocker.code === 'BALANCE_REMAINING') {
+              return (
+                <div key={blocker.code}>
+                  <p className="w-inset w-caution" role="alert">
+                    {t('deleteBalanceBlocked')}
+                  </p>
+                  {blocker.balances.map((entry) => (
+                    <p key={entry} className="w-inset" dir="ltr">
+                      {entry}
+                    </p>
+                  ))}
+                </div>
+              );
+            }
+            const key =
+              blocker.code === 'PENDING_ACTIVITY'
+                ? 'deletePendingBlocked'
+                : blocker.code === 'SHARED_WORKSPACE'
+                  ? 'deleteSharedBlocked'
+                  : blocker.code === 'MEMORY_UNAVAILABLE'
+                    ? 'deleteMemoryUnavailable'
+                    : 'deleteCheckUnavailable';
+            return (
+              <p key={blocker.code} className="w-inset w-caution" role="alert">
+                {t(key)}
+              </p>
+            );
+          })}
+        </Group>
+      )}
+      {canProceed && (
+        <>
+          <p className="w-caution">{t('deleteWarning')}</p>
+          <Action onClick={() => submit({ kind: 'delete_account' })}>{t('deleteConfirm')}</Action>
+        </>
+      )}
     </>
   );
 }

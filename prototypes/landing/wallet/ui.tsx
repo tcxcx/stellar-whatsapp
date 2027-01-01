@@ -50,6 +50,7 @@ export type Screen =
         | 'swap'
         | 'alerts'
         | 'security'
+        | 'deleteAccount'
         | 'limits'
         | 'permissions'
         | 'newPermission'

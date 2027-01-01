@@ -34,6 +34,13 @@ import { editContact, readPaymentContacts } from './wallet/contacts';
 import { readSavings } from './savings';
 import { walletSwapRuntime } from './wallet/swap';
 import { walletNetwork } from './wallet/context';
+import {
+  checkWalletAccountDeletion,
+  createDeletionMoneyReader,
+  executeWalletAccountDeletion,
+  stageWalletAccountDeletion,
+} from './wallet/delete-account';
+import type { CustomerAccount } from './wallet/erase-customer';
 import { respondToWallet } from './wallet/routes';
 import { WalletFailure } from './wallet/operations';
 import { MAX_RECEIPT_BYTES } from './wallet/receipt';
@@ -336,6 +343,7 @@ export interface CreateApiAppDeps {
   readonly diditClient?: DiditKycClient;
   readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
   readonly stellarAdapter?: StellarWalletAdapter;
+  readonly checkDeletionMoney?: (account: CustomerAccount) => Promise<readonly string[]>;
   readonly liveRpc?: boolean;
   readonly dispatchOutboundWhatsApp?: boolean;
   readonly sendWhatsAppReplyImpl?: typeof sendWhatsAppCloudReply;
@@ -1753,6 +1761,25 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       const chat = tableChat(await resolveStore(env as ApiWorkerEnv), env as ApiWorkerEnv);
       return chat && { ...chat, wallet };
     },
+    async onAccountDeletion({ wallet, intentId, env, now }) {
+      const apiEnv = env as ApiWorkerEnv | undefined;
+      return executeWalletAccountDeletion({
+        db: apiEnv?.DB,
+        wallet,
+        intentId,
+        env: apiEnv,
+        money: createDeletionMoneyReader({
+          env: apiEnv,
+          liveRpc: resolveLiveRpc(apiEnv),
+          stellarAdapter: resolveStellarAdapter(apiEnv),
+          fetchImpl: deps?.fetchImpl,
+          override: deps?.checkDeletionMoney,
+        }),
+        memoryClient: resolveRustMemoryClient(apiEnv),
+        now,
+        notifyChanged: (id) => apiEnv?.[walletChanges]?.customer(id),
+      });
+    },
     ...((deps?.approvalPublicUrl ?? deps?.appBaseUrl)
       ? { origin: deps?.approvalPublicUrl ?? deps?.appBaseUrl }
       : {}),
@@ -2614,6 +2641,31 @@ export function createApiApp(deps?: CreateApiAppDeps) {
         hooks,
         approvalOrigin,
         passkeyMatchesSite: approvalRoutes.passkeyMatchesSite(wallet, approvalOrigin, env),
+        checkAccountDeletion: () =>
+          checkWalletAccountDeletion({
+            db: config.db,
+            wallet,
+            env,
+            passkeyMatchesSite: approvalRoutes.passkeyMatchesSite(wallet, approvalOrigin, env),
+            money: createDeletionMoneyReader({
+              env,
+              liveRpc: resolveLiveRpc(env),
+              stellarAdapter: resolveStellarAdapter(env),
+              fetchImpl: deps?.fetchImpl,
+              override: deps?.checkDeletionMoney,
+            }),
+            memoryClient: resolveRustMemoryClient(env),
+            now: nowFn(),
+          }),
+        stageAccountDeletion: (assessment) =>
+          stageWalletAccountDeletion({
+            wallet,
+            network,
+            approvalService: resolveApprovalService(env),
+            approvalOrigin,
+            assessment,
+            now: nowFn(),
+          }),
         secret: env.APPROVAL_CONTINUATION_SECRET?.trim() || resolveMcpTokenSecret(env),
         stellarAdapter: resolveStellarAdapter(env),
         liveRpc: resolveLiveRpc(env),
@@ -2646,6 +2698,7 @@ export function createApiApp(deps?: CreateApiAppDeps) {
     'GET',
     [
       '/v1/wallet/overview',
+      '/v1/wallet/deletion-check',
       '/v1/wallet/cash-terms',
       '/v1/wallet/reports',
       '/v1/wallet/webhooks',

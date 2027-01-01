@@ -17,7 +17,7 @@ import {
   IncomingPayment,
   NewContact,
 } from './payments';
-import { Limits, Savings, Security, Tools } from './tools';
+import { DeleteAccount, Limits, Savings, Security, Tools } from './tools';
 import {
   Cash,
   CashDetails,
@@ -61,6 +61,7 @@ const routes: Record<string, Screen['name']> = {
   permissions: 'permissions',
   limits: 'limits',
   security: 'security',
+  'delete-account': 'deleteAccount',
   links: 'links',
   savings: 'savings',
   charge: 'charge',
@@ -97,6 +98,7 @@ const topTab: Partial<Record<Screen['name'], Tab>> = {
   chargeDetails: 'merchant',
   refund: 'merchant',
   security: 'more',
+  deleteAccount: 'more',
   permissions: 'more',
   permission: 'more',
   newPermission: 'more',
@@ -174,6 +176,8 @@ function Panel({ screen }: { screen: Screen }) {
       return <Tools />;
     case 'security':
       return <Security />;
+    case 'deleteAccount':
+      return <DeleteAccount />;
     case 'limits':
       return <Limits />;
     case 'permissions':

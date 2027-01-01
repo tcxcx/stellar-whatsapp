@@ -380,6 +380,97 @@ export const ceremonyCopy = (language: SupportedLanguageCode) => {
       'Pagamento em andamento',
       'الدفع قيد المعالجة'
     ),
+    deleteAccountTitle: local(
+      'Delete your account',
+      'Eliminar tu cuenta',
+      'Excluir sua conta',
+      'حذف حسابك'
+    ),
+    deleteAccountDone: local(
+      'Account deleted',
+      'Cuenta eliminada',
+      'Conta excluída',
+      'تم حذف الحساب'
+    ),
+    deletingAccount: local(
+      'Deleting your account…',
+      'Eliminando tu cuenta…',
+      'Excluindo sua conta…',
+      'جارٍ حذف حسابك…'
+    ),
+    deleteAccountReceipt: local(
+      'Your Pasillo profile, contacts, sessions, and assistant memory were removed. You are signed out on every device.',
+      'Se eliminaron tu perfil de Pasillo, contactos, sesiones y memoria del asistente. Cerraste sesión en todos los dispositivos.',
+      'Seu perfil do Pasillo, contatos, sessões e memória do assistente foram removidos. Você saiu de todos os dispositivos.',
+      'تمت إزالة ملفك الشخصي في Pasillo وجهات اتصالك وجلساتك وذاكرة المساعد. تم تسجيل خروجك من جميع الأجهزة.'
+    ),
+    deleteRemovedLabel: local('Deleted now', 'Se elimina ahora', 'Excluído agora', 'يُحذف الآن'),
+    deleteRemovedValue: local(
+      'Profile, saved contacts, active sessions, and assistant memory',
+      'Perfil, contactos guardados, sesiones activas y memoria del asistente',
+      'Perfil, contatos salvos, sessões ativas e memória do assistente',
+      'الملف الشخصي وجهات الاتصال المحفوظة والجلسات النشطة وذاكرة المساعد'
+    ),
+    deleteRetainedLabel: local(
+      'Retained without identity',
+      'Conservado sin identidad',
+      'Mantido sem identidade',
+      'يُحتفظ به دون هوية'
+    ),
+    deleteRetainedValue: local(
+      'Minimal accounting details for completed payments (amount, date, status, reference); public network records cannot be altered',
+      'Datos contables mínimos de pagos completados (monto, fecha, estado, referencia); los registros públicos de red no se pueden modificar',
+      'Dados contábeis mínimos de pagamentos concluídos (valor, data, status, referência); registros públicos de rede não podem ser alterados',
+      'البيانات المحاسبية الأساسية للمدفوعات المكتملة (المبلغ والتاريخ والحالة والمرجع)؛ ولا يمكن تعديل سجلات الشبكة العامة'
+    ),
+    deleteRetainedCount: local(
+      '{count} completed accounting record(s) kept without your identity; public network records cannot be altered',
+      'Se conservan {count} registro(s) contable(s) completado(s) sin tu identidad; los registros públicos de red no se pueden modificar',
+      '{count} registro(s) contábil(eis) concluído(s) mantido(s) sem sua identidade; registros públicos de rede não podem ser alterados',
+      'يُحتفظ بـ {count} سجل(سجلات) محاسبية مكتملة دون هويتك؛ ولا يمكن تعديل سجلات الشبكة العامة'
+    ),
+    deleteExternalLabel: local(
+      'Third-party records',
+      'Registros externos',
+      'Registros externos',
+      'السجلات الخارجية'
+    ),
+    deleteExternalValue: local(
+      'Identity checks and analytics records are not deleted automatically here and require separate handling',
+      'Las verificaciones de identidad y analíticas no se eliminan automáticamente aquí y requieren gestión aparte',
+      'Verificações de identidade e dados de análise não são excluídos automaticamente aqui e exigem solicitação separada',
+      'لا تُحذف سجلات التحقق من الهوية والتحليلات تلقائيًا هنا وتتطلب معالجة منفصلة'
+    ),
+    deletePermanentNote: local(
+      'Confirming with your passkey permanently removes your Pasillo account and signs you out everywhere. Nothing is deleted if you cancel.',
+      'Confirmar con tu llave de acceso elimina permanentemente tu cuenta de Pasillo y cierra sesión en todos los dispositivos. Si cancelas, no se elimina nada.',
+      'Confirmar com sua chave de acesso exclui permanentemente sua conta do Pasillo e encerra todas as sessões. Nada é excluído se você cancelar.',
+      'التأكيد بمفتاح المرور يزيل حساب Pasillo الخاص بك نهائيًا ويسجل خروجك من كل الأجهزة. لا يُحذف شيء إذا ألغيت.'
+    ),
+    deleteBalanceBlocked: local(
+      'Nothing was deleted because a balance remains in your account. Move or spend your remaining funds first.',
+      'No se eliminó nada porque queda saldo en tu cuenta. Mueve o usa los fondos restantes primero.',
+      'Nada foi excluído porque ainda há saldo na sua conta. Transfira ou use o saldo restante primeiro.',
+      'لم يُحذف شيء لوجود رصيد متبقٍ في حسابك. انقل الرصيد المتبقي أو استخدمه أولًا.'
+    ),
+    deletePendingBlocked: local(
+      'Nothing was deleted because a payment, link, sale, or cash order is still in progress. Wait until it finishes.',
+      'No se eliminó nada porque hay un pago, enlace, cobro u operación en curso. Espera a que termine.',
+      'Nada foi excluído porque há um pagamento, link, cobrança ou operação em andamento. Aguarde concluir.',
+      'لم يُحذف شيء لوجود دفعة أو رابط أو عملية بيع أو سحب قيد التنفيذ. انتظر حتى تكتمل.'
+    ),
+    deleteSharedBlocked: local(
+      'Nothing was deleted because this workspace is shared with another user or number.',
+      'No se eliminó nada porque este espacio es compartido con otra persona o número.',
+      'Nada foi excluído porque este espaço é compartilhado com outra pessoa ou número.',
+      'لم يُحذف شيء لأن مساحة العمل هذه مشتركة مع مستخدم أو رقم آخر.'
+    ),
+    deleteUnavailable: local(
+      'Nothing was deleted because we could not complete the safety checks right now. Try again later.',
+      'No se eliminó nada porque no pudimos completar las verificaciones de seguridad ahora. Inténtalo más tarde.',
+      'Nada foi excluído porque não foi possível concluir as verificações de segurança agora. Tente novamente mais tarde.',
+      'لم يُحذف شيء لتعذّر إتمام فحوصات الأمان الآن. حاول مرة أخرى لاحقًا.'
+    ),
   };
 };
 

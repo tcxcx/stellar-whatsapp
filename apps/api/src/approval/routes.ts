@@ -186,6 +186,7 @@ import {
   type DiditKycClient,
   type DiditTransactionScreeningResult,
 } from '../didit';
+import type { ExecuteAccountDeletionResult } from '../wallet/delete-account';
 import {
   APPROVAL_SESSION_KINDS,
   type ApprovalSessionKind,
@@ -773,6 +774,12 @@ export interface CreateWalletApprovalAppOptions {
     wallet: CustomerWalletRecord,
     env?: WalletApprovalEnv
   ) => Promise<HostContext | undefined>;
+  readonly onAccountDeletion?: (input: {
+    readonly wallet: CustomerWalletRecord;
+    readonly intentId: string;
+    readonly env?: WalletApprovalEnv;
+    readonly now: Date;
+  }) => Promise<ExecuteAccountDeletionResult>;
   readonly rampService?: ServiceFetcher;
   readonly ravenProvider?: StellarRavenKnowledgeProvider | null;
   readonly whatsappConfig?: ChannelAdapterConfig;
@@ -1777,7 +1784,8 @@ export function mountApprovalRoutes<
       ) &&
       parsed.data.sessionKind !== 'policy_update' &&
       parsed.data.sessionKind !== 'session_delegation' &&
-      parsed.data.sessionKind !== 'treasury_transfer'
+      parsed.data.sessionKind !== 'treasury_transfer' &&
+      parsed.data.sessionKind !== 'account_deletion'
     ) {
       const targetAddress = prepared.intent.recipientAddress;
 
@@ -1829,6 +1837,15 @@ export function mountApprovalRoutes<
     const pending = parsed.data.approvalId
       ? await store.getPendingApproval(parsed.data.approvalId)
       : null;
+    if (parsed.data.sessionKind === 'account_deletion') {
+      if (
+        parsed.data.approvalId ||
+        resolvedSteps.length ||
+        prepared.payloadEncoding !== 'local-action-json' ||
+        prepared.sponsorMode !== 'none'
+      )
+        return c.json({ ok: false, code: 'DELETION_UNAVAILABLE' }, 409);
+    }
     if (parsed.data.sessionKind === 'session_delegation') {
       const row = await verifyPermission(
         store,
@@ -2331,7 +2348,7 @@ export function mountApprovalRoutes<
       return c.json({ ok: false, code: limits.code, error: limits.message }, limits.status);
 
     let complianceScreening: DiditTransactionScreeningResult | undefined;
-    if (isTransactionMonitoringEnabled(c.env)) {
+    if (isTransactionMonitoringEnabled(c.env) && sessionKind !== 'account_deletion') {
       const compliance = await store.getCustomerCompliance(record.customerId);
       const didit = resolveDiditClient(c.env);
       const subjectFullName =
@@ -2506,6 +2523,14 @@ export function mountApprovalRoutes<
       ) {
         return c.json({ ok: false, code: 'APPROVAL_UNAVAILABLE' }, 409);
       }
+    }
+    if (sessionKind === 'account_deletion') {
+      if (
+        record.approvalId ||
+        prepared.payloadEncoding !== 'local-action-json' ||
+        prepared.sponsorMode !== 'none'
+      )
+        return c.json({ ok: false, code: 'DELETION_UNAVAILABLE' }, 409);
     }
     if (sessionKind === 'session_delegation') {
       const request = record.approvalId ? await store.getPendingApproval(record.approvalId) : null;
@@ -2787,6 +2812,44 @@ export function mountApprovalRoutes<
       verifiedOffchainSignCount > wallet.passkeyCounter
     ) {
       await store.updateCustomerWalletPasskeyCounter(record.customerId, verifiedOffchainSignCount);
+    }
+    if (sessionKind === 'account_deletion') {
+      if (!options.onAccountDeletion) {
+        await store.updateWalletApprovalSessionExecution(
+          intentId,
+          { status: 'failed', code: 'DELETION_UNAVAILABLE', decidedAt: nowIso },
+          consumed.executionResult
+        );
+        return c.json({ ok: false, code: 'DELETION_UNAVAILABLE' }, 503);
+      }
+      const deleted = await options.onAccountDeletion({
+        wallet,
+        intentId,
+        env: c.env,
+        now,
+      });
+      if (!deleted.ok) {
+        await store.updateWalletApprovalSessionExecution(
+          intentId,
+          { status: 'failed', code: deleted.code, decidedAt: nowIso },
+          consumed.executionResult
+        );
+        reportFailure('account_deletion_failed', { intentId, code: deleted.code });
+        return c.json({ ok: false, code: deleted.code }, deleted.status);
+      }
+      return c.json(
+        {
+          ok: true,
+          status: 'approved',
+          intentId,
+          deleted: true,
+          memoryErased: deleted.memoryErased,
+          retainedAccountingRows: deleted.retainedAccountingRows,
+          erasedRecordCount: deleted.erasedRecordCount,
+          externalCleanupPending: deleted.externalCleanupPending,
+        },
+        200
+      );
     }
     const submitted: Submission = {
       status: 'authorized',

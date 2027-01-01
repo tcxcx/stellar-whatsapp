@@ -154,6 +154,7 @@ export async function approvalView(ctx: WalletContext, record: WalletApprovalSes
     record.customerId !== wallet.customerId ||
     record.workspaceId !== wallet.workspaceId ||
     record.sessionKind === 'onboarding' ||
+    record.sessionKind === 'account_deletion' ||
     (record.sessionKind === 'guardian_update' && !record.consumedAt)
   )
     return null;

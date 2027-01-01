@@ -572,5 +572,19 @@ export async function executeWalletAction(
         { ...quote, kind: 'multicurrency_fx_convert', preparationId: action.delegationId }
       );
     }
+    case 'delete_account': {
+      if (!ctx.passkeyMatchesSite) throw new WalletFailure('PASSKEY_SITE', 409);
+      const check = await ctx.checkAccountDeletion();
+      if (!check.eligible) {
+        const blocker = check.blockers[0]!;
+        const status =
+          blocker.code === 'BALANCE_UNAVAILABLE' || blocker.code === 'MEMORY_UNAVAILABLE'
+            ? 503
+            : 409;
+        throw new WalletFailure(blocker.code, status);
+      }
+      const staged = await ctx.stageAccountDeletion(check);
+      return { ok: true, intentId: staged.intentId, approvalUrl: staged.approvalUrl };
+    }
   }
 }

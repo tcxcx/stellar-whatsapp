@@ -1,3 +1,4 @@
+import type { DeletionCheckResult } from './delete-account';
 import type { ActivityEntry, ActivityLine } from '@stellar-whatsapp/activity';
 import {
   type CashProvider,
@@ -165,7 +166,9 @@ export const walletActionSchema = z.discriminatedUnion('kind', [
     ...fxAlertFields,
   }),
   z.strictObject({ kind: z.literal('cancel_alert'), id }),
+  z.strictObject({ kind: z.literal('delete_account') }),
 ]);
+export type WalletDeletionCheck = DeletionCheckResult & { readonly ok: true };
 export type WalletAction = z.infer<typeof walletActionSchema>;
 export type WalletContact = { id: string; name: string; phone: string; avatarUrl: string | null };
 export type WalletCharge = {
