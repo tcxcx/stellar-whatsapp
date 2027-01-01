@@ -3162,6 +3162,20 @@ describe('stellar-whatsapp-approval isolated passkey Worker', () => {
       expect(body).toContain(heading);
       expect(body).toContain('tomas@bufi.tech');
     }
+
+    const privacyBody = results[0]!.body;
+    expect(privacyBody).toContain('January 1, 2027');
+    expect(privacyBody).toContain('Bluetooth');
+    expect(privacyBody).toContain('camera or a photo you pick');
+    expect(privacyBody).toContain('Google Gemini or OpenAI');
+    expect(privacyBody).toContain('without storing the photo in our database');
+    expect(privacyBody).toContain(
+      'Temporary copies of bill photos and exported history spreadsheets'
+    );
+    expect(privacyBody).toContain('NSPrivacyTracking');
+    expect(privacyBody).toContain('Pasillo logout');
+    expect(privacyBody).toContain('7 calendar days');
+    expect(privacyBody).toContain('30 days');
   });
 
   test.each(['preflight', 'relayer_full', 'after_send'] as const)(

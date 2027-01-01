@@ -1696,28 +1696,37 @@ interface LegalPageSpec {
 const LEGAL_PAGES: Readonly<Record<'privacy' | 'terms' | 'data-deletion', LegalPageSpec>> = {
   privacy: {
     titleKey: 'legalPrivacyTitle',
-    updated: 'December 25, 2026',
+    updated: 'January 1, 2027',
     summary:
-      'Pasillo provides WhatsApp-based multicurrency account and transfer workflows protected by biometric passkeys.',
+      'Pasillo provides WhatsApp, web wallet, and mobile (iOS and Android) multicurrency account, nearby transfer, and bill-splitting workflows protected by device passkeys.',
     sections: [
       {
         heading: 'Information We Process',
         paragraphs: [
-          'When you message Pasillo on WhatsApp, we process your WhatsApp phone number, profile display name, and message content solely to respond to your requests and stage account operations you explicitly initiate.',
-          'When you activate your account, we store your WebAuthn public passkey credential, smart account addresses, and short-lived approval session metadata. Private passkey material remains on your device.',
+          'When you message Pasillo on WhatsApp, we process your WhatsApp phone number, profile display name, and message content to respond to your requests and stage operations you initiate.',
+          'When you activate and sign in to your wallet, we store your WebAuthn public passkey credential, smart account addresses, short-lived sign-in codes, HTTP-only session records, approval sessions, saved contacts, payment links, merchant charges, nearby meeting sessions, and shared bill splits in our database. Private passkey material remains on your device.',
         ],
       },
       {
-        heading: 'Compliance and Telemetry',
+        heading: 'Mobile Device Permissions and Local Files',
         paragraphs: [
-          'Identity verification and transaction risk screening are performed through Didit when required. Operational telemetry hashes phone numbers with SHA-256 and redacts tokens and secrets before storage.',
-          'We do not sell personal data or share WhatsApp message content with advertisers.',
+          'When you send or receive money nearby or join a shared table, the mobile app uses Bluetooth to discover a nearby Pasillo phone and match a confirmation number before opening passkey approval. Being nearby never authorizes a transfer by itself.',
+          'When you split a bill from a receipt, the mobile app uses your camera or a photo you pick (microphone access is disabled) and reads the bill on your device first. Only when on-device reading cannot balance the totals does the app upload a resized JPEG (up to 2 MB) to Pasillo, which sends the image bytes to the configured third-party AI vision service (Google Gemini or OpenAI) to extract line items without storing the photo in our database. You can enter a bill total manually instead of scanning a photo.',
+          'Temporary copies of bill photos and exported history spreadsheets are deleted when you leave the screen and cleared again each time the mobile app starts.',
         ],
       },
       {
-        heading: 'Your Rights and Contact',
+        heading: 'Third-Party Services, Compliance, and Telemetry',
         paragraphs: [
-          'You may request access to or deletion of off-chain account metadata at any time by emailing tomas@bufi.tech from an email associated with your request or by following our Data Deletion instructions.',
+          'Pasillo uses Meta WhatsApp Cloud API to deliver WhatsApp messages, configured AI providers (Google Gemini, OpenAI, or Anthropic, plus ElevenLabs when voice replies are enabled) to process assistant requests and fallback receipt scans, and Didit for identity verification and transaction risk screening when required. Optional cash partners (such as MoneyGram) run separate partner sessions only when enabled and started by you. Confirmed transfers settle on public payment networks (Stellar and, where used, Arc).',
+          'When operational telemetry (PostHog) is configured, Pasillo hashes phone numbers and emails with SHA-256 and redacts tokens, keys, and secrets before transmission. The mobile app sets NSPrivacyTracking to false and includes no advertising SDKs. We do not sell personal data or share WhatsApp message content with advertisers.',
+        ],
+      },
+      {
+        heading: 'Retention, Sign-Out, Deletion, and Contact',
+        paragraphs: [
+          'Signing out in the mobile app ends your session on that device, and sending "Pasillo logout" in WhatsApp revokes all active sessions, without deleting your account records.',
+          'You may request access to or deletion of off-chain account data at any time by emailing tomas@bufi.tech or following our Data Deletion instructions. Within 7 calendar days after ownership verification, we delete your off-chain profile, sessions, contacts, and assistant memory. De-identified accounting fields (amount, date, status, and transaction hash) remain for completed money movements, database history backups expire within 30 days, and already-broadcast on-chain records cannot be altered.',
         ],
       },
     ],
