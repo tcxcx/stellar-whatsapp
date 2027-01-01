@@ -68,7 +68,7 @@ function fallback(lang: SupportedLanguageCode, phone?: string) {
     ><main class="static-intro">
       <h1>${t.headline.join(' ')}</h1>
       <p>${t.intro}</p>
-      ${send.href === '#message' ? html`<p id="message">${send.text}</p>` : html`<a rel="noreferrer" href="${send.href}"><img width="22" height="22" src="/wallet/media/whatsapp.svg" alt="" />${t.start}</a>`}
+      ${send.href === '#message' ? '' : html`<a rel="noreferrer" href="${send.href}"><img width="22" height="22" src="/wallet/media/whatsapp.svg" alt="" />${t.start}</a>`}
       <h2>${t.how}</h2>
       <ol>
         ${t.steps.map(

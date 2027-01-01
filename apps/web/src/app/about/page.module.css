@@ -273,13 +273,6 @@
   border-radius: 50%;
   padding: 8px;
 }
-.message {
-  position: absolute;
-  inset-inline-end: 0;
-  bottom: 10%;
-  width: min(42%, 28em);
-  font-size: clamp(14px, 1.19vw, 18px);
-}
 .launch {
   overflow: clip;
   padding-inline: var(--gutter);
@@ -585,11 +578,6 @@
   .watch {
     font-size: 15px;
   }
-  .message {
-    bottom: 7%;
-    inset-inline-end: 0;
-    width: 39%;
-  }
   .footer .content {
     flex-wrap: wrap;
     gap: 24px;
@@ -682,13 +670,6 @@
     width: 12px;
     height: 12px;
     padding: 6px;
-  }
-  .message {
-    position: static;
-    order: -1;
-    margin-bottom: 24px;
-    width: min(100%, 390px);
-    font-size: clamp(12px, 3.2vw, 15px);
   }
   .guide .content,
   .faq .content {
@@ -784,9 +765,6 @@
     top: 32px;
     object-position: 86% 30%;
   }
-  .message {
-    margin-bottom: 20px;
-  }
   .hero:after {
     background: linear-gradient(0deg, #090410 38%, transparent 68%);
   }
@@ -825,11 +803,6 @@
   .heroActions .start {
     padding-inline: 15px;
   }
-  .message {
-    font-size: 12px;
-    bottom: 5%;
-    width: min(43%, 350px);
-  }
 }
 @media (min-width: 540px) and (max-width: 760px) and (max-height: 480px) {
   .about {
@@ -848,13 +821,6 @@
   }
   .hero:after {
     background: linear-gradient(90deg, #090410e0, transparent 78%);
-  }
-  .message {
-    position: absolute;
-    inset-inline-end: 0;
-    margin: 0;
-    width: 45%;
-    font-size: 11px;
   }
   .pitch p {
     font-size: 13px;

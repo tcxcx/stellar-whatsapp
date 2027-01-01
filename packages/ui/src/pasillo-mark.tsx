@@ -2,32 +2,10 @@ import { useId } from 'react';
 
 const wing = 'M3 5 C53 -7 126 11 172 66 C158 85 148 98 137 108 C89 108 38 66 3 5 Z';
 
-function followControl(mark: SVGSVGElement | null) {
-  if (!mark) return;
-  const control = mark.closest('a, button');
-  if (!control) return;
-
-  const pointer = matchMedia('(hover: hover) and (pointer: fine)');
-  let hovering = pointer.matches && control.matches(':hover');
-  const sync = (event?: Event) => {
-    if (event?.type === 'pointerenter') hovering = pointer.matches;
-    if (event?.type === 'pointerleave') hovering = false;
-    const active = hovering || control.matches(':focus-visible');
-    for (const animation of mark.getAnimations({ subtree: true })) {
-      animation.updatePlaybackRate(active ? 1.7 : 1);
-    }
-  };
-  const events = ['pointerenter', 'pointerleave', 'focus', 'blur'];
-  events.forEach((event) => control.addEventListener(event, sync));
-  if (hovering || control.matches(':focus-visible')) sync();
-  return () => events.forEach((event) => control.removeEventListener(event, sync));
-}
-
 export function PasilloMark() {
   const id = useId();
   return (
     <svg
-      ref={followControl}
       viewBox="0 0 640 266"
       width="168"
       height="70"
@@ -58,45 +36,20 @@ export function PasilloMark() {
           <stop stopColor="#F5F1FF" />
           <stop offset="1" stopColor="#E5DFF3" />
         </linearGradient>
-        <radialGradient id={id + '-nectar'} cx="35%" cy="26%" r="72%">
-          <stop stopColor="#fffaff" />
-          <stop offset=".38" stopColor="#e5a4ff" />
-          <stop offset="1" stopColor="#7929ed" />
-        </radialGradient>
-        <radialGradient id={id + '-glow'}>
-          <stop stopColor="#ba68ff" stopOpacity=".85" />
-          <stop offset="1" stopColor="#9a50ff" stopOpacity="0" />
-        </radialGradient>
       </defs>
       <g transform="translate(28 26)">
-        <ellipse
-          className="pasillo-ripple"
-          cx="301"
-          cy="45"
-          rx="16"
-          ry="11"
-          fill="none"
-          stroke="#dcafff"
-          strokeWidth="3"
+        <g transform="translate(172 66) rotate(11) scale(.71 .74) translate(-172 -66)">
+          <path className="pasillo-wing pasillo-far" d={wing} fill={`url(#${id}-body)`} />
+        </g>
+        <path className="pasillo-wing" d={wing} fill={`url(#${id}-wing)`} />
+        <path
+          d="M73 207 C89 165 111 131 140 101 C151 87 160 76 172 66 C187 45 187 24 210 24 C226 24 230 30 245 29 L280 29 C261 33 242 32 230 43 C219 55 216 78 210 96 C201 122 182 141 157 155 C128 172 100 185 73 207 Z"
+          fill={`url(#${id}-body)`}
         />
-        <g className="pasillo-nectar">
-          <circle cx="301" cy="45" r="44" fill={`url(#${id}-glow)`} />
-          <circle cx="301" cy="45" r="16" fill={`url(#${id}-nectar)`} />
-        </g>
-        <g className="pasillo-bird">
-          <g transform="translate(172 66) rotate(11) scale(.71 .74) translate(-172 -66)">
-            <path className="pasillo-wing pasillo-far" d={wing} fill={`url(#${id}-body)`} />
-          </g>
-          <path className="pasillo-wing" d={wing} fill={`url(#${id}-wing)`} />
-          <path
-            d="M73 207 C89 165 111 131 140 101 C151 87 160 76 172 66 C187 45 187 24 210 24 C226 24 230 30 245 29 L280 29 C261 33 242 32 230 43 C219 55 216 78 210 96 C201 122 182 141 157 155 C128 172 100 185 73 207 Z"
-            fill={`url(#${id}-body)`}
-          />
-          <path
-            d="M73 207 C89 165 111 131 140 101 C151 87 160 76 172 66 C190 80 194 105 174 130 C155 154 122 174 73 207 Z"
-            fill={`url(#${id}-fold)`}
-          />
-        </g>
+        <path
+          d="M73 207 C89 165 111 131 140 101 C151 87 160 76 172 66 C190 80 194 105 174 130 C155 154 122 174 73 207 Z"
+          fill={`url(#${id}-fold)`}
+        />
         <g
           fill={`url(#${id}-word)`}
           transform="translate(265 141) scale(0.10864000000000001 -0.097)"

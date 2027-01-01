@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { landingCopy, SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
+import { landingCopy, startWhatsapp, SUPPORTED_LANGUAGE_CODES } from '@stellar-whatsapp/i18n';
 import { createApiApp } from './app';
 
 const site = 'https://wallet.example';
@@ -108,11 +108,13 @@ test('private queries, absent asset bindings and invalid public URLs never produ
   expect(hidden.headers.get('x-robots-tag')).toContain('noindex');
   expect(await hidden.text()).not.toContain('doNotEcho');
   const response = await app.request(
-    site + '/wallet/',
+    site + '/wallet/?lang=en',
     {},
     { ...env, PASILLO_WHATSAPP_NUMBER: undefined }
   );
-  expect(await response.text()).not.toContain('wa.me/');
+  const html = await response.text();
+  expect(html).not.toContain('wa.me/');
+  expect(html).not.toContain(startWhatsapp('en').send.text);
   expect(
     (
       await app.request(
