@@ -1,16 +1,12 @@
-import legalPages from './generated-pages.json';
+import privacyPages from './generated-pages.json';
 
-export type LegalSlug = 'privacy' | 'terms' | 'data-deletion';
 export type LegalVariant = 'default' | 'en' | 'es' | 'pt' | 'ar';
 
-const LEGAL_PAGE_HTML: Readonly<Record<LegalSlug, Readonly<Record<LegalVariant, string>>>> =
-  legalPages;
-
+const PRIVACY_PAGE_HTML: Readonly<Record<LegalVariant, string>> = privacyPages;
 const CSP_HEADER =
-  "default-src 'self' 'unsafe-inline'; frame-ancestors 'none'; connect-src 'self'; base-uri 'none'; form-action 'self'";
+  "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src 'self'";
 const NOINDEX_HEADER = 'noindex, nofollow, nosnippet, noimageindex';
 const SUPPORTED_LANGS = new Set<Exclude<LegalVariant, 'default'>>(['en', 'es', 'pt', 'ar']);
-const SLUGS = new Set<LegalSlug>(['privacy', 'terms', 'data-deletion']);
 
 function securityHeaders(isPublicLegal: boolean): Headers {
   const headers = new Headers({
@@ -54,25 +50,10 @@ export function handlePrivacyWorkerRequest(request: Request): Response {
   const path = normalizePath(url.pathname);
   const variant = parseVariant(url.searchParams.get('lang'));
 
-  if (path === '/') {
-    const headers = securityHeaders(false);
-    const location = variant === 'default' ? '/privacy' : `/privacy?lang=${variant}`;
-    headers.set('location', location);
-    return new Response(null, { status: 302, headers });
-  }
-
-  if (path === '/health') {
-    const headers = securityHeaders(false);
-    headers.set('content-type', 'application/json; charset=UTF-8');
-    const body = JSON.stringify({ ok: true, service: 'pasillo-privacy', static: true });
-    return new Response(method === 'HEAD' ? null : body, { status: 200, headers });
-  }
-
-  const slug = path.slice(1) as LegalSlug;
-  if (SLUGS.has(slug)) {
+  if (path === '/privacy') {
     const headers = securityHeaders(true);
     headers.set('content-type', 'text/html; charset=UTF-8');
-    const html = LEGAL_PAGE_HTML[slug][variant];
+    const html = PRIVACY_PAGE_HTML[variant];
     return new Response(method === 'HEAD' ? null : html, { status: 200, headers });
   }
 
