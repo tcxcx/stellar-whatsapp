@@ -40,6 +40,7 @@ interface WranglerConfig {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LEGACY_D1_ID = 'c1d4d869-c7a4-42a9-b35c-77184ca8d49b';
+const BRANDED_D1_ID = 'e6a923c1-1ea7-43fb-9f2c-edd1794a45c9';
 const LEGACY_RP_ID = 'stellar-whatsapp-approval.tomas-cordero-esp.workers.dev';
 const BRANDED_ORIGIN = 'https://api.pasillo.link';
 const BRANDED_RP_ID = 'api.pasillo.link';
@@ -118,16 +119,16 @@ describe('branded testnet isolated Worker configs', () => {
     expect(brandedApi.name).not.toBe('stellar-whatsapp-approval');
     expect(brandedApi.workers_dev).toBe(false);
     expect(brandedApi.preview_urls).toBe(false);
-    expect(brandedApi.routes).toBeUndefined();
+    expect(brandedApi.routes).toEqual([{ pattern: 'api.pasillo.link', custom_domain: true }]);
     expect(brandedApi.custom_domains).toBeUndefined();
     expect(brandedApi.services).toEqual([{ binding: 'MEMORY', service: 'pasillo-memory-testnet' }]);
 
     const db = brandedApi.d1_databases?.[0];
     expect(db?.binding).toBe('DB');
     expect(db?.database_name).toBe('pasillo-api-testnet-db');
+    expect(db?.database_id).toBe(BRANDED_D1_ID);
     expect(db?.database_id).not.toBe(LEGACY_D1_ID);
-    expect(UUID_RE.test(db?.database_id ?? '')).toBe(false);
-    expect(db?.database_id).toContain('INVALID-PLACEHOLDER');
+    expect(UUID_RE.test(db?.database_id ?? '')).toBe(true);
 
     const legacyLimit = legacyApi.ratelimits?.[0]?.namespace_id;
     const brandedLimit = brandedApi.ratelimits?.[0]?.namespace_id;
