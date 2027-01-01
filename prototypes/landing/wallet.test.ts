@@ -729,7 +729,7 @@ test('support and sendSupportMessage validate structured responses and reject ma
   };
   const validSnapshot = {
     ok: true as const,
-    contactEmail: 'tomas@bufi.tech',
+    privacyEmail: 'tomas@bufi.tech',
     faq: [{ id: 'sign-in', question: 'Q', answer: 'A' }],
     ticket: readyTicket,
   };
@@ -754,7 +754,7 @@ test('support and sendSupportMessage validate structured responses and reject ma
   });
 
   for (payload of [
-    { ...validSnapshot, contactEmail: 'invalid' },
+    { ...validSnapshot, privacyEmail: 'invalid' },
     { ...validSnapshot, faq: [{ id: 'x', question: 123, answer: 'A' }] },
     { ...validSnapshot, ticket: { status: 'unknown' } },
     { ...validSnapshot, ticket: { status: 'unavailable', reason: 'other' } },

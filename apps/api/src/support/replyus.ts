@@ -1,25 +1,31 @@
 import { z } from 'zod';
 import type { SupportFaqItem } from './faq';
+import {
+  DEFAULT_REPLYUS_DESK_ORIGIN,
+  parseChannelId,
+  parseReplyUsDeskOrigin,
+  resolveReplyUsPublicConfig,
+  type ReplyUsPublicWidgetConfig,
+  type SupportPublicEnv,
+} from './public-config';
 
-export const DEFAULT_REPLYUS_DESK_ORIGIN = 'https://desk.replyus.contact';
+export {
+  DEFAULT_REPLYUS_DESK_ORIGIN,
+  parseChannelId,
+  parseReplyUsDeskOrigin,
+  resolveReplyUsPublicConfig,
+  type ReplyUsPublicWidgetConfig,
+  type SupportPublicEnv,
+};
+
 export const REPLYUS_JWT_TTL_SECONDS = 300;
 export const SUPPORT_MESSAGE_MAX_CHARS = 2000;
 
-const CHANNEL_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const encoder = new TextEncoder();
 
-export interface SupportEnv {
-  readonly ENVIRONMENT?: string;
-  readonly REPLYUS_DESK_ORIGIN?: string;
-  readonly REPLYUS_PUBLIC_CHANNEL_ID?: string;
+export interface SupportEnv extends SupportPublicEnv {
   readonly REPLYUS_APP_CHANNEL_ID?: string;
   readonly REPLYUS_APP_SIGNING_KEY?: string;
-}
-
-export interface ReplyUsPublicWidgetConfig {
-  readonly deskOrigin: string;
-  readonly channelId: string;
 }
 
 export interface ReplyUsAppChannelConfig {
@@ -91,7 +97,7 @@ export type SupportTicketState =
 
 export interface WalletSupportSnapshot {
   readonly ok: true;
-  readonly contactEmail: string;
+  readonly privacyEmail: string;
   readonly faq: readonly SupportFaqItem[];
   readonly ticket: SupportTicketState;
 }
@@ -105,44 +111,6 @@ function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/g, '');
-}
-
-export function parseReplyUsDeskOrigin(
-  raw: string | undefined,
-  isProduction: boolean
-): string | null {
-  const trimmed = raw?.trim();
-  if (!trimmed) return DEFAULT_REPLYUS_DESK_ORIGIN;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash)
-    return null;
-  if (parsed.protocol === 'https:') return parsed.origin;
-  if (!isProduction && parsed.protocol === 'http:' && LOCAL_HOSTS.has(parsed.hostname))
-    return parsed.origin;
-  return null;
-}
-
-function parseChannelId(raw: string | undefined): string | null {
-  const trimmed = raw?.trim();
-  return trimmed && CHANNEL_ID_RE.test(trimmed) ? trimmed : null;
-}
-
-export function resolveReplyUsPublicConfig(
-  env: SupportEnv | undefined
-): ReplyUsPublicWidgetConfig | null {
-  const channelId = parseChannelId(env?.REPLYUS_PUBLIC_CHANNEL_ID);
-  if (!channelId) return null;
-  const deskOrigin = parseReplyUsDeskOrigin(
-    env?.REPLYUS_DESK_ORIGIN,
-    env?.ENVIRONMENT === 'production'
-  );
-  if (!deskOrigin) return null;
-  return { deskOrigin, channelId };
 }
 
 export function resolveReplyUsAppConfig(

@@ -2613,9 +2613,9 @@ export function createApiApp(deps?: CreateApiAppDeps) {
       fallback: 'en',
     });
     const widget = resolveReplyUsPublicConfig(c.env);
-    const csp = supportPageCsp(widget);
+    const csp = supportPageCsp(widget, 'api');
     if (csp) c.header('content-security-policy', csp);
-    return c.html(renderSupportPageHtml({ bundle, widget }), 200);
+    return c.html(renderSupportPageHtml({ language: bundle.language, widget, mode: 'api' }), 200);
   });
 
   app.get('/v1/pasillo/config', (c) =>

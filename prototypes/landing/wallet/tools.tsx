@@ -469,10 +469,11 @@ export function Support({ initial }: { initial?: WalletSupportSnapshot | null } 
           </details>
         ))}
       </Group>
-      <Group title={t('supportContactHeading')}>
+      <Group title={t('supportPrivacyHeading')}>
+        <p className="w-inset">{t('supportPrivacyNote')}</p>
         <Row
-          title={t('supportEmailLabel')}
-          detail={<bdi dir="ltr">{snapshot.contactEmail}</bdi>}
+          title={t('supportPrivacyEmailLabel')}
+          detail={<bdi dir="ltr">{snapshot.privacyEmail}</bdi>}
         />
         <a className="w-row" href={`/support?lang=${lang}`} target="_blank" rel="noopener noreferrer">
           <span className="w-row-label">{t('supportPublicPage')}</span>

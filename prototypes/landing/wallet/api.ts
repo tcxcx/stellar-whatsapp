@@ -652,8 +652,8 @@ export function walletApi(
       );
       if (
         data.ok !== true ||
-        typeof data.contactEmail !== 'string' ||
-        !data.contactEmail.includes('@') ||
+        typeof data.privacyEmail !== 'string' ||
+        !data.privacyEmail.includes('@') ||
         !Array.isArray(data.faq) ||
         data.faq.some(
           (item) =>

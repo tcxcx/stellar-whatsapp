@@ -331,7 +331,7 @@ test('tools and security open support, and the support screen renders FAQ, ticke
 
   const readySnapshot = {
     ok: true as const,
-    contactEmail: 'tomas@bufi.tech',
+    privacyEmail: 'tomas@bufi.tech',
     faq: [
       {
         id: 'sign-in',
@@ -373,6 +373,8 @@ test('tools and security open support, and the support screen renders FAQ, ticke
   expect(readyHtml).toContain('Checking now.');
   expect(readyHtml).toContain('This thread is waiting for a team member.');
   expect(readyHtml).toContain('How do I sign in to Pasillo?');
+  expect(readyHtml).toContain('Privacy requests only');
+  expect(readyHtml).toContain('not general support');
   expect(readyHtml).toContain('tomas@bufi.tech');
   expect(readyHtml).toContain('href="/support?lang=en"');
 
@@ -381,7 +383,18 @@ test('tools and security open support, and the support screen renders FAQ, ticke
   });
   expect(unconfiguredHtml).not.toContain('<form');
   expect(unconfiguredHtml).toContain('In-app support chat is not connected yet.');
+  expect(unconfiguredHtml).not.toContain('Email tomas@bufi.tech for help');
+  expect(unconfiguredHtml).toContain('Privacy requests only');
   expect(unconfiguredHtml).toContain('tomas@bufi.tech');
+
+  const unavailableHtml = markup('support', view, 'en', {
+    initial: {
+      ...readySnapshot,
+      ticket: { status: 'unavailable' as const, reason: 'upstream_error' as const },
+    },
+  });
+  expect(unavailableHtml).toContain('Support chat is temporarily unavailable.');
+  expect(unavailableHtml).not.toContain('or email tomas@bufi.tech');
 
   const rateLimitedHtml = markup('support', view, 'en', {
     initial: {

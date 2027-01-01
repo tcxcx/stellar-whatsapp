@@ -1,0 +1,22 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "pasillo-support",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-03-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "ENVIRONMENT": "production",
+    "REPLYUS_DESK_ORIGIN": "https://desk.replyus.contact",
+  },
+  "routes": [
+    {
+      "pattern": "pasillo.link/support",
+      "zone_name": "pasillo.link",
+    },
+    {
+      "pattern": "pasillo.link/support/*",
+      "zone_name": "pasillo.link",
+    },
+  ],
+}

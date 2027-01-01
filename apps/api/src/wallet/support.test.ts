@@ -3,7 +3,7 @@ import { createD1HarnessStore, ensureD1Schema } from '@stellar-whatsapp/db';
 import { createSqliteBackedD1Shim } from '../../../../packages/db/src/d1-test-shim';
 import { createApiApp, type ApiWorkerEnv } from '../app';
 import { assertFiatCustomerCopy, extractVisibleHtmlText } from '../approval/pages';
-import { pasilloFaq, SUPPORT_CONTACT_EMAIL } from '../support/faq';
+import { pasilloFaq, PRIVACY_CONTACT_EMAIL } from '../support/faq';
 import {
   DEFAULT_REPLYUS_DESK_ORIGIN,
   mintReplyUsSessionToken,
@@ -228,8 +228,11 @@ test('GET /support serves localized FAQ without crypto jargon or unsupported pro
       expect(res.headers.get('content-security-policy')).not.toContain('replyus');
       const html = await res.text();
       expect(html).not.toContain('widget.js');
-      expect(html).toContain(SUPPORT_CONTACT_EMAIL);
+      expect(html).toContain(PRIVACY_CONTACT_EMAIL);
       expect(html).toContain('https://pasillo.link/privacy');
+      const ticketPanel = html.match(/<section class="panel"[\s\S]*?<\/section>/)?.[0] ?? '';
+      expect(ticketPanel).not.toContain(PRIVACY_CONTACT_EMAIL);
+      expect(ticketPanel).not.toContain('mailto:');
       const visible = extractVisibleHtmlText(html);
       assertFiatCustomerCopy(visible);
       expect(visible).not.toMatch(
@@ -258,7 +261,11 @@ test('GET /support embeds the ReplyUs public widget with scoped CSP only when co
     expect(csp).toContain('script-src');
     expect(csp).toContain('https://desk.replyus.contact');
     expect(csp).toContain('connect-src');
+    expect(csp).toContain('img-src');
     const html = await res.text();
+    const ticketPanel = html.match(/<section class="panel"[\s\S]*?<\/section>/)?.[0] ?? '';
+    expect(ticketPanel).not.toContain(PRIVACY_CONTACT_EMAIL);
+    expect(ticketPanel).not.toContain('mailto:');
     expect(html).toContain('src="https://desk.replyus.contact/widget.js"');
     expect(html).toContain(`data-channel="${publicChannelId}"`);
     expect(html).toContain('data-name="Pasillo"');
@@ -315,12 +322,12 @@ test('/v1/wallet/support enforces auth, origin checks, input validation, and fai
     expect(getUnconfigured.status).toBe(200);
     const getBody = (await getUnconfigured.json()) as {
       ok: boolean;
-      contactEmail: string;
+      privacyEmail: string;
       faq: unknown[];
       ticket: { status: string };
     };
     expect(getBody.ok).toBe(true);
-    expect(getBody.contactEmail).toBe(SUPPORT_CONTACT_EMAIL);
+    expect(getBody.privacyEmail).toBe(PRIVACY_CONTACT_EMAIL);
     expect(getBody.faq).toEqual([...pasilloFaq('es')]);
     expect(getBody.ticket).toEqual({ status: 'unconfigured' });
 

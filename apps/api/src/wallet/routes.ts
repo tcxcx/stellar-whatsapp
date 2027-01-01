@@ -20,7 +20,7 @@ import { changeMeeting, readMeeting } from './nearby';
 import { runWalletCommand, WalletFailure } from './operations';
 import { scanReceipt } from './receipt';
 import { changeSplit, listSplits, readSplit } from './split';
-import { pasilloFaq, SUPPORT_CONTACT_EMAIL } from '../support/faq';
+import { pasilloFaq, PRIVACY_CONTACT_EMAIL } from '../support/faq';
 import {
   callReplyUsWidget,
   resolveReplyUsAppConfig,
@@ -184,7 +184,7 @@ export async function respondToWallet(c: Context, ctx: WalletContext) {
           : ({ status: 'unconfigured' } as const);
         return c.json({
           ok: true as const,
-          contactEmail: SUPPORT_CONTACT_EMAIL,
+          privacyEmail: PRIVACY_CONTACT_EMAIL,
           faq: pasilloFaq(lang),
           ticket,
         });
