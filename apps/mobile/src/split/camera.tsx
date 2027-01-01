@@ -2,7 +2,7 @@ import { CameraView, type PermissionResponse, useCameraPermissions } from 'expo-
 import * as ImagePicker from 'expo-image-picker';
 import { type RefObject, useEffect } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLayout } from '../window-regions';
 import { Bar, Button, color, Copy, font } from '../ui';
 import { t } from '../words/spoken';
 import type { Event, ScanProblem } from './machine';
@@ -34,11 +34,13 @@ export function CameraPage(props: {
   readonly send: (event: Event) => void;
 }) {
   const { permission, problem, send } = props;
-  const insets = useSafeAreaInsets();
+  const { form, insets } = useLayout();
   const isBlocked = !!permission && !permission.granted && !permission.canAskAgain;
   const words = problem ? scanProblem(t, problem) : isBlocked ? t.bill.noCamera : null;
   return (
-    <View style={[styles.page, { paddingTop: insets.top, paddingBottom: insets.bottom + 12 }]}>
+    <View
+      style={[styles.page, form, { paddingTop: insets.top, paddingBottom: insets.bottom + 12 }]}
+    >
       <Bar title={t.bill.scan} onClose={() => send({ type: 'cancel' })} />
       <View style={styles.frame} pointerEvents="none">
         {CORNERS.map((corner, i) => (
@@ -175,6 +177,7 @@ const styles = StyleSheet.create({
   pressed: { transform: [{ scale: 0.94 }] },
   side: {
     width: 92,
+    flexShrink: 1,
     height: 48,
     borderRadius: 24,
     alignItems: 'center',

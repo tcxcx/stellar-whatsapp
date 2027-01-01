@@ -2,12 +2,10 @@
 import { progressOf } from '@stellar-whatsapp/nearby';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Alert, StyleSheet, Text, View } from 'react-native';
 import Animated, { FadeIn, FadeOut, useAnimatedStyle } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLayout } from '../window-regions';
 import type { HostSplit } from '../api';
-import { homeOf, scaleOf } from '../lava/scene';
-import { RADIUS } from '../lava/shape';
 import { Bar, Button, color, font, Keypad, Panel, Row, Tabs } from '../ui';
 import { money, t } from '../words/spoken';
 import { CameraPage, useCamera, Viewfinder } from './camera';
@@ -103,8 +101,7 @@ function amountOn(state: State, act: Act) {
 export function Host({ flow }: { readonly flow: SplitFlow }) {
   const { state, send, closeness, camera, radioProblem } = flow;
   const board = useBoard();
-  const { width, height } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
+  const { height, canvasHeight, insets, table, form, panelTop, sideBySide } = useLayout();
   const permission = useCamera(state.at === 'camera');
   const [squareFrom, setSquareFrom] = useEnding(state);
   const act = useMemo(() => actFor(state, squareFrom), [state, squareFrom]);
@@ -119,13 +116,26 @@ export function Host({ flow }: { readonly flow: SplitFlow }) {
   const page = state.at === 'hosting' ? (act.at === 'square' ? 'square' : state.page) : state.at;
   const { glass } = board;
   const clear = useAnimatedStyle(() => ({ opacity: clearFor(glass.value, act) }));
-  const below = height - homeOf(0, height).y - RADIUS * scaleOf(height);
+  const cameraOpen = page === 'camera' || page === 'reading';
+  const frame = page === 'list' || cameraOpen ? form : table;
+  const size = {
+    width: frame.width,
+    height: cameraOpen || page === 'list' ? height : canvasHeight,
+  };
+  const below = height - panelTop;
   return (
     <View style={styles.screen}>
-      {permission?.granted && (state.at === 'camera' || state.at === 'reading') ? (
-        <Viewfinder camera={camera} />
-      ) : null}
-      <Stage act={act} photo={photo.current} amount={amount} closeness={closeness} board={board} />
+      <View style={[StyleSheet.absoluteFill, frame]} pointerEvents="none">
+        {permission?.granted && cameraOpen ? <Viewfinder camera={camera} /> : null}
+        <Stage
+          {...size}
+          act={act}
+          photo={photo.current}
+          amount={amount}
+          closeness={closeness}
+          board={board}
+        />
+      </View>
       <Animated.View
         key={page}
         entering={FadeIn.duration(240).delay(120)}
@@ -141,9 +151,13 @@ export function Host({ flow }: { readonly flow: SplitFlow }) {
             board={board}
             permission={permission}
             back={money(amount?.cents ?? 0, amount?.currency ?? 'USD')}
-            checkTop={220 * unitFor(width, height)}
+            checkTop={
+              sideBySide
+                ? insets.top + 12
+                : Math.max(insets.top, 220 * unitFor(size.width, size.height))
+            }
             insetTop={insets.top}
-            rowHeight={Math.min(54, Math.max(38, (below - insets.bottom - 250) / 4))}
+            rowHeight={Math.min(54, Math.max(44, (below - insets.bottom - 250) / 4))}
             radioWords={
               radioProblem && `${t.table.unfelt[radioProblem]} ${t.table.showCodeInstead}`
             }
@@ -154,7 +168,14 @@ export function Host({ flow }: { readonly flow: SplitFlow }) {
       </Animated.View>
       {state.at === 'hosting' ? (
         <>
-          <Faces seats={othersOf(state.split)} board={board} shown={act.at !== 'square'} />
+          <View style={[StyleSheet.absoluteFill, frame]} pointerEvents="none">
+            <Faces
+              {...size}
+              seats={othersOf(state.split)}
+              board={board}
+              shown={act.at !== 'square'}
+            />
+          </View>
           <Sheets state={state} open={open} onOpen={setOpen} send={send} />
         </>
       ) : null}
@@ -192,6 +213,7 @@ function Page(props: {
 }) {
   const { state, page, board, onOpen } = props;
   const { send } = props.flow;
+  const { form, scene } = useLayout();
   const cancel = <Button kind="quiet" label={t.cancel} onPress={() => send({ type: 'cancel' })} />;
   switch (state.at) {
     case 'camera':
@@ -199,7 +221,7 @@ function Page(props: {
     case 'reading':
       return (
         <>
-          <View style={{ paddingTop: props.insetTop }}>
+          <View style={[form, { paddingTop: props.insetTop }]}>
             <Bar onClose={() => send({ type: 'cancel' })} />
           </View>
           <Text style={styles.reading} accessibilityLiveRegion="polite">
@@ -277,7 +299,7 @@ function Page(props: {
         <ListPage state={state} board={board} send={send} onOpen={onOpen} />
       ) : (
         <>
-          <View style={{ paddingTop: props.insetTop }}>
+          <View style={[scene, { paddingTop: props.insetTop }]}>
             <Bar title={titleOf(t, state.split)} onClose={() => leaveBill(send)} />
           </View>
           <TablePage state={state} radioWords={props.radioWords} send={send} onOpen={onOpen} />

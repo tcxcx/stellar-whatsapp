@@ -1,9 +1,11 @@
 import type { AppMessage, PageMessage } from '@stellar-whatsapp/nearby';
-import { type Ref, useImperativeHandle, useRef, useState } from 'react';
+import { type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { PixelRatio, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { color } from '../ui';
+import { pageGeometry } from '../window';
+import { useDivision } from '../window-regions';
 import { language } from '../words/spoken';
 import { heard } from './rules';
 
@@ -20,12 +22,24 @@ export function WalletPage(props: {
 }) {
   const { origin, onMessage, onUnreachable, onGone } = props;
   const insets = useSafeAreaInsets();
+  const fold = useDivision();
   const view = useRef<WebView<object>>(null);
+  // A changed source reloads the wallet and discards the user's draft.
   const [uri] = useState(() => {
     const { top, bottom } = insets;
     const about = { lang: language, top: String(top), bottom: String(bottom) };
     return `${origin}/wallet/phone?${new URLSearchParams(about)}`;
   });
+  const resize = useCallback(() => {
+    const { division, lengths } = pageGeometry(insets, fold);
+    view.current?.injectJavaScript(`(() => {
+      const root = document.documentElement;
+      root.dataset.division = ${JSON.stringify(division)};
+      for (const [name, value] of Object.entries(${JSON.stringify(lengths)}))
+        root.style.setProperty(name, value);
+    })();true;`);
+  }, [insets, fold]);
+  useEffect(resize, [resize]);
   useImperativeHandle(props.ref, () => ({
     tell: (message) =>
       view.current?.injectJavaScript(`window.pasilloPage?.(${JSON.stringify(message)});true;`),
@@ -34,6 +48,7 @@ export function WalletPage(props: {
     <WebView<object>
       ref={view}
       source={{ uri }}
+      onLoad={resize}
       style={styles.page}
       // The session was opened by the app, and the page is signed in with it.
       sharedCookiesEnabled

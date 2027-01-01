@@ -4,14 +4,15 @@ import {
   KeyboardAvoidingView,
   Linking,
   Pressable,
+  ScrollView,
   StyleSheet,
   TextInput,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { type Api, ApiError } from './api';
 import { RestingLava } from './lava/room';
 import { Button, color, Copy, font, Title } from './ui';
+import { useLayout } from './window-regions';
 import { language, t } from './words/spoken';
 
 export function Shell(props: {
@@ -21,34 +22,40 @@ export function Shell(props: {
   readonly isTyping?: boolean;
   readonly children?: React.ReactNode;
 }) {
-  const insets = useSafeAreaInsets();
+  const { insets, scene, controls, sideBySide, panelTop } = useLayout();
   return (
     <KeyboardAvoidingView behavior="padding" style={styles.screen}>
       <RestingLava drained={props.isTyping} />
-      <View
+      <Pressable
         style={[
-          styles.page,
-          { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 20) },
+          styles.logo,
+          scene,
+          { top: insets.top + 8, opacity: props.isTyping && !sideBySide ? 0 : 1 },
         ]}
+        accessibilityRole="image"
+        accessibilityLabel="Pasillo"
+        onLongPress={props.onTuning}
       >
-        <Pressable
-          accessibilityRole="image"
-          accessibilityLabel="Pasillo"
-          onLongPress={props.onTuning}
-        >
-          <Image
-            source={require('../assets/brand.png')}
-            style={styles.lockup}
-            resizeMode="contain"
-          />
-        </Pressable>
-        <View style={styles.space} />
+        <Image source={require('../assets/brand.png')} style={styles.lockup} resizeMode="contain" />
+      </Pressable>
+      <ScrollView
+        style={[styles.scroll, controls, { marginTop: props.isTyping ? insets.top + 8 : panelTop }]}
+        contentContainerStyle={[
+          styles.page,
+          {
+            paddingBottom: Math.max(insets.bottom, 20),
+            justifyContent: sideBySide ? 'center' : 'flex-end',
+          },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+      >
         <View style={styles.words}>
           <Title>{props.title}</Title>
           <Copy>{props.line}</Copy>
         </View>
         {props.children}
-      </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }
@@ -144,9 +151,10 @@ export function Connect(props: {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  page: { flex: 1, paddingHorizontal: 24, gap: 12 },
+  logo: { position: 'absolute' },
+  scroll: { flex: 1 },
+  page: { flexGrow: 1, paddingHorizontal: 24, gap: 12 },
   lockup: { width: 108, height: 45, alignSelf: 'center' },
-  space: { flex: 1 },
   words: { gap: 8, paddingBottom: 12 },
   warning: { color: color.warning },
   input: {

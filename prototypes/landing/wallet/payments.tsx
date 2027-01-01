@@ -35,7 +35,6 @@ import {
   Status,
   when,
   type WalletAction,
-  type WalletView,
 } from './ui';
 
 export const field = (data: FormData, key: string) =>
@@ -184,82 +183,86 @@ export function Compose({
   }
   return (
     <Form submit={send} disabled={!request && !availableCents}>
-      {!request && <Near to="send" />}
-      <Amount currency={currency} currencies={currencies} onCurrency={select} />
-      {request ? (
-        <p>
-          {t('destination')} · {t('primary')}
-        </p>
-      ) : (
-        <PaymentSource currency={currency} />
-      )}
-      {!request && (
-        <div className="w-segment">
-          {modes.map((key) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={mode === key}
-              onClick={() => setMode(key)}
-            >
-              {key === 'phone' ? (
-                <BrandText text={t('whatsapp')} />
-              ) : (
-                t(key === 'wallet' ? 'address' : 'link')
-              )}
-            </button>
-          ))}
-        </div>
-      )}
-      {mode === 'phone' ? (
-        <>
-          <Phone phone={phone} change={setPhone} optional={request} />
-          {contacts.length > 0 && (
-            <div className="w-contacts">
-              {contacts.map((person) => (
-                <button
-                  type="button"
-                  key={person.id}
-                  onClick={() => setPhone('+' + person.phone.replace(/^\+/, ''))}
-                  aria-pressed={
-                    cleanPhone(phone).replace(/^\+/, '') === person.phone.replace(/^\+/, '')
-                  }
-                >
-                  <Avatar person={person} />
-                  <span>{person.name}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </>
-      ) : mode === 'wallet' ? (
+      <div className="w-funding">
+        {!request && <Near to="send" />}
+        <Amount currency={currency} currencies={currencies} onCurrency={select} />
+        {request ? (
+          <p>
+            {t('destination')} · {t('primary')}
+          </p>
+        ) : (
+          <PaymentSource currency={currency} />
+        )}
+      </div>
+      <div className="w-recipient">
+        {!request && (
+          <div className="w-segment">
+            {modes.map((key) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={mode === key}
+                onClick={() => setMode(key)}
+              >
+                {key === 'phone' ? (
+                  <BrandText text={t('whatsapp')} />
+                ) : (
+                  t(key === 'wallet' ? 'address' : 'link')
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+        {mode === 'phone' ? (
+          <>
+            <Phone phone={phone} change={setPhone} optional={request} />
+            {contacts.length > 0 && (
+              <div className="w-contacts">
+                {contacts.map((person) => (
+                  <button
+                    type="button"
+                    key={person.id}
+                    onClick={() => setPhone('+' + person.phone.replace(/^\+/, ''))}
+                    aria-pressed={
+                      cleanPhone(phone).replace(/^\+/, '') === person.phone.replace(/^\+/, '')
+                    }
+                  >
+                    <Avatar person={person} />
+                    <span>{person.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : mode === 'wallet' ? (
+          <label>
+            {t('address')}
+            <textarea
+              required
+              autoCapitalize="off"
+              autoComplete="off"
+              spellCheck={false}
+              dir="ltr"
+              name="address"
+              rows={2}
+              maxLength={69}
+            />
+          </label>
+        ) : (
+          <p className="w-caution">{t('claimHint')}</p>
+        )}
         <label>
-          {t('address')}
-          <textarea
-            required
-            autoCapitalize="off"
-            autoComplete="off"
-            spellCheck={false}
-            dir="ltr"
-            name="address"
-            rows={2}
-            maxLength={69}
-          />
+          <span>
+            {t('note')}
+            <small>{t('optional')}</small>
+          </span>
+          <input name="note" maxLength={140} dir="auto" />
         </label>
-      ) : (
-        <p className="w-caution">{t('claimHint')}</p>
-      )}
-      <label>
-        <span>
-          {t('note')}
-          <small>{t('optional')}</small>
-        </span>
-        <input name="note" maxLength={140} dir="auto" />
-      </label>
-      {!request && (
-        <LimitChoice scope="remittance" currency={currency} value={limit} select={chooseLimit} />
-      )}
-      <p>{t('approvalHint')}</p>
+        {!request && (
+          <LimitChoice scope="remittance" currency={currency} value={limit} select={chooseLimit} />
+        )}
+        <p>{t('approvalHint')}</p>
+      </div>
     </Form>
   );
 }

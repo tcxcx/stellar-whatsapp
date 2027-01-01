@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { StyleSheet, Text, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 import Animated, {
   interpolateColor,
   useAnimatedStyle,
@@ -7,6 +7,7 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
+import { useLayout } from './window-regions';
 import { homeOf } from './lava/scene';
 import { color, font } from './ui';
 import { t } from './words/spoken';
@@ -25,7 +26,10 @@ export function NumberPill(props: {
   readonly top: number;
 }) {
   const { number, matched, top } = props;
-  const { width, height } = useWindowDimensions();
+  const {
+    scene: { left, width },
+    canvasHeight: height,
+  } = useLayout();
   const calm = useReducedMotion();
   const home = homeOf(width, height);
   const edge = { x: 20 + (WIDTH * SMALL) / 2, y: top + (HEIGHT * SMALL) / 2 };
@@ -49,7 +53,7 @@ export function NumberPill(props: {
     };
   });
   return (
-    <Animated.View style={[styles.pill, style]} pointerEvents="none">
+    <Animated.View style={[styles.pill, { left }, style]} pointerEvents="none">
       <Text
         style={styles.number}
         accessibilityLabel={(matched ? t.nearby.sameNumber : t.nearby.yourNumber)(
@@ -65,7 +69,6 @@ export function NumberPill(props: {
 const styles = StyleSheet.create({
   pill: {
     position: 'absolute',
-    left: 0,
     top: 0,
     width: WIDTH,
     height: HEIGHT,

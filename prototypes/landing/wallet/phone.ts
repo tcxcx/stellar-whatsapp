@@ -16,6 +16,7 @@ if (app) {
   for (const edge of ['top', 'bottom'])
     style.setProperty(`--safe-${edge}`, `${Number(params.get(edge)) || 0}px`);
   const dialog = document.querySelector<HTMLDialogElement>('#account')!;
+  dialog.dataset.phone = '';
   dialog.addEventListener('cancel', (event) => event.preventDefault());
   // React listens below this, so a link has its final address by now.
   document.addEventListener('click', (event) => {

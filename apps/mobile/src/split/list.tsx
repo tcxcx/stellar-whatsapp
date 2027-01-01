@@ -2,7 +2,7 @@ import { progressOf } from '@stellar-whatsapp/nearby';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLayout } from '../window-regions';
 import type { HostSplit } from '../api';
 import { Bar, Button, color, Copy, font, Row, Tabs } from '../ui';
 import { money, t } from '../words/spoken';
@@ -28,7 +28,7 @@ export function ListPage(props: {
   const { mode, doing, failed } = state;
   const split = useLanded(state.split);
   const { bill, seats, currency } = split;
-  const insets = useSafeAreaInsets();
+  const { form, insets } = useLayout();
   const { scroll, view, rows } = board;
   const onScroll = useAnimatedScrollHandler((event) => {
     scroll.value = event.contentOffset.y;
@@ -49,7 +49,7 @@ export function ListPage(props: {
   const problem = refusal(t, failed);
   const [before, after] = t.table.isBack(money(askedCents, currency));
   return (
-    <View style={[styles.page, { paddingTop: insets.top }]}>
+    <View style={[styles.page, form, { paddingTop: insets.top }]}>
       <Bar title={titleOf(t, bill)} onClose={() => send({ type: 'cancel' })} />
       <Animated.ScrollView
         style={styles.scroll}

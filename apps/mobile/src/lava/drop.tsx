@@ -1,7 +1,7 @@
 import { Canvas, createPicture, Picture } from '@shopify/react-native-skia';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useMemo } from 'react';
-import { PixelRatio, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { PixelRatio, StyleSheet, View } from 'react-native';
 import {
   SensorType,
   type SharedValue,
@@ -11,6 +11,7 @@ import {
   useSharedValue,
 } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
+import { useLayout } from '../window-regions';
 import { layoutDots } from '../dots';
 import { money } from '../words/spoken';
 import { fuse, nextTick, type Nudge, type Tick } from './feel';
@@ -69,7 +70,8 @@ export function Drop({
   letGoAt,
   onArrive,
 }: DropProps) {
-  const { width, height } = useWindowDimensions();
+  const { scene, canvasHeight: height } = useLayout();
+  const { width, left } = scene;
   const calm = useReducedMotion();
   const paints = useMemo(() => makePaints(height), [height]);
   const label = amount ? money(amount.cents, amount.currency) : null;
@@ -88,7 +90,7 @@ export function Drop({
   const picture = useSharedValue(useMemo(() => createPicture(() => {}), []));
   const density = PixelRatio.get();
   const unit = scaleOf(height);
-  const source = from && { x: (from.x - width / 2) / unit, y: from.y / unit };
+  const source = from && { x: (from.x - left - width / 2) / unit, y: from.y / unit };
 
   useFrameCallback(({ timeSincePreviousFrame, timestamp }) => {
     'worklet';
@@ -175,7 +177,7 @@ export function Drop({
 
   return (
     <View
-      style={StyleSheet.absoluteFill}
+      style={[StyleSheet.absoluteFill, scene, { height }]}
       accessible={label !== null}
       accessibilityRole="text"
       accessibilityLabel={label ?? undefined}

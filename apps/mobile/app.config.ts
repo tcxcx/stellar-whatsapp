@@ -50,8 +50,14 @@ const config: ExpoConfig = {
   icon: './assets/icon.png',
   ios: {
     bundleIdentifier: id,
-    supportsTablet: false,
+    supportsTablet: true,
     infoPlist: {
+      UISupportedInterfaceOrientations: [
+        'UIInterfaceOrientationPortrait',
+        'UIInterfaceOrientationPortraitUpsideDown',
+        'UIInterfaceOrientationLandscapeLeft',
+        'UIInterfaceOrientationLandscapeRight',
+      ],
       NSBluetoothAlwaysUsageDescription: permissions.en.NSBluetoothAlwaysUsageDescription,
       ITSAppUsesNonExemptEncryption: false,
     },

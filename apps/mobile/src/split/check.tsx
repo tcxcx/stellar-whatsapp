@@ -9,7 +9,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLayout } from '../window-regions';
 import { newKey } from '../approval';
 import { Button, color, Copy, font, Tabs, Title } from '../ui';
 import { money, t } from '../words/spoken';
@@ -24,7 +24,7 @@ export function CheckPage(props: {
   readonly send: (event: Event) => void;
 }) {
   const { bill, currencyIsKnown, top, send } = props;
-  const insets = useSafeAreaInsets();
+  const { controls, insets } = useLayout();
   const change = (next: Partial<Bill>) =>
     send({
       type: 'fix',
@@ -40,7 +40,7 @@ export function CheckPage(props: {
       : t.bill.whichCurrency;
   const extras = EXTRAS.filter((key) => key === 'taxCents' || key === 'tipCents' || bill[key] > 0);
   return (
-    <KeyboardAvoidingView behavior="padding" style={[styles.page, { paddingTop: top }]}>
+    <KeyboardAvoidingView behavior="padding" style={[styles.page, controls, { paddingTop: top }]}>
       <ScrollView
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
@@ -126,22 +126,22 @@ export function CheckPage(props: {
             onChange={(totalCents) => change({ totalCents })}
           />
         </View>
-      </ScrollView>
-      <View style={[styles.foot, { paddingBottom: Math.max(insets.bottom, 20) }]}>
-        {!adds && sum > 0 ? (
+        <View style={[styles.foot, { paddingBottom: Math.max(insets.bottom, 20) }]}>
+          {!adds && sum > 0 ? (
+            <Button
+              kind="quiet"
+              label={t.bill.totalIs(money(sum, bill.currency))}
+              onPress={() => change({ totalCents: sum })}
+            />
+          ) : null}
           <Button
-            kind="quiet"
-            label={t.bill.totalIs(money(sum, bill.currency))}
-            onPress={() => change({ totalCents: sum })}
+            label={adds ? t.bill.right : t.bill.split(money(bill.totalCents, bill.currency))}
+            disabled={!currencyIsKnown || !isComplete(bill)}
+            onPress={() => send({ type: 'accept' })}
           />
-        ) : null}
-        <Button
-          label={adds ? t.bill.right : t.bill.split(money(bill.totalCents, bill.currency))}
-          disabled={!currencyIsKnown || !isComplete(bill)}
-          onPress={() => send({ type: 'accept' })}
-        />
-        <Button kind="quiet" label={t.bill.another} onPress={() => send({ type: 'cancel' })} />
-      </View>
+          <Button kind="quiet" label={t.bill.another} onPress={() => send({ type: 'cancel' })} />
+        </View>
+      </ScrollView>
     </KeyboardAvoidingView>
   );
 }
@@ -200,5 +200,5 @@ const styles = StyleSheet.create({
   remove: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
   cross: { color: color.soft, fontSize: 13 },
   add: { color: color.iris, fontFamily: font.strong, fontSize: 15 },
-  foot: { paddingHorizontal: 24, paddingTop: 8, gap: 10 },
+  foot: { paddingHorizontal: 4, paddingTop: 8, gap: 10 },
 });

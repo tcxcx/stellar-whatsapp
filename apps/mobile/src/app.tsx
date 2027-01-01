@@ -11,6 +11,7 @@ import { clearExports, clearPhotos } from './files';
 import { LavaRoom } from './lava/room';
 import { type PageState, SignedIn } from './signed-in';
 import { Button, color } from './ui';
+import { WindowRegions } from './window-regions';
 import { t } from './words/spoken';
 
 const origin = parseOrigin(process.env.EXPO_PUBLIC_PASILLO_ORIGIN);
@@ -100,24 +101,26 @@ export function App() {
   }, []);
   return (
     <SafeAreaProvider style={{ backgroundColor: color.night }}>
-      <StatusBar style="light" />
-      {!ready && !failed ? (
-        <View />
-      ) : Tuning && tuning ? (
-        <Tuning onClose={() => setTuning(false)} />
-      ) : (
-        <Recover>
-          {api ? (
-            <Wallet api={api} onTuning={onTuning} />
-          ) : (
-            <Shell
-              title="This build is not set up"
-              line="It has no wallet address. Set EXPO_PUBLIC_PASILLO_ORIGIN to the Pasillo site and build again."
-              onTuning={onTuning}
-            />
-          )}
-        </Recover>
-      )}
+      <WindowRegions>
+        <StatusBar style="light" />
+        {!ready && !failed ? (
+          <View />
+        ) : Tuning && tuning ? (
+          <Tuning onClose={() => setTuning(false)} />
+        ) : (
+          <Recover>
+            {api ? (
+              <Wallet api={api} onTuning={onTuning} />
+            ) : (
+              <Shell
+                title="This build is not set up"
+                line="It has no wallet address. Set EXPO_PUBLIC_PASILLO_ORIGIN to the Pasillo site and build again."
+                onTuning={onTuning}
+              />
+            )}
+          </Recover>
+        )}
+      </WindowRegions>
     </SafeAreaProvider>
   );
 }

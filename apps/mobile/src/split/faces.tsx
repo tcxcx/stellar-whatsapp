@@ -1,6 +1,6 @@
 /** The letters and names that ride on the lava, one for everybody it reached. */
 import { useEffect } from 'react';
-import { StyleSheet, Text, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 import Animated, {
   type SharedValue,
   useAnimatedStyle,
@@ -19,12 +19,14 @@ const SIZE = 60;
 const NAMED = 6;
 
 type FacesProps = {
+  readonly width: number;
+  readonly height: number;
   readonly seats: readonly HostSeat[];
   readonly board: Board;
   /** False once the shares run together, where a letter would only cover the money. */
   readonly shown: boolean;
 };
-export function Faces({ seats, board, shown }: FacesProps) {
+export function Faces({ seats, board, shown, width, height }: FacesProps) {
   const letters = initialsOf(seats.map(({ name }) => name));
   const show = useSharedValue(1);
   useEffect(() => {
@@ -33,6 +35,8 @@ export function Faces({ seats, board, shown }: FacesProps) {
   return seats.map(({ seatId, name }, i) => (
     <Face
       key={seatId}
+      width={width}
+      height={height}
       id={seatId}
       letter={letters[i]!}
       name={seats.length > NAMED ? null : name}
@@ -43,6 +47,8 @@ export function Faces({ seats, board, shown }: FacesProps) {
 }
 
 function Face(props: {
+  readonly width: number;
+  readonly height: number;
   readonly id: string;
   readonly letter: string;
   readonly name: string | null;
@@ -51,7 +57,7 @@ function Face(props: {
 }) {
   const { id, letter, name, show } = props;
   const { glass, view } = props.board;
-  const { width, height } = useWindowDimensions();
+  const { width, height } = props;
   const unit = unitFor(width, height);
   const face = useAnimatedStyle(() => {
     const { front, table } = glass.value;

@@ -1,6 +1,6 @@
 import { Image, Pressable, StyleSheet } from 'react-native';
 import Animated, { type SharedValue, useAnimatedStyle, withTiming } from 'react-native-reanimated';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLayout } from './window-regions';
 import { ramp } from './lava/scene';
 
 /** The name at the top. It clears the way as the lava reaches for the other phone. */
@@ -11,12 +11,15 @@ export function Logo(props: {
   readonly onLongPress?: () => void;
 }) {
   const { closeness, linked } = props;
-  const { top } = useSafeAreaInsets();
+  const {
+    scene,
+    insets: { top },
+  } = useLayout();
   const style = useAnimatedStyle(() => ({
     opacity: withTiming(linked ? 0 : 1 - ramp(closeness.value, 0.3, 0.6), { duration: 180 }),
   }));
   return (
-    <Animated.View style={[styles.place, { top: top + 8 }, style]}>
+    <Animated.View style={[styles.place, scene, { top: top + 8 }, style]}>
       <Pressable
         accessibilityRole="image"
         accessibilityLabel="Pasillo"
@@ -29,6 +32,6 @@ export function Logo(props: {
 }
 
 const styles = StyleSheet.create({
-  place: { position: 'absolute', alignSelf: 'center' },
+  place: { position: 'absolute', alignItems: 'center' },
   lockup: { width: 108, height: 45 },
 });

@@ -3,12 +3,13 @@ import {
   KeyboardAvoidingView,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text as NativeText,
   type TextProps,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLayout } from './window-regions';
 import { t } from './words/spoken';
 
 export const color = {
@@ -71,16 +72,25 @@ export function Panel(props: {
   readonly warning?: string | null;
   readonly children?: ReactNode;
 }) {
-  const { bottom } = useSafeAreaInsets();
+  const { controls, sideBySide, insets, panelTop } = useLayout();
   return (
-    <View style={[styles.panel, { paddingBottom: Math.max(bottom, 20) }]}>
+    <ScrollView
+      style={[styles.panel, controls, { top: panelTop }]}
+      contentContainerStyle={[
+        styles.actions,
+        {
+          paddingBottom: Math.max(insets.bottom, 20),
+          justifyContent: sideBySide ? 'center' : 'flex-end',
+        },
+      ]}
+    >
       <View style={styles.words} accessibilityLiveRegion="polite">
         <Title>{props.title}</Title>
         {props.line ? <Copy>{props.line}</Copy> : null}
         {props.warning ? <Copy style={styles.warning}>{props.warning}</Copy> : null}
       </View>
       {props.children}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -153,23 +163,41 @@ export function Sheet(props: {
   readonly onClose: () => void;
   readonly children: ReactNode;
 }) {
-  const { bottom } = useSafeAreaInsets();
+  const { form, insets } = useLayout();
   return (
-    <Modal transparent animationType="fade" statusBarTranslucent onRequestClose={props.onClose}>
+    <Modal
+      transparent
+      animationType="fade"
+      supportedOrientations={['portrait', 'portrait-upside-down', 'landscape']}
+      statusBarTranslucent
+      onRequestClose={props.onClose}
+    >
       <Pressable
         accessibilityLabel={t.close}
         style={[StyleSheet.absoluteFill, styles.scrim]}
         onPress={props.onClose}
       />
-      <KeyboardAvoidingView behavior="padding" style={styles.sheetSpace} pointerEvents="box-none">
-        <View style={[styles.sheet, { paddingBottom: Math.max(bottom, 20) }]}>
+      <KeyboardAvoidingView
+        behavior="padding"
+        style={[styles.sheetSpace, { paddingTop: insets.top }]}
+        pointerEvents="box-none"
+      >
+        <ScrollView
+          style={[styles.sheet, form]}
+          contentContainerStyle={[
+            styles.sheetContent,
+            { paddingBottom: Math.max(insets.bottom, 20) },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+        >
           <View style={styles.words}>
             <Title style={styles.sheetTitle}>{props.title}</Title>
             {props.line ? <Copy>{props.line}</Copy> : null}
           </View>
           {props.children}
           <Button kind="quiet" label={t.close} onPress={props.onClose} />
-        </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </Modal>
   );
@@ -246,7 +274,8 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.4 },
   label: { color: '#ffffff', fontFamily: font.strong, fontSize: 17, textAlign: 'center' },
   choiceLabel: { fontSize: 27, letterSpacing: 1, fontVariant: ['tabular-nums'] },
-  panel: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 24, gap: 12 },
+  panel: { position: 'absolute', bottom: 0 },
+  actions: { flexGrow: 1, paddingHorizontal: 24, gap: 12 },
   words: { gap: 8, paddingBottom: 12 },
   warning: { color: color.warning },
   row: { flexDirection: 'row', gap: 12 },
@@ -286,9 +315,12 @@ const styles = StyleSheet.create({
   scrim: { backgroundColor: 'rgba(5, 3, 13, 0.72)' },
   sheetSpace: { flex: 1, justifyContent: 'flex-end' },
   sheet: {
+    flexGrow: 0,
     backgroundColor: '#160d31',
     borderTopLeftRadius: 32,
     borderTopRightRadius: 32,
+  },
+  sheetContent: {
     paddingTop: 28,
     paddingHorizontal: 24,
     gap: 12,

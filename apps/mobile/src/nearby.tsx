@@ -1,21 +1,13 @@
 import * as Haptics from 'expo-haptics';
 import type { Fund } from '@stellar-whatsapp/nearby';
 import { useCallback, useEffect, useState } from 'react';
-import {
-  BackHandler,
-  Linking,
-  Platform,
-  StyleSheet,
-  useWindowDimensions,
-  View,
-} from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BackHandler, Linking, Platform, StyleSheet, View } from 'react-native';
+import { useLayout } from './window-regions';
 import { newKey } from './approval';
 import { useAwake } from './awake';
 import { useMagnet } from './lava/magnet';
 import { Lava } from './lava/room';
-import { homeOf, scaleOf } from './lava/scene';
-import { type Point, RADIUS } from './lava/shape';
+import { type Point } from './lava/shape';
 import { Logo } from './logo';
 import { type Event, holdFor, roleOf, type State } from './meeting/machine';
 import type { MeetingFlow } from './meeting/use-meeting';
@@ -41,8 +33,7 @@ export function Nearby(props: {
 }) {
   const { meeting, funds, drop, onClose, onTuning } = props;
   const { state, send, closeness } = meeting;
-  const { height } = useWindowDimensions();
-  const insets = useSafeAreaInsets();
+  const { height, insets, scene, panelTop } = useLayout();
   const role = roleOf(state);
   // The kit takes its zero when it starts, so it starts while the phones are still apart.
   const inFlow = role !== null && state.at !== 'stopped';
@@ -77,7 +68,7 @@ export function Nearby(props: {
   const [title, line] = crossing
     ? [role === 'receiver' ? t.nearby.arriving : t.nearby.leaving, '']
     : wordsFor(t, state);
-  const below = height - homeOf(0, height).y - RADIUS * scaleOf(height);
+  const below = height - panelTop;
   const amount = role === 'sender' || paid ? ('amount' in state ? state.amount : null) : null;
 
   return (
@@ -95,7 +86,7 @@ export function Nearby(props: {
       />
       <Logo closeness={closeness} linked={paid ? !arrived : hold > 0} onLongPress={onTuning} />
       {state.at === 'home' ? (
-        <View style={[styles.bar, { top: insets.top }]}>
+        <View style={[styles.bar, scene, { top: insets.top }]}>
           <Bar onClose={onClose} />
         </View>
       ) : null}
@@ -109,7 +100,7 @@ export function Nearby(props: {
           send={send}
           funds={funds}
           onSplit={props.onSplit}
-          rowHeight={Math.min(56, Math.max(40, (below - insets.bottom - 250) / 4))}
+          rowHeight={Math.min(56, Math.max(44, (below - insets.bottom - 250) / 4))}
         />
       </Panel>
     </View>
@@ -276,5 +267,5 @@ function openSettings(problem: 'off' | 'denied' | 'location_off') {
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  bar: { position: 'absolute', left: 0, right: 0 },
+  bar: { position: 'absolute' },
 });

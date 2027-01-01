@@ -1,7 +1,7 @@
 /** The canvas behind a bill on the phone of whoever paid it, from the camera to the last payment. */
 import { Canvas, createPicture, Picture, useImage } from '@shopify/react-native-skia';
 import { useMemo } from 'react';
-import { PixelRatio, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { PixelRatio, StyleSheet, View } from 'react-native';
 import {
   type SharedValue,
   useFrameCallback,
@@ -45,6 +45,8 @@ const DOT_WIDTH = 132;
 const STEPS = 24;
 
 type StageProps = {
+  readonly width: number;
+  readonly height: number;
   readonly act: Act;
   readonly photo: string | null;
   /** Written on the drop. */
@@ -52,8 +54,7 @@ type StageProps = {
   readonly closeness: SharedValue<number>;
   readonly board: Board;
 };
-export function Stage({ act, photo, amount, closeness, board }: StageProps) {
-  const { width, height } = useWindowDimensions();
+export function Stage({ act, photo, amount, closeness, board, width, height }: StageProps) {
   const calm = useReducedMotion();
   const paints = useMemo(() => makePaints(height), [height]);
   const image = useImage(photo);
@@ -80,6 +81,7 @@ export function Stage({ act, photo, amount, closeness, board }: StageProps) {
   const time = useSharedValue(0);
   const scrolledTo = useSharedValue(0);
   const isQuiet = useSharedValue(false);
+  const paintedSize = useSharedValue({ width: 0, height: 0 });
   const picture = useSharedValue(useMemo(() => createPicture(() => {}), []));
   const density = PixelRatio.get();
 
@@ -117,10 +119,17 @@ export function Stage({ act, photo, amount, closeness, board }: StageProps) {
       }
     // A list can stay open for an hour while people pay, so it is drawn only when something moves.
     const rests = !front && act.at === 'list' && !moved && !pours.length && isStill(table);
-    if (rests && isQuiet.value) return;
+    if (
+      rests &&
+      isQuiet.value &&
+      paintedSize.value.width === width &&
+      paintedSize.value.height === height
+    )
+      return;
     const surfaces = (bench.value ??= makeBench());
     if (!surfaces) return;
     isQuiet.value = rests;
+    if (rests) paintedSize.value = { width, height };
 
     const count = act.at === 'square' ? gathered(table, act.shares) : 1;
     const wide = image ? Math.max(width / image.width(), height / image.height()) : 0;
