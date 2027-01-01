@@ -255,6 +255,8 @@ export interface ApiWorkerEnv
   readonly WHATSAPP_FX_ALERT_LANGUAGE?: string;
   readonly RAMP_BASE_URL?: string;
   readonly AUTH_SESSION_SECRET?: string;
+  readonly APP_REVIEW_LOGIN_CODE?: string;
+  readonly APP_REVIEW_CUSTOMER_ID?: string;
   readonly HARNESS_HMAC_SECRET?: string;
   readonly NEXT_PUBLIC_APP_URL?: string;
   readonly PASILLO_WALLET_ORIGIN?: string;

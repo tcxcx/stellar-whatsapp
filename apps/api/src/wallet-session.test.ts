@@ -4420,3 +4420,66 @@ test('the WhatsApp form turns dollars into one exchange to approve and says why 
   f.world.pools.length = 0;
   expect(await launch('fx.disabled')).toBeUndefined();
 });
+
+test('reviewer login code stays disabled until both secrets match a wallet on the active network and revokes cleanly', async () => {
+  using f = await setup();
+  const reviewCode = 'a1b2c3d4e5f60718';
+  const reviewEnv = {
+    ...f.env,
+    STELLAR_NETWORK: 'stellar-testnet',
+    APP_REVIEW_LOGIN_CODE: reviewCode.toUpperCase(),
+    APP_REVIEW_CUSTOMER_ID: wallet.customerId,
+  };
+  const post = (code: string, env: Record<string, unknown>, reqOrigin = origin) =>
+    f.app.request(
+      path,
+      {
+        method: 'POST',
+        headers: { origin: reqOrigin, 'content-type': 'application/json' },
+        body: JSON.stringify({ code }),
+      },
+      env
+    );
+  const read = (cookie: string, env: Record<string, unknown>) =>
+    f.app.request(path, { headers: { cookie } }, env);
+
+  expect((await post(reviewCode, f.env)).status).toBe(401);
+  expect((await post(reviewCode, { ...f.env, APP_REVIEW_LOGIN_CODE: reviewCode })).status).toBe(
+    401
+  );
+  expect((await post(reviewCode, { ...reviewEnv, APP_REVIEW_LOGIN_CODE: 'short' })).status).toBe(
+    401
+  );
+  expect((await post('0000000000000000', reviewEnv)).status).toBe(401);
+  expect((await post(reviewCode, reviewEnv, 'https://evil.example')).status).toBe(403);
+  expect(
+    (await post(reviewCode, { ...reviewEnv, APP_REVIEW_CUSTOMER_ID: 'wa_missing' })).status
+  ).toBe(401);
+  expect(
+    (await post(reviewCode, { ...reviewEnv, STELLAR_NETWORK: 'stellar-mainnet' })).status
+  ).toBe(401);
+
+  const first = await post(reviewCode, reviewEnv);
+  expect(first.status).toBe(200);
+  const firstCookie = first.headers.get('set-cookie')?.split(';')[0] ?? '';
+  expect(firstCookie).toStartWith('__Host-pasillo-wallet=');
+  expect((await read(firstCookie, reviewEnv)).status).toBe(200);
+
+  const second = await post(reviewCode.toUpperCase(), reviewEnv);
+  expect(second.status).toBe(200);
+  const secondCookie = second.headers.get('set-cookie')?.split(';')[0] ?? '';
+  expect(secondCookie).not.toBe(firstCookie);
+  expect((await read(secondCookie, reviewEnv)).status).toBe(200);
+
+  const revoke = await f.app.request(
+    '/v1/wallet/sessions',
+    { method: 'DELETE', headers: { origin, cookie: firstCookie } },
+    reviewEnv
+  );
+  expect(revoke.status).toBe(200);
+  expect((await read(firstCookie, reviewEnv)).status).toBe(401);
+  expect((await read(secondCookie, reviewEnv)).status).toBe(401);
+
+  const withoutSecret = { ...reviewEnv, APP_REVIEW_LOGIN_CODE: undefined };
+  expect((await post(reviewCode, withoutSecret)).status).toBe(401);
+});

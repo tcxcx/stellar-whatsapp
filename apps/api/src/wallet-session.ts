@@ -6,6 +6,7 @@ import {
   type HarnessStore,
   hashSecretToken,
 } from '@stellar-whatsapp/db';
+import { constantTimeEqualHex } from '@stellar-whatsapp/harness';
 import { resolveLanguageCode } from '@stellar-whatsapp/i18n';
 import { unavailableAccounts } from '@stellar-whatsapp/intelligence';
 import type { ChannelBotDeps, InboundChannelMessage } from '@stellar-whatsapp/whatsapp';
@@ -29,7 +30,8 @@ export const sessionLimits = {
 const phoneAgent = /^(?:okhttp|Pasillo)\/|\bCFNetwork\//;
 export const walletCookie = '__Host-pasillo-wallet';
 const cookieOptions = { httpOnly: true, secure: true, path: '/', sameSite: 'Strict' } as const;
-const redemption = z.strictObject({ code: z.string().regex(/^[0-9A-Fa-f]{16}$/) });
+const loginCodeFormat = /^[0-9A-Fa-f]{16}$/;
+const redemption = z.strictObject({ code: z.string().regex(loginCodeFormat) });
 const sessionRow = z.object({
   customer_id: z.string(),
   binding_hash: z.string(),
@@ -38,6 +40,16 @@ const sessionRow = z.object({
   idle_seconds: z.number().int(),
 });
 const sessionColumns = 'customer_id, binding_hash, expires_at, ends_at, idle_seconds';
+
+function parseReviewerAccess(env?: {
+  readonly APP_REVIEW_LOGIN_CODE?: string;
+  readonly APP_REVIEW_CUSTOMER_ID?: string;
+}) {
+  const code = env?.APP_REVIEW_LOGIN_CODE?.trim();
+  const customerId = env?.APP_REVIEW_CUSTOMER_ID?.trim();
+  if (!code || !customerId || !loginCodeFormat.test(code)) return undefined;
+  return { code: code.toUpperCase(), customerId } as const;
+}
 
 export function generateRandomTokenHex(byteLength: number) {
   return Array.from(crypto.getRandomValues(new Uint8Array(byteLength)), (byte) =>
@@ -50,13 +62,15 @@ export function walletSessionConfig(env?: {
   readonly PASILLO_WALLET_ORIGIN?: string;
   readonly ENVIRONMENT?: string;
   readonly STELLAR_NETWORK?: string;
+  readonly APP_REVIEW_LOGIN_CODE?: string;
+  readonly APP_REVIEW_CUSTOMER_ID?: string;
 }) {
   const db = env?.DB;
   const origin = publicOrigin(env?.PASILLO_WALLET_ORIGIN, env?.ENVIRONMENT === 'production');
   if (!db || !origin) return null;
   const network =
     env?.STELLAR_NETWORK || env?.ENVIRONMENT === 'production' ? stellarNetwork(env) : undefined;
-  return { db, origin, network };
+  return { db, origin, network, reviewerAccess: parseReviewerAccess(env) };
 }
 
 type Config = NonNullable<ReturnType<typeof walletSessionConfig>>;
@@ -303,6 +317,33 @@ export async function handleWalletSession(
       codeHash,
       now
     ).first();
+    if (!row && config.reviewerAccess) {
+      const expectedHash = await hashSecretToken(
+        config.reviewerAccess.code,
+        'wallet-browser:code:v1'
+      );
+      if (constantTimeEqualHex(codeHash, expectedHash)) {
+        const reviewWallet = await options.store.getCustomerWallet(
+          config.reviewerAccess.customerId
+        );
+        if (reviewWallet?.whatsappUserId && walletOnNetwork(reviewWallet, config.network)) {
+          row = await walletStatement(
+            db,
+            `INSERT INTO wallet_browser_sessions
+            (message_hash, customer_id, binding_hash, credential_hash, kind, expires_at, ends_at, idle_seconds)
+            VALUES (?, ?, ?, ?, 'session', ?, ?, ?)
+            RETURNING ${sessionColumns}`,
+            await hashSecretToken(generateRandomTokenHex(16), 'wallet-browser:review:v1'),
+            reviewWallet.customerId,
+            await hashBinding(origin, reviewWallet),
+            digest,
+            now + idle,
+            now + longest,
+            idle
+          ).first();
+        }
+      }
+    }
   } else {
     row = await walletStatement(
       db,
