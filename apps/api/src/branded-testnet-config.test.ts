@@ -140,7 +140,7 @@ describe('branded testnet isolated Worker configs', () => {
     }
   });
 
-  test('pins testnet endpoints and exact api.pasillo.link provisional RP without legacy WhatsApp coupling', async () => {
+  test('pins testnet endpoints and exact api.pasillo.link provisional RP, and shares the sandbox WhatsApp number', async () => {
     const brandedApi = await loadWranglerConfig('apps/api/wrangler.api-pasillo-testnet.jsonc');
     const vars = brandedApi.vars as ApiWorkerEnv;
 
@@ -150,7 +150,9 @@ describe('branded testnet isolated Worker configs', () => {
     expect(vars.STELLAR_HORIZON_URL).toBe('https://horizon-testnet.stellar.org');
     expect(vars.OZ_CHANNELS_BASE_URL).toBe('https://channels.openzeppelin.com/testnet');
     expect(vars.ARC_RPC_URL).toBe('https://rpc.testnet.arc.io');
-    expect(vars.PASILLO_WHATSAPP_NUMBER).toBeUndefined();
+    const legacyApi = await loadWranglerConfig('apps/api/wrangler.jsonc');
+    expect(vars.PASILLO_WHATSAPP_NUMBER).toBe('59326035499');
+    expect(legacyApi.vars['PASILLO_WHATSAPP_NUMBER']).toBe(vars.PASILLO_WHATSAPP_NUMBER);
 
     expect(vars.APPROVAL_ORIGIN).toBe(BRANDED_ORIGIN);
     expect(vars.PASILLO_WALLET_ORIGIN).toBe(BRANDED_ORIGIN);
@@ -219,7 +221,7 @@ describe('branded testnet isolated Worker configs', () => {
 
       const configRes = await api.request('/v1/pasillo/config', { method: 'GET' }, env);
       expect(configRes.status).toBe(200);
-      expect(await configRes.json()).toEqual({ ok: true, whatsappNumber: null });
+      expect(await configRes.json()).toEqual({ ok: true, whatsappNumber: '59326035499' });
 
       const blockedDeletion = await checkWalletAccountDeletion({
         db: d1,

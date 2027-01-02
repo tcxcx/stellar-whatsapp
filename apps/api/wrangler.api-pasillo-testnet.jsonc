@@ -25,6 +25,7 @@
     "enabled": true,
   },
   "vars": {
+    "PASILLO_WHATSAPP_NUMBER": "59326035499",
     "ENVIRONMENT": "production",
     "AI_PROVIDER": "google",
     "AI_DEFAULT_MODEL": "google/gemini-3.5-flash-lite",
