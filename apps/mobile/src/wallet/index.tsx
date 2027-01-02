@@ -74,7 +74,8 @@ export function WalletPage(props: {
       hideKeyboardAccessoryView
       keyboardDisplayRequiresUserAction={false}
       allowsLinkPreview={false}
-      dataDetectorTypes="none"
+      // Android's web view reads a list here, and a plain word crashes it.
+      dataDetectorTypes={['none']}
       textZoom={100 * Math.min(PixelRatio.getFontScale(), LARGEST_TEXT)}
       webviewDebuggingEnabled={__DEV__}
     />
