@@ -1963,6 +1963,117 @@ button.w-gift strong {
   }
 }
 
+/* Older Android web views never draw the page inside a flex column here. They do inside a grid. */
+@container wallet (min-width: 584px) and (max-width: 739.98px) {
+  :root:not([data-division='horizontal']) #account .w-frame {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+  }
+  :root:not([data-division='horizontal']) .w-top {
+    grid-row: 1;
+  }
+  :root:not([data-division='horizontal']) .w-notice {
+    grid-row: 2;
+  }
+  :root:not([data-division='horizontal']) .w-scroll {
+    grid-row: 3;
+  }
+  :root:not([data-division='horizontal']) .w-tabs {
+    grid-row: 4;
+  }
+}
+
+/* A tablet held upright keeps the phone's order and grows until it fills the height. */
+@container wallet (min-width: 584px) and (min-height: 800px) and (max-aspect-ratio: 1/1) {
+  :root:not([data-division='horizontal']) #account .w-frame[data-screen] {
+    --beside: 0px;
+    --chrome: 152px;
+    width: min(100% - 24px, 720px);
+    height: 100%;
+    font-size: 18px;
+  }
+  :root:not([data-division='horizontal']) #account .w-frame[data-screen='home'] {
+    width: min(100% - 24px, (100cqh - var(--chrome)) / 1.61 + var(--beside));
+  }
+  :root:not([data-division='horizontal']) .w-home:has(.w-together) {
+    --gap: 0.94cqw;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 20cqw 40cqw 19.5cqw auto 53cqw;
+    font-size: clamp(18px, 3.3cqw, 25px);
+  }
+  :root:not([data-division='horizontal']) .w-home > [class] {
+    container-type: normal;
+    grid-area: auto;
+    min-height: 0;
+  }
+  :root:not([data-division='horizontal']) .w-home :is(.w-account, .w-balance) {
+    border-radius: 8.85cqw;
+    padding: 2.6cqw 4.1cqw;
+  }
+  :root:not([data-division='horizontal']) .w-form fieldset:has(.w-funding) {
+    display: flex;
+    flex-direction: column;
+  }
+  :root:not([data-division='horizontal']) :is(.w-funding, .w-recipient) {
+    gap: 14px;
+    container-type: normal;
+  }
+  :root:not([data-division='horizontal']) .w-form:has(.w-funding) > .w-submit {
+    width: 100%;
+  }
+  :root:not([data-division='horizontal'])
+    .w-frame:not([data-screen='home'])
+    .w-page
+    :is(p, details) {
+    font-size: 16px;
+  }
+}
+@container wallet (min-width: 740px) and (min-height: 800px) and (max-aspect-ratio: 1/1) {
+  :root:not([data-division='horizontal']) #account .w-frame[data-screen] {
+    --beside: calc(var(--rail) + var(--gutter));
+    --chrome: 84px;
+    width: min(100% - 24px, 860px);
+  }
+  :root:not([data-division='horizontal']) #account .w-frame[data-screen='home'] {
+    height: auto;
+  }
+}
+
+/* On its side, a tablet keeps both panes and stretches them instead of leaving the screen empty. */
+@container wallet (min-width: 740px) and (min-height: 480px) and (min-aspect-ratio: 1/1) {
+  :root:not([data-division='vertical'])
+    #account
+    .w-frame:is([data-screen='home'], [data-screen='send'], [data-screen='request']) {
+    width: min(100% - 32px, 156cqh);
+  }
+  :root:not([data-division='vertical']) .w-home:has(.w-together) {
+    --gap: 0.9cqw;
+    min-height: min(60cqw, 100cqh - 80px);
+    font-size: clamp(14px, 1.94cqw, 24px);
+  }
+  :root:not([data-division='vertical']) .w-home .w-account {
+    min-height: 9cqw;
+  }
+  :root:not([data-division='vertical']) .w-home .w-number {
+    font-size: 14.4cqw;
+  }
+  :root:not([data-division='vertical']) .w-home .w-matrix {
+    gap: 3cqw;
+  }
+  :root:not([data-division='vertical']) .w-home .w-matrix i {
+    width: 2.9cqw;
+    height: 2.9cqw;
+  }
+}
+
+/* An open Duo keeps each pane on its side of the fold and stretches both down the screen. */
+@container wallet (min-width: 740px) and (min-height: 480px) and (min-aspect-ratio: 1/1) {
+  :root[data-division='vertical'] .w-home:has(.w-together) {
+    min-height: min(66cqw, 100cqh - 84px);
+  }
+}
+
 .w-faq-item {
   border-top: var(--outline);
   padding: 12px 16px;
